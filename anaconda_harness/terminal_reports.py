@@ -10,13 +10,13 @@ from . import privacy, report_ui, theme
 from .display import safe_text as _safe
 from .inspection import audit_markdown
 from .ledger import classes_by_finding
-from .reporting import classes_section
+from .reporting import classes_section, source_mode, symbol_label
 from .review import AUDIT_PROVIDERS, DESTINATIONS
 from .snapshot import SECRET_NAME_SKIP
 from .static_rules import RULES
 from .theme import Field, Item, Line, Meter, Note, Spans, Title, emit
 
-from .terminal_views import _HUNT, _amount, _cli, _count, _fields, _heading, _none, _path_label, _rich, _yes
+from .terminal_views import _amount, _cli, _count, _fields, _heading, _none, _path_label, _rich, _yes
 
 # Omission reasons recorded by the snapshot and the analysis (keys stay in the JSON; people read these).
 _SKIP_REASONS = {
@@ -29,10 +29,23 @@ _SKIP_REASONS = {
     "extension": "tipo de arquivo não analisado", "hidden": "arquivo oculto", "binary": "arquivo binário",
     "symlink": "link simbólico", "submodule": "submódulo Git", "other": "tipo especial do Git",
 }
-_SKIP_WHY = {"privacy": "por conter possível segredo", SECRET_NAME_SKIP: "por ter nome de arquivo de segredo",
-             "syntax_error": "por erro de sintaxe",
-             "review_budget": "pelo limite de tamanho (use /analisar BYTES para ampliar)"}
-_ROUTINE_SKIPS = ("extension", "hidden", "binary", "symlink", "submodule", "other")  # expected, not a warning
+_ROUTINE_SKIPS = {
+    "extension": ("unsupported file type", "unsupported file types"),
+    "hidden": ("hidden file", "hidden files"),
+    "binary": ("binary file", "binary files"),
+    "symlink": ("symbolic link", "symbolic links"),
+    "submodule": ("Git submodule", "Git submodules"),
+    "other": ("special Git entry", "special Git entries"),
+}
+_SKIP_WHY = {
+    "privacy": "possible sensitive data", SECRET_NAME_SKIP: "a sensitive file name",
+    "privacy_path": "a potentially sensitive path", "syntax_error": "a syntax error",
+    "review_budget": "the size limit (use /analyze BYTES to raise it)", "prompt_budget": "the prompt limit",
+    "file_size": "the per-file size limit", "total_size": "the total read limit", "file_limit": "the file count limit",
+    "policy": "the repository policy", "encoding": "an unsupported text encoding",
+    "path_encoding": "an unreadable file name", "path_length": "the path length limit", "invalid_path": "an invalid path",
+    "scope_absent": "a file or directory missing from the commit",
+}
 _LISTED = 5
 
 
@@ -42,84 +55,78 @@ def _skip_label(reason) -> str:
 
 def _listed(paths) -> str:
     shown = ", ".join(_path_label(path) for path in paths[:_LISTED])
-    return shown + (f" e mais {len(paths) - _LISTED}" if len(paths) > _LISTED else "")
+    return shown + (f" and {len(paths) - _LISTED} more" if len(paths) > _LISTED else "")
 
 
-def _nothing_analyzed(result: dict) -> Note | None:
-    """Why ``Arquivos Python 0`` is not a failure: what left the analysis with nothing to read."""
+def _nothing_analyzed(result: dict, one_shot: bool = False) -> Note | None:
+    """Explain why no files were read without implying that an empty scan was conclusive."""
     if result["coverage"]["scanned"]:
         return None
+    if result.get("method") == "static_source":
+        return Note("No source files analyzed. Check the selection, limits and exclusions.", "warn")
     skipped = {reason: number for reason, number in result["coverage"].get("skipped", {}).items()
-               if reason not in _ROUTINE_SKIPS}
+               if number and reason not in _ROUTINE_SKIPS}
     if sum(skipped.values()) == 1 and next(iter(skipped)) in _SKIP_WHY:
-        why = _SKIP_WHY[next(iter(skipped))]
-        return Note(f"Nenhum arquivo Python analisado: o único foi ignorado {why}.", "warn")
+        why = _cli(_SKIP_WHY[next(iter(skipped))], one_shot)
+        return Note(f"No Python files analyzed. The only file was skipped due to {why}.", "warn")
     if skipped:
-        return Note("Nenhum arquivo Python analisado; veja os arquivos ignorados abaixo.", "warn")
-    return Note("Nenhum arquivo Python neste escopo.", "info")
+        return Note("No Python files analyzed. Check the exclusions below.", "warn")
+    return Note("No Python files in this scope.", "info")
+
+
+def _omission(reason, one_shot: bool) -> str:
+    why = _SKIP_WHY.get(reason)
+    return f"skipped due to {_cli(why, one_shot)}" if why else "skipped for another reason"
 
 
 def _skipped_notes(result: dict, paths_by_reason: dict, one_shot: bool = False) -> list:
-    """Routine omissions in one muted line; a warning per reason that limits the analysis, naming files."""
+    """Routine omissions in one muted line, with a warning per reason that limits the analysis."""
     skipped = result["coverage"].get("skipped", {})
     notes, routine = [], [reason for reason in _ROUTINE_SKIPS if skipped.get(reason)]
     if routine:
         number = sum(skipped[reason] for reason in routine)
-        noun = "arquivo fora da análise" if number == 1 else "arquivos fora da análise"
-        notes.append(Line(f"{_safe(number)} {noun} ({', '.join(_SKIP_REASONS[reason] for reason in routine)}).",
-                          "muted"))
+        files = _count(number, "file", "files")
+        reasons = ", ".join(_ROUTINE_SKIPS[key][skipped[key] != 1] for key in routine)
+        notes.append(Line(f"{files} excluded ({reasons}).", "muted"))
     for reason, number in skipped.items():
-        if reason in _ROUTINE_SKIPS:
+        if not number or reason in _ROUTINE_SKIPS:
             continue
-        noun = "arquivo ignorado" if number == 1 else "arquivos ignorados"
-        why = _SKIP_WHY.get(reason, f"({_skip_label(reason)})" if reason in _SKIP_REASONS else "por outro motivo")
         paths = paths_by_reason.get(reason) or []
-        notes.append(Note(f"{_safe(number)} {noun} {_cli(why, one_shot)}" + (f": {_listed(paths)}" if paths else "")
-                          + ".", "warn"))
+        notes.append(Note(f"{_count(number, 'file', 'files')} {_omission(reason, one_shot)}"
+                          + (f": {_listed(paths)}" if paths else "") + ".", "warn"))
     if result.get("selection_status") == "partial" and not notes:
-        notes.append(Note("Seleção parcial. Consulte as omissões na cobertura do relatório.", "warn"))
+        notes.append(Note("Partial selection. See the report for coverage details.", "warn"))
     return notes
 
 
-# Rich block "Fora da análise": what each reason means for a person (singular, plural).
-_OUT_REASONS = {
-    "extension": ("de tipo não analisado", "de tipo não analisado"), "hidden": ("oculto", "ocultos"),
-    "binary": ("binário", "binários"), "symlink": ("link simbólico", "links simbólicos"),
-    "submodule": ("submódulo Git", "submódulos Git"), "other": ("de tipo especial do Git", "de tipo especial do Git"),
-    "review_budget": ("pelo limite de leitura — use /analisar BYTES para ampliar",) * 2,
-    "file_size": ("grande demais", "grandes demais"), "privacy": ("com possível segredo",) * 2,
-    SECRET_NAME_SKIP: ("com nome de arquivo de segredo",) * 2, "syntax_error": ("com erro de sintaxe",) * 2,
-}
-
-
 def _skipped_block(result: dict, paths_by_reason: dict, one_shot: bool = False) -> list:
-    """Rich: one block ``Fora da análise  ! 74 arquivos`` with a ``•`` line per reason (no repeated counts)."""
+    """Group excluded files by reason and highlight limits on the analysis."""
     skipped = {reason: number for reason, number in result["coverage"].get("skipped", {}).items() if number}
     if not skipped:
         if result.get("selection_status") == "partial":
-            return [Note("Seleção parcial. Consulte as omissões na cobertura do relatório.", "warn")]
+            return [Note("Partial selection. See the report for coverage details.", "warn")]
         return []
     total = sum(skipped.values())
     limiting = any(reason not in _ROUTINE_SKIPS for reason in skipped)
-    blocks = [Field("Fora da análise", _count(total, "arquivo", "arquivos"), tone="warn" if limiting else "muted")]
+    blocks = [Field("Excluded", _count(total, "file", "files"), tone="warn" if limiting else "muted")]
     for reason, number in skipped.items():
-        one, many = _OUT_REASONS.get(reason, (f"por {_skip_label(reason)}",) * 2)
+        label = _ROUTINE_SKIPS[reason][number != 1] if reason in _ROUTINE_SKIPS else _omission(reason, one_shot)
         paths = paths_by_reason.get(reason) or []
-        blocks.append(Item(_cli(f"{_safe(number)} {one if number == 1 else many}", one_shot)
-                           + (f": {_listed(paths)}" if paths else "")))
+        blocks.append(Item(f"{_safe(number)} {label}" + (f": {_listed(paths)}" if paths else "")))
     return blocks
 
 
 def _rules_note(result: dict, one_shot: bool = False) -> Line:
-    """What the local rules look for, and where security flaws are searched instead."""
     number = len(result.get("rule_ids") or RULES)
-    rules = "A regra local procura" if number == 1 else f"As {number} regras locais procuram"
-    return Line(_cli(f"{rules} erros comuns de Python (ex.: exceção silenciada). Falhas de segurança, como SQL "
-                     "injection, aparecem em /lentes auto (sem enviar) ou /auditar.", one_shot), "muted")
+    rules = "The local rule checks" if number == 1 else f"The {number} local rules check"
+    return Line(_cli(f"{rules} for common Python mistakes, such as ignored exceptions. "
+                     "Use /lenses auto for a local review or /audit to request a model review.", one_shot), "muted")
 
 
 def _closing(result: dict, one_shot: bool) -> list:
-    """What was searched and, in the console, how to look at other languages (needs /escopo, a session command)."""
+    if result.get("method") == "static_source":
+        return [Line("No source code was executed. Python rules apply only to .py files. "
+                     "Static inspection cannot establish whether a program is safe.", "muted")]
     return [_rules_note(result, one_shot)] + ([] if one_shot else [Line(_OTHER_LANGUAGES, "muted")])
 
 
@@ -275,8 +282,10 @@ def _short_audit(audit_id) -> str:
 
 def _method(row: dict) -> str:
     if row.get("provider") == "local":
+        if row.get("method") == "static_source" or row.get("model") == "anaconda-source/1":
+            return "local source analysis"
         number = len(row.get("rule_ids") or RULES)
-        return f"local ({_count(number, 'regra', 'regras')})"
+        return f"local ({_count(number, 'rule', 'rules')})"
     return f"{_MODEL_SERVICES.get(row.get('provider'), _safe(row.get('provider')))} · {_safe(row.get('model'))}"
 
 
@@ -303,10 +312,51 @@ def _summary_rows(rows, fit: tuple[str, ...] = ()) -> list:
             for label, parts in rows]
 
 
+def _language_summary(counts: dict) -> str:
+    return ", ".join(f"{_safe(language)} ({_safe(count)})" for language, count in counts.items())
+
+
+def _batch_lines(coverage: dict) -> list:
+    batch = coverage.get("source_batch")
+    if not batch:
+        return []
+    number, count = batch["number"], batch["count"]
+    message = (f"Batch {number} of {count} · {batch['files']} of {batch['eligible_files']} eligible "
+               "sources before reading.")
+    if number < count:
+        message += f" Continue with --batch={number + 1} on the same commit with the same filters."
+    return [Line(message, "muted")]
+
+
+def _forensic_blocks(result: dict) -> list:
+    evidence = result.get("forensics")
+    if not evidence or not evidence["files"]:
+        return []
+    blocks = [Title("Committed sources", level=2), Field("Languages", _language_summary(evidence["languages"]))]
+    if structure := evidence.get("structure"):
+        blocks.append(Field("Structure", f"{structure['parsed_files']} parsed · {structure['text_files']} text only"))
+    for item in evidence["files"]:
+        path = _path_label(item["path"])
+        blocks.append(Item(f"{path} · {_safe(item['language'])} · {source_mode(item)} · "
+                           f"{_count(item['lines'], 'line', 'lines')} · SHA-256 {_safe(item['sha256'][:12])}…"))
+        if item["spans"]:
+            samples = [f"{_safe(symbol_label(span))} {span['line']}–{span['end_line']}"
+                       for span in item["spans"][:4]]
+            others = len(item["spans"]) - len(samples) + item["omitted_spans"]
+            blocks.append(Line("    " + ", ".join(samples) + (f" and {others} more" if others else ""), "muted"))
+        if imports := item.get("imports"):
+            samples = [f"{_safe(ref['module'])} ({ref['line']})" for ref in imports[:3]]
+            others = len(imports) - len(samples) + item.get("omitted_imports", 0)
+            blocks.append(Line("    Imports · " + ", ".join(samples) + (f" and {others} more" if others else ""), "muted"))
+    return blocks
+
+
 def _report_blocks(result: dict, one_shot: bool = False) -> list:
     """Rich /relatorio: a summary on top, then compact findings (the full Markdown is for /exportar)."""
     findings = result.get("findings") or []
-    coverage = result.get("coverage") if isinstance(result.get("coverage"), dict) else {}
+    coverage = result.get("coverage")
+    if not isinstance(coverage, dict):
+        coverage = {}
     rows = [("Achados", report_ui.count_spans(findings))]
     if isinstance(coverage.get("scanned"), list):
         rows.append(("Arquivos", (("", _count(len(coverage["scanned"]), "arquivo analisado", "arquivos analisados")),)))
@@ -314,6 +364,8 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
              ("Commit", (("", _safe(str(result.get("commit"))[:12])),)),
              ("Escopo", (("", _path_label(result.get("scope"))),)), ("Método", (("", _method(result)),))]
     blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows, fit=("Repositório",))]
+    blocks += _batch_lines(coverage)
+    blocks += _forensic_blocks(result)
     if not findings:
         return blocks + [Line(""), Note("Nenhuma observação registrada. A ausência de observações não comprova "
                                         "segurança.", "info")]
@@ -337,15 +389,24 @@ def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
 
 def _show_index(result: dict) -> None:
     mode = theme.mode()
-    label = "Elegíveis" if mode.rich and mode.width < 45 else "Arquivos elegíveis"
-    blocks = [Title("Índice local"), Field("Commit", _safe(result["commit"][:12])),
-              Field("Escopo", _path_label(result["scope"])),
+    label = "Eligible" if mode.rich and mode.width < 45 else "Eligible files"
+    blocks = [Title("Local index"), Field("Commit", _safe(result["commit"][:12])),
+              Field("Scope", _path_label(result["scope"])),
               Field(label, _safe(result["eligible_count"]))]
+    if result.get("languages"):
+        blocks.append(Field("Languages by filename", _language_summary(result["languages"])))
+    blocks += _batch_lines(result)
     blocks += [Item(f"{_path_label(item['path'])} ({_safe(item['bytes'])} bytes)")
                for item in result["files"][:60]]
     if len(result["files"]) > 60:
-        blocks.append(Note("Exibindo os primeiros 60. Use Tab em /ler para consultar os demais caminhos.", "info"))
-    blocks.append(_omissions(result["skipped"]))
+        blocks.append(Note("Showing the first 60. Use Tab in /read for the remaining paths.", "info"))
+    skipped = result["skipped"]
+    if skipped:
+        details = ", ".join(f"{_ROUTINE_SKIPS[reason][count != 1] if reason in _ROUTINE_SKIPS else _omission(reason, False)}: "
+                            f"{_safe(count)}" for reason, count in skipped.items())
+        blocks.append(Field("Excluded", details, tone="warn"))
+    else:
+        blocks.append(Field("Excluded", "none recorded", tone="muted"))
     emit(*blocks)
 
 
@@ -410,41 +471,46 @@ def _show_policy(result: dict) -> None:
 
 _CONTEXT_BEFORE = 3  # /ler CAMINHO:LINHA shows these lines above the target (rich)
 _TAB = 4  # /ler, answers and diffs show a tab as spaces up to this stop
-_OTHER_LANGUAGES = ("Para investigar Java ou outras linguagens, use /indexar, selecione o arquivo com /escopo "
-                    "e faça a pergunta com /perguntar.")
+_OTHER_LANGUAGES = "For other languages, try /index and /forensics --language=Java in the selected scope."
 
 
 def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot: bool = False) -> list:
     """Rich /analisar: the summary as fields, the size meter, warnings, the findings, then what was searched."""
     planning = result["planning"]
     spent, budget = planning["spent_bytes"], planning["budget_bytes"]
-    blocks = [Title("Análise local"), Field("Achados", len(result["findings"])),
-              Field("Arquivos Python", len(result["coverage"]["scanned"])),
-              Field("ID da análise", _safe(result["audit_id"])),
-              Field("Tamanho analisado", f"{_amount(spent)} de {_amount(budget)}")]
-    empty = _nothing_analyzed(result)
+    mixed = result.get("method") == "static_source"
+    blocks = [Title("Local analysis"), Field("Findings", len(result["findings"])),
+              Field("Files examined" if mixed else "Python files", len(result["coverage"]["scanned"])),
+              Field("Analysis ID", _safe(result["audit_id"])),
+              Field("Analyzed size", f"{_amount(spent)} of {_amount(budget)}")]
+    blocks += _batch_lines(result["coverage"])
+    empty = _nothing_analyzed(result, one_shot)
     if empty is not None:  # a 0% bar would look like a failure
         blocks.append(empty)
     elif isinstance(spent, int) and isinstance(budget, int):
         blocks.append(Meter(spent, budget))
+    if mixed:
+        blocks += _forensic_blocks(result)
     metrics = result["cyclomatic_complexity"]
     if metrics["functions"]:
         peak = metrics["functions"][0]
-        blocks.append(Field("Complexidade", f"{_count(metrics['total'], 'função', 'funções')} · máxima "
-                                            f"{peak['complexity']} em {_path_label(peak['path'])}:{peak['line']} "
+        blocks.append(Field("Complexity", f"{_count(metrics['total'], 'function', 'functions')} · maximum "
+                                            f"{peak['complexity']} at {_path_label(peak['path'])}:{peak['line']} "
                                             f"({_safe(peak['name'])})"))
     blocks += _skipped_block(result, paths_by_reason or {}, one_shot)
     if result.get("omitted_findings"):
-        blocks.append(Note(f"Achados omitidos pelo limite do relatório: {result['omitted_findings']}.", "warn"))
+        blocks.append(Note(f"Findings omitted due to the report limit: {result['omitted_findings']}.", "warn"))
     if result["findings"]:
         blocks.append(Title("Achados", note=report_ui.counts(result["findings"]), level=2))
         where = f"anaconda achados {_safe(result['audit_id'])}" if one_shot else "/achados mostra todos"
         blocks += report_ui.finding_list(result["findings"], where=where)
         blocks += [Line(""), *_closing(result, one_shot)]
         return blocks
+    if mixed:
+        return blocks + _closing(result, one_shot)
     number = len(result.get("rule_ids") or RULES)
-    blocks += [Line(""), Line(_cli(f"0 achados {'da regra local' if number == 1 else f'das {number} regras locais'} — "
-                                   "/lentes auto busca falhas de segurança", one_shot), "muted")]
+    blocks += [Line(""), Line(_cli(f"0 findings from {_count(number, 'local rule', 'local rules')}. "
+                                   "Use /lenses auto for a local review.", one_shot), "muted")]
     return blocks + ([] if one_shot else [Line(_OTHER_LANGUAGES, "muted")])
 
 
@@ -458,27 +524,72 @@ def _by_path(hits) -> list:
 def _search_location(hit: dict) -> str:
     location = f"{_path_label(hit['path'])}:{hit['start_line']}"
     if hit.get("snippet_truncated"):
-        location += f"  (trecho, col. {hit['snippet_start_column']})"
+        location += f"  (excerpt, col. {hit['snippet_start_column']})"
     return location
 
 
 def _search_hint(one_shot: bool) -> Line:
-    action = "anaconda ler CAMINHO:LINHA com as mesmas opções" if one_shot else "/ler CAMINHO:LINHA"
-    return Line(f"Para ler a linha completa, use {action}.", "muted")
+    action = "anaconda read PATH:LINE with the same options" if one_shot else "/read PATH:LINE"
+    return Line(f"To read the full line, use {action}.", "muted")
 
 
 def _search_scope_hint(coverage: dict, one_shot: bool) -> Note | None:
     skipped = coverage.get("skipped", {})
-    if not (skipped.get("file_limit") or skipped.get("total_size")):
+    reasons = []
+    if skipped.get("file_limit") or skipped.get("total_size"):
+        reasons.append("read limit reached")
+    if count := coverage.get("python_ast_limit"):
+        reasons.append(f"Python analysis limit reached in {_count(count, 'file', 'files')}")
+    if coverage.get("relations_limit_reached"):
+        reasons.append("function relation limit reached")
+    narrow = bool(reasons)
+    if count := skipped.get("file_size"):
+        reasons.append(f"per-file size limit exceeded in {_count(count, 'file', 'files')}")
+    if count := coverage.get("python_syntax_errors"):
+        reasons.append(f"syntax error in {_count(count, 'Python file', 'Python files')}")
+    if count := coverage.get("definition_files_unavailable"):
+        reasons.append(f"source structure unavailable in {_count(count, 'file', 'files')}")
+    if count := coverage.get("methods_without_owner"):
+        reasons.append(f"unknown owner for {_count(count, 'matching method', 'matching methods')}")
+    if count := coverage.get("import_files_unavailable"):
+        reasons.append(f"unverified imports in {_count(count, 'file', 'files')}")
+    if not reasons:
         return None
-    action = "Repita a busca com --scope CAMINHO" if one_shot else "Use /escopo CAMINHO e repita /buscar"
-    return Note(f"Busca parcial. {action} para focar uma pasta ou arquivo.", "warn")
+    action = "Repeat the search with --scope PATH" if one_shot else "Use /scope PATH and repeat /search"
+    detail = ", ".join(reasons)
+    hint = f" {action} to focus on one directory or file." if narrow else ""
+    return Note(f"Partial search · {detail}.{hint}", "warn")
+
+
+def _search_function_hint(found: dict, query: str, one_shot: bool) -> Line | None:
+    """Help distinguish homonyms without echoing a path outside the visible results."""
+    coverage = found["coverage"]
+    if found.get("direction") == "imports":
+        if not coverage["matched_imports"]:
+            return Line("No matching import was identified in this batch.", "muted")
+        return None
+    count = coverage.get("matched_declarations", coverage.get("matched_functions"))
+    if count is None:
+        return None
+    if not count:
+        if found.get("direction") == "defs":
+            return Line("No matching declaration was identified in this batch.", "muted")
+        return Line("No matching module function was identified in this batch.", "muted")
+    selector = query.partition(":")[2].strip()
+    if count > 1 and not selector.endswith("*") and "@" not in selector:
+        action = "anaconda search" if one_shot else "/search"
+        name = _safe(selector.removesuffix("()"))
+        if found.get("direction") == "defs":
+            return Line("Append @PATH to the name to filter by file.", "muted")
+        lookup = f"Use {action} defs:{name} to list the files. "
+        return Line(f"{lookup}Append @PATH.py to the name to choose a definition.", "muted")
+    return None
 
 
 def _unresolved_label(found: dict) -> str:
     if found.get("direction") == "callers":
         return "Unresolved calls in the batch"
-    return "Unresolved calls" if found.get("direction") else "Chamadas sem resolução"
+    return "Unresolved calls"
 
 
 def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> list:
@@ -488,19 +599,24 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
     partial = (coverage["returned_results"] < coverage["candidate_results"]
                or coverage["searchable_files"] < coverage["eligible_files"])
     dot = theme.glyph("dot", m)
-    summary = (f"  {coverage['returned_results']} de "
-               f"{_count(coverage['candidate_results'], 'resultado', 'resultados')} {dot} "
-               f"{coverage['searchable_files']} de {_count(coverage['eligible_files'], 'arquivo', 'arquivos')}"
-               + (" (limite)" if partial else ""))
+    summary = (f"  {coverage['returned_results']} of "
+               f"{_count(coverage['candidate_results'], 'result', 'results')} {dot} "
+               f"{coverage['searchable_files']} of {_count(coverage['eligible_files'], 'file', 'files')}"
+               + (" (limited)" if partial else ""))
+    title = query
+    matches = coverage.get("matched_imports", coverage.get("matched_declarations", coverage.get("matched_functions")))
+    if found.get("direction") and "@" in query and not matches:
+        title = query.partition("@")[0] + "@…"
     fragments = theme.render([Line(""), Spans((("accent", theme.glyph("marker", m) + " "),
-                                               ("title", f'Busca "{_safe(query)}"'),
+                                               ("title", f'Search "{_safe(title)}"'),
                                                ("warn" if partial else "muted", summary)), hang=2)], m)
+    fragments += theme.render(_batch_lines(coverage), m)
     shown = 0
     for hit in _by_path(found["results"]):
         snippet = textwrap.dedent(str(hit["snippet"]).expandtabs(4)).strip("\n")
         fragments += theme.render([Line(""), Spans((("accent", _search_location(hit)),))], m)
         fragments += code_fragments([(line, "") for line in snippet.split("\n")], indent=4)
-        relations = [Spans((("muted", "    chamada "),
+        relations = [Spans((("muted", "    call "),
                             ("", f"{_path_label(relation['source_path'])}:{relation['source_line']}"),
                             ("muted", f" {arrow} "),
                             ("", f"{_path_label(relation['target_path'])}:{relation['target_line']}")), hang=6)
@@ -511,13 +627,22 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
         fragments += theme.render([_search_hint(one_shot)], m)
     if hint := _search_scope_hint(coverage, one_shot):
         fragments += theme.render([hint], m)
-    elif not found["results"]:
-        fragments += theme.render([_none(), Line("  " + _cli(_HUNT, one_shot), "muted")], m)
+    elif not found["results"] and not found.get("direction"):
+        action = "anaconda analyze" if one_shot else "/analyze"
+        fragments += theme.render([Line(f"  No matches. Try a different term or run {action}.", "muted")], m)
+    if function_hint := _search_function_hint(found, query, one_shot):
+        fragments += theme.render([function_hint], m)
+    if found.get("direction") == "imports":
+        return fragments + theme.render([Line(""), Field("Commit", _safe(found["commit"][:12])),
+                                         Field("Imports", coverage["matched_imports"])], m)
+    if found.get("direction") == "defs":
+        return fragments + theme.render([Line(""), Field("Commit", _safe(found["commit"][:12])),
+                                         Field("Definitions", coverage.get("matched_declarations", coverage["matched_functions"]))], m)
     if "matched_functions" in coverage:
         fragments += theme.render([Field("Matching functions", coverage["matched_functions"])], m)
     fragments += theme.render([Line(""), Field("Commit", _safe(found["commit"][:12])),
-                               Field("Relações confirmadas", coverage["relations"]),
-                               Field("Chamadas exibidas", f"{shown} de {coverage['relations']}"),
+                               Field("Confirmed relations", coverage["relations"]),
+                               Field("Calls shown", f"{shown} of {coverage['relations']}"),
                                Field(_unresolved_label(found), coverage["unresolved_calls"])], m)
     return fragments
 
@@ -536,3 +661,67 @@ def _show_architecture(graph: dict) -> None:
     _fields(graph["topology"]["dependency_order"], "  ")
     emit(Title("Dependências circulares", level=2), *([] if graph["topology"]["cycles"] else [_none(True)]))
     _fields(graph["topology"]["cycles"], "  ")
+
+
+def _metric(value: float | None) -> str:
+    """Shorten display noise without turning a near-perfect score into 1."""
+    if value is None:
+        return "indisponível"
+    text = f"{value:.6g}"
+    return str(value) if text in {"0", "1"} else text
+
+
+def _show_benchmark(result: dict) -> None:
+    groups = result.get("groups", {})
+    if not any("thresholds" in group.get("calibration", {}) for group in groups.values()):
+        _fields(result)
+        return
+    _fields({key: value for key, value in result.items() if key != "groups"})
+    for group_id, group in groups.items():
+        emit(Title(f"Grupo {_safe(group_id)}", level=2))
+        _fields({key: _metric(value) if key in {"precision", "recall"} else value
+                 for key, value in group.items() if key != "calibration"})
+        calibration = group.get("calibration")
+        if calibration is None:
+            continue
+        if "thresholds" not in calibration:
+            _fields({"calibration": calibration})
+            continue
+        emit(Title("Calibração", level=2), Field("Observações", calibration["count"]),
+             Field("Brier", _metric(calibration["brier_score"])), Field("ECE", _metric(calibration["ece"])),
+             Title("Faixas observadas", level=2))
+        for bin_ in calibration["bins"]:
+            if bin_["count"]:
+                end = "]" if bin_["upper_inclusive"] else ")"
+                emit(Item(f"Faixa [{_safe(bin_['lower'])}, {_safe(bin_['upper'])}{end} · "
+                          f"{_count(bin_['count'], 'observação', 'observações')} · "
+                          f"confiança {_metric(bin_['mean_confidence'])} · fração observada {_metric(bin_['observed_fraction'])}"))
+        emit(Title("Limiares", level=2))
+        for row in calibration["thresholds"]:
+            scores = " · ".join(f"{label} {_metric(row[key])}"
+                                for key, label in (("precision", "precisão"), ("recall", "recall"), ("f1", "F1")))
+            counts = " · ".join(f"{label} {_safe(row[key])}"
+                                for key, label in (("tp", "VP"), ("fp", "FP"), ("fn", "FN"), ("tn", "VN")))
+            emit(Item(f"Limiar {_safe(row['threshold'])} · {scores} · {counts}"))
+    emit(Line("Veja o JSON completo com anaconda --benchmark ARQUIVO --format json.", "muted"))
+
+
+def _show_minimum(result: dict) -> None:
+    reduced = result["reduced"]
+    minima = result["minimum_observed_count"]
+    emit(Title("Minimização"), Field("Assinatura da falha", _safe(result["failure_id"])),
+         Field("Tamanho da reprodução", f"{len(reduced)} de {_count(len(result['original']), 'condição', 'condições')}"),
+         Field("Reproduções mínimas observadas", f"{minima} (empate)" if minima > 1 else "1"),
+         Field("Remoções verificadas", _yes(result["one_minimal"])), Title("Condições da reprodução", level=2))
+    if reduced:
+        emit(*(Item(_safe(name)) for name in reduced))
+    else:
+        emit(Line("Nenhuma condição."))
+    emit(Title("Próximos testes", note=_count(result["unresolved_neighbors"], "pendente", "pendentes"), level=2))
+    statuses = {"absent": "ausente", "unresolved": "inconclusivo"}
+    for row in result["unresolved_neighbor_details"]:
+        emit(Item(f"Remover {_safe(row['remove'])} · resultado {statuses[row['status']]}"))
+    if not result["unresolved_neighbors"]:
+        emit(Line("Nenhum teste pendente."))
+    if omitted := result["unresolved_neighbor_details_omitted"]:
+        emit(Field("Testes omitidos", omitted))

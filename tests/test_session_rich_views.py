@@ -235,9 +235,9 @@ def test_patch_test_result_is_a_state_note(rich):
                                 diff="", tests={"estourou_prazo": False, "codigo": 1, "tempo": 1.25, "saida": "F"})
     patch_ui._show_result(result)
     text = _text(out)
-    assert "✗ Testes: código 1 em 1.2 s" in text or "✗ Testes: código 1 em 1.3 s" in text
+    assert "✗ Tests: exit code 1 in 1.2 s" in text or "✗ Tests: exit code 1 in 1.3 s" in text
     assert "✗ " in _styled(out, "error")
-    assert "! " in _styled(out, "warn") and "Nada foi aplicado" in text
+    assert "! " in _styled(out, "warn") and "Nothing was applied" in text
 
 
 # ---------------------------------------------------------------- session loop and real output
@@ -260,7 +260,7 @@ def test_session_errors_and_exit_in_rich(rich, monkeypatch, tmp_path):
     _assert_safe(out)
     assert "✗ " in _styled(out, "error")
     assert "/escopo ../\\u001b[2J" in _text(out) and "ANACONDA:" not in _text(out)  # Rich output without a prefix.
-    assert "Sessão encerrada." in _styled(out, "muted")
+    assert "Session closed." in _styled(out, "muted")
 
 
 def test_colour_tty_reaches_stdout_with_ansi_and_no_raw_escapes(rich_tty, capsys):
@@ -351,10 +351,10 @@ def test_patch_result_title_has_short_id_state_tone_and_full_id(rich):
                                 diff="+a\n", tests=None)
     patch_ui._show_result(result)
     lines = _lines(_text(out))
-    assert "▸ Patch cccccccc  VALIDADO" in lines
-    assert "VALIDADO" in _styled(out, "info")
+    assert "▸ Patch cccccccc  VALIDATED" in lines
+    assert "VALIDATED" in _styled(out, "info")
     assert re.search(r"^ID +patch_c{32}$", _text(out), re.M)
-    assert "Diff proposto  0 arquivos · +1 −0" in lines and "Diff proposto:" not in lines  # Round 6 puts the summary in the title.
+    assert "Proposed diff  0 files · +1 −0" in lines and "Proposed diff:" not in lines  # Round 6 puts the summary in the title.
 
 
 def test_patch_list_is_a_two_line_card(rich, monkeypatch):
@@ -364,7 +364,7 @@ def test_patch_list_is_a_two_line_card(rich, monkeypatch):
          "motivo": ""}])
     patch_ui._list(SimpleNamespace(data_dir="x"))
     lines = _lines(_text(out))
-    assert lines[1] == "aaaaaaaa  APLICADO    2026-12-11 10:22  x.py"
+    assert lines[1] == "aaaaaaaa  APPLIED     2026-12-11 10:22  x.py"
     assert lines[2] == "  patch_" + "a" * 32 and ("  patch_" + "a" * 32) in _styled(out, "muted")
 
 
@@ -389,12 +389,17 @@ def test_lens_coverage_aligns_counts_and_marks_families_with_lens(rich):
     assert "✓" in _styled(out, "ok") and "sem lente" in _styled(out, "muted")
 
 
-def test_session_skill_list_uses_command_columns(rich):
-    out = rich(100)
+@pytest.mark.parametrize("width", [24, 50, 100])
+def test_session_skill_list_uses_bold_commands_and_english_descriptions(rich, width):
+    out = rich(width)
     terminal.Session().configure_review("/skill", None)
     text = _text(out)
-    assert "▸ Focos de revisão" in text and "code-review" in _styled(out, "accent")
-    assert " · " not in text
+    assert "▸ Skill tutorial" in text
+    assert "bold" in theme.TOKENS["brand"]
+    for command in ("/skill", "/code-review", "/compact", "/context-window", "/help keys", "/ask TEXT"):
+        assert command in _styled(out, "brand")
+    assert "---" in text
+    _assert_fits(text, width)
 
 
 def test_policy_empty_lists_say_none_in_muted(rich):
@@ -421,8 +426,8 @@ def test_search_puts_location_above_dedented_code_and_uses_glyph_relations(rich,
     location = lines.index("a.py:3")
     assert "a.py:3" in _styled(out, "accent")
     assert lines[location + 1].startswith("    return x\\u001b[2J")
-    assert lines[location + 2] == "    chamada b.py:9 › a.py:3"
-    assert "->" not in _text(out) and lines[1].startswith("▸ Busca")
+    assert lines[location + 2] == "    call b.py:9 › a.py:3"
+    assert "->" not in _text(out) and lines[1].startswith("▸ Search")
 
 
 def _analysis():
@@ -441,12 +446,12 @@ def test_analysis_summary_becomes_fields_and_a_meter(rich, monkeypatch, tmp_path
     session = terminal.Session(repo=tmp_path, scope="src")
     session.local_analysis("/analisar", "1000")
     text = _text(out)
-    for label, value in (("Achados", "1"), ("Arquivos Python", "1"), ("ID da análise", "audit_" + "d" * 32),
-                         (r"Tamanho analisado", r"900 bytes de 1 KB")):
+    for label, value in (("Findings", "1"), ("Python files", "1"), ("Analysis ID", "audit_" + "d" * 32),
+                         (r"Analyzed size", r"900 bytes of 1 KB")):
         assert re.search(rf"^{label} +{value}$", text, re.M), label
     assert "Raiz Merkle" not in text  # the seal stays in /relatorio
     assert "90%" in _styled(out, "warn")  # meter warns from 80%
-    assert text.splitlines()[1] == "▸ Análise local"
+    assert text.splitlines()[1] == "▸ Local analysis"
 
 
 def test_read_gutter_has_continuation_marker_and_no_trailing_space(rich, monkeypatch):

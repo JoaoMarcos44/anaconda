@@ -1,0 +1,12 @@
+{
+  "cases": {"c1": {"expected_findings": ["contagem-duplicada"]}},
+  "groups": {"A": {"c1": ["contagem-duplicada"]}},
+  "calibration": {
+    "observations": {
+      "o1": {"case": "c1", "finding": "contagem-duplicada"},
+      "o2": {"case": "c1", "finding": "alerta-sem-suporte"}
+    },
+    "groups": {"A": {"o1": 0.8, "o2": 0.2}},
+    "thresholds": [0.2, 0.5, 0.9]
+  }
+}

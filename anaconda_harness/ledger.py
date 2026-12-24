@@ -11,7 +11,7 @@ from uuid import uuid4
 from review_ledger.models import LedgerError as LedgerError
 from review_ledger.storage import Store as Store
 
-from .integrity import seal, verify_seal
+from .integrity import LOCAL_METHODS, seal, verify_seal
 from .ledger_attempts import (
     _save_audit_metrics,
     audit_attempt as audit_attempt,
@@ -99,7 +99,7 @@ def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, st
         legacy_identity = _json(evidence)
         legacy_id = "finding_" + hashlib.sha256(legacy_identity.encode("utf-8")).hexdigest()
         identity_parts = [*evidence, finding["observation"]]
-        if report.get("method") == "static_ast":
+        if report.get("method") in LOCAL_METHODS:
             if not isinstance(finding.get("rule_id"), str) or type(finding.get("column")) is not int or finding["column"] < 1:
                 raise ValueError("Achado AST requer regra e coluna válidas.")
             identity_parts.extend([finding["rule_id"], finding["column"]])

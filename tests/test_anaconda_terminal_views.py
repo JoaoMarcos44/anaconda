@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import call, patch
 
-from anaconda_harness import cli, terminal
+from anaconda_harness import cli, terminal, theme
 from anaconda_harness.experiment_data import fixture_repository
 
 
@@ -56,13 +56,54 @@ class TerminalLocalViewsTests(unittest.TestCase):
                                  call([*base, "--policy", *common])])
         for command in ("/indexar", "/privacidade", "/politica"):
             self.assertIn(command, output)
-        for value in ("abc123", "src/modulo/a.py", "37", "limite de arquivos: 1",
+        for value in ("abc123", "src/modulo/a.py", "37", "skipped due to the file count limit: 1",
                       "secret_pattern", "7", "src/**", "src/private/**"):
             self.assertIn(value, output)
-        self.assertIn("Arquivos elegíveis: 2", output)
+        self.assertIn("Eligible files: 2", output)
         self.assertNotIn("abcdef", output)  # the Git object ID stays in the JSON, not on screen
         self.assertIn("Envio bloqueado: possível segredo.", output)
         self.assertIn("Configurada: sim", output)
+
+    def test_index_shows_languages_and_exclusions_in_english(self):
+        index = {
+            "commit": "0123456789abcdef", "scope": "src", "eligible_count": 3,
+            "languages": {"Python": 2, "Java": 1},
+            "files": [{"path": "src/a.py", "bytes": 37}, {"path": "src/A.java", "bytes": 42}],
+            "skipped": {"file_limit": 1, "hidden": 2, "unrecognized": 3},
+        }
+        output = io.StringIO()
+        with redirect_stdout(output):
+            terminal._show_index(index)
+        text = output.getvalue()
+
+        for value in ("Local index", "Commit: 0123456789ab", "Scope: src", "Eligible files: 3",
+                      "Languages by filename: Python (2), Java (1)", "src/a.py (37 bytes)",
+                      "src/A.java (42 bytes)", "Excluded: ", "skipped due to the file count limit: 1",
+                      "hidden files: 2", "skipped for another reason: 3"):
+            self.assertIn(value, text)
+        for value in ("Índice local", "Escopo", "Arquivos elegíveis", "Linguagens por nome de arquivo", "Omissões"):
+            self.assertNotIn(value, text)
+
+    def test_index_without_exclusions_and_with_narrow_terminal_shows_first_60(self):
+        index = {
+            "commit": "abc123", "scope": ".", "eligible_count": 61,
+            "files": [{"path": f"file-{number:02}.py", "bytes": number} for number in range(61)],
+            "skipped": {},
+        }
+        output = io.StringIO()
+        with patch.object(theme, "mode", return_value=theme.Mode(rich=True, width=40)), redirect_stdout(output):
+            terminal._show_index(index)
+        text = output.getvalue()
+
+        self.assertIn("Local index", text)
+        self.assertRegex(text, r"Eligible\s+61")
+        self.assertIn("file-59.py", text)
+        self.assertNotIn("file-60.py", text)
+        self.assertIn("first 60", text)
+        self.assertIn("/read", text)
+        self.assertIn("Excluded", text)
+        self.assertIn("none recorded", text)
+        self.assertNotIn("Languages by filename", text)
 
     def test_local_views_escape_control_characters_and_omit_raw_content(self):
         hostile = "path\x1b[2J\x9b2J\nnext\r\x7f"
@@ -70,7 +111,7 @@ class TerminalLocalViewsTests(unittest.TestCase):
             "commit": hostile, "scope": hostile, "eligible_count": 1,
             "files": [{"path": hostile, "bytes": 2, "oid": hostile,
                        "content": "RAW_INDEX_CONTENT"}],
-            "skipped": {hostile: 1}, "raw": "RAW_INDEX_CONTENT",
+            "languages": {hostile: 1}, "skipped": {hostile: 1}, "raw": "RAW_INDEX_CONTENT",
         }
         privacy = {
             "commit": hostile, "scope": hostile, "selected": [hostile],
@@ -110,7 +151,9 @@ class TerminalLocalViewsTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, error)
         self.assertEqual(len(calls), 2)
-        self.assertEqual(output.count("não recebe argumentos"), 3)
+        self.assertEqual(output.count("Use /index without a path."), 1)
+        self.assertIn("/privacy takes no arguments", output)
+        self.assertIn("/policy takes no arguments", output)
         self.assertIn("Configurada: não", output)
 
 

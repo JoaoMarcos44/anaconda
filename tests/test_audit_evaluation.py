@@ -47,7 +47,7 @@ def test_audit_prompt_reuses_the_sources_when_investigation_focus_changes():
     for question in (focus, {**focus, "hypothesis": "O limite é aplicado duas vezes."}):
         prompt = claude_code.audit_prompt(files, skill="evidence-review", case_focus=question)
         assert prompt.startswith(stable + "\n")
-        assert "Foco escolhido pelo operador" in prompt[len(stable):]
+        assert "Operator-selected review focus" in prompt[len(stable):]
         serialized = prompt.rsplit("(a verificar): ", 1)[1]
         assert json.loads(serialized) == question
         assert len(serialized.encode("utf-8")) < len(json.dumps(question, ensure_ascii=False).encode("utf-8"))

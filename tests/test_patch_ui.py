@@ -55,7 +55,7 @@ def test_changed_head_fails_before_confirmation(environment, monkeypatch):
         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", "commit", "-q", "-m", "segundo")
     calls = count_inputs(monkeypatch, ["sim", implementation.short_id(patch_id)])
 
-    with pytest.raises(ValueError, match="HEAD mudou"):
+    with pytest.raises(ValueError, match="HEAD changed"):
         patch_ui.handle_patch(session, "/aplicar", patch_id)
 
     assert calls == []
@@ -90,7 +90,7 @@ def test_confirm_diff_before_running_candidate(environment, monkeypatch):
 
     patch_ui.handle_patch(session, "/aplicar", patch_id)
 
-    assert "Revise o diff acima" in calls[0]
+    assert "Review the diff above" in calls[0]
     assert events == ["testes", "aplicar"]
 
 

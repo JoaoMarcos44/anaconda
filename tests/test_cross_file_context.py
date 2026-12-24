@@ -201,7 +201,7 @@ def test_confirmation_lists_every_file_and_line_that_is_sent(tmp_path, doubles, 
     _consistent(preview)
     shown = capsys.readouterr().out
     for path, lines in preview.lines_by_path:
-        assert f"Linhas da fatia em {path}: " + ", ".join(map(str, lines)) in shown
+        assert f"Selected lines in {path}: " + ", ".join(map(str, lines)) in shown
 
 
 def test_java_same_package_shadows_wildcard_import(tmp_path, doubles):

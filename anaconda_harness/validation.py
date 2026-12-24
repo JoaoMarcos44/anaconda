@@ -54,6 +54,7 @@ def ochiai(data, *, commit=None, allowed=None):
 
 
 def minimize(path):
+    """Select the smallest recorded reproduction and check its one-removal neighbors."""
     data = _read_json(path)
     if not isinstance(data, dict) or not isinstance(data.get("observations"), list):
         raise ValueError("Forneça um caso com conditions, failure_id e observations.")
@@ -81,33 +82,25 @@ def minimize(path):
     wanted = ("fail", failure)
     if observed.get(frozenset(initial)) != wanted:
         raise ValueError("O conjunto original precisa de uma falha observada com o mesmo failure_id.")
-    attempts = 0
-    def check(candidate):
-        nonlocal attempts
-        attempts += 1
-        return observed.get(frozenset(candidate), ("unresolved", None))
-    current, granularity = initial, 2
-    if check(()) == wanted:
-        current = ()
-    while len(current) >= 2:
-        width = math.ceil(len(current) / granularity)
-        chunks = [current[i:i+width] for i in range(0, len(current), width)]
-        complements = [current[:i] + current[i+len(part):] for i, part in zip(range(0, len(current), width), chunks)]
-        reduced = next((p for p in [*chunks, *complements] if len(p) < len(current) and check(p) == wanted), None)
-        if reduced is not None:
-            current, granularity = reduced, max(2, granularity - 1)
-        elif granularity < len(current):
-            granularity = min(len(current), granularity * 2)
-        else:
-            break
-    # A sparse imported oracle may contain a smaller reproducing set outside the partition probes.
-    for key, value in sorted(observed.items(), key=lambda pair: (len(pair[0]), sorted(pair[0]))):
-        if value == wanted and key < set(current):
-            current = tuple(c for c in initial if c in key)
-            break
-    neighbors = [check(current[:i] + current[i+1:]) for i in range(len(current))]
-    certified = all(result[0] != "unresolved" and result != wanted for result in neighbors)
+
+    matching = [key for key, value in observed.items() if value == wanted]
+    minimum_size = min(map(len, matching))
+    minima = [key for key in matching if len(key) == minimum_size]
+    selected = min(minima, key=lambda key: tuple(i for i, name in enumerate(initial) if name in key))
+    current = tuple(name for name in initial if name in selected)
+
+    # No smaller recorded set reproduces this failure. Missing or inconclusive
+    # outcomes still prevent certifying the individual removals.
+    unresolved = []
+    for name in current:
+        result = observed.get(selected - {name})
+        if result is None or result[0] == "unresolved":
+            unresolved.append({"remove": name, "status": "absent" if result is None else "unresolved"})
+    certified = not unresolved
+    details = unresolved[:32]
     return {"failure_id": failure, "original": list(initial), "reduced": list(current),
-            "oracle": "recorded_outcomes", "oracle_queries": attempts, "observations": len(observed),
+            "oracle": "recorded_outcomes", "oracle_queries": len(current), "observations": len(observed),
             "one_minimal": certified, "minimality": "one_minimal" if certified else "unconfirmed",
-            "unresolved_neighbors": sum(result[0] == "unresolved" for result in neighbors)}
+            "unresolved_neighbors": len(unresolved), "unresolved_neighbor_details": details,
+            "unresolved_neighbor_details_omitted": len(unresolved) - len(details),
+            "minimum_observed_count": len(minima)}

@@ -1,7 +1,11 @@
 """Local commands shared by the console, completion and conversational help."""
 from difflib import get_close_matches
+import keyword
 import re
 import unicodedata
+
+from ._syntax import module_refs
+from .review import SKILLS
 
 
 COMMANDS = {
@@ -11,6 +15,8 @@ COMMANDS = {
     "/contexto": ("[on|off]", "consultar ou escolher se a conversa inclui fontes Git"),
     "/config": ("[on|off]", "incluir configurações Git indicadas explicitamente"),
     "/cache": ("", "ver o uso do cache de contexto e os tokens de cache da última resposta"),
+    "/compact": ("[preview] [keep N]", "Shorten older chat turns locally. Use /compact preview to check the savings first."),
+    "/context-window": ("", "Show the local byte budget, estimated tokens and any model limits reported by the catalog."),
     "/limpar": ("", "descartar a conversa e seu contexto em memória"),
     "/repo": ("CAMINHO", "escolher o repositório Git"),
     "/escopo": ("CAMINHO", "selecionar uma pasta ou arquivo no repositório"),
@@ -19,7 +25,7 @@ COMMANDS = {
     "/ler": ("CAMINHO", "ler um arquivo do commit HEAD desde o início ou a partir de CAMINHO:LINHA"),
     "/mais": ("", "ler a próxima página do arquivo"),
     "/regras": ("", "listar as regras AST locais"),
-    "/analisar": ("[CAMINHO ou BYTES]", "analisar o código Python de um caminho ou aplicar um orçamento ao escopo atual"),
+    "/analisar": ("[CAMINHO ou BYTES]", "examinar fontes locais por linguagem e aplicar regras Python"),
     "/fatiar": ("LINHA|off", "ver e usar na conversa a fatia de uma linha do arquivo em /escopo"),
     "/ochiai": ("ARQUIVO_JSON", "ordenar linhas por associação com testes reprovados"),
     "/minimizar": ("ARQUIVO_JSON", "reduzir um caso funcional a partir de resultados registrados"),
@@ -36,8 +42,10 @@ COMMANDS = {
     "/arquitetura": ("", "mapear diretórios e importações locais do Python"),
     "/cobertura": ("", "contar arquivos enviados e alterações desde o envio"),
     "/provedor": ("[codex|claude-code]", "consultar ou selecionar o destino da revisão"),
-    "/modelo": ("NOME", "selecionar o modelo do provedor"),
-    "/skill": ("[NOME|off]", "listar focos de revisão ou aplicar um deles"),
+    "/modelos": ("", "listar modelos do Codex com o login do ChatGPT e seus níveis de raciocínio"),
+    "/modelo": ("[ID|N [NÍVEL]]", "selecionar um modelo por ID ou número e, opcionalmente, seu esforço"),
+    "/esforco": ("[NÍVEL|auto]", "ver ou escolher o esforço do Codex. Persistent exige gpt-6.3-astra"),
+    "/skill": ("[NAME|off]", "Open the skill tutorial, activate one review focus or turn it off."),
     "/daybreak": ("[on|off|status]", "consultar (sem argumento), ativar ou desativar o programa Daybreak Blue"),
     "/login": ("[entrar|codex [entrar]|claude-code]", "consultar autenticação ou iniciar login do Codex"),
     "/orcamento": ("[BYTES]", "limite de tamanho do envio em bytes UTF-8 (32000 = 32 KB); sem valor, consultar"),
@@ -61,10 +69,12 @@ COMMANDS = {
     "/lentes": ("[auto|off|cobertura]", "listar lentes, aplicar as sugeridas pelo escopo ou ver a cobertura do catálogo"),
     "/investigar": ("CLASSE [criar]", "aplicar a lente de CWE-n, CAPEC-n, VRT ou família (off desativa); detalhes mostra o texto completo; criar registra a hipótese para um humano"),
     "/classificar": ("FINDING_ID CLASSE", "rotular um achado salvo com uma classe CWE, CAPEC ou VRT do catálogo"),
+    "/criar": ("NOME [PEDIDO]", "criar um projeto Python em pasta nova com Git e testes. Use --previa para planejar"),
     "/implementar": ("TEXTO", "pedir um patch ao modelo (prefixo opcional --testes=CAMINHO) e validar o diff sem executá-lo"),
+    "/testar": ("PATCH_ID", "revisar e testar um patch em uma cópia descartável sem aplicar no projeto"),
     "/aplicar": ("PATCH_ID", "após revisão, testar e aplicar um patch VALIDADO, com dupla confirmação e sem commit"),
     "/descartar": ("PATCH_ID", "descartar um patch VALIDADO"),
-    "/patches": ("", "listar os patches registrados no histórico local"),
+    "/patches": ("[PATCH_ID]", "listar patches ou consultar o diff e os resultados locais sem executar o código"),
     "/benchmark": ("[CAMINHO_JSON]", "ver casos de referência ou pontuar resultados offline"),
     "/doctor": ("", "verificar a instalação local"),
     "/sair": ("", "encerrar a sessão"),
@@ -72,10 +82,38 @@ COMMANDS = {
 
 
 SOURCE_PATH_COMMANDS = frozenset({"/repo", "/ler", "/escopo", "/analisar", "/fatiar"})
+MAX_QUERY_CHARS = 512
+
+
+def search_selector(query: str) -> tuple[str | None, str, bool, str | None]:
+    """Split a symbol selector without interpreting its possibly incomplete Git path."""
+    token, colon, expression = query.lstrip().partition(":")
+    direction = token.casefold()
+    if colon and direction == "imports":
+        return module_refs.selector(expression)
+    if not colon or direction not in {"calls", "callers", "defs"}:
+        return None, query, False, None
+    expression, separator, path = expression.partition("@")
+    expression = expression.strip()
+    prefix = expression.endswith("*")
+    name = expression[:-1] if prefix else expression.removesuffix("()")
+    if direction == "defs":
+        # PowerShell verbs, web identifiers and Ruby predicate names are valid declarations.
+        owner, qualifier, member = name.rpartition("::")
+        if qualifier and not owner.replace("$", "_").isidentifier():
+            raise ValueError("Use Tipo::método ou Tipo::* para listar os métodos.")
+        identifier = member.removeprefix("#").removesuffix("?").removesuffix("!").replace("$", "_").replace("-", "_")
+        if not (qualifier and prefix and not member) and (
+                not identifier.isidentifier() or member.startswith("-") or (not prefix and keyword.iskeyword(name))):
+            raise ValueError("Use o nome da declaração ou um prefixo seguido de *.")
+    elif not name.isidentifier() or (not prefix and keyword.iskeyword(name)):
+        raise ValueError("Use a Python function name or a prefix followed by *.")
+    return direction, unicodedata.normalize("NFKC", name), prefix, path if separator else None
 
 
 # What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
 _SHOWN_PARAMS = {
+    "/indexar": "[--linguagem=NOME] [--lote=N]",
     "/ler": "CAMINHO[:LINHA]",
     "/checkpoint": "[objetivo TEXTO|sem-objetivo]",
     "/limpar": "[manter N]",
@@ -88,14 +126,25 @@ _SHOWN_PARAMS = {
 # What people read as the description (help, toolbar, completion); COMMANDS keeps the model's text.
 _SHOWN_DESCRIPTIONS = {
     "/ajuda": "mostrar os comandos disponíveis e exemplos de uso",
-    "/buscar": "buscar texto ou chamadas Python com calls:NOME ou callers:NOME (aceita prefixo*)",
+    "/benchmark": "ver casos de referência ou comparar offline precisão, recall e F1 por limiar",
+    "/comparar": "conferir citações e hashes SHA-256 das fontes com o commit atual",
+    "/buscar": "buscar texto, defs:NOME, defs:Tipo::método ou imports:MÓDULO. Use --lote=N para paginar. "
+               "Para chamadas Python, use calls:NOME ou callers:NOME "
+               "(aceita prefixo* e @CAMINHO)",
     "/ler": "ler o arquivo em HEAD ou ir direto a CAMINHO:LINHA",
     "/limpar": "limpar a conversa ou manter os N turnos mais recentes com o contexto (0 mantém só as fontes)",
+    "/minimizar": "mostrar a menor reprodução registrada e as remoções pendentes de verificação",
+    "/criar": "criar um projeto Python com Git e testes em uma pasta nova. Antes do nome, use --previa para "
+              "planejar ou --novo=NOME/modulo.py para pedir um módulo adicional",
+    "/implementar": "pedir um patch com testes. Use --previa para conferir localmente, --alvo=CAMINHO para editar, "
+                    "--novo=CAMINHO.py para criar um módulo, --testes=CAMINHO para testar após revisão ou "
+                    "--corrigir=PATCH_ID para corrigir uma proposta reprovada e manter os testes",
     "/orcamento": "limite em bytes UTF-8 ou /orcamento prever TEXTO para medir o prompt sem enviá-lo. Use /orcamento tokens TEXTO para incluir tokens",
-    "/analisar": "analisar o código Python por caminho ou limite em bytes",
+    "/analisar": "analisar o código Python com regras locais e mapear declarações de várias linguagens. "
+                 "Use /forense --linguagem=Rust,Java --lote=1 para filtrar e paginar",
     "/checkpoint": "salvar escopo, modelo e limite de tamanho, com objetivo local opcional para /retomar",
     "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",
-    "/fatiar": "ver a fatia de uma linha em um arquivo Python ou Java e usá-la na conversa",
+    "/fatiar": "ver o contexto de uma linha de código e usá-lo na conversa após confirmação",
     "/login": "consultar a sessão ou entrar com ChatGPT pelo Codex no navegador ou com código de dispositivo",
     "/decidir": "registrar uma decisão humana com justificativa (aceita o ID curto, 8+ caracteres, e o estado "
                 "em português, ex.: em-revisao)",
@@ -114,9 +163,21 @@ def shown_param(name: str) -> str:
 
 # One concrete example per main command: (in the console, from the shell).
 COMMAND_EXAMPLES = {
-    "/buscar": ("/buscar callers:total", "anaconda buscar calls:checkout --repo . --scope src"),
+    "/indexar": ("/indexar --linguagem=Rust --lote=1", "anaconda indexar --linguagem Rust --lote 1"),
+    "/modelos": ("/modelos", "anaconda modelos"),
+    "/modelo": ("/modelo 1", 'anaconda --model ID --prompt "Explique o contrato da função"'),
+    "/esforco": ("/modelo gpt-6.3-astra persistent", "anaconda --console --model gpt-6.3-astra --effort persistent"),
+    "/criar": ("/criar --previa --novo=soma/calculo.py soma Somar inteiros",
+               'anaconda criar --previa soma --novo soma/calculo.py "Somar inteiros"'),
+    "/testar": ("/testar PATCH_ID", "anaconda testar PATCH_ID --repo ."),
+    "/patches": ("/patches PATCH_ID", "anaconda patches PATCH_ID"),
+    "/benchmark": ("/benchmark benchmarks/calibracao.json", "anaconda benchmark benchmarks/calibracao.json"),
+    "/buscar": ("/buscar defs:total", "anaconda buscar callers:total@src/preco.py --repo . --scope src"),
+    "/minimizar": ("/minimizar benchmarks/minimizacao.json", "anaconda minimizar benchmarks/minimizacao.json"),
+    "/implementar": ("/implementar --previa --alvo=src/loja.py Corrija o total",
+                     'anaconda implementar --previa --repo . --scope src --alvo src/loja.py "Corrija o total"'),
     "/orcamento": ("/orcamento prever Como funciona a soma?", 'anaconda orcamento prever "Como funciona a soma?"'),
-    "/analisar": ("/analisar src", "anaconda analisar ."),
+    "/analisar": ("/analisar --linguagem=Rust,Java src", "anaconda analisar src --linguagem Rust,Java"),
     "/lentes": ("/lentes auto", "anaconda lentes auto"),
     "/investigar": ("/investigar CWE-89", "anaconda investigar CWE-89"),
     "/plano": ("/plano", "anaconda plano --repo . --scope src"),
@@ -129,13 +190,14 @@ COMMAND_EXAMPLES = {
 
 # The command specifications above also drive completion, validation and the model's help.
 COMMAND_GROUPS = {
-    "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/contexto", "/cache", "/limpar", "/sair"),
+    "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/contexto", "/context-window",
+                            "/cache", "/compact", "/limpar", "/sair"),
     "Repositório e análise local": ("/repo", "/escopo", "/config", "/analisar", "/regras", "/indexar", "/buscar", "/ler", "/mais",
                                     "/fatiar", "/arquitetura", "/ochiai", "/minimizar", "/benchmark"),
     "Planejar e enviar": ("/plano", "/privacidade", "/politica", "/cobertura", "/auditar", "/provedor",
-                           "/modelo", "/login", "/daybreak", "/skill", "/orcamento"),
+                           "/modelos", "/modelo", "/esforco", "/login", "/daybreak", "/skill", "/orcamento"),
     "Classes de falha": ("/lentes", "/investigar", "/classificar"),
-    "Implementação com patch": ("/implementar", "/aplicar", "/descartar", "/patches"),
+    "Implementação com patch": ("/criar", "/implementar", "/testar", "/aplicar", "/descartar", "/patches"),
     "Investigações": ("/casos", "/caso", "/caso-criar", "/caso-evento", "/caso-retomar", "/caso-vincular", "/caso-exportar"),
     "Evidências e sessão": ("/tentativas", "/historico", "/findings", "/estado", "/decidir", "/evidencias",
                             "/critico", "/vinculos", "/vincular", "/integridade", "/comparar", "/relatorio",
@@ -162,14 +224,16 @@ KEYS_HELP = (
 
 
 FIRST_STEPS = (
-    ("/login entrar", "1. entre no ChatGPT pelo Codex (só na primeira vez)"),
-    ("/analisar", "2. procure erros no código Python sem enviar nada"),
-    ("/perguntar TEXTO", "3. ou digite a pergunta sem usar o comando"),
-    ("/ajuda", "ver todos os comandos, com exemplos"),
+    ("/login sign-in", "1. Sign in to ChatGPT with Codex"),
+    ("/analyze", "2. Inspect committed code locally"),
+    ("/skill", "3. Open the skill tutorial"),
+    ("/help", "Browse commands and examples"),
 )
 
 HELP_EXAMPLES = (
-    ("/analisar src", "examinar a pasta src localmente"),
+    ("/modelos", "consultar a lista do Codex com o login do ChatGPT"),
+    ("/implementar --previa TEXTO", "conferir o pedido de patch sem enviar código"),
+    ("/forense --linguagem=Rust", "examinar fontes Rust do commit sem enviar código"),
     ("/escopo src/app.py", "focar um arquivo; as perguntas passam a usá-lo"),
     ("onde a senha é validada?", "uma pergunta em texto livre vai para o modelo"),
     ("/auditar", "revisão completa pelo modelo, depois de você confirmar"),
@@ -179,26 +243,47 @@ HELP_EXAMPLES = (
 def first_steps(provider: str = "codex") -> tuple[tuple[str, str], ...]:
     """Welcome (rich and plain): the beginner path, in the order it is used."""
     if provider == "claude-code":
-        return (("/login claude-code", "1. confira se o Claude Code já está conectado"), *FIRST_STEPS[1:])
+        return (("/login claude-code", "1. Check your Claude Code session"), *FIRST_STEPS[1:])
     return FIRST_STEPS
 
 
 # Portuguese names of English commands: help and completion show them first; both keep working.
 PORTUGUESE_NAMES = {"/findings": "/achados", "/doctor": "/diagnostico"}
 
-# Keep aliases out of COMMANDS. The provider guide is built from the canonical
-# names and should not grow when a local shortcut is added.
+# Short labels for the menu. /help NAME shows the complete instruction used by the model.
+SKILL_HINTS = {
+    "context-builder": "Map the relevant contracts and identify missing context.",
+    "threat-modeling": "List assets, trust boundaries and expected protections.",
+    "security-invariants": "Match documented safeguards to checks in the code.",
+    "code-review": "Review edge cases, error handling and possible fixes.",
+    "permission-audit": "Check who can perform each action on a resource.",
+    "data-isolation": "Check that each identity can access only its own data.",
+    "path-validation": "Compare permitted paths with those the code uses.",
+    "redirect-credentials": "Review how redirects handle restricted fields.",
+    "evidence-review": "Check whether each citation supports its claim.",
+    "paired-evidence": "Compare a recorded case with its negative control.",
+    "false-positive-check": "Look for evidence that could rule out a hypothesis.",
+    "regression-review": "List behaviors to preserve and tests to cover them.",
+    "responsible-disclosure": "Draft a report with evidence, limits and a fix.",
+}
+FOCUS_COMMANDS = {f"/{name}": name for name in SKILLS}
+
+# Keep shortcuts separate from the canonical names used by the dispatcher.
 ENGLISH_COMMANDS = {
+    "/skills": ("/skill", "[NAME|off]", COMMANDS["/skill"][1]),
+    "/window": ("/context-window", "", COMMANDS["/context-window"][1]),
+    "/forensics": ("/analisar", "[--language=NAME] [PATH]", "Inspect committed source files locally by language."),
+    **{alias: ("/skill", "", SKILL_HINTS[name]) for alias, name in FOCUS_COMMANDS.items()},
     "/ask": ("/perguntar", "TEXT", "Send an explicit question, even if it starts with a command."),
     "/context": ("/contexto", "[on|off]", "Show or change whether chat uses Git sources."),
     "/budget": ("/orcamento", "[BYTES]", "Show or set the UTF-8 byte limit. Use /budget preview TEXT for a local preview or /budget tokens TEXT to include a token count."),
     "/clear": ("/limpar", "[keep N]", "Clear the chat. In a session, /clear keep N retains the latest N turns and the context."),
     "/scope": ("/escopo", "PATH", "Select a file or directory in the repository."),
-    "/index": ("/indexar", "", "List eligible files and enable path completion."),
+    "/index": ("/indexar", "[--language=NAME] [--batch=N]", "List eligible files and enable path completion."),
     "/read": ("/ler", "PATH[:LINE]", "Read a file at HEAD, optionally starting at a line."),
     "/more": ("/mais", "", "Read the next page of the current file."),
     "/rules": ("/regras", "", "List local Python rules."),
-    "/analyze": ("/analisar", "[PATH|BYTES]", "Run the local Python analysis on a path or with a byte limit."),
+    "/analyze": ("/analisar", "[PATH|BYTES]", "Inspect committed sources locally and run Python rules."),
     "/slice": ("/fatiar", "[PATH:]LINE|off", "Select the lines needed to explain a source line."),
     "/minimize": ("/minimizar", "JSON_FILE", "Reduce a case using recorded outcomes."),
     "/cases": ("/casos", "", "List local investigations."),
@@ -214,7 +299,9 @@ ENGLISH_COMMANDS = {
     "/architecture": ("/arquitetura", "", "Map directories and local Python imports."),
     "/coverage": ("/cobertura", "", "Show files sent and changes since the last submission."),
     "/provider": ("/provedor", "[codex|claude-code]", "Show or select the provider."),
-    "/model": ("/modelo", "NAME", "Select the provider model."),
+    "/models": ("/modelos", "", "List Codex models for the ChatGPT login."),
+    "/model": ("/modelo", "[ID|N [LEVEL]]", "Select a model by ID or number and an optional effort level."),
+    "/effort": ("/esforco", "[LEVEL|auto]", "Show or set the Codex reasoning effort for this model."),
     "/plan": ("/plano", "", "Plan a review locally."),
     "/policy": ("/politica", "", "Show the repository policy."),
     "/privacy": ("/privacidade", "", "Check the selected batch locally for sensitive data."),
@@ -232,10 +319,40 @@ ENGLISH_COMMANDS = {
     "/lenses": ("/lentes", "[auto|off|coverage]", "List review lenses or show catalog coverage."),
     "/investigate": ("/investigar", "CLASS [create|details]", "Select a class or show its description."),
     "/classify": ("/classificar", "FINDING_ID CLASS", "Label a saved finding with a catalog class."),
-    "/implement": ("/implementar", "[--tests=PATH] TEXT", "Request a patch for review without applying it."),
+    "/create": ("/criar", "NAME [REQUEST]", "Create a Python project with Git and tests. Use --preview to plan."),
+    "/implement": ("/implementar", "[--preview] [--target=PATH] [--new-file=PATH.py] [--tests=PATH] TEXT",
+                   "Preview locally or request a patch for review without applying it."),
+    "/test": ("/testar", "PATCH_ID", "Test a reviewed patch in a disposable working tree without applying it."),
     "/apply": ("/aplicar", "PATCH_ID", "Test and apply a validated patch after review."),
     "/discard": ("/descartar", "PATCH_ID", "Discard a validated patch."),
 }
+
+# Commands with the same spelling in both languages and shortcuts that predate ENGLISH_COMMANDS.
+ENGLISH_HELP = {
+    "/help": ("[COMMAND]", "Show all commands or explain one. Try /help code-review."),
+    "/login": ("[sign-in|device|codex|claude-code]", "Check login status or start Codex sign-in explicitly."),
+    "/doctor": ("", "Check the local installation."),
+    "/update": ("", "Update the installed ANACONDA package."),
+    "/repo": ("PATH", "Select a Git repository."),
+    "/config": ("[on|off]", "Include explicitly selected configuration files."),
+    "/cache": ("", "Inspect local caches and the last reported token usage."),
+    "/search": ("QUERY", "Find text, defs:NAME or imports:MODULE. Follow Python calls:NAME or callers:NAME. "
+                 "Append @PATH to a selector to limit the search."),
+    "/ochiai": ("JSON_FILE", "Rank lines by their association with failing tests."),
+    "/benchmark": ("[JSON_FILE]", "List reference cases or score recorded results offline."),
+    "/daybreak": ("[on|off|status]", "Check or change the requested Daybreak Blue setting."),
+    "/patches": ("[PATCH_ID]", "List local proposals or inspect a patch diff and its test results."),
+    "/tokens": ("[AUDIT_ID]", "Show provider usage for a saved review."),
+    "/findings": ("[AUDIT_ID]", "List observations from a local review."),
+    "/checkpoint": ("[objective TEXT|clear-objective]", "Save the scope, model, budget and optional local objective."),
+    "/exit": ("", "End this session."),
+    **{key: (shown_param(key), COMMANDS[key][1]) for key in ("/skill", "/compact", "/context-window")},
+    **{key: (usage, description) for key, (_, usage, description) in ENGLISH_COMMANDS.items()
+       if key not in FOCUS_COMMANDS},
+}
+
+ENGLISH_TOPICS = ENGLISH_HELP.keys() | FOCUS_COMMANDS.keys()
+SUGGESTION_NAMES = COMMANDS.keys() | PORTUGUESE_NAMES.values() | ENGLISH_TOPICS
 
 _ENGLISH_ARGUMENTS = {
     "/budget": {"preview": "prever", "tokens": "tokens"},
@@ -257,7 +374,8 @@ def _english_arguments(alias: str, value: str) -> str:
     return " ".join([action, *rest]) if action else value
 
 
-SHORTCUTS = {"/help": "/ajuda", "/search": "/buscar", "/quit": "/sair", "/exit": "/sair"}
+SHORTCUTS = {"/help": "/ajuda", "/search": "/buscar", "/quit": "/sair", "/exit": "/sair", "/forense": "/analisar",
+             "/compactar": "/compact", "/janela": "/context-window"}
 _ALIASES = {**SHORTCUTS, "-h": "/ajuda", "--help": "/ajuda",
             "--doctor": "/doctor", "/diagnóstico": "/doctor",
             **{alias: name for name, alias in PORTUGUESE_NAMES.items()},
@@ -281,7 +399,8 @@ def _bare(word: str) -> str:
 
 def explicit_command(word: str) -> str:
     """Keep a suggested or recalled verb local when the user adds an argument."""
-    if not word.startswith(("/", "-")) and (_bare(word) in _PORTUGUESE_ALIASES or english_alias(word)):
+    if not word.startswith(("/", "-")) and (_bare(word) in _PORTUGUESE_ALIASES or english_alias(word)
+                                            or _bare(word) in {"/criar", "/compact", "/skill"}):
         return "/" + word
     return word
 
@@ -289,9 +408,12 @@ def explicit_command(word: str) -> str:
 SUGGEST_CUTOFF = 0.75  # "/analizar" -> "/analisar"; "/teclas" is not "/caso"
 
 
-def unknown_command(name: str) -> ValueError:
-    matches = get_close_matches(name[:64], [*COMMANDS, *PORTUGUESE_NAMES.values()], n=1,
-                                cutoff=SUGGEST_CUTOFF)
+def unknown_command(name: str, *, legacy_help: bool = False) -> ValueError:
+    matches = get_close_matches(name[:64], SUGGESTION_NAMES, n=1, cutoff=SUGGEST_CUTOFF)
+    if not matches and not legacy_help:
+        return ValueError("Unknown command. Use /help to see commands.")
+    if matches and matches[0] in ENGLISH_TOPICS:
+        return ValueError(f"Unknown command. Did you mean {matches[0]}? Use /help for examples.")
     hint = f" Você quis dizer {matches[0]}?" if matches else ""
     return ValueError(f"Comando desconhecido.{hint} Digite /ajuda.")
 
@@ -316,9 +438,32 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return None
     name = command_name(parts[0])
     value = parts[1] if len(parts) == 2 else ""
+    key = "/" + parts[0].removeprefix("/").casefold()
+    if key == "/help":
+        return "/ajuda", "english" if not value else f"english {value}"
+    if key == "/skills" and value:
+        # A focus ID, even a misspelled one, stays local. "skills available?" is a question.
+        first = value.split(maxsplit=1)[0].casefold()
+        if not parts[0].startswith("/") and first != "off" and first not in SKILLS and "-" not in first:
+            return None
+        return name, value
+    if name == "/login" and value.casefold() in {"sign-in", "device"}:
+        return name, "entrar" if value.casefold() == "sign-in" else "dispositivo"
+    if key in FOCUS_COMMANDS:
+        if value:
+            if not parts[0].startswith("/"):
+                return None
+            raise ValueError(f"Use {key} by itself, then ask a question. See /skill for examples.")
+        return "/skill", FOCUS_COMMANDS[key]
+    if key == "/compact" and value and not parts[0].startswith("/") and value.split()[0].casefold() not in {"keep", "preview"}:
+        return None
+    if name == "/criar" and value and not parts[0].startswith("/"):
+        return None  # A sentence such as "criar uma calculadora" must never create a directory.
     if name == "/anaconda" and value.casefold() == "update":
         # A pasted shell command is local. Questions about the command stay questions.
         return "/update", ""
+    if _bare(parts[0]) == "/modelos" and value and value.split(maxsplit=1)[0].isalpha():
+        return None  # "modelos disponíveis" stays a question. An explicit /modelos stays local.
     if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:
         # A copied analysis ID is unambiguous. "achados importantes no app.py?" is a question.
         if name != "/findings" or not (AUDIT_PREFIX.fullmatch(value) or re.fullmatch(r"audit_[0-9a-f]{32}", value)):

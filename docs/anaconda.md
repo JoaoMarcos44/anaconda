@@ -1,6 +1,8 @@
 # ANACONDA
 
-Harness de revisão defensiva para repositórios Git autorizados. O operador escolhe o escopo, o provedor e o foco. O ANACONDA planeja a revisão estática e inclui os arquivos selecionados no prompt. O Hermes Review Ledger guarda o commit, o modelo solicitado, as citações, as decisões humanas e a cobertura.
+Open **`/skill`** for the English tutorial, or read the [skills and context guide](skills.md). Use **`/help`** for the English command reference. **`/ajuda`** opens the Portuguese reference. The chat guide defaults to English unless the operator requests another language.
+
+O ANACONDA ajuda a desenvolver software e revisar código defensivamente em repositórios Git autorizados. O operador escolhe o escopo, o provedor e o foco. O programa permite planejar mudanças, pedir patches com testes e revisar um commit. O Hermes Review Ledger guarda o commit, o modelo solicitado, as citações, as decisões humanas e a cobertura.
 
 Para investigar com regras locais, fatias Python, cobertura de testes e evidências contraditórias, consulte o guia da versão 1.2. [Investigação estática](investigacao.md)
 
@@ -81,6 +83,10 @@ Perguntas, buscas e justificativas de decisões ficam fora desse histórico.
 Se abrir o console em uma subpasta Git, o escopo inicial é essa subpasta e as fontes
 da conversa continuam desativadas. Escreva os caminhos a partir da raiz Git.
 Depois de `/indexar`, Tab sugere arquivos e pastas dentro do escopo indexado.
+Para limitar essas sugestões ao primeiro lote Java e Rust, use
+`/indexar --linguagem=Java,Rust --lote=1`. Digite `/indexar --linguagem=` e
+pressione Tab para ver as opções. Use `/indexar` sem filtros para voltar à lista completa.
+Repita os filtros em `/buscar` e `/forense` para examinar o mesmo lote.
 As aspas preservam os espaços do nome. Por exemplo, `/ler "src/total mensal.py":12`
 abre a linha 12. Para um nome que começa com aspas ou apóstrofo, use o prefixo
 `./`, como em `/ler ./'vendas.py`. Se a atualização do índice falhar, execute `/indexar` outra vez para
@@ -111,22 +117,30 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
 | `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. Mesmo desligado, um arquivo de dados citado por caminho na pergunta pode ir; arquivos citados só por literal no código e caminhos ocultos exigem `/config on`. |
-| `/analisar [CAMINHO ou BYTES]` | Executar regras Python em um caminho do escopo atual ou ajustar o orçamento dessa análise. |
+| `/analisar [CAMINHO ou BYTES]` ou `/forense` | Examinar o código de `HEAD` no escopo atual e executar as regras locais nos arquivos Python. `/forense --linguagem=Java,Rust src` restringe a leitura às linguagens e à pasta indicadas. |
+| `/fatiar CAMINHO:LINHA` | Selecionar o arquivo e mostrar a declaração ou a janela de texto em torno da linha. `/fatiar off` encerra o recorte. |
 | `/cache` | Mostrar os bytes do último prompt, do contexto e do histórico, as reutilizações locais e os tokens informados pelo provedor na última resposta. |
 | `/limpar [manter N]` | Sem argumentos, descartar a conversa, o histórico da barra de entrada e as fontes aprovadas. Com `manter N`, conservar as fontes e os N turnos mais recentes. |
 | `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
 | `/login entrar` ou `/login codex entrar` | Iniciar o login ChatGPT do Codex pelo cliente oficial, mesmo com Claude Code selecionado. `codex login` no console faz o mesmo. |
 | `/login dispositivo` ou `/login codex dispositivo` | Iniciar o login ChatGPT do Codex por código, útil quando o terminal e o navegador estão em máquinas diferentes. |
-| `/repo CAMINHO`, `/escopo CAMINHO` e `/modelo NOME` | Selecionar repositório, escopo relativo à raiz Git e modelo. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. |
+| `/modelos` ou `/modelo` | Consultar os modelos da OpenAI listados pelo Codex para o login ChatGPT. Mostra os níveis de raciocínio e o padrão informado. A resposta pode vir do cache e não confirma o acesso a cada modelo. |
+| `/modelo N [NÍVEL]` ou `/modelo ID [NÍVEL]` | Selecionar pelo número da lista desta sessão ou pelo identificador. Tab completa IDs e níveis já consultados. Mudar o modelo reinicia a conversa. No shell, use `anaconda --console modelos` ou `anaconda --console --model ID`. |
+| `/esforco [NÍVEL]` ou `/effort [NÍVEL]` | Mostrar ou mudar o esforço do Codex, preservando a conversa. `/esforco auto` retira a seleção. `persistent` exige `/modelo gpt-6.3-astra` e pode consumir mais tokens. [Esforço e limites](identidade.md#esforço-de-raciocínio) |
+| `/repo CAMINHO` e `/escopo CAMINHO` | Selecionar repositório e escopo relativo à raiz Git. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. |
 | `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca inicia uma conversa sem histórico nem aprovação das fontes, seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
-| `/skill [NOME\|off]` | Listar os focos disponíveis, aplicar um à revisão ou voltar à revisão geral. |
+| **`/skill`** or **`/skills`** | Open the local tutorial. Use **`/help code-review`** to inspect the full instructions. |
+| **`/skill NAME`** or **`/code-review`** | Select one review focus. Changing it or using **`/skill off`** starts a new chat. |
+| **`/compact [preview] [keep N]`** | Replace older turns with bounded excerpts while retaining N full turns. The default is one. [Managing history](skills.md#manage-chat-history) |
+| **`/context-window`** or **`/window`** | Show local bytes and estimated tokens. Use **`/models`** to load any reported capacity. [Reading the window](skills.md#read-the-context-window) |
 | `/daybreak on` | Solicitar o programa Daybreak Blue para as próximas perguntas e auditorias com Codex. Use `/modelo NOME` para escolher um modelo autorizado na sua conta. |
 | `/daybreak` (ou `/daybreak status`) e `/daybreak off` | Consultar o programa solicitado ou voltar ao programa padrão. |
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em bytes UTF-8. |
 | `/orcamento prever TEXTO` | Medir o prompt e conferir as fontes que caberiam na próxima pergunta, sem envio. |
-| `/indexar` e `/arquitetura` | Consultar arquivos elegíveis e mapear diretórios e importações locais de Python por análise estática. |
-| `/buscar CONSULTA` | Buscar termos e definições de funções chamadas no lote autorizado; mostrar até duas origens por destino, relações omitidas e chamadas sem resolução. |
-| `/search calls:NAME` · `/search callers:NAME` | Show the definitions called by a Python function or the lines that call it. Append `*` to match a prefix. |
+| `/indexar [--linguagem=NOME] [--lote=N]` | Listar os arquivos elegíveis e atualizar os caminhos sugeridos pelo Tab. |
+| `/arquitetura` | Mapear diretórios e importações locais de Python por análise estática. |
+| `/buscar CONSULTA` | Buscar texto ou localizar declarações com `defs:NOME`. Use `/buscar --linguagem=Rust defs:calcular` para focar em uma linguagem. |
+| `/search defs:NAME` · `/search calls:NAME` · `/search callers:NAME` | Find named declarations across languages or follow Python module calls. Use `*` for a prefix and `@src/price.py` to pick a file. |
 | `/ler CAMINHO`, `/ler CAMINHO:LINHA` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
 | `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
@@ -139,11 +153,14 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/tokens AUDIT_ID` | Mostrar os contadores registrados pelo provedor. Valores ausentes são indicados como indisponíveis. |
 | `/relatorio AUDIT_ID` | Consultar o relatório salvo. |
 | `/exportar [AUDIT_ID [ARQUIVO]]` | Salvar o Markdown como `anaconda-AUDIT_ID.md` ou no caminho escolhido. Para exportar de novo após novas decisões, informe outro nome. |
-| `/comparar AUDIT_ID` | Reexaminar localmente as citações registradas contra o `HEAD` atual. |
+| `/comparar [AUDIT_ID]` | Conferir as citações e os hashes das fontes examinadas em relação ao `HEAD` atual. |
 | `/checkpoint` e `/retomar` | Salvar e restaurar o contexto da sessão para o repositório atual no perfil da sessão. |
-| `/benchmark [CAMINHO_JSON]` | Mostrar os casos do corpus ou pontuar o arquivo de resultados informado. |
+| `/benchmark [CAMINHO_JSON]` | Mostrar os casos do corpus ou avaliar os resultados e [comparar limiares de confiança](#calibração-de-probabilidades). |
+| `/minimizar ARQUIVO_JSON` | Encontrar a [menor reprodução observada](investigacao.md#testes-observados-e-oráculo) e mostrar os testes que faltam. |
 | `/doctor` | Verificar o ambiente local e a disponibilidade dos executáveis. |
-| `/implementar TEXTO`, `/patches`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Pedir e validar estaticamente um patch sem executá-lo, listar os patches, revisar e testar um patch `VALIDADO` antes de aplicá-lo na árvore de trabalho com dupla confirmação e sem commit, ou descartá-lo. [Guia do auto-RSI](auto-rsi.md) |
+| `/criar NOME [PEDIDO]` | Criar um projeto Python independente com Git e testes. `/criar --previa NOME` mostra os arquivos sem gravar nada. |
+| `/implementar TEXTO` e `/patches [PATCH_ID]` | Pedir e validar estaticamente uma proposta, listar os patches ou abrir um diff salvo com seus resultados. |
+| `/testar PATCH_ID`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Revisar e testar um patch em cópias descartáveis, aplicar após nova verificação ou descartar. O commit da implementação é manual. [Guia do auto-RSI](auto-rsi.md) |
 
 Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada.
 Sem análise ativa nem caso selecionado, `/achados` e `/relatorio` recuperam a análise
@@ -155,12 +172,7 @@ Depois de `/analisar src/total.py`, use `/comparar` para conferir as citações 
 arquivo no commit atual. A comparação respeita o escopo da sessão e independe das
 lentes selecionadas para a próxima revisão.
 
-Ao pedir um patch, informe os testes com `/implementar --testes=tests/test_total.py Corrija a soma`.
-A CLI também aceita `--tests`. Para dispensar a confirmação de envio de um pedido
-inicial, informe `--repo`, `--scope` e `--authorized`. Cada aplicação exige sua própria
-revisão. Em uma sessão iniciada com `--console`, `--yes-i-reviewed PATCH_ID` vale
-somente para o comando inicial. Enter ou Ctrl+C na confirmação do ID curto cancela
-a aplicação.
+Para localizar [importações declaradas](context-search.md#importações-declaradas), use `/buscar imports:java.util.*` ou `/buscar --linguagem=Rust imports:std::*`. A consulta não carrega dependências.
 
 No console visual, `/historico` destaca as seleções parciais. A saída em texto simples
 também distingue “escopo selecionado” de “não informada”. A seleção do escopo não
@@ -182,8 +194,9 @@ de nome. Após uma falha temporária do Git, repita `/mais` para tentar a mesma 
 
 Na mesma sessão, `/buscar`, `/ler` e `/mais` podem reutilizar até 32 arquivos e 96 KiB de texto do mesmo commit. O console confere o inventário, a política, o escopo e a privacidade em cada comando. Cada arquivo reutilizado continua contando para os limites do lote. Outra consulta no mesmo conjunto de arquivos pode aproveitar a análise de funções e imports. Os resultados são calculados para a pergunta atual.
 
-Quando aparecer “Busca parcial”, a consulta atingiu o limite de arquivos ou de
-tamanho do lote. Use `/escopo CAMINHO` e repita `/buscar` na pasta ou no arquivo de
+Quando aparecer “Busca parcial”, confira o motivo. Se a estrutura estiver indisponível,
+use a busca textual ou confira as [gramáticas instaladas](investigacao.md#fontes-em-várias-linguagens).
+Se o lote atingir o limite de leitura, use `/escopo CAMINHO` e repita `/buscar` na pasta ou no arquivo de
 interesse. O comando `/escopo` também ativa as fontes Git para a conversa.
 Use `/contexto off` para mantê-las desativadas ou faça a busca no terminal com
 `anaconda buscar CONSULTA --scope CAMINHO`.
@@ -195,8 +208,10 @@ mesmo após `/repo`. Use `anaconda --console --ledger-dir CAMINHO` para abrir o 
 perfil. A CLI também consulta relatórios em JSON e o console pode exportá-los em Markdown.
 O diário de tentativas cobre a auditoria com provedor iniciada por `/auditar` ou pela CLI. Cada tentativa registra um ID, seleção por SHA-256, commit, provedor, modelo, horário e estado. Uma auditoria concluída referencia o relatório na mesma transação. Uma recusa aparece como `refused`, um cancelamento como `interrupted` e outra falha como `failed`. Se o processo terminar sem registrar o resultado, a linha fica em `started`. O recebimento do prompt e a cobrança dependem dos registros do provedor. Perguntas de conversa continuam em memória.
 
-Para acompanhar uma função Python entre arquivos, use `/search calls:checkout`
-ou `/search callers:total`. O guia de [busca e contexto](context-search.md)
+Para localizar uma declaração, use `/buscar defs:total`. Para escolher um arquivo,
+use `/buscar defs:total@src/Conta.java`. Se houver várias funções Python,
+use `/buscar callers:total@src/preco.py` para ver quem chama a definição
+desse arquivo. O guia de [busca e contexto](context-search.md)
 explica a ordem dos resultados, a saída compacta para scripts e as linhas que
 justificam uma chamada na prévia.
 
@@ -235,6 +250,93 @@ Substitua o caminho pelo de um repositório autorizado com pelo menos um commit.
 O índice enumera o escopo autorizado em um commit de `HEAD` e consulta caminho, identificador Git e tamanho dos candidatos. A enumeração é limitada a 50.000 entradas e 16 MiB de listagem. Exceder esses limites interrompe a operação. O índice pode ter mais de 32 entradas. A leitura posterior aceita até 32 arquivos, 48 KiB por arquivo e 96 KiB por lote. Edições sem commit ficam fora da revisão.
 
 A formação do lote prioriza objetos Git novos ou alterados em todo o índice. No lote, o planejamento tenta primeiro o conteúdo ainda não submetido ou alterado, em ordem de pontuação do diretório. Dentro de cada diretório, o número de importadores Python detectados no lote desempata a prioridade. O histórico de submissões é atualizado depois de uma auditoria válida. Para planejar, `--budget-bytes` (alias de `--budget-tokens`) reserva uma unidade por byte UTF-8 do prompt, incluindo o foco escolhido. O plano informa quantos arquivos eram elegíveis, quantos foram lidos e quais couberam no orçamento. [Simulador dos pesos](simulador-anaconda.html)
+
+## Desenvolver com patches
+
+### Criar um projeto Python
+
+Use uma pasta pai existente. Ela pode estar fora do Git. O nome do projeto deve ser um identificador Python em letras minúsculas ASCII, dígitos ou `_`, com até 48 caracteres, sem começar por dígito. Evite nomes reservados e módulos da biblioteca padrão.
+
+Para começar apenas com a estrutura local, execute `anaconda criar soma`. O comando cria a pasta `soma`, inicializa um Git independente e faz um commit local com seis arquivos. O pacote contém `__init__.py`, `__main__.py` e `app.py`. Também são criados `tests/test_app.py`, `README.md` e `.gitignore`. Dentro da pasta, execute `python -m soma` e `python -m unittest discover -s tests`. A estrutura inicial já funciona e não chama o provedor. O diretório de destino deve estar livre.
+
+Para pedir um programa completo desde o início, use a sequência abaixo em outra pasta onde `soma` ainda não exista. A prévia mostra o tamanho do pedido em bytes UTF-8 e os arquivos previstos, sem criar o projeto nem consultar o modelo.
+
+```shell
+anaconda criar --previa soma --novo soma/calculo.py "Some inteiros, inclusive negativos. Uma lista vazia deve retornar 0."
+anaconda criar soma --novo soma/calculo.py "Some inteiros, inclusive negativos. Uma lista vazia deve retornar 0." --authorized --model gpt-6.3-astra --effort persistent
+```
+
+O segundo comando cria a estrutura inicial e solicita uma proposta para `soma/app.py`. O ANACONDA envia o pedido, o módulo inicial e os caminhos novos autorizados. Os arquivos da pasta pai ficam fora desse contexto. A proposta precisa alterar `app.py`, incluir os módulos solicitados e criar um teste de comportamento em `tests/`. Repita `--novo` para até quatro módulos adicionais diretamente em `soma/`. O limite do patch é de seis arquivos, contando `app.py` e o teste.
+
+No console, use `/criar --previa --novo=soma/calculo.py soma Some inteiros`. Retire `--previa` para criar a estrutura e selecionar o projeto na sessão. O console pede confirmação antes do envio. Cancelar o envio ou receber uma proposta rejeitada mantém a estrutura local. Continue com `/implementar --alvo=soma/app.py --novo=soma/calculo.py Some inteiros`.
+
+No terminal, `--repo` em `criar` indica a pasta pai. Para testar e aplicar, indique a pasta **do projeto** e mantenha o mesmo diretório de histórico. No exemplo, continue na pasta pai e substitua `PATCH_ID` pelo ID exibido.
+
+```shell
+anaconda patches PATCH_ID
+anaconda testar PATCH_ID --repo soma
+anaconda aplicar PATCH_ID --repo soma
+```
+
+Depois da aplicação, entre em `soma` e rode `python -m soma 3 -2`. O resultado esperado é `1`. Verifique todos os testes com `python -m pytest -q`. Confira os arquivos novos e modificados com `git status --short` antes de fazer um commit.
+
+### Alterar um projeto existente
+
+Escolha um repositório Git com um commit. Os caminhos são relativos à raiz. As opções de implementação também aceitam caminhos do PowerShell, como `.\src\loja.py`. O exemplo considera uma loja com `src/loja.py` e `tests/test_loja.py` já versionados.
+
+```text
+/repo C:\projetos\loja
+/escopo .
+/indexar
+/implementar --previa --alvo=src/loja.py --novo=src/desconto.py Aplique 10% a partir de cinco unidades. Teste quatro e cinco unidades.
+```
+
+Confira os alvos, as assinaturas de apoio, os testes sugeridos e a estimativa do pedido. A prévia usa `HEAD` e não envia o pedido, não executa o candidato e não cria um registro de patch. Ela também funciona com envio bloqueado pela política do repositório. No shell, a forma equivalente é
+
+```shell
+anaconda implementar --previa --repo . --scope . --alvo src/loja.py --novo src/desconto.py "Aplique 10% a partir de cinco unidades. Teste quatro e cinco unidades."
+```
+
+| Opção | Efeito |
+| --- | --- |
+| `--previa` ou `--preview` | Mostrar a seleção local mesmo se `--authorized` estiver presente. |
+| `--alvo` ou `--target` | Enviar o conteúdo de um arquivo existente para edição. Repita para vários arquivos. As dependências identificadas por importações Python contribuem apenas com assinaturas públicas. |
+| `--novo` ou `--new-file` | Autorizar um módulo Python novo em um diretório existente no escopo. Repita para outros módulos. Com apenas `--novo`, nenhum conteúdo de arquivo existente integra o pedido. |
+| `--testes` ou `--tests` | Incluir um alvo pytest adicional após a revisão. Por exemplo, `--testes=tests/test_loja.py`. |
+| `--corrigir` ou `--repair` | Partir de uma proposta reprovada nos testes. A seleção vem da proposta anterior. Use sem `--alvo`, `--novo` e `--testes`. |
+
+No console, use `=` nas opções com caminho e coloque as opções antes do texto do pedido. Depois de `/indexar`, pressione Tab em `/implementar --alvo=src/` ou `/implementar --testes=tests/` para completar caminhos já indexados. Use aspas em um alvo com espaços, como `--alvo="src/loja antiga.py"`. Os alvos adicionais de pytest aceitam caminhos relativos em ASCII sem espaços e seletores como `tests/test_loja.py::test_total`.
+
+As dependências de leitura são limitadas a oito arquivos e a 8 KiB de assinaturas, sem corpos nem valores de parâmetros. A sugestão de até oito testes usa os nomes dos módulos no inventário do escopo. Ela não seleciona testes automaticamente. Sem `--alvo` ou `--novo`, o ANACONDA usa a seleção habitual do escopo.
+
+Para gerar a proposta, retire `--previa` e confirme o envio no console. No shell, inclua `--repo`, `--scope` e `--authorized` para autorizar a geração. Se você pediu módulos novos, o patch deve criar todos eles e pelo menos um arquivo novo de teste Python. O validador recusa módulos não solicitados, edições em testes existentes e mudanças fora dos alvos. O resultado `VALIDADO` indica que o diff passou pelas verificações estáticas.
+
+### Testar e aplicar uma proposta
+
+Use `/patches` para localizar a proposta. Com `/patches PATCH_ID`, consulte o diff, o commit base, o modelo e o esforço solicitados quando disponíveis, além dos resultados já registrados. A consulta aceita o ID completo ou os oito primeiros caracteres hexadecimais, funciona fora do Git e não executa o candidato.
+
+Com `/testar PATCH_ID`, revise o diff completo e confirme com `sim` e o ID curto. O teste novo deve falhar na base e passar com a mudança em árvores de trabalho descartáveis. Os testes adicionais também precisam passar. A execução usa sua autoridade local. Revise o código antes de autorizá-la.
+
+Se a verificação passar, `/testar` mantém o patch `VALIDADO` e os arquivos do projeto intactos. O histórico guarda a hora e os códigos de saída da última verificação bem-sucedida. Por exemplo, `base 1 · candidato 0` indica que o teste detectou o problema na base e passou após a mudança. Uma reprovação muda o estado para `REJEITADO`. Para gravar a mudança, use `/aplicar PATCH_ID` e reveja o diff. O ANACONDA repete os testes antes de alterar a árvore de trabalho, sem fazer commit. Nenhum dos dois comandos pede outra resposta ao modelo.
+
+Sem terminal interativo, `testar` e `aplicar` exigem `--yes-i-reviewed PATCH_ID` com o ID completo da proposta revisada. Em uma sessão iniciada com `--console`, a confirmação vale somente para o comando inicial. Enter ou Ctrl+C na confirmação do ID curto cancela a operação.
+
+Para medir mudanças no próprio ANACONDA, use a [prévia do ciclo de autoevolução](auto-rsi.md#planejar-sem-enviar).
+
+### Corrigir uma proposta reprovada
+
+Se o teste novo falhar no commit base e a suíte também falhar no candidato, consulte o diagnóstico com `anaconda patches PATCH_ID`. Para tentar novamente no projeto `soma` do exemplo, use a mesma pasta pai e substitua `PATCH_ID` pelo ID rejeitado.
+
+```shell
+anaconda implementar --previa --repo soma --scope . --corrigir PATCH_ID "Some os valores dos argumentos, inclusive os negativos, em vez de contar os itens."
+anaconda implementar --repo soma --scope . --corrigir PATCH_ID "Some os valores dos argumentos, inclusive os negativos, em vez de contar os itens." --authorized
+```
+
+No console, use `/implementar --previa --corrigir=PATCH_ID PEDIDO`. O ANACONDA confere o registro, o commit base, o escopo, a política atual e a privacidade do diff. O escopo precisa incluir os arquivos de produção e os testes do diff anterior. Falhas de infraestrutura, tempo esgotado e propostas que falharam apenas na validação estática exigem um pedido novo.
+
+Ao autorizar, você envia a nova orientação, o contexto de produção selecionado e o diff reprovado, incluindo o teste. O ID local e a saída bruta do pytest ficam no histórico local. O modelo deve devolver uma correção para os mesmos arquivos de produção. O ANACONDA recoloca os blocos de teste originais, valida o diff completo e registra uma nova proposta com ID próprio. O registro anterior é preservado. Revise e teste o novo ID antes de aplicar.
+
+Em uso direto pelo shell, `criar` com pedido e `implementar` devolvem código `1` para uma proposta rejeitada. Quando `criar` já tiver criado a estrutura inicial, ela continua disponível para o próximo pedido.
 
 ## Perguntas, contexto e cache
 
@@ -412,6 +514,8 @@ No console, use `/decidir FINDING_ID UNDER_REVIEW Conferindo o contrato da funç
 
 Após um novo commit, `--compare` faz uma rechecagem local. No console, selecione o mesmo repositório e escopo da auditoria antes de usar `/comparar AUDIT_ID`. O resultado diferencia trecho na mesma linha, trecho movido, evidência alterada, ocorrência ambígua e arquivo fora da cobertura. A mudança de um trecho nunca promove o achado para `PATCHED` automaticamente.
 
+Análises locais com inventário de fontes também permitem [comparar os hashes SHA-256](investigacao.md#comparar-duas-revisões) mesmo sem achados. O campo `source_comparison` distingue arquivos alterados, idênticos e indisponíveis.
+
 ## Avaliar o harness
 
 ### Controles pareados
@@ -453,12 +557,41 @@ Na conversa ou revisão, o foco opcional `/skill paired-evidence` pede evidênci
       "o1": {"case": "c1", "finding": "contagem-duplicada"},
       "o2": {"case": "c1", "finding": "alerta-sem-suporte"}
     },
-    "groups": {"A": {"o1": 0.8, "o2": 0.2}}
+    "groups": {"A": {"o1": 0.8, "o2": 0.2}},
+    "thresholds": [0.2, 0.5, 0.9]
   }
 }
 ```
 
 O exemplo produz Brier score de 0,04 e erro de calibração esperado (ECE) de 0,20. O resultado informa contagem, confiança média e fração observada em dez faixas de mesma largura. A última inclui 1. Faixas vazias têm médias `null`. O formato do corpus versionado também aceita o bloco opcional `calibration`.
+
+O campo opcional `calibration.thresholds` permite comparar limiares de confiança.
+Com probabilidade **maior ou igual** ao limiar, a previsão conta como positiva.
+O exemplo acima produz estes resultados para o grupo A.
+
+| Limiar | Acertos positivos | Falsos positivos | Omissões | Acertos negativos | Precisão | Recall | F1 |
+|---|---|---|---|---|---|---|---|
+| 0,2 | 1 | 1 | 0 | 0 | 0,5 | 1 | 0,667 |
+| 0,5 | 1 | 0 | 0 | 1 | 1 | 1 | 1 |
+| 0,9 | 0 | 0 | 1 | 1 | `null` | 0 | 0 |
+
+Em `groups.A.calibration.thresholds`, cada linha contém `threshold`, `tp`,
+`fp`, `fn`, `tn`, `precision`, `recall` e `f1`. Uma divisão sem denominador
+válido resulta em `null`. O cálculo usa apenas as observações da calibração
+e mantém as métricas gerais do grupo. Aceitam-se de 1 a 20 limiares distintos
+de 0 a 1, na ordem informada, com até 10 mil combinações de grupo e limiar.
+Sem esse campo, o relatório mantém o formato anterior.
+
+Para experimentar o [exemplo acima](../benchmarks/calibracao.json) na raiz
+do projeto, use `anaconda benchmark benchmarks/calibracao.json` no terminal
+ou `/benchmark benchmarks/calibracao.json` no console.
+O resumo mostra as faixas com observações e abrevia as métricas longas.
+`anaconda --benchmark benchmarks/calibracao.json --format json` preserva os valores
+calculados e todas as faixas. Os metadados também precisam conter valores
+JSON válidos, com números finitos.
+
+Escolha um limiar em dados de desenvolvimento e verifique o resultado em
+outros casos rotulados. Os dois registros fictícios acima ilustram a conta.
 
 ### Precisão e recall
 

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections import Counter, OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import ntpath
 import os
 from os.path import abspath
@@ -18,15 +18,9 @@ from threading import Event, Thread
 import time
 
 from .executables import select as select_executable
+from .languages import SOURCE_EXTENSIONS as SOURCE_EXTENSIONS, language_for, language_rounds
 
 
-SOURCE_EXTENSIONS = frozenset({
-    ".bash", ".c", ".cc", ".cpp", ".cs", ".css", ".dart", ".erl", ".ex",
-    ".exs", ".go", ".h", ".hpp", ".hrl", ".hs", ".html", ".java", ".js",
-    ".jsx", ".kt", ".kts", ".lua", ".m", ".mjs", ".ml", ".mli", ".mm",
-    ".php", ".pl", ".ps1", ".py", ".rb", ".rs", ".scala", ".scss", ".sh",
-    ".sql", ".svelte", ".swift", ".ts", ".tsx", ".vue", ".zig",
-})
 CONFIG_EXTENSIONS = frozenset({".json", ".toml", ".yaml", ".yml"})
 # Conversations only: data files (plus go.mod) admitted when the question cites them by path. Never in audits.
 CITED_DATA_EXTENSIONS = CONFIG_EXTENSIONS | {".properties"}
@@ -35,6 +29,7 @@ MAX_EXACT_PYTHON_BYTES = 64 * 1024
 MAX_EXACT_JAVA_BYTES = 96 * 1024
 MAX_TOTAL_BYTES = 96 * 1024
 MAX_FILES = 32
+DEFAULT_REVIEW_BYTES = 32_000
 MAX_TREE_ENTRIES = 50_000
 MAX_TREE_BYTES = 16 * 1024 * 1024
 TIMEOUT_SECONDS = 30
@@ -76,6 +71,47 @@ class Inventory:
     # Keep only the applicable ceiling for otherwise eligible files omitted by size.
     # They participate in path disambiguation but can never be passed to read_inventory.
     size_limits: dict[str, int] = field(default_factory=dict, repr=False)
+    language_filter: tuple[str, ...] = ()
+    source_batch: dict | None = None
+
+    def for_languages(self, labels):
+        """Narrow the authorized tree before any file content is requested."""
+        selected = {p: e for p, e in self.entries.items() if language_for(p) in labels}
+        limits = {p: n for p, n in self.size_limits.items() if language_for(p) in labels}
+        skipped = dict(self.skipped)
+        if "file_size" in skipped:
+            if limits:
+                skipped["file_size"] = len(limits)
+            else:
+                del skipped["file_size"]
+        return replace(self, entries=selected, size_limits=limits, skipped=skipped, language_filter=tuple(labels))
+
+    def for_batch(self, number):
+        """Select one deterministic page of authorized source metadata."""
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise ValueError("Invalid batch number. Use /index --batch=1 to see the batch count.")
+        paths = sorted(path for path in self.entries if language_for(path) is not None)
+        rounds = language_rounds(paths)
+        paths.sort(key=lambda path: (rounds[path], path))
+
+        batches = [[]]
+        used = 0
+        limit = min(MAX_TOTAL_BYTES, DEFAULT_REVIEW_BYTES)
+        for path in paths:
+            weight = max(1, self.entries[path].size)
+            if batches[-1] and (len(batches[-1]) >= MAX_FILES or used + weight > limit):
+                batches.append([])
+                used = 0
+            batches[-1].append(path)
+            used += weight
+
+        if number > len(batches):
+            raise ValueError("Invalid batch number. Use /index --batch=1 to see the batch count.")
+        selected = {path: self.entries[path] for path in batches[number - 1]}
+        return replace(self, entries=selected, source_batch={
+            "number": number, "count": len(batches), "eligible_files": len(paths),
+            "files": len(selected), "bytes": sum(entry.size for entry in selected.values()),
+        })
 
     @property
     def resolution_paths(self):
@@ -285,6 +321,24 @@ def _tree_records(repo: Path, commit: str, scope: str, env: dict[str, str], dead
         process.stdout.close()
 
 
+def tree_paths(root: Path, commit: str, *, include_directories: bool = False) -> Generator[str, None, None]:
+    """Stream literal, unfiltered Git names for local patch checks. Never return a truncated listing."""
+    if not _OBJECT_ID.fullmatch(commit.encode("utf-8")):
+        raise ValueError("Identificador do commit base inválido.")
+    with closing(_tree_records(root, commit, ".", _environment(), time.monotonic() + TIMEOUT_SECONDS)) as records:
+        for record in records:
+            try:
+                header, path = record.split(b"\t", 1)
+                _, kind, oid = header.split(b" ")
+                if not path or not _OBJECT_ID.fullmatch(oid):
+                    raise ValueError
+                name = path.decode("utf-8")
+            except ValueError:
+                raise ValueError("Não foi possível conferir os caminhos no commit base.") from None
+            if include_directories or kind != b"tree":
+                yield name
+
+
 def _secret(parts: list[str]) -> bool:
     for part in parts:
         name = part.casefold()
@@ -365,7 +419,7 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
                 skipped["submodule"] += 1
             elif kind != b"blob" or mode not in (b"100644", b"100755"):
                 skipped["other"] += 1
-            elif not config and Path(parts[-1]).suffix.casefold() not in SOURCE_EXTENSIONS:
+            elif not config and language_for(parts[-1]) is None:
                 skipped["extension"] += 1
             else:
                 candidates.append((path, oid))

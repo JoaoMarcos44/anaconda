@@ -21,6 +21,7 @@ from .review import INSTRUCTIONS as INSTRUCTIONS, SCHEMA as SCHEMA
 
 
 MAX_EVENTS_BYTES = 8 * 1024 * 1024
+LOGIN_REQUIRED = "Codex could not confirm the local ChatGPT login. Use /login sign-in or run anaconda codex login."
 _CHATGPT_CONFIG = ("-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
                    "-c", 'openai_base_url=""', "-c", 'chatgpt_base_url="https://chatgpt.com/backend-api/"')
 # SHA-256 of the native .exe assets (x86_64, aarch64) from openai/codex GitHub releases.
@@ -66,29 +67,32 @@ def executable() -> list[str]:
     return verified_binary()[0]
 
 
-def _login_status(argv, env, timeout=10):
+def _login_status(argv, env, timeout=10, deadline=None):
     confirmed = False
 
     def status(stream):
         nonlocal confirmed
         raw = stream.read(4097)
         if len(raw) > 4096:
-            raise ProviderError("output_limit", "O diagnóstico de login do Codex excedeu o limite.")
+            raise ProviderError("output_limit", "The Codex login status exceeded the output limit.")
         lines = [line.strip().lower() for line in raw.splitlines()]
         confirmed = b"logged in using chatgpt" in lines
         if confirmed or b"not logged in" in lines or any(
                 line.startswith((b"api key configured", b"logged in using ")) for line in lines):
             return confirmed
-        raise ProviderError("provider_error", "Não foi possível consultar o estado do login no Codex.")
+        raise ProviderError("provider_error", "Could not read the Codex login status.")
 
     def exit_error(code):
         kind = "authentication_rejected" if code == 1 and not confirmed else "provider_error"
-        return ProviderError(kind, "O cliente Codex não confirmou o login pessoal.")
+        return ProviderError(kind, "Codex could not confirm the local ChatGPT login.")
 
     with tempfile.TemporaryDirectory(prefix="anaconda-status-") as cwd:
         try:
+            login_deadline = time.monotonic() + timeout
+            if deadline is not None:
+                login_deadline = min(login_deadline, deadline)
             return capture([*argv, *_CHATGPT_CONFIG, "login", "status"], cwd, b"", status,
-                           time.monotonic() + timeout, label="Codex", include_stderr=True, exit_error=exit_error, env=env)
+                           login_deadline, label="Codex", include_stderr=True, exit_error=exit_error, env=env)
         except ProviderError as exc:
             if exc.kind == "authentication_rejected":
                 return False
@@ -108,14 +112,14 @@ def login_chatgpt(*, device: bool = False) -> None:
     native_stdout = None if stdout_tty else subprocess.DEVNULL
     if device:
         if not (stdout_tty or stderr_tty):
-            raise ProviderError("terminal_required", "Use um terminal com a saída visível para receber o código do Codex.")
+            raise ProviderError("terminal_required", "Use a visible terminal to receive the Codex device code.")
         terminal = sys.stdout if stdout_tty else sys.stderr
         if not stdout_tty:
             native_stdout = terminal
-        print("Abra no navegador o endereço exibido pelo Codex e informe o código. Ctrl+C para cancelar.",
+        print("Open the address shown by Codex in your browser and enter the code. Press Ctrl+C to cancel.",
               file=terminal, flush=True)
     else:
-        print("Conclua o login no navegador aberto pelo Codex. Ctrl+C para cancelar.", flush=True)
+        print("Finish signing in through the browser opened by Codex. Press Ctrl+C to cancel.", flush=True)
     args = [*argv, *_CHATGPT_CONFIG, "login"]
     if device:
         args.append("--device-auth")
@@ -130,18 +134,18 @@ def login_chatgpt(*, device: bool = False) -> None:
                 result = process.wait(timeout=300)
         except subprocess.TimeoutExpired:
             if device:
-                raise ProviderError("timeout", "O login por código expirou. Inicie um novo login por dispositivo.") from None
-            raise ProviderError("timeout", "O login no navegador expirou. Use /login entrar para tentar novamente.") from None
+                raise ProviderError("timeout", "The device code expired. Use /login device to try again.") from None
+            raise ProviderError("timeout", "Browser sign-in timed out. Use /login sign-in to try again.") from None
         except OSError:
-            raise ProviderError("transport_error", "Não foi possível iniciar o login pelo cliente oficial Codex.") from None
+            raise ProviderError("transport_error", "Could not start sign-in through the official Codex client.") from None
     if os.name != "nt" and result in (-2, 130):
         raise KeyboardInterrupt
     if result or not _login_status(argv, env):
         if device:
             raise ProviderError("authentication_rejected",
-                                "O Codex não confirmou o login por código. Confira se o login por código de "
-                                "dispositivo está habilitado na conta ou no workspace do ChatGPT.")
-        raise ProviderError("authentication_rejected", "O Codex não confirmou o login pelo ChatGPT. Use /login entrar para tentar novamente.")
+                                "Codex could not confirm device sign-in. Check whether your ChatGPT account "
+                                "or workspace allows device codes.")
+        raise ProviderError("authentication_rejected", LOGIN_REQUIRED)
 
 
 def _failure(prefix: str, details: str) -> ProviderError:
@@ -209,9 +213,22 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
     return reply.usage
 
 
-def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -> Reply:
+def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
+           effort: str | None = None, deadline: float | None = None) -> Reply:
+    started = time.monotonic()
     validate_settings("codex", model, blue, None)
+    if effort is not None:
+        from .codex_models import _catalog, validate_effort
+        validate_effort("codex", model, effort)
+    if deadline is not None and (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
+                                 or not -float("inf") < deadline < float("inf")):
+        raise ValueError("O prazo deve ser um instante monotônico finito.")
     data = input_bytes(prompt)
+    timeout: float = 24 * 60 * 60 if effort == "persistent" else TIMEOUT_SECONDS
+    if deadline is None or deadline >= started + timeout:
+        deadline = started + timeout
+    else:
+        timeout = max(0, deadline - started)
     options = ["--ask-for-approval", "never", "exec", *_CHATGPT_CONFIG,
                "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
                "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent_v2",
@@ -220,22 +237,37 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
                "-c", "skills.include_instructions=false", "-c", "project_doc_max_bytes=0",
                "-c", 'service_tier="default"',
                "--json", "--model", model]
+    if effort is not None:
+        options.extend(["-c", f'model_reasoning_effort="{effort}"'])
     if blue:
         options.extend(["--cyber-access-program", "daybreak_blue"])
-    settings = {"protocol": "codex-exec-json-v1", "requested_options": options, "timeout": TIMEOUT_SECONDS}
+    settings = {"protocol": "codex-exec-json-v1", "requested_options": options, "timeout": timeout}
     if schema is not None:
         settings["schema_sha256"] = hashlib.sha256(schema.read_bytes()).hexdigest()
     reply = Reply(execution=begin("codex-exec", model, settings))
     reply.execution["configuration_scope"] = "requested_cli_options"
     reply.execution["prompt_sha256"] = hashlib.sha256(data).hexdigest()
     reply.execution["provider_calls"] = 0
-    started = time.monotonic()
-    deadline = started + TIMEOUT_SECONDS
+    if effort is not None:
+        reply.execution["requested_reasoning_effort"] = effort
     try:
+        if time.monotonic() >= deadline:
+            raise ProviderError("timeout", "Codex excedeu o limite de execução.")
         env = _oauth_environment()
         argv, reply.execution["binary_sha256"] = verified_binary()
-        if not _login_status(argv, env, min(10, TIMEOUT_SECONDS)):
-            raise ProviderError("authentication_rejected", "O Codex não confirmou o login pelo ChatGPT. Use /login entrar no ANACONDA.")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProviderError("timeout", "Codex excedeu o limite de execução.")
+        if not _login_status(argv, env, min(10, remaining), deadline):
+            raise ProviderError("authentication_rejected", LOGIN_REQUIRED)
+        if time.monotonic() >= deadline:
+            raise ProviderError("timeout", "Codex excedeu o limite de execução.")
+        if effort is not None:
+            available = _catalog(argv, env, deadline)["models"]
+            if not any(row["id"] == model and effort in row["reasoning_efforts"] for row in available):
+                raise ProviderError("unavailable_or_unauthorized",
+                                    "The Codex catalog does not list this model and reasoning level together. "
+                                    "Use /models to see the available choices.")
         with tempfile.TemporaryDirectory(prefix="anaconda-codex-") as temp:
             scratch = Path(temp)
             if any((parent / ".git").exists() for parent in scratch.resolve().parents):
@@ -277,8 +309,9 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None) -
         reply.execution["elapsed_ms"] = round((time.monotonic() - started) * 1000)
 
 
-def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None, execution=None) -> tuple[str, dict | None]:
-    reply = native(prompt, model, blue, schema=schema)
+def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None, execution=None,
+             effort: str | None = None, deadline: float | None = None) -> tuple[str, dict | None]:
+    reply = native(prompt, model, blue, schema=schema, effort=effort, deadline=deadline)
     if execution is not None:
         execution.update(reply.execution)
     return reply.text, reply.usage

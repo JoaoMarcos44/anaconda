@@ -124,7 +124,8 @@ class CompletionTests(unittest.TestCase):
         completer = console_ui._ConsoleCompleter(completion_commands())
         self.assertEqual(completion_texts(completer, "/orcamento pre"), ["prever"])
         self.assertEqual(completion_texts(completer, "limpar m"), ["manter"])
-        self.assertEqual(completion_texts(completer, "/checkpoint o"), ["objetivo"])
+        self.assertEqual(completion_texts(completer, "/checkpoint o"), ["objective", "objetivo"])
+        self.assertEqual(completion_texts(completer, "/checkpoint cl"), ["clear-objective"])
         self.assertEqual(completion_texts(completer, "/checkpoint sem"), ["sem-objetivo"])
         self.assertEqual(completion_texts(completer, "/orcamento prever x"), [])
 
@@ -234,7 +235,7 @@ class ConsoleDisplayTests(unittest.TestCase):
         with console_input() as (console, _, output):
             console.welcome("C:/projeto\x1b[2J\u202e\ud800", "src", "modelo-local")
         text = "".join(output.text)
-        for value in ("ANACONDA", "C:/projeto", "src", "modelo-local", "/ajuda"):
+        for value in ("ANACONDA", "C:/projeto", "src", "modelo-local", "/help", "/skill"):
             self.assertIn(value, text)
         self.assertNotIn("\x1b", text)
         self.assertNotIn("class:accent", text)
@@ -323,11 +324,11 @@ class ConsoleDisplayTests(unittest.TestCase):
 
     def test_narrow_hints_stay_readable_after_ctrl_c(self):
         with console_input(columns=20) as (console, _, output):
-            self.assertEqual(console._placeholder()[0][1], "Pergunte")
+            self.assertEqual(console._placeholder()[0][1], "Ask")
             console._ctrl_c.press(has_text=False)
-            self.assertEqual(console._placeholder()[0][1], "Ctrl+D sai")
+            self.assertEqual(console._placeholder()[0][1], "Ctrl+D")
             output.columns = 40
-            self.assertIn("para sair", console._placeholder()[0][1])
+            self.assertIn("to exit", console._placeholder()[0][1])
 
     def test_welcome_keeps_static_crow_visible_after_intro(self):
         with console_input() as (console, _, output), \
@@ -394,8 +395,13 @@ class ConsoleDisplayTests(unittest.TestCase):
         with console_input(columns=80) as (console, _, output):
             console.welcome("repo", "src", "modelo")
         lines = "".join(output.text).replace("\r\n", "\n").splitlines()
-        self.assertIn("  Repositório  repo", lines)
+        self.assertIn("  Repository  repo", lines)
         self.assertTrue(any(line.startswith("  /") for line in lines))
+
+    def test_welcome_names_both_engineering_and_defensive_review(self):
+        with console_input(columns=80) as (console, _, output):
+            console.welcome("repo", ".", "modelo")
+        self.assertIn("software engineering and defensive review", "".join(output.text))
 
     def test_four_welcome_actions_fit_on_four_lines(self):
         for columns in (72, 79, 80):
@@ -403,7 +409,9 @@ class ConsoleDisplayTests(unittest.TestCase):
                 with self.subTest(columns=columns, provider=provider), console_input(columns) as (console, _, output):
                     console.welcome("repo", ".", "modelo", provider=provider)
                     lines = "".join(output.text).strip().splitlines()
-                    self.assertEqual(len(lines[lines.index("▸ Para começar") + 1:]), 4)
+                    self.assertEqual(len(lines[lines.index("▸ Get started") + 1:]), 4)
+                    self.assertIn("Inspect committed code locally", next(line for line in lines if "/analyze" in line))
+                    self.assertIn("Open the skill tutorial", next(line for line in lines if "/skill" in line))
 
     def test_welcome_shows_version_and_fits_narrow_width(self):
         with patch.object(console_ui, "package_version", return_value="9.8.7"), \
@@ -412,7 +420,7 @@ class ConsoleDisplayTests(unittest.TestCase):
                             provider="claude-code")
         text = "".join(output.text).replace("\r\n", "\n")
         self.assertIn("9.8.7", text)
-        self.assertIn("revisão defensiva de código", text)
+        self.assertIn("defensive code review", text)
         self.assertIn("/login claude-code", text)
         self.assertIn("claude-code", text)
         for line in text.splitlines():

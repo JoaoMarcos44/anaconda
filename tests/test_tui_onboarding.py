@@ -52,36 +52,46 @@ def _console(lines, data_dir, monkeypatch, capsys):
 def test_analysis_explains_rules_names_the_secret_file_and_hides_jargon(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
-    assert f"As {len(RULES)} regras locais procuram erros comuns de Python (ex.: exceção silenciada)." in out
-    assert "/lentes auto (sem enviar) ou /auditar" in out
-    assert "1 arquivo ignorado por conter possível segredo: app/server.py." in out
-    assert "0 achados das regras locais em 1 arquivo Python." in out
-    assert "Tamanho analisado:" in out and "(limite 32 KB)" in out
-    for jargon in ("Raiz Merkle", "ASTs preparadas", "Orçamento usado", "Seleção parcial", "1 arquivos"):
+    assert f"The {len(RULES)} local rules check for common Python mistakes, such as ignored exceptions." in out
+    assert "/lenses auto for a local review or /audit" in out
+    assert "1 file skipped due to possible sensitive data: app/server.py." in out
+    assert "0 local rule findings in 1 Python file." in out
+    assert "Analyzed size:" in out and "(limit 32 KB)" in out
+    for jargon in ("Merkle root", "ASTs prepared", "Budget used", "Partial selection", "1 files"):
         assert jargon not in out, jargon
-    assert "Até logo." in out
+    assert "Goodbye." in out
 
 
-SKIP_KEYS = ("binary", "encoding", "extension", "file_limit", "file_size", "hidden", "invalid_path", "other",
-             "path_encoding", "path_length", "policy", "privacy", "privacy_path", "prompt_budget", "review_budget",
-             "scope_absent", "secret", "submodule", "symlink", "syntax_error", "total_size")
-ROUTINE = {"extension", "hidden", "binary", "symlink", "submodule", "other"}
+ROUTINE = {
+    "extension": "unsupported file types", "hidden": "hidden files", "binary": "binary files",
+    "symlink": "symbolic links", "submodule": "Git submodules", "other": "special Git entries",
+}
+LIMITS = {
+    "encoding": "an unsupported text encoding", "file_limit": "the file count limit",
+    "file_size": "the per-file size limit", "invalid_path": "an invalid path",
+    "path_encoding": "an unreadable file name", "path_length": "the path length limit",
+    "policy": "the repository policy", "privacy": "possible sensitive data",
+    "privacy_path": "a potentially sensitive path", "prompt_budget": "the prompt limit",
+    "review_budget": "the size limit (use /analyze BYTES to raise it)",
+    "scope_absent": "a file or directory missing from the commit", "secret": "a sensitive file name",
+    "syntax_error": "a syntax error", "total_size": "the total read limit",
+}
 
 
-@pytest.mark.parametrize("key", SKIP_KEYS)
-def test_every_omission_reason_is_portuguese(key):
+@pytest.mark.parametrize("key, label", (ROUTINE | LIMITS).items())
+def test_every_omission_reason_has_a_readable_english_label(key, label):
     notes = terminal._skipped_notes({"coverage": {"skipped": {key: 2}}, "selection_status": "partial"}, {})
     text = " ".join(note.text for note in notes)
-    assert key not in text and "2 arquivos" in text
+    assert text == (f"2 files excluded ({label})." if key in ROUTINE else f"2 files skipped due to {label}.")
     styles = {getattr(note, "kind", getattr(note, "style", None)) for note in notes}
     assert styles == ({"muted"} if key in ROUTINE else {"warn"}), styles
 
 
 def test_routine_omissions_share_one_muted_summary_and_unknown_keys_are_generic():
-    notes = terminal._skipped_notes({"coverage": {"skipped": {"extension": 10, "hidden": 2, "motivo_novo": 1}}}, {})
+    notes = terminal._skipped_notes({"coverage": {"skipped": {"extension": 11, "hidden": 1, "motivo_novo": 1}}}, {})
     texts = [note.text for note in notes]
-    assert "12 arquivos fora da análise (tipo de arquivo não analisado, arquivo oculto)." in texts
-    assert any("1 arquivo ignorado por outro motivo" in text for text in texts)
+    assert "12 files excluded (unsupported file types, hidden file)." in texts
+    assert any("1 file skipped for another reason" in text for text in texts)
     assert not any("motivo_novo" in text for text in texts)
 
 
@@ -115,15 +125,15 @@ def test_skipped_paths_reuse_the_session_ast_cache(project, monkeypatch, capsys)
 def test_analysis_lists_at_most_five_paths_per_reason():
     result = {"coverage": {"skipped": {"privacy": 7, "review_budget": 1}}, "selection_status": "partial"}
     notes = terminal._skipped_notes(result, {"privacy": [f"s{n}.py" for n in range(7)]})
-    assert notes[0].text == "7 arquivos ignorados por conter possível segredo: s0.py, s1.py, s2.py, s3.py, s4.py e mais 2."
-    assert notes[1].text.startswith("1 arquivo ignorado pelo limite de tamanho")
+    assert notes[0].text == "7 files skipped due to possible sensitive data: s0.py, s1.py, s2.py, s3.py, s4.py and 2 more."
+    assert notes[1].text.startswith("1 file skipped due to the size limit")
 
 
 def test_rich_analysis_next_step_points_to_report_and_lenses(rich_tty, monkeypatch, capsys, tmp_path):
     session = terminal.Session(repo=tmp_path)
     monkeypatch.setattr(session, "execute_command", lambda *args, **kw: None)
     session.execute("/analisar")
-    assert "Próximo: /relatorio para ver o detalhe ou /lentes auto para buscar falhas de segurança" in \
+    assert "Use /report for details or /lenses auto for a local review" in \
         " ".join(capsys.readouterr().out.split())
 
 
@@ -136,7 +146,7 @@ def test_ast_counts_move_to_cache_view():
         session.show_cache()
     finally:
         sys.stdout = sys_stdout
-    assert "ASTs na última análise local: preparadas 2 · reutilizadas 0" in out.getvalue()
+    assert "Last local analysis: parsed 2 · reused 0" in out.getvalue()
 
 
 # Item 5 covers localized scope and error messages.
@@ -145,20 +155,20 @@ def test_ast_counts_move_to_cache_view():
 def test_missing_scope_is_refused_at_once(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/escopo naoexiste", "/escopo app"], profile, monkeypatch, capsys)
-    assert "ANACONDA: O caminho naoexiste não existe no último commit. Use /indexar para ver os arquivos." in out
-    assert "Escopo selecionado: naoexiste" not in out and "Escopo selecionado: app" in out
+    assert "ANACONDA: Path naoexiste was not found in the latest commit. Use /index to list files." in out
+    assert "Selected scope: naoexiste" not in out and "Selected scope: app" in out
 
 
-def test_unknown_audit_id_is_portuguese_with_a_hint_for_where_it_was_typed(project, tmp_path, monkeypatch, capsys):
+def test_unknown_audit_id_suggests_history_in_the_correct_interface(project, tmp_path, monkeypatch, capsys):
     # The console reads the repository first: a committed fixture, never the directory pytest runs in (CI).
     repo, _ = project
     with pytest.raises(ValueError, match=r"^ID de análise não encontrado: xyz\.$"):
         load(tmp_path / "perfil", "xyz")
     assert cli.main(["--report", "xyz", "--ledger-dir", str(tmp_path / "perfil")]) == 1
-    assert capsys.readouterr().err == ("ANACONDA: ID de análise não encontrado: xyz. "
-                                       "Use anaconda historico --repo CAMINHO para ver os IDs.\n")
+    assert capsys.readouterr().err == ("ANACONDA: Analysis ID not found: xyz. "
+                                       "Use anaconda history --repo PATH to see the available IDs.\n")
     out = _console([f'/repo "{repo}"', "/relatorio xyz"], tmp_path / "perfil", monkeypatch, capsys)
-    assert "ID de análise não encontrado: xyz. Use /historico." in out and "anaconda historico" not in out
+    assert "Analysis ID not found: xyz. Use /history." in out and "anaconda history" not in out
 
 
 def test_scope_in_a_repository_without_commits(tmp_path, monkeypatch, capsys):
@@ -178,9 +188,9 @@ def test_scope_kind_comes_from_git_not_from_the_name(project, monkeypatch, capsy
     commit(repo)
     out = _console([f'/repo "{repo}"', "/escopo v1.2", "/escopo v1.2/nada", "/escopo LEIAME/x"], profile,
                    monkeypatch, capsys)
-    assert "Escopo selecionado: v1.2" in out
-    assert "O caminho v1.2/nada não existe no último commit." in out
-    assert "LEIAME/x não existe no último commit" in out
+    assert "Selected scope: v1.2" in out
+    assert "Path v1.2/nada was not found in the latest commit." in out
+    assert "LEIAME/x was not found in the latest commit" in out
 
 
 @pytest.mark.parametrize("message, expected", [
@@ -198,7 +208,7 @@ def test_git_errors_are_shown_in_portuguese_with_a_next_step(message, expected):
 def test_saved_views_use_portuguese_labels_and_empty_state(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/analisar", "/achados", "/relatorio"], profile, monkeypatch, capsys)
-    assert "ID da análise: audit_" in out and "Relatório da análise audit_" in out and "Repositório:" in out
+    assert "Analysis ID: audit_" in out and "Relatório da análise audit_" in out and "Repositório:" in out
     assert "Nenhum achado nesta análise." in out
     assert "audit id" not in out and "kind" not in out
     assert "audit\\_" not in out and "\\:" not in out and "\\-" not in out
@@ -207,7 +217,7 @@ def test_saved_views_use_portuguese_labels_and_empty_state(project, monkeypatch,
 def test_export_keeps_markdown_escapes(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
-    audit_id = out.split("ID da análise: ")[1].split()[0]
+    audit_id = out.split("Analysis ID: ")[1].split()[0]
     from anaconda_harness.inspection import audit_markdown, repository_report
     exported = audit_markdown(profile.absolute(), repository_report(profile.absolute(), repo, audit_id))
     assert "audit\\_" in exported
@@ -219,9 +229,10 @@ def test_export_keeps_markdown_escapes(project, monkeypatch, capsys):
 
 def test_plain_welcome_uses_numbered_steps(monkeypatch, capsys, tmp_path):
     out = _console([], tmp_path / "perfil", monkeypatch, capsys)
-    assert "2. procure erros no código Python sem enviar nada" in out
-    assert "ver todos os comandos, com exemplos" in out and "casos;" not in out
-    assert [usage for usage, _ in first_steps()][-1] == "/ajuda"
+    assert "software engineering and defensive review" in out.casefold()
+    assert "2. Inspect committed code locally" in out
+    assert "3. Open the skill tutorial" in out and "Browse commands and examples" in out
+    assert [usage for usage, _ in first_steps()][-1] == "/help"
 
 
 def test_history_shows_local_day_and_time_and_the_year_only_when_it_differs():
@@ -253,12 +264,13 @@ def test_portuguese_words_starting_a_question_still_go_to_the_model(line):
     assert parse_command(line) is None
 
 
-def test_findings_without_id_names_the_portuguese_command(capsys):
-    with pytest.raises(ValueError, match=r"^Use /achados ID_DA_ANÁLISE\. Consulte os IDs em /historico\.$"):
+def test_findings_without_id_shows_how_to_list_saved_analyses():
+    with pytest.raises(ValueError, match=r"^Use /findings AUDIT_ID\. See /history for saved analysis IDs\.$"):
         terminal.Session().execute_command("/findings", "")
 
 
-def test_toolbar_shows_the_portuguese_name():
+@pytest.mark.parametrize("typed, other", [("/findings", "/achados"), ("/achados", "/findings")])
+def test_toolbar_shows_the_requested_name(typed, other):
     from prompt_toolkit.document import Document
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output import DummyOutput
@@ -267,9 +279,9 @@ def test_toolbar_shows_the_portuguese_name():
         console = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=DummyOutput())
         pipe.send_text("/sair\r")
         console.read("repo", ".", "modelo")
-        console._session.default_buffer.reset(document=Document("/findings"))
+        console._session.default_buffer.reset(document=Document(typed))
         text = "".join(fragment[1] for fragment in console._toolbar())
-    assert "/achados" in text and "/findings" not in text
+    assert typed in text and other not in text
 
 
 # ---------------------------------------------------------------- item 8: /investigar
@@ -302,9 +314,9 @@ def test_help_starts_with_first_commands_and_explains_terms(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--help"])
     out = " ".join(capsys.readouterr().out.split())
-    assert "Comece por: anaconda (abre o console) · anaconda analisar . · anaconda ajuda" in out
-    assert "pasta onde o ANACONDA guarda as análises (padrão: .anaconda no diretório atual)" in out
-    assert "impressão digital do relatório salvo" in out and "maior a nota" in out
+    assert "Try anaconda to open the console · anaconda forensics . · anaconda skill · anaconda help" in out
+    assert "directory where ANACONDA stores reviews (default: .anaconda in the current directory)" in out
+    assert "saved report's fingerprint" in out and "higher the score" in out
 
 
 @pytest.mark.parametrize("args, text", [
@@ -418,9 +430,59 @@ def test_lens_signal_counts_use_the_singular(rich_tty, capsys):
 
 def test_findings_without_an_analysis_of_the_selected_scope_explains_why(tmp_path):
     session = terminal.Session(repo=tmp_path, scope="app")
-    with pytest.raises(ValueError, match=r"^Ainda não há análise para o escopo app\. Rode /analisar ou use "
-                                         r"/achados ID \(veja /historico\)\.$"):
+    with pytest.raises(ValueError, match=r"^No analysis found for scope app\. Run /analyze or use "
+                                         r"/findings AUDIT_ID\. See /history for saved analysis IDs\.$"):
         session.execute_command("/findings", "")
+
+
+def test_report_without_an_analysis_of_the_selected_scope_names_the_full_id(tmp_path, monkeypatch):
+    from anaconda_harness import terminal_history
+    consulted = []
+    monkeypatch.setattr(terminal_history, "latest_audit", lambda session: consulted.append(session.scope))
+    session = terminal.Session(repo=tmp_path, scope="app", data_dir=tmp_path / "perfil")
+    with pytest.raises(ValueError) as error:
+        session.execute_command("/relatorio", "")
+    message = str(error.value)
+    assert consulted == ["app"]
+    assert "scope app" in message and "/report AUDIT_ID" in message and "/history" in message
+
+
+@pytest.mark.parametrize(("command", "name"), [
+    ("/findings", "findings"), ("/relatorio", "report"), ("/vinculos", "links"),
+    ("/integridade", "integrity"), ("/evidencias", "evidence"), ("/critico", "critic"),
+    ("/tokens", "tokens"), ("/comparar", "compare"), ("/exportar", "export"),
+])
+def test_scoped_one_shot_missing_audit_id_uses_shell_commands(tmp_path, monkeypatch, command, name):
+    from anaconda_harness import terminal_history
+    monkeypatch.setattr(terminal_history, "latest_audit", lambda session: pytest.fail("Unexpected history lookup"))
+    session = terminal.Session(repo=tmp_path, scope="app", data_dir=tmp_path / "perfil", one_shot=True)
+    with pytest.raises(ValueError) as error:
+        session.execute_command(command, "")
+    message = str(error.value)
+    assert f"anaconda {name} AUDIT_ID" in message and "anaconda history" in message
+    assert "No analysis found" not in message
+
+
+@pytest.mark.parametrize("command", [
+    "/links", "/integrity", "/evidence", "/critic", "/tokens", "/compare", "/export",
+])
+def test_scoped_console_does_not_claim_a_missing_analysis_without_a_lookup(tmp_path, monkeypatch, command):
+    from anaconda_harness import terminal_history
+    monkeypatch.setattr(terminal_history, "latest_audit", lambda session: pytest.fail("Unexpected history lookup"))
+    session = terminal.Session(repo=tmp_path, scope="app", data_dir=tmp_path / "perfil")
+    with pytest.raises(ValueError) as error:
+        session.execute(command)
+    message = str(error.value)
+    assert f"{command} AUDIT_ID" in message and "/history" in message
+    assert "No analysis found" not in message
+
+
+def test_shell_report_with_scope_names_shell_commands(project, capsys):
+    repo, profile = project
+    assert cli.main(["relatorio", "--repo", str(repo), "--scope", "app", "--ledger-dir", str(profile)]) == 1
+    message = capsys.readouterr().err
+    assert "anaconda report AUDIT_ID" in message and "anaconda history" in message
+    assert "No analysis found" not in message
 
 
 def test_blocked_sources_name_the_file_and_the_next_step(project, monkeypatch, capsys):
@@ -463,7 +525,7 @@ def test_doctor_values_are_portuguese_on_screen(monkeypatch, capsys):
 def test_analysis_with_no_python_file_left_says_why(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/analisar app/server.py"], profile, monkeypatch, capsys)
-    assert "Nenhum arquivo Python analisado: o único foi ignorado por conter possível segredo." in out
+    assert "No Python files analyzed. The only file was skipped due to possible sensitive data." in out
 
 
 def test_rich_analysis_with_no_python_file_left_has_no_empty_meter(rich_tty, monkeypatch, capsys, tmp_path):
@@ -472,7 +534,7 @@ def test_rich_analysis_with_no_python_file_left_has_no_empty_meter(rich_tty, mon
               "resource_usage": {"ast_parses": 0, "ast_cache_hits": 0}, "selection_status": "partial"}
     blocks = terminal._analysis_blocks(result, {"privacy": ["app/server.py"]})
     assert not any(isinstance(block, terminal.Meter) for block in blocks)
-    assert any("Nenhum arquivo Python analisado: o único foi ignorado por conter possível segredo."
+    assert any("No Python files analyzed. The only file was skipped due to possible sensitive data."
                in str(getattr(block, "text", "")) for block in blocks)
 
 
@@ -490,5 +552,5 @@ def test_one_shot_analysis_hints_use_the_command_line(project, capsys):
     repo, profile = project
     assert terminal.session(data_dir=profile, repo=repo, command=("/analisar", "")) == 0
     out = capsys.readouterr().out
-    assert "anaconda lentes auto (sem enviar) ou anaconda auditar" in out
-    assert "/lentes" not in out and "/indexar" not in out and "/auditar" not in out
+    assert "anaconda lenses auto for a local review or anaconda audit" in out
+    assert "/lenses" not in out and "/index" not in out and "/audit" not in out

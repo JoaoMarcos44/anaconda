@@ -6,13 +6,12 @@ from typing import TYPE_CHECKING
 
 from . import theme
 from .conversation import MAX_PAIRS, SourceContext
-from .display import kilobytes, readable, safe_text as _safe
+from .display import readable, safe_text as _safe
 from .provider_usage import TOTAL_INPUT, token_counts
 from .review import DESTINATIONS
-from .theme import Field, Item, Line, Note, Spans, Title, emit
+from .theme import Block, Field, Item, Line, Note, Spans, Title, emit
 
-from .terminal_reports import _program
-from .terminal_views import _count, _path_label, _rich, _working
+from .terminal_views import _count, _path_label, _working
 
 if TYPE_CHECKING:
     from .terminal import Session
@@ -44,7 +43,7 @@ def _answer_blocks(result: dict, provider: str, model: str) -> list:
     m = theme.mode()
     rule, dot = theme.glyph("rule", m) * 2, theme.glyph("dot", m)
     provider = result.get("provider") or provider
-    blocks: list = [Line(""), Spans((("muted", rule + " "), ("title", "Resposta"),
+    blocks: list = [Line(""), Spans((("muted", rule + " "), ("title", "Answer"),
                                      ("muted", f" {dot} {DESTINATIONS.get(provider, provider)} {dot} "
                                                f"{result.get('model') or model}")), hang=3)]
     code, cited = False, None
@@ -59,15 +58,47 @@ def _answer_blocks(result: dict, provider: str, model: str) -> list:
             blocks.append(_answer_line(line))
     selected = result.get("selected") or []
     if selected:
-        footer = f"Fontes: {_count(len(selected), 'arquivo', 'arquivos')}"
+        footer = f"Sources: {_count(len(selected), 'file', 'files')}"
         if isinstance(result.get("prompt_bytes"), int):
-            footer += f" {dot} {kilobytes(result['prompt_bytes'])}"
+            footer += f" {dot} {result['prompt_bytes']:,} UTF-8 bytes"
         if result.get("commit"):
             footer += f" {dot} commit {result['commit'][:12]}"
         blocks.append(Line("  " + footer, "muted"))
-    following = f"/ler {cited} para conferir a citação, " if cited else ""
-    blocks.append(Line(f"  Próximo: {following}outra pergunta ou /limpar para recomeçar.", "muted"))
+    if cited:
+        blocks.append(Line(f"  Check the citation with /read {cited}.", "muted"))
+    blocks.append(Line("  Ask another question or use /clear to start over.", "muted"))
     return blocks
+
+
+def compact_chat(session: Session, value: str) -> None:
+    words = value.casefold().split()
+    preview = words[:1] == ["preview"]
+    if preview:
+        words = words[1:]
+    keep = 1
+    if words:
+        if len(words) != 2 or words[0] != "keep" or words[1] not in {str(n) for n in range(MAX_PAIRS + 1)}:
+            raise ValueError(f"Use /compact [preview] [keep N] with N from 0 to {MAX_PAIRS}.")
+        keep = int(words[1])
+    plan = session.chat.compact(keep=keep, preview=preview)
+    if not plan.summarized:
+        command = "/compact preview" if preview else "/compact"
+        hint = f" Try {command} keep 0 to include the latest turn." if keep and plan.kept else ""
+        emit(Note("Nothing to compact. The chat is unchanged." + hint, "info"))
+        return
+    blocks: list[Block] = [
+        Title("Preview of local compaction" if preview else "Chat compacted locally"),
+        Field("History", f"{plan.before:,} -> {plan.after:,} UTF-8 bytes"),
+        Field("Potential savings" if preview else "Saved", f"{plan.before - plan.after:,} bytes"),
+        Field("Full turns kept", plan.kept),
+        Field("Turns shortened", plan.summarized),
+    ]
+    if plan.dropped:
+        blocks.append(Field("Oldest excerpts dropped", plan.dropped, tone="warn"))
+    blocks.append(Line("Excerpts can omit details. Git sources stay unchanged. No data was sent.", "muted"))
+    if preview:
+        blocks.append(Line(f"Run /compact keep {keep} to apply. The chat is unchanged.", "muted"))
+    emit(*blocks)
 
 
 def preview_prompt(session: Session, question: str, *, include_tokens: bool = False) -> None:
@@ -81,159 +112,131 @@ def preview_prompt(session: Session, question: str, *, include_tokens: bool = Fa
         counter, method = token_counter()
         return counter(text)
 
-    with _working("Preparando prévia local"):
+    with _working("Preparing local preview"):
         preview = session.chat.preview(question, session.chat_settings(), session.chat_source(),
                                        count_tokens=count if include_tokens else None)
     required = preview.prompt_bytes - preview.source_bytes - preview.history_bytes
-    blocks = [
-        Title("Prévia local do prompt"),
-        Field("Total", f"{preview.prompt_bytes} de {session.budget} bytes UTF-8"),
-        Field("Instruções e pergunta", f"{required} bytes UTF-8"),
-        Field("Fontes Git", f"{preview.source_bytes} bytes UTF-8"),
-        Field("Histórico", f"{preview.history_bytes} bytes UTF-8 · "
-              f"{preview.turns} de {len(session.chat.history)} turnos"),
+    blocks: list[Block] = [
+        Title("Local prompt preview"),
+        Field("Total", f"{preview.prompt_bytes} of {session.budget} UTF-8 bytes"),
+        Field("Instructions and question", f"{required} UTF-8 bytes"),
+        Field("Git sources", f"{preview.source_bytes} UTF-8 bytes"),
+        Field("Chat history", f"{preview.history_bytes} UTF-8 bytes · "
+              f"{preview.turns} of {len(session.chat.history)} full turn{'s' if len(session.chat.history) != 1 else ''}"),
     ]
+    if session.chat.excerpts:
+        blocks.append(Field("Earlier excerpts included", f"{preview.excerpts}/{len(session.chat.excerpts)}"))
     if preview.prompt_tokens is not None:
-        label = "Tokens (estimativa)" if method == "bytes/4" else "Tokens locais"
+        label = "Token estimate" if method == "bytes/4" else "Local token count"
         blocks.append(Field(label, f"{preview.prompt_tokens} · {method}"))
     if preview.commit:
         blocks.append(Field("Commit", preview.commit))
         for path, lines in preview.lines_by_path:
-            where = "arquivo inteiro" if lines is None else "linhas " + _ranges(lines)
+            where = "whole file" if lines is None else "lines " + _ranges(lines)
             blocks.append(Item(f"{_path_label(path)} ({where})"))
-    if preview.turns:
-        blocks.append(Line("Use /limpar manter 0 para retirar os turnos anteriores.", "muted"))
-    emit(*blocks, Note("Nada foi enviado.", "info"))
+    if preview.turns or preview.excerpts:
+        blocks.append(Line("Use /clear keep 0 to remove previous turns and excerpts while keeping Git context.", "muted"))
+    emit(*blocks, Note("No data was sent.", "info"))
 
 
 def show_sources(session: Session, context: SourceContext) -> None:
-    """Rich confirmation of the Git sources a conversation will use (same facts as the plain text)."""
+    """Show the files and lines covered by consent, including any possible fallback."""
     revision = context.revision
-    blocks = [_program(session.blue), Field("Repositório", _path_label(revision.root)),
-              Field("Commit", _safe(revision.commit)), Field("Escopo", _path_label(revision.scope)),
-              Title("Fontes", note=str(len(context.paths)), level=2)]
-    blocks += [Item(_path_label(path) + (" (referência)" if path in context.reference_paths else ""))
+    blocks: list[Block] = [
+        Field("Access program", "Daybreak Blue" if session.blue else "standard"),
+        Field("Repository", _path_label(revision.root)), Field("Commit", _safe(revision.commit)),
+        Field("Scope", _path_label(revision.scope)),
+        Field("Source size", f"{context.size_bytes:,} of {session.budget:,} UTF-8 bytes"),
+        Title("Sources", note=str(len(context.paths)), level=2),
+    ]
+    blocks += [Item(_path_label(path) + (" (reference)" if path in context.reference_paths else ""))
                for path in context.paths]
     excerpts = [(path, lines) for path, lines in context.lines_by_path if lines is not None]
     for path, lines in excerpts:
-        where = f" em {_path_label(path)}" if len(excerpts) > 1 else ""
-        blocks.append(Field(f"Linhas da fatia{where}", _ranges(lines), indent="  "))
-    blocks.insert(4, Field("Tamanho", f"{kilobytes(context.size_bytes)} de {kilobytes(session.budget)}"))
+        where = f" in {_path_label(path)}" if len(excerpts) > 1 else ""
+        rows = _ranges(lines) if theme.mode().rich else ", ".join(map(str, lines))
+        blocks.append(Field(f"Selected lines{where}", rows, indent="  "))
     for path, lines in context.restorable:
-        blocks.append(Note(f"Imports omitidos por estarem nas dependências, enviados se uma dependência sair, "
-                           f"em {_path_label(path)}: " + ", ".join(map(str, lines)), "info"))
+        blocks.append(Note(f"Imports in {_path_label(path)} covered by dependencies may be sent if a dependency "
+                           "is omitted. Lines: " + ", ".join(map(str, lines)), "info"))
     if context.may_reduce:
-        subset = "parte destas linhas" if excerpts else (
-            "alguns destes arquivos" if len(context.paths) > 1 else "parte do arquivo")
-        blocks.append(Note(f"O limite de tamanho pode reduzir o envio a {subset}.", "warn"))
-    blocks.append(Line("Vale para as próximas perguntas desta conversa; /contexto off para parar.", "muted"))
+        subset = "these lines" if excerpts else ("these files" if len(context.paths) > 1 else "this file")
+        blocks.append(Note(f"The size limit may restrict the request to part of {subset}.", "warn"))
+    blocks.append(Line("Approval covers future questions in this chat. Use /context off to stop.", "muted"))
     emit(*blocks)
 
 
-def _history_usage(session: Session):
-    yield "Turnos em memória", f"{len(session.chat.history)}/{MAX_PAIRS}"
-    if session.chat.last_history_window is not None:
-        sent, available = session.chat.last_history_window
-        yield "Turnos anteriores no último prompt respondido", f"{sent} de {available}"
+def _history_text_bytes(session: Session) -> int:
+    """Text kept in memory, excluding JSON framing and separators added for the provider."""
+    full = sum(len(text.encode("utf-8")) for pair in session.chat.history for text in pair)
+    return full + sum(len(text.encode("utf-8")) for text in session.chat.excerpts)
 
 
 def _lookup_usage(session):
     cache = session.lookup_cache
-    files = _count(len(cache.blobs.files), "arquivo", "arquivos")
-    reads = _count(cache.blobs.hits, "leitura evitada", "leituras evitadas")
-    searches = _count(cache.search_hits, "reutilização", "reutilizações")
-    return f"{files}, {cache.blobs.size_bytes} bytes UTF-8, {reads}, {searches} da análise de busca"
+    files = _count(len(cache.blobs.files), "file", "files")
+    reads = _count(cache.blobs.hits, "read avoided", "reads avoided")
+    searches = _count(cache.search_hits, "search cache hit", "search cache hits")
+    return f"{files}, {cache.blobs.size_bytes} UTF-8 bytes, {reads}, {searches}"
 
 
 def show_cache(session: Session):
-    if _rich():
-        emit(*_cache_blocks(session))
-        return
-    context_bytes = session.chat.context.size_bytes if session.chat.context else 0
-    history_bytes = sum(len(text.encode("utf-8")) for pair in session.chat.history for text in pair)
-    print(f"Limite local do prompt: {session.budget} bytes UTF-8")
-    print(f"Contexto Git em memória: {context_bytes} bytes UTF-8")
-    base_context = getattr(session.chat.context, "base_context", None)
-    if base_context is not None:
-        base_bytes = base_context.size_bytes
-        print(f"Recorte-base Git em memória: {base_bytes} bytes UTF-8 (separado do contexto máximo preparado)")
-    print(f"Texto do histórico em memória: {history_bytes} bytes UTF-8")
-    for label, value in _history_usage(session):
-        print(f"{label}: {value}")
-    print(f"Contextos Git preparados: {session.chat.builds} · Reutilizações: {session.chat.hits}")
-    print(f"Entradas no cache de AST da sessão: {len(session.ast_cache.entries)}/{session.ast_cache.capacity}")
+    """Show the same local and reported counters in the console and in pipes."""
+    def measured(label, number, unit=""):
+        if number is None:
+            return Field(label, "unavailable", tone="muted")
+        return Field(label, f"{number}{unit}")
+
+    chat = session.chat
+    utf8 = " UTF-8 bytes"
+    blocks = [
+        Title("Session cache"),
+        measured("Local prompt limit", session.budget, utf8),
+        measured("Git context in memory", chat.context.size_bytes if chat.context else 0, utf8),
+    ]
+    base = getattr(chat.context, "base_context", None)
+    if base is not None:
+        blocks.append(Field("Base Git slice in memory", f"{base.size_bytes}{utf8} (stored separately)"))
+    blocks += [
+        measured("Stored chat text", _history_text_bytes(session), utf8),
+        Field("Full turns in memory", f"{len(chat.history)}/{MAX_PAIRS}"),
+    ]
+    if chat.excerpts:
+        blocks.append(Field("Compacted turns", len(chat.excerpts)))
+    if chat.last_history_window is not None:
+        sent, available = chat.last_history_window
+        blocks.append(Field("Previous turns in last prompt", f"{sent} of {available}"))
+    blocks += [
+        Field("Git contexts prepared", chat.builds),
+        Field("Git contexts reused", chat.hits),
+        Field("Session AST cache", f"{len(session.ast_cache.entries)}/{session.ast_cache.capacity}"),
+    ]
     if session.lookup_cache.partition is not None:
-        print(f"Cache de leitura e busca: {_lookup_usage(session)}")
+        blocks.append(Field("Read and search cache", _lookup_usage(session)))
     if session.last_ast_usage:
-        print(f"ASTs na última análise local: preparadas {session.last_ast_usage['ast_parses']} · "
-              f"reutilizadas {session.last_ast_usage['ast_cache_hits']}")
-    size = session.chat.last_prompt_bytes
-    latest = f"{size} bytes UTF-8" if size is not None else "não informado"
-    print(f"Último prompt: {latest}")
-    elapsed = session.chat.last_elapsed_ms
-    print(f"Duração local em ms na última resposta: {elapsed if elapsed is not None else 'não informado'}")
-    usage = {key: value for key, value in (session.chat.last_usage or {}).items() if type(value) is int and value >= 0}
-    provider = session.chat.last_provider or session.provider
+        blocks.append(Field("Last local analysis", f"parsed {session.last_ast_usage['ast_parses']} · "
+                                                    f"reused {session.last_ast_usage['ast_cache_hits']}"))
+    provider = chat.last_provider or session.provider
+    blocks += [
+        Title("Last response", level=2),
+        measured("Last prompt", chat.last_prompt_bytes, utf8),
+        measured("Local duration (ms)", chat.last_elapsed_ms),
+        Title("Reported tokens", level=2, note=provider),
+    ]
+    usage = {key: value for key, value in (chat.last_usage or {}).items() if type(value) is int and value >= 0}
     claude = provider == "claude-code"
-    input_label = "Tokens de entrada sem cache" if claude else "Tokens de entrada"
-    for keys, label in ((("input_tokens",), input_label),
-                        (("output_tokens",), "Tokens de saída"),
-                        (("cached_input_tokens",), "Tokens lidos do cache"),
-                        (("cache_creation_input_tokens", "cache_write_input_tokens"), "Tokens gravados no cache")):
-        value = next((usage[key] for key in keys if key in usage), "não informado")
-        print(f"{label} na última resposta: {value}")
+    blocks += [
+        measured("Uncached input tokens" if claude else "Input tokens", usage.get("input_tokens")),
+        measured("Output tokens", usage.get("output_tokens")),
+        measured("Tokens read from cache", usage.get("cached_input_tokens")),
+        measured("Tokens written to cache", usage.get("cache_creation_input_tokens", usage.get("cache_write_input_tokens"))),
+    ]
     if claude:
-        source = session.chat.last_usage_source
+        source = chat.last_usage_source
         total = token_counts(usage, provider)[TOTAL_INPUT] if source == "result" else None
-        value = total if total is not None else "não informado"
-        print(f"Tokens de entrada total na última resposta: {value}")
+        blocks.append(measured("Total input tokens", total))
         if source == "assistant_message":
-            print("Uso parcial informado pela mensagem do assistente.")
+            blocks.append(Note("Partial usage from the assistant message.", "info"))
     elif provider == "codex" and "input_tokens" in usage:
-        print("A entrada do Codex já inclui as leituras do cache.")
-
-
-def _cache_blocks(session: Session) -> list:
-    """Rich /cache: the same numbers as the plain report, as fields under two headings."""
-    def value(item, unit=""):
-        return Field(*item, tone="muted") if item[1] == "não informado" else Field(item[0], f"{item[1]}{unit}")
-
-    utf8 = " bytes UTF-8"
-    blocks = [Title("Cache da sessão"), Field("Limite do prompt", f"{session.budget}{utf8}"),
-              Field("Contexto Git", f"{session.chat.context.size_bytes if session.chat.context else 0}{utf8}")]
-    base_context = getattr(session.chat.context, "base_context", None)
-    if base_context is not None:
-        blocks.append(Field("Recorte-base Git", f"{base_context.size_bytes}{utf8} (fora do contexto máximo)"))
-    history_bytes = sum(len(text.encode("utf-8")) for pair in session.chat.history for text in pair)
-    blocks.append(Field("Histórico", f"{history_bytes}{utf8}"))
-    blocks.extend(Field(label, value) for label, value in _history_usage(session))
-    blocks += [Field("Contextos preparados", session.chat.builds),
-               Field("Reutilizações", session.chat.hits),
-               Field("Cache de AST", f"{len(session.ast_cache.entries)}/{session.ast_cache.capacity} entradas")]
-    if session.lookup_cache.partition is not None:
-        blocks.append(Field("Cache de leitura e busca", _lookup_usage(session)))
-    if session.last_ast_usage:
-        blocks.append(Field("ASTs na última análise", f"preparadas {session.last_ast_usage['ast_parses']} · "
-                                                     f"reutilizadas {session.last_ast_usage['ast_cache_hits']}"))
-    blocks.append(Title("Última resposta", level=2))
-    size, elapsed = session.chat.last_prompt_bytes, session.chat.last_elapsed_ms
-    blocks += [value(("Prompt", "não informado" if size is None else size), utf8),
-               value(("Duração local", "não informado" if elapsed is None else elapsed), " ms")]
-    usage = {key: value_ for key, value_ in (session.chat.last_usage or {}).items()
-             if type(value_) is int and value_ >= 0}
-    provider = session.chat.last_provider or session.provider
-    claude = provider == "claude-code"
-    blocks.append(Title("Tokens da última resposta", level=2))
-    for keys, label in ((("input_tokens",), "Entrada sem cache" if claude else "Entrada"),
-                        (("output_tokens",), "Saída"), (("cached_input_tokens",), "Lidos do cache"),
-                        (("cache_creation_input_tokens", "cache_write_input_tokens"), "Gravados no cache")):
-        blocks.append(value((label, next((usage[key] for key in keys if key in usage), "não informado"))))
-    if claude:
-        source = session.chat.last_usage_source
-        total = token_counts(usage, provider)[TOTAL_INPUT] if source == "result" else None
-        blocks.append(value(("Entrada total", "não informado" if total is None else total)))
-        if source == "assistant_message":
-            blocks.append(Note("Uso parcial informado pela mensagem do assistente.", "info"))
-    elif provider == "codex" and "input_tokens" in usage:
-        blocks.append(Note("A entrada do Codex já inclui as leituras do cache.", "info"))
-    return blocks
+        blocks.append(Note("Codex input already includes tokens read from the cache.", "info"))
+    emit(*blocks)

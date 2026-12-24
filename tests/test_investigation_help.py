@@ -123,20 +123,22 @@ def welcome(provider, width, monkeypatch, capsys):
 @pytest.mark.parametrize("width", [None, 24, 60, 100], ids=["text", "24", "60", "100"])
 def test_welcome_login_matches_selected_provider_without_extra_actions(provider, width, monkeypatch, capsys):
     text = welcome(provider, width, monkeypatch, capsys)
-    expected = "/login claude-code" if provider == "claude-code" else "/login entrar"
-    other = "/login entrar" if provider == "claude-code" else "/login claude-code"
+    expected = "/login claude-code" if provider == "claude-code" else "/login sign-in"
+    other = "/login sign-in" if provider == "claude-code" else "/login claude-code"
     assert expected in text and other not in text
-    assert len([line for line in text.splitlines() if line.split() and line.split()[0] in COMMANDS]) == 4
+    actions = [line.split()[0] for line in text.splitlines() if line.lstrip().startswith("/")]
+    assert actions == ["/login", "/analyze", "/skill", "/help"]
     if width is not None:
         assert all(get_cwidth(line) <= width for line in text.splitlines())
 
 
 @pytest.mark.parametrize("width", [None, 24, 60, 100], ids=["text", "24", "60", "100"])
 def test_welcome_exposes_the_case_help_journey(width, monkeypatch, capsys):
-    # The welcome now points to /ajuda (simplified layout); its footer leads to /ajuda investigação.
     text = welcome("codex", width, monkeypatch, capsys)
-    assert any(line.split()[:1] == ["/ajuda"] for line in text.splitlines())
-    terminal.Session().execute("/ajuda")  # the screen the welcome points to leads to the case commands
+    assert any(line.split()[:1] == ["/help"] for line in text.splitlines())
+    terminal.Session().execute("/help")
+    assert "/cases" in capsys.readouterr().out
+    terminal.Session().execute("/ajuda")
     assert "/ajuda investigação" in " ".join(capsys.readouterr().out.split())
 
 
@@ -146,7 +148,7 @@ def test_provider_command_remains_a_local_selection(capsys):
         session.execute(f"/provedor {provider}")
         assert session.provider == provider
         session.execute("/provedor")
-    assert "Destino" in capsys.readouterr().out
+    assert "Destination" in capsys.readouterr().out
 
 @pytest.mark.parametrize("title", COMMAND_GROUPS)
 @pytest.mark.parametrize("accentless", [False, True], ids=["title", "without-accents"])
@@ -201,5 +203,5 @@ def test_budget_unit_is_explicit_in_help_completion_toolbar_and_prompt_guide(cap
         text = "".join(value for _, value in ui._toolbar())
         assert "/orcamento [BYTES]" in text and "bytes UTF-8" in text
         assert get_cwidth(text) <= width
-    row = next(line for line in conversation._GUIDE.splitlines() if line.startswith("/orcamento "))
-    assert row == "/orcamento [BYTES]"
+    row = next(line for line in conversation._GUIDE.splitlines() if line.startswith("/budget "))
+    assert row == "/budget [BYTES]"

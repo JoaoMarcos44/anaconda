@@ -118,8 +118,8 @@ class Alvo {
     assert sent == ["\n".join((settings.instructions, expanded.text, message("user", first)))]
     assert confirms == [((path,), (1, 2, 4, 5), expanded.text)]
     preview = capsys.readouterr().out
-    assert "Linhas da fatia: 1, 2, 4, 5" in preview
-    assert "O limite de tamanho pode reduzir o envio a parte destas linhas." in preview
+    assert "Selected lines: 1, 2, 4, 5" in preview
+    assert "The size limit may restrict the request to part of these lines." in preview
     first_receipt, = recent_attempts(profile, first_result["attempt_id"])
     assert first_receipt["selection_id"] == hashlib.sha256(expanded.text.encode("utf-8")).hexdigest()
 
@@ -572,8 +572,12 @@ class Alvo {
     scope = conversation.GitScope(repo, "src", profile)
     first = "Confira calcular() em Alvo.java."
     follow = "Na mesma análise, explique o valor retornado quando a operação termina normalmente."
-    settings = conversation.ChatSettings(budget=2171)  # Removing standalone braces reduces the first prompt. The lens guide adds 87 bytes.
     chat = conversation.Conversation()
+    # Set the exact boundary from an offline preview so changes to the guide cannot shift it.
+    preview = chat.preview(first, conversation.ChatSettings(budget=3500), scope)
+    assert preview.prompt_bytes <= 2171
+    settings = conversation.ChatSettings(budget=preview.prompt_bytes)
+    assert not sent and chat.context is None
     confirms = []
     session = terminal.Session(data_dir=profile)
     monkeypatch.setattr("builtins.input", lambda _: "sim")
@@ -586,7 +590,7 @@ class Alvo {
     expanded = chat.context
     assert confirms == [(1, 2, 3, 4, 6, 7)]
     assert envelope.AUXILIARY in sent[0]
-    assert "O limite de tamanho pode reduzir o envio a parte destas linhas." in capsys.readouterr().out
+    assert "The size limit may restrict the request to part of these lines." in capsys.readouterr().out
 
     def unexpected_build(*_):
         pytest.fail("A recuperação do recorte não deve reler o Git ou chamar o JDK")

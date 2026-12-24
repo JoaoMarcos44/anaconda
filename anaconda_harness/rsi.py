@@ -18,7 +18,8 @@ import sys
 import time
 from typing import Callable, Sequence
 
-from . import implementation
+from . import codex_models, implementation
+from .engineering_context import is_test_path
 from .display import safe_text
 from .contained_files import regular_file
 from .ledger import patch_attempt, transition_patch
@@ -28,8 +29,9 @@ from .patching import applied_reasons, validate_patch
 from .policy import policy_for
 from .processes import temporary_workdir
 from .provider_usage import ESTIMATED_COST, TOTAL, token_counts
+from .review import validate_settings
 from .sandbox_git import SandboxError, _git, apply_patch, execute_reviewed as execute, with_worktree
-from .snapshot import repository_root
+from .snapshot import repository_root, tree_paths
 
 
 EVALUATOR = "benchmarks/ab_contexto.py"
@@ -44,22 +46,20 @@ MAX_OUTPUT_TOKENS = 32_000  # Maximum expected output per cycle, configurable wi
 CONFIRMATION = "RSI"
 PATCH_APPROVAL = "EXECUTAR"
 _ISOLATION = (
-    "No Linux, o Bubblewrap isola a rede e restringe os arquivos visíveis"
-    if sys.platform == "linux" else "Neste sistema a rede e os arquivos locais ficam acessíveis"
+    "On Linux, Bubblewrap isolates the network and restricts visible files"
+    if sys.platform == "linux" else "The network and local files remain accessible on this system"
 )
 LIMITATIONS = (
-    "a base roda localmente antes de gerar propostas. A execução de cada candidato em worktree descartável "
-    "requer revisão e aprovação explícita do diff. " + _ISOLATION,
-    "orçamento de tokens/custo é conferido entre ciclos com reserva (entrada estimada + saída máxima "
-    "configurada no 1º ciclo, depois o maior ciclo visto); a saída máxima não é imposta ao provedor, então "
-    "uma única resposta ainda pode ultrapassá-lo",
-    "o código do candidato roda no MESMO processo do avaliador, que já carregou o gabarito; a barreira contra "
-    "introspecção/oráculo é só heurística (validate_patch); o RSI recomputa os agregados a partir dos casos e "
-    "confere faixas, mas um candidato que forje casos E agregados coerentes ainda passa por essa conferência; "
-    "revisão humana é obrigatória antes de /aplicar",
-    "o portão da suíte é heurístico e contornável (por exemplo, por monkeypatch de _pytest num conftest ou "
-    "teste do candidato); o avaliador roda num worktree novo com o diff reaplicado, mas a revisão humana "
-    "continua obrigatória antes de /aplicar",
+    "The baseline runs locally before proposals are generated. Running a candidate in a disposable worktree "
+    "requires explicit review and approval of its diff. " + _ISOLATION,
+    "Token and cost budgets are checked between cycles. The first reservation uses estimated input plus configured "
+    "maximum output. Later reservations use the largest observed cycle. The provider does not enforce this output "
+    "estimate, so one response may exceed the budget",
+    "The evaluator loads expected results and runs candidate code in the same process. Isolation of reference data "
+    "is heuristic. Recomputing aggregates and checking ranges cannot verify the authenticity of consistent case "
+    "results. Review the change before using /apply",
+    "The test suite is a heuristic check. The evaluator reapplies the diff in a fresh worktree. "
+    "A human must still review the change before using /apply",
 )
 OUTSIDE_WORKTREE_CODE = 97
 # Rejection reasons enter the next request. Keep them fixed and independent of candidate output.
@@ -124,7 +124,7 @@ def _consistent(overall: dict, lines: list) -> bool:
                 "bytes_total": sum(line["bytes"] for line in lines)}
     averages = {"recall_essenciais_medio": "recall_essenciais", "precisao_relevantes_media": "precisao_relevantes"}
     return (all(_integer(overall.get(k)) and overall[k] == v for k, v in integers.items())
-            and all(_fraction(overall.get(k)) and math.isclose(overall[k], statistics.fmean(l[c] for l in lines),
+            and all(_fraction(overall.get(k)) and math.isclose(overall[k], statistics.fmean(line[c] for line in lines),
                                                            abs_tol=1e-9) for k, c in averages.items()))
 
 
@@ -141,8 +141,13 @@ class Budget:
                 "max_custo_usd": self.max_cost_usd, "prazo_s": self.timeout_s}
 
     def __post_init__(self):
-        if self.max_cycles < 1 or self.max_tokens < 1 or self.max_cost_usd <= 0 or self.timeout_s <= 0:
-            raise ValueError("O orçamento exige ciclos, tokens, custo e prazo positivos.")
+        values = (self.max_cycles, self.max_tokens, self.max_cost_usd, self.timeout_s)
+        try:
+            valid = all(not isinstance(value, bool) and math.isfinite(value) and value > 0 for value in values)
+        except (OverflowError, TypeError):
+            valid = False
+        if not valid or self.max_cycles < 1 or self.max_tokens < 1:
+            raise ValueError("O orçamento exige ciclos, tokens, custo e prazo positivos e finitos.")
 
 
 @dataclass(frozen=True)
@@ -338,10 +343,7 @@ def _head(root: Path) -> str:
 
 
 def _inventory(root: Path, commit: str) -> frozenset[str]:
-    result = _git(root, ["ls-tree", "-r", "--name-only", commit])
-    if result.code != 0:
-        raise ValueError("Não foi possível listar o commit base.")
-    return frozenset(line for line in result.output.splitlines() if line)
+    return frozenset(tree_paths(root, commit))
 
 
 def freeze_evaluator(root: Path, commit: str, data_dir: Path) -> tuple[Path, str]:
@@ -467,10 +469,17 @@ def _apply_checked(worktree: Path, diff: str) -> list[str]:
 
 
 def _candidate(ctx: _Context, diff: str, inventory, policy,
-               approve_patch: Callable[[str, str], bool]) -> tuple[list[str], Metrics | None]:
+               approve_patch: Callable[[str, str], bool], *,
+               target_paths: Sequence[str] = ()) -> tuple[list[str], Metrics | None]:
     validation = validate_patch(diff, inventory, policy)
     if not validation.accepted:
         return list(validation.reasons), None
+    if target_paths and any(
+        path not in target_paths and not (path.startswith("tests/") and path not in inventory
+                                          and implementation._new_test(path))
+        for path in validation.files
+    ):
+        return ["patch contém arquivo fora dos alvos autorizados ou teste novo permitido"], None
     # Keep validation pure until the operator reviews the exact diff and confirms its digest.
     # Only then may the proposed changes reach a worktree or a process.
     if not approve_patch(diff, validation.sha256):
@@ -500,10 +509,12 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             return [EVALUATOR_FAILED], None
 
 
-def _run_cycle(ctx, base, request, generate_patch, approve_patch, data_dir, inventory, policy, journal_hash):
+def _run_cycle(ctx, base, request, generate_patch, approve_patch, data_dir, inventory, policy, journal_hash,
+               target_paths=()):
     with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request)) as patch_id:
         proposal = generate_patch(request)
-        reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch)
+        reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch,
+                                        target_paths=target_paths)
         if candidate is not None:
             accepted, reason = Guard().decide(base, candidate)
             reasons = [] if accepted else [reason]
@@ -521,22 +532,30 @@ def _run_cycle(ctx, base, request, generate_patch, approve_patch, data_dir, inve
     return proposal, CycleResult(patch_id, state, tuple(reasons), candidate)
 
 
+def _verify_dev_set(root: Path, dev_set: Path) -> str:
+    root = Path(root).resolve()
+    dev_set = Path(dev_set).resolve()
+    if dev_set.is_relative_to(root) or root.is_relative_to(dev_set):
+        raise ValueError("O conjunto selado deve ficar fora do repositório e separado dele.")
+    return verify_seal(dev_set)
+
+
 def _prepare(repo: Path, dev_set: Path, data_dir: Path, evaluate, command_suite) -> _Context:
     root = repository_root(repo)
     dev_set = Path(dev_set).resolve()
-    if dev_set.is_relative_to(Path(root).resolve()):
-        raise ValueError("O conjunto selado deve ficar fora do repositório.")
+    manifest_sha = _verify_dev_set(root, dev_set)
     commit = _head(root)
     evaluator, sha = freeze_evaluator(root, commit, data_dir)
     suite = tuple(command_suite or (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"))
-    return _Context(root, commit, dev_set, evaluator, sha, evaluate, suite, verify_seal(dev_set))
+    return _Context(root, commit, dev_set, evaluator, sha, evaluate, suite, manifest_sha)
 
 
 def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], Proposal], evaluate: Callable,
                    approve_patch: Callable[[str, str], bool], budget: Budget, data_dir: Path,
                    command_suite: Sequence[str] | None = None,
                    clock: Callable[[], float] = time.monotonic, reserve_tokens: int = 0,
-                   reserve_cost: float = 0.0) -> Report:
+                   reserve_cost: float = 0.0, target_paths: Sequence[str] = (),
+                   expected_commit: str | None = None) -> Report:
     """Run budgeted cycles from HEAD and leave approved patches pending human application."""
     start = clock()
     data_dir = Path(data_dir)
@@ -546,6 +565,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         reserve = reserve_tokens
         try:
             ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite)
+            if expected_commit is not None and ctx.commit != expected_commit:
+                raise ValueError("O commit mudou desde a estimativa. Repita o pedido.")
             with with_worktree(ctx.root, ctx.commit) as worktree:
                 data_base, base = _measure(ctx, worktree)
             ctx = replace(ctx, references=_references(data_base))
@@ -558,7 +579,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                                      reserve, reserve_cost)) is None:
                 request = metrics_request(data_base, previous)
                 proposal, result = _run_cycle(ctx, base, request, generate_patch, approve_patch, data_dir,
-                                                inventory, policy, journal_hash)
+                                                inventory, policy, journal_hash, target_paths)
                 cycles.append(result)
                 tokens, cost = tokens + proposal.tokens, cost + proposal.cost_usd
                 reserve, reserve_cost = max(reserve, proposal.tokens), max(reserve_cost, proposal.cost_usd)
@@ -591,10 +612,29 @@ def _valid_cost(value) -> bool:
 
 def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider: str, model: str,
                               blue: bool = False, usd_per_mtok: float = USD_PER_MILLION_TOKENS,
-                              max_output: int = MAX_OUTPUT_TOKENS):
+                              max_output: int = MAX_OUTPUT_TOKENS, target_paths: Sequence[str] = (),
+                              expected_commit: str | None = None, expected_targets: Sequence[str] | None = None,
+                              effort: str | None = None, deadline: float | None = None):
+    target_paths = tuple(target_paths)
+    expected_targets = tuple(expected_targets) if expected_targets is not None else target_paths
+    if effort is not None and (not isinstance(deadline, (int, float)) or isinstance(deadline, bool)
+                               or not math.isfinite(deadline)):
+        raise ValueError("Um esforço explícito exige prazo absoluto finito.")
+
     def generate(request: str) -> Proposal:
-        preparation = implementation.prepare(repo, scope, data_dir, request)
-        reply = implementation.send(preparation.prompt, provider, model, blue)
+        if effort is not None and deadline is not None and time.monotonic() >= deadline:
+            raise ValueError("O prazo do ciclo esgotou antes do envio.")
+        preparation = implementation.prepare(repo, scope, data_dir, request, target_paths=target_paths)
+        if expected_commit is not None and preparation.commit != expected_commit:
+            raise ValueError("O commit mudou desde a estimativa. Repita o pedido.")
+        if expected_targets and set(preparation.targets) != set(expected_targets):
+            raise ValueError("Os alvos mudaram desde a estimativa. Repita o pedido.")
+        if effort is not None and deadline is not None:
+            if time.monotonic() >= deadline:
+                raise ValueError("O prazo do ciclo esgotou antes do envio.")
+            reply = implementation.send(preparation.prompt, provider, model, blue, effort=effort, deadline=deadline)
+        else:
+            reply = implementation.send(preparation.prompt, provider, model, blue)
         total = token_counts(reply.usage, provider)[TOTAL]
         # If usage is missing, reserve estimated input and the configured output limit.
         tokens = total if total is not None else preparation.estimated_tokens + max_output
@@ -618,15 +658,15 @@ def _status(args) -> int:
     try:
         total, last_digest = _chain(path, recent=recent)
     except IntegrityViolation as exc:
-        return _status_error(args.format, "invalid", f"Diário RSI: ADULTERADO — {exc}")
+        return _status_error(args.format, "invalid", f"RSI journal verification failed: {safe_text(exc)}")
     except (OSError, UnicodeError):
-        return _status_error(args.format, "unreadable", f"Não foi possível ler o diário RSI em {safe_text(path)}.")
+        return _status_error(args.format, "unreadable", f"Could not read the RSI journal at {safe_text(path)}.")
     summary = [_summarize_entry(entry) for entry in recent]
     if args.format == "json":
         print(json.dumps({"status": "verified", "total": total, "last_sha256": last_digest if total else None,
                           "recent": summary}))
         return 0
-    print(f"Diário RSI íntegro: {total} entradas ({safe_text(path)}).")
+    print(f"RSI journal verified: {total} entries ({safe_text(path)}).")
     for entry in summary:
         print(f"  {entry['seq']:>4} {safe_text(entry['tipo']):<9} "
               f"{safe_text(entry['patch_id'])} {safe_text(entry['detalhe'])}")
@@ -658,54 +698,112 @@ def _terminal_diff(diff: str) -> str:
 
 
 def _approve_patch_cli(diff: str, sha256: str) -> bool:
-    print("\nDiff proposto pelo modelo; revise antes de permitir qualquer aplicação ou execução:")
+    print("\nReview this proposed diff before allowing any execution or edits.")
     print(f"SHA-256: {sha256}")
     visible = _terminal_diff(diff)
     print(visible, end="" if visible.endswith("\n") else "\n")
     expected = f"{PATCH_APPROVAL} {sha256[:12]}"
     try:
-        response = input(f"Digite {expected} para executar este patch no worktree descartável: ")
+        response = input(f"Type {expected} to run this patch in a disposable worktree: ")
     except EOFError:
         response = ""
     return response.strip() == expected
 
 
 def _cycle(args) -> int:
-    if not args.authorized or args.repo is None or args.dev_set is None or not args.scope:
-        print("anaconda rsi ciclo exige --repo, --dev-set, --scope e --authorized. Nada foi enviado.", file=sys.stderr)
+    if args.repo is None or not args.scope or (not args.preview and (not args.authorized or args.dev_set is None)):
+        if args.preview:
+            print("anaconda rsi cycle --preview requires --repo and --scope. Nothing was sent.", file=sys.stderr)
+            return 2
+        print("anaconda rsi cycle requires --repo, --dev-set, --scope and --authorized. Nothing was sent.", file=sys.stderr)
         return 2
+    model = args.model if args.model is not None else implementation_default(args.provider)
+    validate_settings(args.provider, model, args.blue, None)
+    if args.effort is not None:
+        codex_models.validate_effort(args.provider, model, args.effort)
     budget = Budget(args.max_cycles, args.max_tokens, args.max_cost, args.deadline)
-    verify_seal(args.dev_set)
-    if args.max_output < 1 or args.usd_per_mtok <= 0:
-        print("--max-saida e --usd-por-mtok devem ser positivos. Nada foi enviado.", file=sys.stderr)
+    if args.max_output < 1 or not math.isfinite(args.usd_per_mtok) or args.usd_per_mtok <= 0:
+        print("--max-output and --usd-per-mtok must be positive and finite. Nothing was sent.", file=sys.stderr)
         return 2
-    estimated = implementation.prepare(args.repo, args.scope, args.ledger_dir, "estimativa").estimated_tokens
+    if args.dev_set is not None:
+        _verify_dev_set(repository_root(args.repo), args.dev_set)
+    scope = implementation.option_path(args.scope)
+    target_paths = tuple(implementation.option_path(path) for path in args.target)
+    if any(is_test_path(path) for path in target_paths):
+        raise ValueError("Select production files only with --target.")
+    preparation = implementation.prepare(args.repo, scope, args.ledger_dir, "estimativa",
+                                         target_paths=target_paths, preview=args.preview)
+    if target_paths and set(preparation.targets) != set(target_paths):
+        raise ValueError("The selection differs from the requested targets. Try again.")
+    estimated = preparation.estimated_tokens
     reserve = estimated + args.max_output  # Estimated input plus configured maximum output.
-    reserve_cost = reserve * args.usd_per_mtok / 1_000_000
-    print(f"Orçamento: até {budget.max_cycles} ciclos, {budget.max_tokens} tokens, "
-          f"US$ {budget.max_cost_usd:.2f}, prazo {budget.timeout_s:.0f} s.")
-    print(f"Estimativa: ~{estimated} tokens de entrada + até {args.max_output} de saída por ciclo "
-          f"(~US$ {reserve_cost:.2f}); até ~{reserve * budget.max_cycles} tokens em {budget.max_cycles} "
-          f"ciclos. Provedor: {args.provider}.")
-    print("Limitação: " + LIMITATIONS[0] + ".")
     try:
-        response = input(f"Digite {CONFIRMATION} para iniciar: ")
+        reserve_cost = reserve * (args.usd_per_mtok / 1_000_000)
+    except OverflowError:
+        raise ValueError("The estimated budget exceeds the numeric limit.") from None
+    if not math.isfinite(reserve_cost):
+        raise ValueError("The estimated budget must be finite.")
+    if args.preview:
+        print("Local RSI cycle preview")
+        print(f"Commit: {safe_text(preparation.commit)}")
+        print(f"Model: {safe_text(model)} · {args.provider}")
+        print("Selected production files:")
+        for path in preparation.targets:
+            if not is_test_path(path):
+                print(f"  - {safe_text(path)}")
+        other_files = tuple(path for path in preparation.targets if is_test_path(path))
+        if other_files:
+            print("Existing tests in the selection:")
+            for path in other_files:
+                print(f"  - {safe_text(path)}")
+        if preparation.neighbors:
+            print("Related signatures (read-only):")
+            for path in preparation.neighbors:
+                print(f"  - {safe_text(path)}")
+        print("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
+    print(f"Budget: up to {budget.max_cycles} cycles, {budget.max_tokens} tokens, "
+          f"USD {budget.max_cost_usd:.2f}, deadline {budget.timeout_s:.0f} s.")
+    if args.effort is not None:
+        print(f"Requested effort: {safe_text(args.effort)}.")
+        if args.effort == "persistent":
+            print("Persistent can use more tokens. The budget applies between cycles. "
+                  "A single response can still exceed the estimate.")
+    print(f"Estimate: ~{estimated} input tokens + up to {args.max_output} output tokens per cycle "
+          f"(~USD {reserve_cost:.2f}). Up to ~{reserve * budget.max_cycles} tokens across {budget.max_cycles} "
+          f"cycles. Provider: {args.provider}.")
+    if args.preview:
+        print("Preview complete. Nothing was sent or executed.")
+        return 0
+    print("Execution notice: " + LIMITATIONS[0] + ".")
+    try:
+        response = input(f"Type {CONFIRMATION} to start: ")
     except EOFError:
         response = ""
     if response.strip() != CONFIRMATION:
-        print("Cancelado. Nada foi enviado.")
+        print("Cancelled. Nothing was sent.")
         return 1
-    generate = implementation_generator(args.repo, args.scope, args.ledger_dir, provider=args.provider,
-                                      model=args.model or implementation_default(args.provider),
-                                      blue=args.blue, usd_per_mtok=args.usd_per_mtok, max_output=args.max_output)
+    effort_options = {}
+    if args.effort is not None:
+        deadline = time.monotonic() + budget.timeout_s
+        if not math.isfinite(deadline):
+            raise ValueError("O prazo absoluto do ciclo deve ser finito.")
+        effort_options = {"effort": args.effort, "deadline": deadline}
+    generate = implementation_generator(args.repo, scope, args.ledger_dir, provider=args.provider,
+                                      model=model, blue=args.blue, usd_per_mtok=args.usd_per_mtok,
+                                      max_output=args.max_output,
+                                      target_paths=preparation.targets if target_paths else (),
+                                      expected_commit=preparation.commit, expected_targets=preparation.targets,
+                                      **effort_options)
     report = execute_cycle(args.repo, args.dev_set, generate_patch=generate, evaluate=evaluate_with_ab,
                                approve_patch=_approve_patch_cli, budget=budget,
-                               data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost)
-    print(f"Parada: {report.stop}; base {report.base.to_record()}; tokens {report.tokens}; "
-          f"custo US$ {report.cost_usd:.2f}.")
+                               data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
+                               target_paths=preparation.targets if target_paths else (),
+                               expected_commit=preparation.commit)
+    print(f"Stopped: {report.stop}. Baseline: {report.base.to_record()}. Tokens: {report.tokens}. "
+          f"Estimated cost: USD {report.cost_usd:.2f}.")
     for c in report.cycles:
         print(f"  {safe_text(c.patch_id)} {safe_text(c.state)} {safe_text('; '.join(c.reasons)[:200])}")
-    print("Aceitos ficam VALIDADO; aplique só após revisão com /aplicar ID.")
+    print("Accepted patches remain validated. Review each diff before using /apply PATCH_ID.")
     return 0
 
 
@@ -715,15 +813,19 @@ def implementation_default(provider: str) -> str:
 
 
 def main_cli(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="anaconda rsi", description="Ciclo de autoaprimoramento com guarda.")
+    parser = argparse.ArgumentParser(prog="anaconda rsi", description="Preview and review changes to ANACONDA under a fixed budget.")
     sub = parser.add_subparsers(dest="action", required=True)
-    status = sub.add_parser("status", help="verificar o diário selado e mostrar as últimas entradas")
+    status = sub.add_parser("status", help="verify the local journal and show recent entries")
     status.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
-    status.add_argument("--format", choices=("text", "json"), default="text", help="formato da saída do diário")
-    cycle = sub.add_parser("ciclo", aliases=["cycle"], help="rodar ciclos com orçamento; exige --authorized e confirmação")
+    status.add_argument("--format", choices=("text", "json"), default="text", help="journal output format")
+    cycle = sub.add_parser("cycle", aliases=["ciclo"], help="preview or run a budgeted cycle")
     cycle.add_argument("--repo", type=Path)
     cycle.add_argument("--dev-set", type=Path)
     cycle.add_argument("--scope")
+    cycle.add_argument("--preview", "--previa", dest="preview", action="store_true",
+                       help="preview locally without submitting requests or running the project")
+    cycle.add_argument("--target", "--alvo", dest="target", action="append", default=[],
+                       help="select a production file in scope. Repeat for more files")
     cycle.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
     cycle.add_argument("--max-cycles", "--max-ciclos", type=int, default=3)
     cycle.add_argument("--max-tokens", type=int, default=200_000)
@@ -731,14 +833,15 @@ def main_cli(argv: Sequence[str]) -> int:
     cycle.add_argument("--deadline", "--prazo", type=float, default=7200.0)
     cycle.add_argument("--usd-per-mtok", "--usd-por-mtok", type=float, default=USD_PER_MILLION_TOKENS)
     cycle.add_argument("--max-output", "--max-saida", type=int, default=MAX_OUTPUT_TOKENS,
-                       help="limite de tokens de saída por ciclo usado na reserva de orçamento")
+                       help="reserve this many output tokens per cycle")
     cycle.add_argument("--provider", choices=("claude-code", "codex"), default="claude-code")
     cycle.add_argument("--model")
+    cycle.add_argument("--effort", "--esforco", dest="effort", help="reasoning level. Use persistent only with gpt-6.3-astra")
     cycle.add_argument("--blue", action="store_true")
     cycle.add_argument("--authorized", action="store_true")
     args = parser.parse_args(list(argv))
     try:
         return _status(args) if args.action == "status" else _cycle(args)
     except (ValueError, OSError) as exc:
-        print(f"Erro: {safe_text(exc)}", file=sys.stderr)
+        print(f"Error: {safe_text(exc)}", file=sys.stderr)
         return 1

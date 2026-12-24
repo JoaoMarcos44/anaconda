@@ -4,10 +4,30 @@ O auto-RSI propõe patches para o próprio ANACONDA a partir de métricas agrega
 
 Este guia descreve o comportamento da CLI. Os detalhes internos, como a guarda, o orçamento e o bloqueio, estão em `anaconda_harness/rsi.py`.
 
-## Pré-requisitos
+## Planejar sem enviar
+
+Na raiz do ANACONDA, escolha um arquivo de produção do commit atual para estimar um ciclo de melhoria da seleção de contexto.
+
+```shell
+anaconda rsi ciclo --previa --repo . --scope anaconda_harness --alvo anaconda_harness/retrieval.py --provider codex
+```
+
+`--previa` ou `--preview` mostra o commit, o modelo solicitado, os arquivos selecionados, as dependências usadas apenas pelas assinaturas, a política de envio, a estimativa de tokens e o orçamento. A prévia exige `--repo` e `--scope`. Se você informar `--dev-set`, o programa também confere o selo. Ela não chama o provedor, não inicia a suíte ou o avaliador e não grava uma execução no diário, mesmo com `--authorized`.
+
+Para usar um modelo do login do ChatGPT, consulte `anaconda modelos` e acrescente `--provider codex --model ID`, substituindo `ID` pelo nome escolhido. A estimativa usa um pedido curto. As métricas da base e os motivos das rejeições anteriores podem aumentar a entrada no ciclo real. No PowerShell, `--alvo .\anaconda_harness\retrieval.py` também é aceito.
+
+Para planejar com o esforço `persistent` do GPT‑6.3 Astra, use
+
+```shell
+anaconda rsi ciclo --previa --repo . --scope anaconda_harness --alvo anaconda_harness/retrieval.py --provider codex --model gpt-6.3-astra --effort persistent
+```
+
+Na execução real, o ANACONDA confere o nível no catálogo do Codex antes de enviar cada pedido. O prazo do ciclo é compartilhado entre as gerações. A seleção de `persistent` pode aumentar o consumo de tokens e a duração de uma resposta. Ela preserva o orçamento configurado e a revisão humana de cada proposta. A reserva é uma estimativa e uma resposta pode ultrapassá-la.
+
+## Pré-requisitos do ciclo real
 
 - Um repositório Git com o ANACONDA em `HEAD`. O ciclo parte do commit atual e mede a base num worktree descartável.
-- Um conjunto de desenvolvimento **fora** do repositório. Se a pasta informada em `--dev-set` estiver dentro do repositório, o ciclo recusa a execução.
+- Um conjunto de desenvolvimento em uma pasta separada. A pasta de `--dev-set` não pode estar dentro do repositório nem conter o repositório.
 - O conjunto precisa estar selado com um arquivo `MANIFESTO.sha256` na raiz da pasta. Cada linha segue o formato `<sha256>  <caminho relativo>`, com dois espaços, e cobre todos os arquivos da pasta, exceto o próprio manifesto. Qualquer arquivo novo, removido ou alterado quebra o selo e aborta o ciclo.
 - Um provedor autenticado: `claude-code` (padrão) ou `codex`. O ciclo envia pedidos de patch ao provedor escolhido.
 
@@ -29,10 +49,12 @@ Também é possível usar `anaconda rsi cycle` com as mesmas opções e confirma
 anaconda rsi ciclo --repo . --dev-set C:\conjuntos\dev --scope anaconda_harness --authorized
 ```
 
-`--repo`, `--dev-set`, `--scope` e `--authorized` são obrigatórios. Sem eles, o comando termina com código 2 e nada é enviado. As demais opções têm padrões:
+Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`. Se faltar algum deles, o comando termina com código 2 e nada é enviado.
 
 | Opção | Padrão | Efeito |
 | --- | --- | --- |
+| `--previa` ou `--preview` | desligada | Preparar apenas o plano local. |
+| `--alvo CAMINHO` ou `--target CAMINHO` | seleção do escopo | Restringir a edição a um arquivo de produção existente. Repita para selecionar outros arquivos. |
 | `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
 | `--max-tokens N` | `200000` | Teto de tokens somados de todos os ciclos. |
 | `--max-cost USD` ou `--max-custo USD` | `5.0` | Teto de custo estimado em dólares. |
@@ -41,8 +63,11 @@ anaconda rsi ciclo --repo . --dev-set C:\conjuntos\dev --scope anaconda_harness 
 | `--max-output N` ou `--max-saida N` | `32000` (`MAX_OUTPUT_TOKENS`) | Saída máxima prevista por ciclo, usada só na reserva de orçamento. Valor menor que 1 termina com código 2 e nada é enviado. |
 | `--provider` | `claude-code` | Provedor do patch: `claude-code` ou `codex`. |
 | `--model ID` | modelo padrão do provedor | Modelo solicitado. |
+| `--effort NÍVEL` ou `--esforco NÍVEL` | escolha do cliente | Nível anunciado pelo Codex para o modelo. `persistent` exige `gpt-6.3-astra`. |
 | `--blue` | desligado | Solicitar o programa Daybreak Blue. |
 | `--ledger-dir DIR` | `.anaconda` | Diretório do ledger e do diário. |
+
+Com `--alvo`, o ciclo só aceita mudanças nos arquivos indicados e testes Python novos em `tests/`. O programa rejeita alterações em dependências de leitura antes de pedir a revisão. Se o commit ou a seleção mudar entre a estimativa e a geração, repita o planejamento. Para pedir um módulo de produção novo, use [`implementar --novo`](anaconda.md#desenvolver-com-patches).
 
 Antes de enviar qualquer coisa, o comando confere o selo do conjunto e mostra o orçamento, a estimativa de tokens e custo por ciclo, o provedor e uma limitação. Em seguida, pede a confirmação literal:
 
@@ -84,7 +109,7 @@ Use o mesmo `--ledger-dir` do ciclo. No console:
 
 | Comando | Ação |
 | --- | --- |
-| `/patches` | Listar os patches do perfil com ID curto, estado, data, arquivos e motivo. |
+| `/patches [ID]` | Listar os patches do perfil ou abrir os detalhes e o diff salvo de uma proposta sem executá-la. |
 | `/aplicar ID` | Mostrar o commit base, o resultado dos testes e o diff; pedir `sim` e depois o ID curto do patch; aplicar na árvore de trabalho sem commit. |
 | `/descartar ID` | Marcar um patch `VALIDADO` como `DESCARTADO`. |
 
@@ -94,7 +119,7 @@ Sem terminal interativo, a aplicação exige repetir o ID completo do patch:
 anaconda aplicar patch_<32 hexadecimais> --repo . --ledger-dir .anaconda --yes-i-reviewed patch_<32 hexadecimais>
 ```
 
-`--yes-i-reviewed` só vale para `anaconda aplicar` e só aceita o ID completo. Depois de aplicar, revise com `git diff`, rode os testes relevantes e faça o commit manualmente, se for o caso.
+`--yes-i-reviewed` exige o ID completo. Para propostas de `criar` ou `implementar`, também vale em `anaconda testar` para [testar antes de aplicar](anaconda.md#desenvolver-com-patches). Patches do ciclo RSI seguem a avaliação própria do ciclo. Depois de aplicar, revise com `git diff`, rode os testes relevantes e faça o commit manualmente, se for o caso.
 
 ## Limitações
 

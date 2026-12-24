@@ -61,7 +61,7 @@ def test_expose_the_requested_origin_before_other_callers_of_the_same_target(tmp
     Session(repo=repo, scope=".", data_dir=tmp_path / "profile").execute("/search close_order")
     rendered = capsys.readouterr().out
     assert "orders/last.py:3 -> orders/values.py:1" in rendered
-    assert rendered.count("  chamada ") == 2 and "Omitidas: 27" in rendered
+    assert rendered.count("  call ") == 2 and "Omitted: 27" in rendered
 
 
 def test_examine_an_explicit_name_before_spending_the_relation_limit(tmp_path, monkeypatch):

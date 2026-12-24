@@ -202,7 +202,7 @@ def test_explicit_codex_login_in_claude_session_never_queries_claude(monkeypatch
     monkeypatch.setattr(cc, "authentication_status", claude_status)
     args = ["--provider", "claude-code", "--ledger-dir", str(tmp_path / "profile")]
     assert cli.main([*args, "codex", "login", "status"]) == 0
-    assert "Login local do Codex confirmado" in capsys.readouterr().out
+    assert "Codex confirmed" in capsys.readouterr().out
     claude_status.assert_not_called()
     assert cli.main([*args, "/login"]) == 0 and "claude auth status" in capsys.readouterr().out
     status.assert_called_once()

@@ -65,7 +65,13 @@ def _dependency_batch(groups):
 
 
 def main():
-    if sys.argv[1] == "--deps-batch":
+    if sys.argv[1] == "--outline":
+        from .outline import outline
+        sys.path.extend(sys.argv[2:])
+        groups = json.loads(sys.stdin.buffer.read())
+        print(json.dumps([outline(suffix, text.encode("utf-8"), detailed=True) for suffix, text in groups],
+                         separators=(",", ":")))
+    elif sys.argv[1] == "--deps-batch":
         sys.path.extend(sys.argv[2:])
         print(json.dumps(_dependency_batch(json.loads(sys.stdin.buffer.read())), separators=(",", ":")))
     else:

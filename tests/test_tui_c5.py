@@ -100,7 +100,7 @@ def test_git_bash_converted_unknown_name_is_refused_and_not_sent(msys, capsys, n
     root = msys()
     assert cli.main([f"{root}/xyzzy"]) == 2
     err = capsys.readouterr().err
-    assert "Comando desconhecido: /xyzzy. Use anaconda ajuda para ver os comandos." in err
+    assert "Unknown command: /xyzzy. Use anaconda help to see commands." in err
     assert "sem barra" not in err  # "anaconda xyzzy" would be sent as a question
 
 
@@ -138,11 +138,14 @@ def test_paths_outside_the_real_install_are_plain_words(word, msys, monkeypatch)
     assert cli._msys_name("C:/Program Files/Git/ajuda") is None  # PowerShell, cmd: nothing is converted
 
 
-def test_portuguese_alias_with_id_in_the_cli_is_a_command(monkeypatch, capsys, no_send, project):
+@pytest.mark.parametrize("action", ["achados", "findings"])
+def test_findings_with_an_unknown_id_stays_local_and_suggests_history(action, capsys, no_send, project):
     repo, data = project
-    code = cli.main(["achados", "audit_0123456789abcdef", "--repo", str(repo), "--ledger-dir", str(data)])
+    code = cli.main([action, "audit_0123456789abcdef", "--repo", str(repo), "--ledger-dir", str(data)])
     assert code == 1  # unknown analysis: a local error, nothing sent
-    assert "não encontrado" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "Analysis ID not found: audit_0123456789abcdef." in error
+    assert "Use anaconda history --repo PATH" in error
 
 
 def test_cli_hints_use_the_form_without_slash():
@@ -194,25 +197,25 @@ def test_repo_without_commits_says_how_to_commit(empty_repo, tmp_path, monkeypat
 def test_repo_success_shows_the_next_step(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"'], profile, monkeypatch, capsys)
-    assert "Repositório selecionado" in out and "Próximo passo: /analisar" in out
+    assert "Repository selected" in out and "Use /analyze" in out and "/scope" in out
 
 
 def test_scope_outside_a_repository_is_refused(plain_dir, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(plain_dir)
     out = _console(["/escopo qualquer/coisa", "/contexto"], tmp_path / "perfil", monkeypatch, capsys)
-    assert NOT_A_REPO in out and "Escopo selecionado" not in out
+    assert NOT_A_REPO in out and "Selected scope" not in out
 
 
 def test_welcome_warns_when_the_folder_is_not_git(plain_dir, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(plain_dir)
     out = _console([], tmp_path / "perfil", monkeypatch, capsys)
-    assert "Sem repositório Git nesta pasta — use /repo CAMINHO" in out
+    assert "No Git repository here. Use /repo PATH" in out
 
 
 def test_welcome_is_quiet_inside_a_repository(project, monkeypatch, capsys):
     repo, profile = project
     monkeypatch.chdir(repo)
-    assert "Sem repositório Git" not in _console([], profile, monkeypatch, capsys)
+    assert "No Git repository" not in _console([], profile, monkeypatch, capsys)
 
 
 def test_generic_git_failure_names_the_cause_when_known(plain_dir, empty_repo):
@@ -249,7 +252,7 @@ def test_missing_codex_is_said_before_the_send_confirmation(project, monkeypatch
     monkeypatch.setattr(terminal.Conversation, "ask", lambda *a, **k: pytest.fail("nada deve ir ao modelo"))
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/perguntar onde fica a busca?"], profile, monkeypatch, capsys)
-    assert "O Codex CLI não está instalado. Instale-o e confira com /diagnostico." in out
+    assert "Codex CLI is not installed. Install it and check with /doctor." in out
 
 
 def test_present_codex_keeps_the_flow(project, monkeypatch, capsys):
@@ -307,7 +310,7 @@ def test_first_ctrl_c_on_empty_prompt_only_warns():
 def test_ctrl_c_warning_is_shown_in_the_empty_prompt():
     with _ui(clock=iter([0.0]).__next__) as (ui, _):
         ui._ctrl_c.press(has_text=False)
-        assert ui._placeholder() == [("class:muted", "Ctrl+C de novo em seguida, ou Ctrl+D, encerra a sessão.")]
+        assert ui._placeholder() == [("class:muted", "Press Ctrl+C again or Ctrl+D to exit.")]
 
 
 def test_ctrl_c_with_text_clears_and_ctrl_d_still_exits():
@@ -407,6 +410,20 @@ def test_unknown_command_in_the_cli_uses_shell_syntax(capsys, no_send):
     assert "/ajuda" not in err
 
 
+@pytest.mark.parametrize(("typo", "expected"), [
+    ("/moels", "models"), ("/effot", "effort"), ("/hlep", "help"),
+    ("/compct", "compact"), ("/skil", "skill"), ("/code-revew", "code-review"),
+])
+def test_misspelled_english_commands_stay_local_and_use_the_right_syntax(typo, expected, capsys, no_send, msys):
+    with pytest.raises(ValueError, match=rf"Did you mean /{expected}\?"):
+        terminal.Session().execute(typo)
+    for word, status in ((typo, 1), (typo[1:], 2), (msys() + typo, 2)):
+        assert cli.main([word]) == status
+        error = capsys.readouterr().err
+        assert f"Did you mean anaconda {expected}?" in error
+        assert "/ajuda" not in error and "Você" not in error
+
+
 def test_unknown_help_topic_in_the_cli_has_no_far_suggestion(capsys, no_send):
     assert cli.main(["ajuda", "teclaz"]) == 1
     err = capsys.readouterr().err
@@ -465,8 +482,8 @@ def test_analysis_id_has_its_own_line(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
     lines = out.splitlines()
-    assert any(line.startswith("ID da análise: audit_") for line in lines)
-    assert any(line.endswith("1 arquivo Python.") for line in lines)
+    assert any(line.startswith("Analysis ID: audit_") for line in lines)
+    assert any(line.endswith("1 Python file.") for line in lines)
 
 
 # ---------------------------------------------------------------- item 18: .anaconda/.gitignore
@@ -517,19 +534,19 @@ def test_reduced_motion_opening_is_a_static_line(reduced, monkeypatch):
     with create_pipe_input() as pipe:
         output = _Recording()
         console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output).welcome("repo", ".", "m")
-    assert ("◢•▼•◣ sem animação" in "".join(output.text)) is reduced
+    assert ("◢•▼•◣ reduced motion" in "".join(output.text)) is reduced
 
 
-def test_history_closes_with_the_trail_line_in_rich_mode(project, monkeypatch, capsys, rich_tty):
+def test_history_shows_the_report_command_in_rich_mode(project, monkeypatch, capsys, rich_tty):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/analisar", "/historico"], profile, monkeypatch, capsys)
-    assert "o rastro termina aqui — /analisar continua" in out
+    assert "Use /report AUDIT_ID to open a saved analysis." in out
 
 
-def test_history_plain_mode_has_no_trail_line(project, monkeypatch, capsys):
+def test_history_plain_mode_keeps_the_listing_free_of_hints(project, monkeypatch, capsys):
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/analisar", "/historico"], profile, monkeypatch, capsys)
-    assert "o rastro termina aqui" not in out
+    assert "Use /report AUDIT_ID to open a saved analysis." not in out
 
 
 def test_only_known_subfolders_lead_to_the_parent_root(msys, monkeypatch):
@@ -551,4 +568,4 @@ def test_conversation_receipt_in_the_default_folder_also_ignores_it(tmp_path):
 def test_welcome_warns_when_the_repository_has_no_commits(empty_repo, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(empty_repo)
     out = _console([], tmp_path / "perfil", monkeypatch, capsys)
-    assert "O repositório ainda não tem commits — rode git add . e git commit -m inicial" in out
+    assert "This repository has no commits. Create an initial commit" in out

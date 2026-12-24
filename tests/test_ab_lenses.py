@@ -177,7 +177,7 @@ def test_rejects_case_directory_junction(tmp_path):
     outside = tmp_path / "external"
     case.rename(outside)
     result = subprocess.run(["cmd", "/c", "mklink", "/J", str(case), str(outside)],
-                            capture_output=True, text=True)
+                            capture_output=True)
     if result.returncode:
         pytest.skip("junction creation unavailable")
     with pytest.raises(ValueError, match="sem links"):

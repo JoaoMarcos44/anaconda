@@ -65,6 +65,14 @@ def check_report_paths(report, boundary: str) -> None:
             if not isinstance(coverage[key], dict):
                 raise ValueError("Caminhos da auditoria inválidos.")
             paths(list(coverage[key]))
+    if "forensics" in report:
+        evidence = report["forensics"]
+        if not isinstance(evidence, dict) or not isinstance(evidence.get("files"), list):
+            raise ValueError("Inventário de fontes inválido.")
+        for row in evidence["files"]:
+            if not isinstance(row, dict) or not isinstance(row.get("path"), str):
+                raise ValueError("Referência de fonte inválida.")
+            check(row["path"])
     for key in ("targets", "configs", "selected"):
         if key in context:
             paths(context[key])

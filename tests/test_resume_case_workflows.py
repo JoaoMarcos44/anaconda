@@ -42,7 +42,7 @@ def test_restore_case_checkpoint_respects_narrower_repository_directory(project,
     if report_scope == "src":
         restored.execute("/relatorio")
     else:
-        with pytest.raises(ValueError, match="/relatorio ID_DA_ANÁLISE"):
+        with pytest.raises(ValueError, match="/report AUDIT_ID"):
             restored.execute("/relatorio")
 
 

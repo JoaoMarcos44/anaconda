@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 
-from . import chat_context, claude_code, codex, envelope, java_context, privacy, question_focus, snapshot as snapshots
+from . import chat_context, chat_history, claude_code, codex, envelope, java_context, privacy, question_focus, snapshot as snapshots
 from .display import Cancelled, activity
 from .ledger import conversation_receipt
 from .locking import audit_lock
@@ -361,12 +361,7 @@ def _unnamed_context(revision, budget, frames, question, cited_paths=()):
 
 
 def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
-    messages = []
-    for user, assistant in history:
-        messages.append({"role": "user", "content": user})
-        messages.append({"role": "assistant", "content": assistant})
-    messages.append({"role": "user", "content": question})
-    return messages
+    return [*chat_history.messages(history), {"role": "user", "content": question}]
 
 
 def _confirmed_rows(lines: tuple[int, ...], restorable: tuple[int, ...] | None) -> set[int]:
@@ -393,6 +388,7 @@ class Prompt:
     sources: SourceContext | None
     messages: list[dict]
     history_bytes: int = field(default=0, init=False)
+    excerpts: tuple[str, ...] = field(default=(), init=False, repr=False)
 
     @cached_property
     def text(self) -> str:
@@ -407,9 +403,9 @@ class Prompt:
     def size(self) -> int:
         return len(self.text.encode("utf-8"))
 
-    def fit_history(self, history: list[tuple[str, str]], budget: int) -> int:
+    def fit_history(self, history: list[tuple[str, str]], budget: int, *, excerpts: tuple[str, ...] = ()) -> int:
         """Fit the required question and source first, then the newest whole turns."""
-        if not history and not self.sources:
+        if not history and not self.sources and not excerpts:
             return self.size()
         lines = list(map(chat_context._json, self.messages))
         start = 2 * len(history)
@@ -437,11 +433,19 @@ class Prompt:
                 break
             size += pair_size
             start -= 2
-        self.history_bytes = size - required
         if start:
             del history[:start // 2]
             self.messages = self.messages[start:]
             del lines[:start]
+        elif excerpts:
+            # Older excerpts are ordinary history data. The current question, sources and full turns go first.
+            self.excerpts = chat_history.fit_excerpts(excerpts, budget - size)
+            if self.excerpts:
+                message = chat_history.excerpt_message(self.excerpts)
+                self.messages.insert(0, message)
+                lines.insert(0, chat_context._json(message))
+                size += 1 + len(lines[0].encode("utf-8"))
+        self.history_bytes = size - required
         self.text = self._render(lines)
         return size
 
@@ -453,12 +457,18 @@ class Prompt:
         selection_id = self.sources.selection_id if self.sources else None
         with conversation_receipt(profile, provider=AUDIT_PROVIDERS[settings.provider], model=settings.model,
                                   commit=revision.commit if revision else None, selection_id=selection_id) as (receipt_id, execution):
-            activity(f"Consultando {DESTINATIONS[settings.provider]} · {settings.model} · Ctrl+C cancela")
+            level = f" · {settings.effort}" if settings.effort else ""
+            from .motion import HINT
+            activity(f"Contacting {DESTINATIONS[settings.provider]} · {settings.model}{level} · {HINT}")
             if settings.provider == "claude-code":
                 reply = claude_code.complete(self.text, settings.model, authorized=authorized)
             else:
                 native = {}
-                answer, usage = codex.complete(self.text, settings.model, settings.blue, execution=native)
+                if settings.effort:
+                    answer, usage = codex.complete(self.text, settings.model, settings.blue, execution=native,
+                                                   effort=settings.effort)
+                else:
+                    answer, usage = codex.complete(self.text, settings.model, settings.blue, execution=native)
                 reply = Reply(answer, usage, native)
             finish(reply, settings.model)
             execution.update(reply.execution, usage=reply.usage)
@@ -482,6 +492,7 @@ class PromptPreview:
     commit: str | None
     lines_by_path: tuple[tuple[str, tuple[int, ...] | None], ...]
     prompt_tokens: int | None = None
+    excerpts: int = 0
 
 
 @dataclass
@@ -499,8 +510,16 @@ class Conversation:
     last_provider: str | None = None
     last_elapsed_ms: int | None = None
     last_history_window: tuple[int, int] | None = None  # prior turns sent, prior turns available
+    excerpts: tuple[str, ...] = field(default=(), repr=False)
 
     _frames: tuple[_TraceFrame, ...] | None = field(default=None, init=False, repr=False)
+
+    def compact(self, *, keep: int = 1, preview: bool = False) -> chat_history.Compaction:
+        plan, excerpts = chat_history.compact(self.history, self.excerpts, keep=keep, max_pairs=MAX_PAIRS)
+        if not preview and plan.summarized:
+            self.excerpts = excerpts
+            del self.history[:plan.summarized]
+        return plan
 
     def clear(self, *, preserve_last_response: bool = False) -> None:
         self._frames = None
@@ -515,6 +534,7 @@ class Conversation:
             self.last_elapsed_ms = None
             self.last_history_window = None
         self.history.clear()
+        self.excerpts = ()
         self.approved = False
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
@@ -622,7 +642,7 @@ class Conversation:
             raise
         history = self.history.copy()
         prompt = Prompt(settings.instructions, self.context, _messages(history, question))
-        size = prompt.fit_history(history, settings.budget)
+        size = prompt.fit_history(history, settings.budget, excerpts=self.excerpts)
         if size > settings.budget:
             raise ValueError("O prompt excede o orçamento. Reduza a pergunta ou ajuste /orcamento.")
         if privacy.privacy_flags({str(i): msg["content"] for i, msg in enumerate(prompt.messages)}):
@@ -638,7 +658,7 @@ class Conversation:
         selected = prompt.sources
         return PromptPreview(size, selected.size_bytes if selected else 0, prompt.history_bytes, len(history),
                              revision.commit if revision else None, selected.lines_by_path if selected else (),
-                             count_tokens(prompt.text) if count_tokens is not None else None)
+                             count_tokens(prompt.text) if count_tokens is not None else None, len(prompt.excerpts))
 
     def ask(self, question: str, settings: ChatSettings, source: GitScope | None = None,
             *, confirm: Callable[[SourceContext | None], bool] | None = None, data_dir: Path | None = None) -> dict:
@@ -670,6 +690,7 @@ class Conversation:
             recent.append(pair)
             remaining -= cost
         self.history = recent[::-1]
+        self.excerpts = chat_history.fit_excerpts(prompt.excerpts, remaining)
         self.last_usage = usage
         self.last_prompt_bytes = size
         execution = metadata.get("provider_execution") or {}

@@ -45,7 +45,7 @@ def test_login_process_preserves_console_and_always_leaves_ownership(monkeypatch
     if outcome == "success":
         codex.login_chatgpt()
     elif outcome == "timeout":
-        with pytest.raises(ProviderError, match="expirou"):
+        with pytest.raises(ProviderError, match=r"Browser sign-in timed out\. Use /login sign-in"):
             codex.login_chatgpt()
     else:
         with pytest.raises(KeyboardInterrupt):

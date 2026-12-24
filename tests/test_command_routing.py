@@ -115,7 +115,7 @@ def test_console_stays_open_after_initial_command_and_restores_sources_off(repo,
     capsys.readouterr()
     monkeypatch.setattr(sys, "stdin", io.StringIO("/contexto\n/sair\n"))
     assert cli.main([*options, "/retomar"]) == 0
-    assert "Fontes Git na conversa: desativadas." in capsys.readouterr().out
+    assert "Git sources in chat: off" in capsys.readouterr().out
 
 
 def test_report_stays_in_selected_repository(repo, tmp_path, capsys):
@@ -185,7 +185,7 @@ def test_one_shot_question_consent_and_json_do_not_grant_the_next_turn(repo, tmp
     assert json.loads(capsys.readouterr().out)["selected"] == ["src/um arquivo.py"]
     monkeypatch.setattr(sys, "stdin", io.StringIO("Segunda pergunta?\nnão\n/sair\n"))
     assert cli.main(["--console", *opts, "Pergunta inicial?"]) == 0
-    assert submit.call_count == 2 and "Cancelado" in capsys.readouterr().out
+    assert submit.call_count == 2 and "Cancelled. Nothing was sent." in capsys.readouterr().out
     assert cli.main(["auditar", "--authorized", "--repo", str(repo)]) == 1
     assert "--scope" in capsys.readouterr().err
 

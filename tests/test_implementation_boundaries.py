@@ -66,25 +66,38 @@ def test_summary_lists_names_sent_only_in_map(scoped_repo, rich, request, capsys
     patch_ui._summary(session, preparation)
 
     output = capsys.readouterr().out
-    assert "Mapa a enviar" in output
-    assert "Diretório autorizado" in output
+    assert "Map to send" in output
+    assert "Authorized directory" in output
     assert all(path in output for path in preparation.mapping)
     assert "internal/business.py" not in output
 
 
-def test_nested_cli_sends_only_authorized_names_and_content(scoped_repo, monkeypatch, capsys):
+@pytest.mark.parametrize(("state", "exit_code"), [("VALIDADO", 0), ("REJEITADO", 1)])
+def test_nested_cli_sends_only_authorized_names_and_content(scoped_repo, monkeypatch, capsys, state, exit_code):
     repo, profile = scoped_repo
     prompts = []
 
     def transport(prompt, *_args):
         prompts.append(prompt)
+        if state == "VALIDADO":
+            diff = ("diff --git a/public/app.py b/public/app.py\n--- a/public/app.py\n+++ b/public/app.py\n"
+                    "@@ -1 +1 @@\n-VALUE = 'AUTHORIZED_SOURCE'\n+VALUE = 'updated'\n"
+                    "diff --git a/public/test_new.py b/public/test_new.py\nnew file mode 100644\n"
+                    "--- /dev/null\n+++ b/public/test_new.py\n@@ -0,0 +1,3 @@\n"
+                    "+from public.app import VALUE\n+def test_value():\n+    assert VALUE == 'updated'\n")
+            return Reply(json.dumps({"justificativa": "Update the value", "testes_novos": ["public/test_new.py"],
+                                     "arquivos_tocados": ["public/app.py", "public/test_new.py"],
+                                     "riscos": [], "patch": diff}), {}, {})
         return Reply("synthetic invalid response", {}, {})
 
     monkeypatch.setattr(implementation, "send", transport)
     code = cli.main(["--repo", str(repo / "public"), "--scope", "public/app.py",
                      "--ledger-dir", str(profile), "--authorized", "implementar", "Update the value"])
 
-    assert code == 0, capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert code == exit_code, error
+    assert ledger.patches(profile)[0]["estado"] == state
+    assert ("REJECTED" in error) == (exit_code == 1)
     assert len(prompts) == 1 and "AUTHORIZED_SOURCE" in prompts[0]
     assert "public/helper.py" in prompts[0]
     assert "internal/business.py" not in prompts[0] and "OUTSIDE_SOURCE" not in prompts[0]
@@ -132,7 +145,7 @@ def test_confirmation_rechecks_policy_before_any_provider_call(scoped_repo, monk
     prompts = []
 
     def confirm(question):
-        assert "Enviar este pedido" in question
+        assert "Send this patch request" in question
         _policy_cli(repo, profile,
                     denied={"target": ("public/app.py",), "map": ("internal/business.py",)}.get(change, ()),
                     allow_send=change != "send", allowed="public" if change == "allow" else ".")

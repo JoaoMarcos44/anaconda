@@ -1,6 +1,118 @@
 # ANACONDA
 
-O ANACONDA permite conversar com Codex ou Claude e revisar um commit Git. No console, você pode buscar e ler arquivos, ver a complexidade de funções Python e pedir uma auditoria com citações verificadas. As auditorias e decisões ficam em SQLite, na pasta `.anaconda/` do diretório atual (na primeira gravação nessa pasta, o ANACONDA cria nela um `.gitignore` para que o histórico local não entre no Git; um `.gitignore` existente é mantido). O histórico da conversa fica em memória durante a sessão.
+ANACONDA is a terminal assistant for software engineering and defensive code review. Run `anaconda` in a Git repository and type **`/skill`** for the interactive tutorial. Use **`/help`** to browse all commands in English. The existing Portuguese commands remain available.
+
+To start from a checkout, use Python 3.12–3.14 and Git. In your virtual environment, run `python -m pip install .` or `python -m pip install ".[forensics]"` for optional language parsers. Run **`anaconda skill`** to read the tutorial from the shell, or **`anaconda --console --skill code-review`** to start with code review selected.
+
+## Skills and context
+
+| Command | What it does |
+| --- | --- |
+| **`/skill`** | Show the active focus, all 13 shortcuts and examples. |
+| **`/help code-review`** | Read the complete guidance before selecting a focus. |
+| **`/code-review`** | Activate code review for subsequent questions. Equivalent to `/skill code-review`. |
+| **`/skill off`** | Return to general assistance. Changing the focus starts a new chat. |
+| **`/provider`** | Check chat and formal review support. See `/help audit` for model identity requirements. |
+| **`/models`** | List models and reasoning levels from Codex for your ChatGPT login. |
+| **`/help effort`** | Check the requirements for `persistent` and how to restore the default. |
+| **`/context-window`** | Inspect the local byte budget, token estimate and any window sizes reported by `/models`. |
+| **`/compact preview`** | Measure potential savings without changing history. |
+| **`/compact`** | Keep the latest turn intact and replace older turns with short local excerpts. |
+
+The status bar shows the share of the local byte budget in use. Its token estimate uses four UTF-8 bytes per token. Use `/compact keep 2` to preserve two full turns or `/compact keep 0` to include the latest turn in compaction. Excerpts can lose details. These local commands do not send the chat to a provider.
+
+Use **`/help keys`** for keyboard shortcuts and accessibility settings. In the shell, **`anaconda --help`** lists flags and examples.
+
+[Full skill tutorial and context guide](docs/skills.md)
+
+## English command shortcuts
+
+Run `anaconda help english` for a local reference or `anaconda help budget` for a single command. Use a slash in the console. Press Tab to complete commands and indexed paths. The shell also accepts `--lens`, `--auto-lenses`, `--coverage` and `--tests` as equivalents of `--lente`, `--lentes-auto`, `--cobertura` and `--testes`.
+
+```shell
+anaconda analyze .
+anaconda read src/shop.py:20
+anaconda search callers:total
+anaconda search defs:total
+anaconda search callers:total@src/price.py
+anaconda budget preview "How is total() calculated in src/shop.py?"
+anaconda budget tokens "How is total() calculated in src/shop.py?"
+```
+
+In the console, `/budget preview TEXT` shows the serialized request size and selected locations without contacting a provider. Use `/budget tokens TEXT` to count the fitted prompt with a cached `cl100k_base` vocabulary. Without that vocabulary, the preview labels its estimate of one token per four UTF-8 bytes. The provider may use a different tokenizer. Use `/cache` for the last chat response and `/tokens` for a saved review.
+
+Use `defs:total` to find named declarations in supported languages. Try `defs:total@src/lib.rs` to select just one file. The `calls:` and `callers:` selectors follow Python module functions across files. In the console, run `/index`, type `/search callers:total@src/` and press Tab to complete the path.
+
+To get search locations in a script, use `anaconda --repo . --scope src --authorized --search calls:checkout --format compact` on an authorized scope. The single JSON line keeps the commit, paths, line numbers, visible links and coverage totals. Use `--format json` for source snippets and scores.
+
+Use `/clear keep 2` to keep two complete turns and the current context. Use `/clear keep 0` to remove all turns while preserving the context. Use `/clear` to reset both.
+
+Use `/ask TEXT` or `anaconda --prompt "TEXT"` for a question that starts with a command. These routes can contact the configured provider. Commands such as `/implement` and `/apply` keep the review and authorization requirements of their Portuguese equivalents.
+
+## Choose an OpenAI model
+
+Sign in to your own ChatGPT account through the official Codex CLI with **`/login sign-in`** or **`/login device`**. Use **`/models`** to list the models and reasoning levels reported by that client. To open the console with the list already displayed, run the following command after signing in.
+
+```shell
+anaconda --console models
+```
+
+Use **`/model 1`** to select the first entry, or type **`/model `** and press Tab to complete an ID. Changing models starts a new chat. For scripts, `anaconda --models --format json` prints the same catalog and exits. The catalog may be cached. Listing models does not send your repository or verify access to each model.
+
+ANACONDA accepts the `persistent` reasoning level only for `gpt-6.3-astra` and checks the catalog before sending. If the catalog advertises this combination, use **`/model gpt-6.3-astra persistent`** or start a session with these options.
+
+```shell
+anaconda --console --model gpt-6.3-astra --effort persistent
+```
+
+This level can consume more tokens. Use **`/effort`** to see your selection and **`/effort auto`** to restore the Codex default. The default model in ANACONDA is `gpt-6.2-astra`. [Model selection and limits](docs/skills.md#choose-a-codex-model)
+
+## Develop software with tests
+
+Choose a new directory name in an existing workspace. The first command previews a Python project. The second creates it with a local Git repository and an initial test. Neither contacts a model.
+
+```shell
+anaconda create --preview shop
+anaconda create shop
+```
+
+Follow the [step-by-step example](docs/skills.md#build-and-test-a-small-application) to request a change, inspect the diff with **`/patches PATCH_ID`**, and run reviewed tests with **`/test PATCH_ID`**. Use **`/apply PATCH_ID`** to repeat verification and apply the change. If a new test fails both on the original code and on the proposed patch, **`/implement --preview --repair=PATCH_ID TEXT`** previews a repair that preserves the test.
+
+Try these local previews from the ANACONDA checkout to plan an edit, a new module, or a change to ANACONDA itself.
+
+```shell
+anaconda implement --preview --repo . --scope anaconda_harness --target anaconda_harness/retrieval.py "Simplify scoring without changing the ranking"
+anaconda implement --preview --repo . --scope anaconda_harness --new-file anaconda_harness/units.py "Convert milliseconds to seconds and test zero and fractions"
+anaconda rsi cycle --preview --repo . --scope anaconda_harness --target anaconda_harness/retrieval.py --provider codex
+```
+
+The previews show the selected sources and estimated request size without sending files, running tests or changing the project. The [self-improvement guide](docs/skills.md#preview-a-change-to-anaconda) explains the preview and review steps.
+
+## Inspect source code across languages
+
+Start ANACONDA in a trusted directory and select an authorized Git repository. Replace the paths, symbol and line number below with values from your project.
+
+```text
+/repo C:\projects\sample
+/scope src
+/index
+/forensics --language=Java,Rust
+/search defs:total
+/search imports:std::*
+/read src/lib.rs:18
+/integrity
+/report
+/compare
+/slice src/lib.rs:18
+```
+
+Use **`/forensics`** to inspect all supported source languages in scope. The report distinguishes structural parsing from text inspection and records locations, declared imports and SHA-256 hashes for selected files. Local inspection reads committed files without running the project or contacting a model. It skips compiled binaries. See [language coverage and limitations](docs/skills.md#inspect-a-source-repository).
+
+For large repositories, start with **`/index --batch=1`**. Use the reported batch count to step through the rest. Apply the same selection to **`/forensics --batch=1`** and **`/search --batch=1 defs:total`**.
+
+## Guia em português
+
+O ANACONDA ajuda a desenvolver software e revisar código defensivamente em repositórios Git. Você pode conversar com Codex ou Claude, navegar entre funções, pedir um patch com testes e revisar o diff antes de executá-lo. As auditorias e decisões ficam em SQLite, na pasta `.anaconda/` do diretório atual. Na primeira gravação, o ANACONDA cria um `.gitignore` nessa pasta se ainda não existir um. O histórico da conversa fica em memória durante a sessão.
 
 A versão 1.4.0 está em piloto para revisão assistida de Python. O ensaio com Claude Code cobre um defeito de cálculo, a correção e um controle negativo. [Resultados do piloto](docs/experimentos.md#execução-real-na-fixture-de-desconto)
 
@@ -11,29 +123,9 @@ anaconda analisar .
 anaconda ajuda analisar
 ```
 
-O primeiro comando analisa localmente o Python de `HEAD` e imprime o ID da análise. Digite `anaconda` para abrir o [console interativo](docs/anaconda.md#console-interativo). No prompt `◢•▼•◣ ›`, escreva uma pergunta ou um comando. A barra inicial é opcional no console. No shell, escreva o comando sem a barra.
+O primeiro comando examina as fontes de `HEAD` localmente, aplica regras aos arquivos Python e imprime o ID da análise. Digite `anaconda` para abrir o [console interativo](docs/anaconda.md#console-interativo). No prompt `◢•▼•◣ ›`, escreva uma pergunta ou um comando. Use a barra inicial para deixar o comando explícito. Por exemplo, `/criar soma` cria um projeto e `criar uma calculadora` é uma mensagem de conversa. No shell, escreva o comando sem a barra.
 
 Uma cobrinha desenha a linha de abertura. Enquanto você digita ou espera uma resposta, ela persegue um ponto dourado no prompt. Para usar o console sem animações, defina `ANACONDA_REDUCED_MOTION=1`.
-
-## English command shortcuts
-
-Run `anaconda help english` for a local reference or `anaconda help budget` for a single command. Use a slash in the console. Press Tab to complete commands and indexed paths. The existing Portuguese commands and messages stay available. The shell also accepts `--lens`, `--auto-lenses`, `--coverage` and `--tests` as equivalents of `--lente`, `--lentes-auto`, `--cobertura` and `--testes`.
-
-```shell
-anaconda analyze .
-anaconda read src/shop.py:20
-anaconda search callers:total
-anaconda budget preview "How is total() calculated in src/shop.py?"
-anaconda budget tokens "How is total() calculated in src/shop.py?"
-```
-
-In the console, `/budget preview TEXT` shows the serialized request size and selected locations without contacting a provider. Use `/budget tokens TEXT` to count the fitted prompt with a cached `cl100k_base` vocabulary. Without that vocabulary, the preview labels its estimate of one token per four UTF-8 bytes. The provider may use a different tokenizer. Use `/tokens` to see reported usage.
-
-For [search locations](docs/context-search.md#localizações-para-scripts) in a script, use `anaconda --repo . --scope src --authorized --search calls:checkout --format compact` on an authorized scope. The single JSON line keeps the commit, paths, line numbers, visible links and coverage totals. Use `--format json` for source snippets and scores.
-
-Use `/clear keep 2` to keep two complete turns and the current context. Use `/clear keep 0` to remove all turns while preserving the context. Use `/clear` to reset both.
-
-Use `/ask TEXT` or `anaconda --prompt "TEXT"` for a question that starts with a command. These routes can contact the configured provider. Commands such as `/implement` and `/apply` keep the review and authorization requirements of their Portuguese equivalents.
 
 ## Começar no PowerShell
 
@@ -130,6 +222,15 @@ Para acompanhar uma hipótese em várias sessões, crie um caso com `/caso-criar
 O pacote Python do Hermes Review Ledger fornece a persistência em SQLite. A instalação busca a revisão declarada em `pyproject.toml`. O Ledger tem repositório e ciclo de desenvolvimento próprios. [Hermes Review Ledger](https://github.com/JoaoMarcos44/hermes-review-ledger)
 
 ## Testes do projeto
+
+Na raiz do projeto, experimente dois exemplos sintéticos offline.
+
+```powershell
+anaconda benchmark benchmarks/calibracao.json
+anaconda minimizar benchmarks/minimizacao.json
+```
+
+O primeiro [compara precisão, recall e F1 por limiar](docs/anaconda.md#calibração-de-probabilidades). O segundo [encontra a menor reprodução registrada de uma falha](docs/investigacao.md#testes-observados-e-oráculo) e mostra quais remoções ainda precisam de teste.
 
 Para medir falsos positivos e omissões usando casos positivos e controles negativos, execute `anaconda --benchmark benchmarks/controles-pareados.json` na raiz do checkout. A comparação é offline e usa dados sintéticos. O foco opcional `/skill paired-evidence` ajuda a conferir as evidências na conversa. [Como definir e comparar os pares](docs/anaconda.md#controles-pareados)
 

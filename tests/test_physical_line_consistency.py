@@ -76,7 +76,7 @@ def test_console_next_page_uses_physical_line_numbers(project, capsys):
     session.execute("/ler src/grande.py")
     first = capsys.readouterr().out
     assert re.search(r"(?m)^\s*60\s+│\s*# linha 60$", first)
-    assert "/mais continua na linha 61" in first
+    assert "/more to continue at line 61" in first
     session.execute("/mais")
     second = capsys.readouterr().out
     assert re.search(r"(?m)^\s*61\s+│\s*# linha 61$", second)

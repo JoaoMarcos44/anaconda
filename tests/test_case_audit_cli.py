@@ -61,7 +61,8 @@ def test_transport_capabilities_are_visible_when_the_operator_selects_a_provider
     for provider in ("codex", "claude-code"):
         assert cli.main(["provedor", provider, "--repo", str(repo), "--ledger-dir", str(profile)]) == 0
         message = capsys.readouterr().out.casefold()
-        assert "revisão pelo modelo" in message and "conversa" in message
+        status = "unavailable" if provider == "codex" else "available"
+        assert f"formal review: {status}" in message and "chat: available" in message
 
 
 def test_case_paths_keep_the_original_authorized_directory(project, capsys):

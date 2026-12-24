@@ -29,7 +29,7 @@ def test_receipt_changes_with_requested_codex_options(monkeypatch):
     assert receipt() != original
 
 
-def test_browser_login_shares_the_official_profile_and_rechecks_the_result(tmp_path, monkeypatch):
+def test_browser_login_shares_the_official_profile_and_rechecks_the_result(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
     monkeypatch.setenv("CODEX_ACCESS_TOKEN", "fixture")
@@ -45,6 +45,7 @@ def test_browser_login_shares_the_official_profile_and_rechecks_the_result(tmp_p
 
     codex.login_chatgpt()
 
+    assert "Finish signing in" in capsys.readouterr().out
     assert len(calls) == 1
     argv, options = calls[0]
     assert argv == ["verified-codex", *codex._CHATGPT_CONFIG, "login"]
@@ -78,7 +79,7 @@ def test_device_login_delegates_only_with_visible_terminal(monkeypatch, capsys, 
     process = Mock(side_effect=run)
     monkeypatch.setattr(codex, "interactive_process", process)
     if not (stdout_tty or stderr_tty):
-        with pytest.raises(ProviderError, match="saída visível"):
+        with pytest.raises(ProviderError, match="visible terminal"):
             codex.login_chatgpt(device=True)
         process.assert_not_called()
         assert status.call_count == 1
@@ -90,7 +91,7 @@ def test_device_login_delegates_only_with_visible_terminal(monkeypatch, capsys, 
     assert process.call_args.kwargs["stdout"] is expected_stdout
     assert status.call_count == 2
     output = capsys.readouterr()
-    assert "informe o código" in (output.out if stdout_tty else output.err)
+    assert "enter the code" in (output.out if stdout_tty else output.err)
     if not stdout_tty:
         assert not output.out
 

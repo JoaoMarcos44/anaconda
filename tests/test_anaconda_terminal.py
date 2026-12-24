@@ -83,7 +83,8 @@ class TerminalTests(unittest.TestCase):
         def review(files, model, blue, *, skill):
             self.assertIsNone(skill)
             before_send = stdout.getvalue()
-            self.assertEqual(before_send.count("Repositório:"), 3)
+            self.assertEqual(before_send.count("Repository:"), 1)  # session header
+            self.assertEqual(before_send.count("Repositório:"), 2)  # both consent prompts
             self.assertIn(str(self.repo), before_send)
             self.assertIn("pasta com espacos/a.py", before_send)
             self.assertIn("fixture-model", before_send)
@@ -99,7 +100,7 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(code, 0, stderr.getvalue())
         self.assertEqual(stderr.getvalue(), "")
         provider.assert_called_once()
-        self.assertEqual(output.count("Cancelado. Nada foi enviado."), 2)
+        self.assertEqual(output.count("Cancelled. Nothing was sent."), 2)
         self.assertIn("Revisão de teste", output)
         audit_id = re.search(r"audit_[0-9a-f]{32}", output)
         self.assertIsNotNone(audit_id)
@@ -119,13 +120,18 @@ class TerminalTests(unittest.TestCase):
         self.assertIn("Relatório da análise audit_", output)
 
     def test_invalid_commands_and_missing_arguments_keep_session_alive(self):
-        with patch.object(cli, "inventory", side_effect=AssertionError("unexpected capture")):
+        with patch.object(cli, "inventory", side_effect=AssertionError("unexpected capture")), \
+             patch("anaconda_harness.codex_models.catalog", return_value={"models": []}) as catalog:
             code, output, _ = self.run_session("/repo\n/escopo\n/modelo\n/relatorio\n"
                                                 "/plano extra\n/qualquer\n/sair\n")
         self.assertEqual(code, 0)
-        self.assertIn("/ajuda", output)
-        self.assertIn("/repo CAMINHO", output)
-        self.assertIn("/relatorio ID_DA_ANÁLISE", output)
+        catalog.assert_called_once_with()
+        self.assertIn("Unknown command. Use /help to see commands.", output)
+        self.assertIn("Use /repo PATH.", output)
+        self.assertIn("Use /scope PATH.", output)
+        self.assertIn("Use /report AUDIT_ID. See /history", output)
+        self.assertIn("/plan takes no arguments. See /help plan.", output)
+        self.assertIn("Goodbye.", output)
 
     def test_invalid_repo_does_not_replace_the_current_repo(self):
         commands = f"/repo {self.repo}\n/repo {self.root / 'nao-existe'}\n/plano\n/sair\n"

@@ -1,5 +1,92 @@
 # Investigação estática no ANACONDA
 
+## Fontes em várias linguagens
+
+`/forense` e `/analisar` examinam o código-fonte UTF-8 do commit `HEAD` autorizado. A análise local descarta binários, links simbólicos, caminhos proibidos e arquivos sinalizados pelos filtros de privacidade. Ela não executa as fontes, os scripts de instalação ou o sistema de build do projeto. As alterações da árvore de trabalho ficam fora do relatório.
+
+Use um diretório de confiança para guardar o perfil e os relatórios. No ambiente virtual do próprio ANACONDA, instale as gramáticas opcionais com `python -m pip install ".[forensics]"` na raiz do harness. Para manter uma instalação editável, use `python -m pip install -e ".[forensics]"`. O ambiente do analisador deve ficar fora do repositório investigado. O processo isolado usa apenas os analisadores locais e recebe texto por entrada padrão. A instalação das gramáticas é uma etapa separada da investigação.
+
+```shell
+anaconda --repo ./amostra --scope src --authorized --index
+anaconda --repo ./amostra --scope src --authorized --forense --language Java,Rust --format json
+anaconda --repo ./amostra --scope src --authorized --search defs:calcular@src/lib.rs --format compact
+anaconda --repo ./amostra --scope src/lib.rs --authorized --slice 18
+anaconda --report AUDIT_ID --format markdown
+anaconda --verify-evidence AUDIT_ID
+anaconda --repo ./amostra --scope src --authorized --compare AUDIT_ID
+```
+
+Substitua `AUDIT_ID` pelo identificador retornado na análise e use o mesmo perfil. A opção `--forensic` equivale a `--forense`. No console, use `/forense --linguagem=Rust,Java` ou `/forense --linguagem=Rust src`. O filtro vale para o comando atual. A CLI aceita `--language` ou `--linguagem` com `--index`, `--search` e `--analyze`. Uma extensão escolhe a linguagem inteira. Por exemplo, `.ts` seleciona também `.tsx`, `.mts` e `.cts`.
+
+O filtro inclui extensões compartilhadas e mostra essa ambiguidade no relatório. Por exemplo, `--linguagem=C++` inclui cabeçalhos `.h`. A seleção de Objective-C inclui `.h` e `.m`. Marcas como `@interface` e `@implementation` orientam a escolha da gramática. A classificação pelo nome não identifica o dialeto com certeza.
+
+### O que cada camada mostra
+
+| Operação | Evidência e limites |
+| --- | --- |
+| `/indexar` | Conta os arquivos elegíveis por linguagem antes de ler o conteúdo. O catálogo reconhece 118 extensões e sete nomes especiais, incluindo `Makefile`, `Dockerfile` e `Jenkinsfile`. |
+| `/forense` | Registra caminho, linguagem sugerida pelo nome, tamanho, linhas físicas, SHA-256 dos bytes originais e modo de leitura. O OID Git fica em `coverage.scanned_git_blobs`. |
+| `/buscar defs:NOME` | Localiza declarações por sintaxe. Use `@CAMINHO` para focar um arquivo ou `*` para um prefixo. A [busca de texto](context-search.md) continua disponível quando não há estrutura confirmada. |
+| `/buscar defs:Tipo::método` | Restringe a busca aos métodos cujo tipo foi identificado na fonte. `owner` e `owner_line` indicam o nome do tipo e a linha usada como referência. |
+| `/buscar imports:MÓDULO` | Encontra [referências declaradas](context-search.md#importações-declaradas) sem carregar módulos. Experimente `imports:java.util.*` ou `imports:std::*`. |
+| `/ler CAMINHO:LINHA` | Mostra o texto do commit a partir da linha indicada. A leitura respeita a política e a verificação de privacidade. |
+| `/fatiar CAMINHO:LINHA` | Seleciona o arquivo e mostra o recorte da linha. A próxima pergunta pode incluir o recorte após confirmação. |
+| `/integridade`, `/relatorio`, `/exportar` | Conferem o selo, mostram os resultados e exportam Markdown. Os hashes permitem conferir os bytes observados, sem classificar o comportamento do programa. |
+| `/comparar [AUDIT_ID]` | Compara os hashes das fontes examinadas com o commit atual, mesmo quando a análise não gerou achados. Use o mesmo repositório e escopo do relatório original. |
+
+O relatório separa as linguagens disponíveis em `forensics.eligible_languages` das efetivamente examinadas em `forensics.languages`. Confira `forensics.structure` e cada entrada de `forensics.files`. O modo `python_ast` usa o analisador do Python, `tree_sitter` usa a gramática opcional e `java_methods` indica intervalos do JDK quando a gramática Java está ausente. O modo `text` indica leitura textual. O campo `reason` distingue ausência de suporte (`text_only`), dependência indisponível (`parser_unavailable`) e estrutura não confirmada (`parse_error`).
+
+Com todas as gramáticas instaladas, há reconhecimento estrutural para 120 dos 125 padrões de caminho. `.coffee`, `.cr`, `.lhs`, `.vala` e `.vbs` têm leitura e busca textual. Uma extensão pode ser ambígua. Por exemplo, `.m` pode representar Objective-C, MATLAB ou Octave. Sintaxe incompleta, dialetos e código gerado podem produzir lacunas.
+
+| Grupo | Exemplos de estruturas pesquisáveis |
+| --- | --- |
+| Java, Rust, Go, C, C++, C#, Kotlin e Swift | Funções, métodos e declarações de tipos conforme a gramática. Inclui anotações `@interface` e construtores compactos de records Java, métodos de traits Rust, interfaces Kotlin e protocolos Swift. |
+| JavaScript, TypeScript, JSX e TSX | Declarações nomeadas, funções atribuídas a variáveis, métodos privados como `#refresh`, funções com `as` ou `satisfies` e exportações CommonJS, como `module.exports = function calcular() {}`. |
+| HTML, Vue, Svelte e Astro | IDs de elementos e declarações em blocos locais de script e estilo, com as linhas do arquivo original. Scripts com `src` e blocos de dados JSON ficam fora da extração de JavaScript. |
+| SQL, GraphQL, CSS, SCSS, Prisma e Protocol Buffers | Tabelas, views, operações, seletores simples, modelos e mensagens. |
+| PHP, Ruby, Dart, Scala, Lua, PowerShell, Bash, Zsh e outras | Subconjuntos de funções, métodos ou declarações próprias da linguagem. A busca distingue assinaturas de traits Scala e métodos abstratos, getters e setters Dart. |
+| Python | Classes, funções, métodos e importações no inventário. As regras, a complexidade, o grafo de dependências e as buscas de chamadas usam arquivos `.py`. |
+
+Cada registro guarda até 64 declarações em `spans` e até 64 referências de módulos em `imports`. As contagens `omitted_spans` e `omitted_imports` indicam o excedente. Nomes de declarações no relatório têm até 160 caracteres. As referências mostram operandos estáticos de importações em linguagens compatíveis, como `use` em Rust e `import` em Java. Nenhum destino é carregado. Uma referência indica que o nome está escrito na fonte. Ela não prova que o módulo foi instalado nem que a instrução foi executada.
+
+Para investigar código suspeito, mantenha o fluxo local. A análise cobre fontes disponíveis no Git. Ela não descompila executáveis, não observa comportamento em tempo de execução e não determina se uma amostra é maliciosa. Um relatório sem achados das regras Python não atesta a segurança dos demais arquivos.
+
+Em uma declaração com anotações Java ou atributos Rust, `line` pode indicar o começo do bloco. Quando o analisador localiza o nome em outra linha, `name_line` indica onde navegar. Funções declaradas juntas podem ser localizadas na mesma linha. O campo `isolated: false` indica que a declaração não pode ser recortada sozinha. Em classes Kotlin de uma linha, uma segunda análise pode inserir separadores opcionais na entrada da gramática. Os trechos exibidos e os hashes usam sempre o arquivo original.
+
+### Percorrer repositórios grandes
+
+Comece com `--lote=1` e aumente o número até o total informado. Use o mesmo commit, escopo, política e filtro de linguagem. A opção `--batch` é equivalente. Sem essa opção, continua valendo a seleção habitual da operação.
+
+```shell
+anaconda --repo ./amostra --scope src --authorized --index --linguagem=Java,Rust --lote=1
+anaconda --repo ./amostra --scope src --authorized --forense --linguagem=Java,Rust --lote=1
+anaconda --repo ./amostra --scope src --authorized --search defs:calcular --linguagem=Java,Rust --lote=1
+```
+
+No console, consulte o índice antes de ler os arquivos. Use os mesmos filtros nas três operações.
+
+```text
+/indexar --linguagem=Java,Rust --lote=1
+/forense --linguagem=Java,Rust --lote=1
+/buscar --linguagem=Java,Rust --lote=1 defs:calcular
+```
+
+O índice limita as sugestões de caminho do Tab aos arquivos listados. O escopo da sessão permanece o mesmo. Repita os comandos com `--lote=2` se houver outro lote. Cada análise gera seu próprio ID e selo. O índice traz `source_batch` e as demais operações trazem `coverage.source_batch`. O campo `count` é o total de lotes. Os campos `files` e `eligible_files` contam as fontes elegíveis no lote e na seleção inteira, antes dos filtros de conteúdo. A cobertura efetiva da análise está em `coverage.scanned`.
+
+Os lotes alternam linguagens em ordem de caminho. Cada lote tem até 32 fontes e 32.000 bytes, com peso mínimo de um byte por arquivo. Uma fonte elegível maior ocupa um lote próprio. Para examiná-la, informe um orçamento suficiente, por exemplo `--review-bytes=49152` na CLI ou `/forense --lote=2 49152` no console. Os limites individuais e os do caso continuam valendo. Uma busca em um lote pode omitir referências e chamadas que atravessam lotes. Verifique o commit antes de juntar os resultados.
+
+### Comparar duas revisões
+
+Guarde o ID da análise. Após um novo commit, use `/comparar AUDIT_ID` no escopo original. A comparação considera somente os caminhos examinados na primeira análise que continuam disponíveis pelas regras atuais. O JSON traz os hashes anterior e atual em `source_comparison.files`. Os totais `changed` e `unchanged` indicam se os bytes mudaram. Uma mudança de CRLF para LF já altera o hash. Alterações ainda sem commit ficam de fora.
+
+O total `unavailable` inclui arquivos que não puderam ser conferidos por motivos como privacidade, política, tamanho ou ausência no commit. Esse total não permite concluir que os arquivos foram apagados. Arquivos novos exigem uma nova análise. No console, faça a comparação antes de usar `/fatiar CAMINHO:LINHA`, que muda o escopo para o arquivo escolhido.
+
+### Reproduzir a verificação de cobertura
+
+O [corpus de fontes sintéticas](../benchmarks/fontes.jsonl) contém exemplos pequenos para os 125 padrões de caminho. Na raiz do harness com as dependências de teste e as gramáticas opcionais instaladas, execute `python -m pytest -q tests/test_forensic_corpus.py`. O teste cria um repositório local descartável, confere os símbolos e as linhas esperadas, os hashes e os selos, e repete a leitura simulando a ausência de analisadores opcionais. Confira se a variante `forensics` foi executada. O teste a ignora quando faltam gramáticas. Esses exemplos verificam a cobertura declarada em casos conhecidos. Não medem a precisão em todos os dialetos.
+
+## Regras locais de Python
+
 O motor local percorre a AST do Python e despacha cada tipo de nó às regras que o registraram. Cada regra tem ID estável, critério, severidade de triagem, observação e recomendação. É o padrão de organização do Bandit, com catálogo e formato de configuração próprios do ANACONDA. A análise funciona sem credencial de modelo e com a política de envio desativada. [Arquitetura de plugins do Bandit](https://bandit.readthedocs.io/en/latest/plugins/index.html)
 
 ```mermaid
@@ -35,7 +122,7 @@ No console, use `/repo CAMINHO`, `/escopo src`, `/regras` e `/analisar 32000`. A
 | ANA103 | Comparação de identidade com número literal, inclusive com sinal, texto ou bytes literais | A condição deveria comparar valores? |
 | ANA104 | `assert` em arquivo fora das convenções de testes, exceto quando a condição é um literal verdadeiro ou o nome `__debug__` | A verificação precisa funcionar com Python otimizado? |
 
-A captura lê no máximo 32 arquivos, 48 KiB por arquivo e 96 KiB no lote. Resultados Ochiai do mesmo commit priorizam a leitura antes desses limites. Arquivos com sinais de segredo ou sintaxe ilegível são omitidos. O relatório contabiliza omissões de captura, orçamento e achados além do limite de 128. Cada citação conserva até 480 caracteres da linha original. As colunas no relatório e no SARIF contam caracteres Unicode a partir de 1. Edições locais sem commit ficam fora da captura.
+A captura geral lê no máximo 32 arquivos, 48 KiB por arquivo e 96 KiB no lote. O filtro de linguagem atua antes da leitura. A análise prioriza os alvos e resultados Ochiai do mesmo commit, depois alterna as linguagens. Consultas `defs:` dão prioridade ao arquivo solicitado antes de alternar as linguagens. Arquivos com sinais de segredo e arquivos `.py` com erro de sintaxe são omitidos da análise local. O relatório contabiliza omissões de captura, orçamento e achados além do limite de 128. Cada citação conserva até 480 caracteres da linha original. As colunas no relatório e no SARIF contam caracteres Unicode a partir de 1.
 
 ### Conferir o motivo do achado
 
@@ -75,7 +162,7 @@ Quando dois nomes importam o mesmo módulo, a busca e a prévia verificam altera
 
 ### Seleção por orçamento
 
-A unidade do orçamento de revisão é um byte UTF-8 de fonte, com custo mínimo 1 para arquivos vazios. O inventário e a análise preliminar de possíveis tipos de nó antecedem a aplicação do orçamento. O custo limita os arquivos que efetivamente passam pelas regras. O orçamento de conversa continua sendo controlado por `/orcamento`.
+A unidade do orçamento de revisão é um byte UTF-8 de fonte, com custo mínimo 1 para arquivos vazios. O inventário e a análise preliminar de possíveis tipos de nó antecedem a aplicação do orçamento. O custo limita os arquivos incluídos na análise local. A seleção multilíngue atribui peso 3 à cobertura de cada linguagem. O orçamento de conversa continua sendo controlado por `/orcamento`.
 
 Os objetivos são arquivos, pastas, tipos de regra potencialmente aplicáveis e interfaces locais identificadas pelos imports. Os pesos iniciais são 1 por arquivo, 2 por pasta, 3 por regra e 2 por interface. A maior suspeição Ochiai do arquivo acrescenta de 0 a 4 ao peso do arquivo. São escolhas configuradas nesta versão do motor. Uma regra potencialmente aplicável pode produzir zero achados.
 
@@ -93,6 +180,8 @@ anaconda --repo . --scope src/total.py --authorized --slice 17 --prompt "Como es
 ```
 
 No console, selecione o arquivo em `/escopo`, use `/fatiar 17` e confira as linhas. A próxima pergunta apresenta o destino, o commit e os números de linha para confirmação. `/checkpoint` guarda o número da linha e `/retomar` recalcula a fatia no commit atual antes do próximo envio. `/fatiar off` volta à seleção de arquivos inteiros. A conversa inclui a fatia inteira ou informa que ela excedeu a reserva de contexto.
+
+Para Rust e as demais fontes fora dos fluxos específicos de `.java` e `.py`, `/fatiar src/lib.rs:17` procura a menor declaração isolada que contém a linha. Se a estrutura estiver indisponível ou se a declaração compartilhar a linha com outro código, a sessão identifica uma janela de texto com até quatro linhas antes e quatro depois. Essa janela e o recorte sintático não calculam dependências. A seleção bem-sucedida altera o escopo para o arquivo.
 
 Para Java, selecione por exemplo `/escopo src/Total.java` e use `/fatiar 17`, ou `--scope src/Total.java --authorized --slice 17` na CLI. Para esse recorte, o arquivo Java selecionado pode ter até 96 KiB; as capturas gerais continuam limitadas a 48 KiB por arquivo. O JDK 17 ou superior encontra o único método que contém a linha e inclui sua declaração completa, o package e os imports, sem incluir outras sobrecargas. O recorte conserva as linhas físicas do commit e não analisa dependências. Linhas fora de um método ou compartilhadas entre métodos são recusadas. Para evitar incluir conteúdo alheio, as extremidades do método, do package e dos imports devem conter apenas a declaração e espaços em branco.
 
@@ -122,7 +211,31 @@ Para Delta Debugging, o oráculo é uma tabela de subconjuntos de condições co
 ]}
 ```
 
-`anaconda --minimize caso.json` e `/minimizar caso.json` preservam a mesma assinatura. O redutor consulta partições e complementos e aproveita subconjuntos menores já observados. Observações contraditórias invalidam o oráculo. O resultado só certifica `one_minimal` quando a remoção isolada de cada condição tem resultado conhecido e deixa de preservar a falha. O arquivo aceita até 256 condições. Um mínimo global depende do conjunto de observações.
+Na raiz do projeto, experimente o [exemplo acima](../benchmarks/minimizacao.json)
+com `anaconda minimizar benchmarks/minimizacao.json` ou, no console,
+`/minimizar benchmarks/minimizacao.json`. Para obter o JSON, use
+`anaconda --minimize benchmarks/minimizacao.json`.
+
+O comando escolhe o **menor conjunto observado** que reproduz o mesmo
+`failure_id` do conjunto original.
+O redutor considera todos os registros, mesmo que duas reproduções não
+compartilhem nenhuma condição. Em caso de empate, prevalecem as condições
+que aparecem primeiro na lista original. `minimum_observed_count` informa
+quantos conjuntos distintos empataram no menor tamanho. O limite é de 256
+condições e resultados contraditórios para o mesmo conjunto invalidam a entrada.
+
+No exemplo, `reduced` contém `limite` e `arredondar`. O redutor consulta o
+resultado de remover cada uma por vez e registra o número dessas consultas
+em `oracle_queries`. Como ambas as remoções têm resultado conhecido e a falha
+desaparece, `one_minimal` vale `true`. Essa conclusão vale para as remoções
+individuais. Um subconjunto menor ainda pode estar ausente dos registros.
+
+Quando falta evidência, `one_minimal` vale `false` e `unresolved_neighbors`
+conta as remoções pendentes. Para planejar novos testes, veja até 32 itens em
+`unresolved_neighbor_details`. Cada item indica qual condição remover em
+`remove` e distingue um resultado ausente (`absent`) de um teste inconclusivo
+(`unresolved`). `unresolved_neighbor_details_omitted` conta os demais itens.
+O ANACONDA apenas consulta o arquivo local.
 
 ## Hipóteses, alternativas e integridade
 
@@ -238,7 +351,7 @@ O checkpoint guarda o ID do caso selecionado. Na próxima sessão, abra o mesmo 
 
 Para concluir a investigação, registre um evento `{"type":"complete","reason":"Motivo da conclusão"}` em `/caso-evento`. O dossiê permanece disponível para exportação.
 
-Com um caso ativo, `/analisar` vincula a análise local ao caso. Use, por exemplo, `/analisar src/calculo.py` para examinar apenas esse arquivo ou `anaconda --repo . --case-id ID --analyze --authorized` para analisar o escopo do caso. As regras AST examinam arquivos Python e dão prioridade aos alvos Python registrados. O dossiê identifica os arquivos examinados e a revisão. O limite acumulado `analyzed_bytes` contabiliza os arquivos selecionados para as regras. O planejamento pode ler e preparar ASTs de outros candidatos. `read_count`, `ast_parses` e `ast_cache_hits` registram esse trabalho. A auditoria pelo provedor tem limites próprios de envio, tempo e tokens.
+Com um caso ativo, `/analisar` e `/forense` vinculam a análise local ao caso. Use `/forense src/lib.rs` para examinar um arquivo ou `anaconda --repo . --case-id ID --analyze --authorized` para analisar o escopo do caso. Os alvos elegíveis têm prioridade. `--rule` restringe a seleção a `.py`. O dossiê identifica os arquivos examinados e a revisão. O limite acumulado `analyzed_bytes` contabiliza a seleção de todas as linguagens. O planejamento pode ler e preparar ASTs de outros candidatos. `read_count`, `ast_parses` e `ast_cache_hits` registram a leitura e o trabalho do cache Python. A auditoria pelo provedor tem limites próprios de envio, tempo e tokens.
 
 Se o processo parar depois de salvar um relatório e antes de vinculá-lo, o caso reconhece a auditoria pelo identificador gravado no relatório selado, pelo commit, pela política e pelo escopo. O consumo já aparece no saldo. `/caso-exportar` inclui o relatório e identifica o vínculo pendente. `/caso-retomar` conclui o vínculo sem repetir a auditoria.
 

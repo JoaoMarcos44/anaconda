@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+from anaconda_harness.local_tools import score
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "benchmarks" / "score.py"
@@ -110,6 +112,63 @@ class ScoreTests(unittest.TestCase):
         result = self.run_score(data, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["metadata"]["tag"], "\u5b57")
+
+    def test_nonfinite_nested_metadata_is_rejected_without_echo(self):
+        marker = "metadata_marker_never_echo"
+        data = {"metadata": {"context": [{"marker": marker, "value": "NUMBER_PLACEHOLDER"}]},
+                "cases": {"one": {"expected_findings": []}},
+                "groups": {"group": {"one": []}}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "input.json"
+            for literal in ("NaN", "Infinity", "-Infinity", "1e400", "-1e400"):
+                with self.subTest(literal=literal):
+                    content = json.dumps(data).replace('"NUMBER_PLACEHOLDER"', literal)
+                    path.write_text(content, encoding="utf-8")
+                    result = subprocess.run(
+                        [sys.executable, "-B", str(SCRIPT), str(path)],
+                        text=True, encoding="utf-8", capture_output=True, check=False,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("metadata", result.stderr.lower())
+                    self.assertNotIn(marker, result.stderr)
+
+    def test_json_serializable_finite_metadata_is_preserved(self):
+        metadata = {"context": [{"label": "\u5b57", "values": [0, -2.5, 1e308, None, True]}]}
+        data = {"metadata": metadata,
+                "cases": {"one": {"expected_findings": []}},
+                "groups": {"group": {"one": []}}}
+        self.assertIs(score(data)["metadata"], metadata)
+        result = self.run_score(data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["metadata"], metadata)
+
+    def test_nonserializable_metadata_is_rejected_without_echo(self):
+        marker = "metadata_marker_never_echo"
+        cycle = []
+        cycle.append(cycle)
+        for invalid in ({"unserializable"}, cycle):
+            with self.subTest(kind=type(invalid).__name__):
+                data = {"metadata": {"marker": marker, "nested": invalid},
+                        "cases": {"one": {"expected_findings": []}},
+                        "groups": {"group": {"one": []}}}
+                with self.assertRaises(ValueError) as raised:
+                    score(data)
+                self.assertIn("metadata", str(raised.exception).lower())
+                self.assertNotIn(marker, str(raised.exception))
+
+    def test_calibration_keeps_specific_diagnostics(self):
+        data = {"metadata": {"value": float("nan")},
+                "cases": {"one": {"expected_findings": ["a"]}},
+                "groups": {"group": {"one": []}},
+                "calibration": {"observations": {"test": {"case": "one", "finding": "a"}},
+                                "groups": {"group": {"test": 2}}}}
+        with self.assertRaisesRegex(ValueError, "probability"):
+            score(data)
+        data["calibration"]["groups"]["group"]["test"] = 0.5
+        data["calibration"]["thresholds"] = [2]
+        with self.assertRaisesRegex(ValueError, "thresholds"):
+            score(data)
 
     def test_synthetic_example_and_help(self):
         result = subprocess.run(

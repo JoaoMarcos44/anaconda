@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import motion, theme
 from .commands import (
-    COMMANDS, COMMAND_EXAMPLES, COMMAND_GROUPS, ENGLISH_COMMANDS, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP,
+    COMMANDS, COMMAND_EXAMPLES, COMMAND_GROUPS, ENGLISH_COMMANDS, ENGLISH_HELP, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP,
     KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, shown_description, shown_param, unknown_command,
 )
 from .display import Cancelled, ErrorContext, human_error, safe_text as _safe
@@ -72,12 +72,12 @@ def _size(number) -> str:
 
 
 def _amount(number) -> str:
-    """``228 bytes``, ``32 KB`` or ``6,8 KB`` (one decimal, Brazilian comma)."""
+    """Display bytes, or decimal kilobytes with at most one fractional digit."""
     if not isinstance(number, int) or number < 1000:
         return f"{_safe(number)} bytes"
     if number % 1000 == 0:
         return f"{number // 1000} KB"
-    return f"{number / 1000:.1f}".replace(".", ",") + " KB"
+    return f"{number / 1000:.1f} KB"
 
 
 def _when(value) -> str:
@@ -90,7 +90,7 @@ def _when(value) -> str:
     return local.strftime("%d/%m %H:%M" if local.year == datetime.now().year else "%d/%m/%Y %H:%M")
 
 
-_SESSION_HINT = re.compile(r"/(lentes auto|auditar|analisar|achados|relatorio|exportar)\b")
+_SESSION_HINT = re.compile(r"/(lenses auto|audit|analyze|report|lentes auto|auditar|analisar|achados|relatorio|exportar)\b")
 
 
 def _cli(text: str, one_shot: bool) -> str:
@@ -111,8 +111,8 @@ def _usage(name: str) -> tuple[str, str]:
 
 
 def completion_commands() -> dict[str, str]:
-    """Names offered by Tab: each Portuguese name right before the English command it stands for."""
-    names = {}
+    """Lead with the tutorial and local context tools, keeping legacy spellings searchable."""
+    names = {key: ENGLISH_HELP[key][1] for key in ("/skill", "/compact", "/context-window", "/help")}
     for name in COMMANDS:
         description = shown_description(name)
         if name in PORTUGUESE_NAMES:
@@ -120,21 +120,15 @@ def completion_commands() -> dict[str, str]:
         names[name] = description
     names.update({alias: row[2] for alias, row in ENGLISH_COMMANDS.items()})
     names.update({alias: shown_description(name) for alias, name in SHORTCUTS.items()})
+    names.update({key: description for key, (_, description) in ENGLISH_HELP.items()})
     return names
 
 
-def _help(topic: str | None = None) -> None:
-    alias = english_alias(topic) if topic else None
-    if alias or (topic and topic.casefold() == "english"):
-        rows = tuple((f"{key} {usage}".rstrip(), f"{description} ({name})")
-                     for key, (name, usage, description) in ENGLISH_COMMANDS.items() if not alias or key == alias)
-        if alias:
-            emit(Commands(rows, fixed=True))
-        else:
-            emit(Title("English shortcuts"),
-                 Line("Use / in the console. In the shell, try anaconda read src/shop.py."),
-                 Line("Use /search calls:checkout or /search callers:total to follow Python calls."),
-                 Commands(rows, stack=True, fixed=True))
+def _help(topic: str | None = None, *, active_skill: str | None = None) -> None:
+    language, _, subtopic = (topic or "").partition(" ")
+    if language.casefold() == "english" or (topic and english_alias(topic)):
+        from .skill_ui import show_help
+        show_help(subtopic if language.casefold() == "english" else topic or "", active_skill)
         return
     group = HELP_GROUPS.get(topic.casefold()) if topic else None
     if group == KEYS_TOPIC:
@@ -144,7 +138,7 @@ def _help(topic: str | None = None) -> None:
     if topic and not group:
         name = command_name(topic)
         if name not in COMMANDS:
-            raise unknown_command(name)
+            raise unknown_command(name, legacy_help=True)
         names = [name]
     if names is not None:  # a group is its commands' individual helps, in order (console and CLI alike)
         rich = _rich()
@@ -261,45 +255,45 @@ def _numbered(line, content) -> Spans:
 
 
 _NEXT = {  # rich only: the likely next step after an important command
-    "/analisar": ("Próximo: /relatorio para ver o detalhe ou /lentes auto para buscar falhas de segurança "
-                  "(sem enviar)."),
-    "/escopo": "Próximo: digite uma pergunta sobre este trecho ou use /analisar.",
-    "/repo": "Próximo: /analisar para examinar o código ou /escopo para focar uma pasta.",
+    "/analisar": "Use /report for details or /lenses auto for a local review.",
+    "/escopo": "Ask a question about the selected scope or use /analyze.",
+    "/repo": "Use /analyze to inspect the code or /scope PATH to select a folder.",
     "/auditar": "Próximo: /achados para ver as hipóteses ou /exportar para salvar o relatório.",
-    "/indexar": "Próximo: /ler CAMINHO para abrir um arquivo (Tab completa o caminho).",
+    "/indexar": "Use /read PATH to open a file. Press Tab to complete its path.",
     "/plano": "Próximo: /privacidade para conferir o lote e /auditar para enviar.",
 }
 _NEXT_CODEX = {"/plano": "Próximo: /privacidade para conferir o lote; /auditar exige o Claude Code (/provedor claude-code)."}
 _HUNT = "nada por aqui ainda — /analisar começa a caçada"  # rich only: the last line of an empty state
 _EMPTY = {  # rich only: what to do when a list is empty
-    "/historico": "  Use /analisar para uma análise local ou /auditar para uma revisão pelo modelo.",
+    "/historico": "  Use /analyze to inspect the current commit locally.",
     "/tentativas": "  As tentativas aparecem aqui depois de /auditar ou de uma pergunta ao modelo.",
 }
-_SEND_PROMPT = "Digite sim para enviar (Enter cancela): "
+_SEND_PROMPT = "Type yes to send (Enter cancels): "
 _CONFIG_NOTE = ("Com /config on, um .json, .toml ou .yaml do último commit entra quando o escopo é o próprio arquivo, "
                 "e os workflows quando o escopo é .github/workflows.")
 _DAYBREAK_NOTE = ("O Daybreak Blue exige inscrição aprovada na sua conta; sem ela o provedor recusa o pedido. "
                   "/daybreak off desfaz.")
-_CLIENT_MISSING = "O {client} não está instalado. Instale-o e confira com /diagnostico."
+_CLIENT_MISSING = "{client} is not installed. Install it and check with /doctor."
 _RESTARTED = "A conversa recomeçou: as perguntas anteriores não serão enviadas."
-_NOT_KEPT = "Esta resposta não entra no histórico (possível segredo)."
-_IDENTITY = "Identidade do modelo inconclusiva nesta resposta de conversa."
-_IDENTITY_AGAIN = "identidade do modelo inconclusiva (como acima)"
+_NOT_KEPT = "Possible sensitive data. This answer was left out of chat history."
+_IDENTITY = "Could not verify the model used for this answer."
+_IDENTITY_AGAIN = "Model identity still unverified."
 
 
-def restart_chat(chat, **options) -> None:
+def restart_chat(chat, *, english: bool = False, **options) -> None:
     """``chat.clear()``, saying so when earlier questions would have gone with the next one."""
-    had_history = bool(chat.history)
+    had_history = bool(chat.history or chat.excerpts)
     chat.clear(**options)
     if had_history:
-        emit(Note(_RESTARTED, "info"))
+        emit(Note("A new chat started. Previous messages will not be sent." if english else _RESTARTED, "info"))
 
 
 _NOTHING_SENT = "Cancelado. Nada foi enviado."
-_CANCELLED = {"/perguntar": "Pergunta cancelada.", "/login": "Login cancelado.", "/auditar": "Auditoria cancelada.",
-              "/analisar": "Análise cancelada.", "/lentes": "Busca de sinais cancelada.", "/buscar": "Busca cancelada.",
-              "/indexar": "Indexação cancelada.", "/cobertura": "Conferência de cobertura cancelada.", "/implementar": "Pedido de patch cancelado.",
-              "/aplicar": "Interrompido. Confira git status e git diff: o patch pode ter sido aplicado em parte."}
+_CANCELLED = {"/perguntar": "Question cancelled.", "/login": "Login cancelled.", "/auditar": "Review cancelled.",
+              "/analisar": "Analysis cancelled.", "/lentes": "Signal search cancelled.", "/buscar": "Search cancelled.",
+              "/indexar": "Indexing cancelled.", "/cobertura": "Coverage check cancelled.",
+              "/implementar": "Patch request cancelled.",
+              "/aplicar": "Interrupted. Check git status and git diff. The patch may have been partially applied."}
 
 _INSTRUCTION = re.compile(r"(?<=[.?!])\s+(?=(?:Use|Digite|Consulte|Confira|Informe|Escolha|Selecione) )")
 _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Digite /ajuda\.")

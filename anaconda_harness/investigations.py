@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from . import hypothesis, policy, session_state, snapshot
 from .inspection import OutsideAuthorizedDirectory, check_report_paths
+from .integrity import LOCAL_METHODS
 from .ledger import _has_table, _missing, _store, load, recent_attempts
 from .privacy import display_path, privacy_flags
 
@@ -319,10 +320,10 @@ def _metrics(record, *, audit):
             if provider_calls == 0:
                 provider_calls = None
     local_only = False
-    if provider == "local" or record.get("method") == "static_ast":
+    if provider == "local" or record.get("method") in LOCAL_METHODS:
         raw_execution = record.get("provider_execution")
         local_only = (
-            audit and provider == "local" and record.get("method") == "static_ast"
+            audit and provider == "local" and record.get("method") in LOCAL_METHODS
             and type(resources.get("provider_calls")) is int and resources["provider_calls"] == 0
             and not (set(resources) - {"provider_calls", "ast_parses", "ast_cache_hits"})
             and type(coverage.get("submitted")) is list and not coverage["submitted"]
@@ -349,7 +350,7 @@ def _metrics(record, *, audit):
             and (raw_execution is None or type(raw_execution) is dict)
             and not any(key in record or key in execution for key in ("analyzed_bytes", "ast_parses", "ast_cache_hits"))):
         analyzed = 0
-    attempts = 1 if not audit or record.get("attempt_id") else (0 if record.get("method") == "static_ast" else None)
+    attempts = 1 if not audit or record.get("attempt_id") else (0 if record.get("method") in LOCAL_METHODS else None)
     return {"prompt_bytes": prompt, "source_bytes": source_bytes,
             "analyzed_bytes": analyzed, "attempts": attempts,
             "provider_calls": provider_calls,
@@ -607,7 +608,7 @@ def _audit_link(state, report):
         raise ValueError("audit must have a verified seal")
     report_scope = report.get("scope")
     local_subscope = (isinstance(report_scope, str) and report.get("provider") == "local"
-                      and report.get("method") == "static_ast" and report.get("investigation_id") == state["id"]
+                      and report.get("method") in LOCAL_METHODS and report.get("investigation_id") == state["id"]
                       and snapshot._scope(report_scope) == report_scope and _within(report_scope, state["scope"]))
     if policy._repository(report["repository"]) != state["repository"] or (report_scope != state["scope"] and not local_subscope):
         raise ValueError("audit repository or scope differs")

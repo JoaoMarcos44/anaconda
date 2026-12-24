@@ -1,7 +1,7 @@
 """Presentation of the CLI: sectioned help, short errors and human views on a rich terminal.
 
 Plain output (pipes, capsys) and ``--format json`` keep the legacy bytes; the parse
-semantics extend origin/main 715b809 with four English aliases and a compact search export.
+semantics extend origin/main 715b809 with aliases, compact search, model discovery and patch options.
 Rich mode needs a real TTY (D1): tests
 force it with the ``rich_tty`` fixture of ``conftest.py``; FORCE_COLOR changes nothing.
 """
@@ -25,17 +25,18 @@ from anaconda_harness.static_rules import BY_ID
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _RULES, _SKILLS, _PROVIDERS = tuple(BY_ID), tuple(SKILLS), tuple(DEFAULT_MODELS)
 
-# Parser contract with English spellings for four existing flags and the fifth format for --search.
-# Keep every prior format, option, destination, type, default and action. Metavars use
-# Portuguese names, and FOCO/PROVEDOR/REGRA/MODO/FORMATO instead of inline choices, which are
-# still validated and listed in the help text.
+# Parser contract including model discovery, focused implementation and local source investigations.
+# Keep every prior format, option, destination, type, default and action. English metavars
+# replace inline choices, which are still validated and listed in the help text.
 FROZEN_ACTIONS = (
-    ((), 'words', None, None, '*', None, None, '_StoreAction', 'TEXTO'),
-    (('--allow-path',), 'allow_path', None, None, None, None, None, '_AppendAction', 'CAMINHO'),
-    (('--analyze',), 'analyze', False, None, 0, True, None, '_StoreTrueAction', None),
+    ((), 'words', None, None, '*', None, None, '_StoreAction', 'TEXT'),
+    (('--allow-path',), 'allow_path', None, None, None, None, None, '_AppendAction', 'PATH'),
+    (('--alvo',), 'alvo', None, None, None, None, None, '_AppendAction', 'PATH'),
+    (('--analyze', '--forense', '--forensic'), 'analyze', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--attempts',), 'attempts', None, None, '?', '', None, '_StoreAction', 'ATTEMPT_ID'),
     (('--authorized',), 'authorized', False, None, 0, True, None, '_StoreTrueAction', None),
-    (('--benchmark',), 'benchmark', None, None, None, None, 'Path', '_StoreAction', 'RESULTADOS_JSON'),
+    (('--batch', '--lote'), 'batch', None, None, None, None, 'int', '_StoreAction', 'N'),
+    (('--benchmark',), 'benchmark', None, None, None, None, 'Path', '_StoreAction', 'RESULTS_JSON'),
     (('--benchmark-cases',), 'benchmark_cases', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--blue',), 'blue', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--budget-bytes', '--budget-tokens'), 'budget_tokens', 32000, None, None, None, 'int', '_StoreAction', 'BYTES'),
@@ -43,45 +44,51 @@ FROZEN_ACTIONS = (
     (('--claims',), 'claims', None, None, None, None, None, '_StoreAction', 'AUDIT_ID'),
     (('--cobertura', '--coverage'), 'cobertura', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--compare',), 'compare', None, None, None, None, None, '_StoreAction', 'AUDIT_ID'),
-    (('--config-path',), 'config_path', None, None, None, None, None, '_AppendAction', 'CAMINHO'),
+    (('--config-path',), 'config_path', None, None, None, None, None, '_AppendAction', 'PATH'),
     (('--console',), 'console', False, None, 0, True, None, '_StoreTrueAction', None),
-    (('--deny-path',), 'deny_path', None, None, None, None, None, '_AppendAction', 'CAMINHO'),
+    (('--corrigir', '--repair'), 'corrigir', None, None, None, None, None, '_AppendAction', 'PATCH_ID'),
+    (('--deny-path',), 'deny_path', None, None, None, None, None, '_AppendAction', 'PATH'),
     (('--doctor',), 'doctor', False, None, 0, True, None, '_StoreTrueAction', None),
-    (('--evidence-file',), 'evidence_file', None, None, None, None, 'Path', '_StoreAction', 'ARQUIVO_JSON'),
+    (('--effort', '--esforco'), 'effort', None, None, None, None, None, '_StoreAction', 'LEVEL'),
+    (('--evidence-file',), 'evidence_file', None, None, None, None, 'Path', '_StoreAction', 'JSON_FILE'),
     (('--expect-selection',), 'expect_selection', None, None, None, None, None, '_StoreAction', 'SHA256'),
-    (('--expected-root',), 'expected_root', None, None, None, None, None, '_StoreAction', 'RAIZ'),
-    (('--format',), 'format', None, ('json', 'markdown', 'text', 'sarif', 'compact'), None, None, None, '_StoreAction', 'FORMATO'),
+    (('--expected-root',), 'expected_root', None, None, None, None, None, '_StoreAction', 'ROOT'),
+    (('--format',), 'format', None, ('json', 'markdown', 'text', 'sarif', 'compact'), None, None, None, '_StoreAction', 'FORMAT'),
     (('--include-config',), 'include_config', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--index',), 'index', False, None, 0, True, None, '_StoreTrueAction', None),
-    (('--ledger-dir',), 'ledger_dir', '.anaconda', None, None, None, 'Path', '_StoreAction', 'DIRETORIO'),
+    (('--language', '--linguagem'), 'language', None, None, None, None, None, '_AppendAction', 'NAME'),
+    (('--ledger-dir',), 'ledger_dir', '.anaconda', None, None, None, 'Path', '_StoreAction', 'DIRECTORY'),
     (('--lente', '--lens'), 'lente', None, None, None, None, None, '_AppendAction', 'ID'),
     (('--lentes-auto', '--auto-lenses'), 'lentes_auto', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--minimize',), 'minimize', None, None, None, None, 'Path', '_StoreAction', 'JSON'),
-    (('--model',), 'model', None, None, None, None, None, '_StoreAction', 'MODELO'),
-    (('--note',), 'note', None, None, None, None, None, '_StoreAction', 'NOTA'),
+    (('--model',), 'model', None, None, None, None, None, '_StoreAction', 'MODEL'),
+    (('--models',), 'models', False, None, 0, True, None, '_StoreTrueAction', None),
+    (('--note',), 'note', None, None, None, None, None, '_StoreAction', 'NOTE'),
+    (('--novo', '--new-file'), 'novo', None, None, None, None, None, '_AppendAction', 'PATH.py'),
     (('--ochiai',), 'ochiai', None, None, None, None, 'Path', '_StoreAction', 'JSON'),
     (('--plan',), 'plan', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--policy',), 'policy', False, None, 0, True, None, '_StoreTrueAction', None),
+    (('--previa', '--preview'), 'previa', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--privacy',), 'privacy', False, None, 0, True, None, '_StoreTrueAction', None),
-    (('--prompt',), 'prompt', None, None, None, None, None, '_StoreAction', 'TEXTO'),
-    (('--provider',), 'provider', 'codex', _PROVIDERS, None, None, None, '_StoreAction', 'PROVEDOR'),
-    (('--repo',), 'repo', None, None, None, None, 'Path', '_StoreAction', 'CAMINHO'),
+    (('--prompt',), 'prompt', None, None, None, None, None, '_StoreAction', 'TEXT'),
+    (('--provider',), 'provider', 'codex', _PROVIDERS, None, None, None, '_StoreAction', 'PROVIDER'),
+    (('--repo',), 'repo', None, None, None, None, 'Path', '_StoreAction', 'PATH'),
     (('--report',), 'report', None, None, None, None, None, '_StoreAction', 'AUDIT_ID'),
     (('--review-bytes',), 'review_bytes', None, None, None, None, 'int', '_StoreAction', 'BYTES'),
-    (('--rule',), 'rule', None, _RULES, None, None, None, '_AppendAction', 'REGRA'),
+    (('--rule',), 'rule', None, _RULES, None, None, None, '_AppendAction', 'RULE'),
     (('--rules',), 'rules', False, None, 0, True, None, '_StoreTrueAction', None),
-    (('--scope',), 'scope', None, None, None, None, None, '_StoreAction', 'CAMINHO'),
-    (('--search',), 'search', None, None, None, None, None, '_StoreAction', 'CONSULTA'),
-    (('--send-mode',), 'send_mode', None, ('allow', 'deny'), None, None, None, '_StoreAction', 'MODO'),
+    (('--scope',), 'scope', None, None, None, None, None, '_StoreAction', 'PATH'),
+    (('--search',), 'search', None, None, None, None, None, '_StoreAction', 'QUERY'),
+    (('--send-mode',), 'send_mode', None, ('allow', 'deny'), None, None, None, '_StoreAction', 'MODE'),
     (('--set-policy',), 'set_policy', False, None, 0, True, None, '_StoreTrueAction', None),
-    (('--skill',), 'skill', None, _SKILLS, None, None, None, '_StoreAction', 'FOCO'),
+    (('--skill',), 'skill', None, _SKILLS, None, None, None, '_StoreAction', 'FOCUS'),
     (('--skills',), 'skills', False, None, 0, True, None, '_StoreTrueAction', None),
-    (('--slice',), 'slice', None, None, None, None, 'int', '_StoreAction', 'LINHA'),
+    (('--slice',), 'slice', None, None, None, None, 'int', '_StoreAction', 'LINE'),
     (('--status',), 'status', None, None, None, None, None, '_StoreAction', 'FINDING_ID'),
-    (('--target',), 'target', None, None, None, None, None, '_AppendAction', 'CAMINHO'),
-    (('--test-results',), 'test_results', None, None, None, None, 'Path', '_StoreAction', 'ARQUIVO_JSON'),
-    (('--testes', '--tests'), 'testes', None, None, None, None, None, '_AppendAction', 'CAMINHO'),
-    (('--to',), 'to', None, None, None, None, None, '_StoreAction', 'ESTADO'),
+    (('--target',), 'target', None, None, None, None, None, '_AppendAction', 'PATH'),
+    (('--test-results',), 'test_results', None, None, None, None, 'Path', '_StoreAction', 'JSON_FILE'),
+    (('--testes', '--tests'), 'testes', None, None, None, None, None, '_AppendAction', 'PATH'),
+    (('--to',), 'to', None, None, None, None, None, '_StoreAction', 'STATE'),
     (('--transition',), 'transition', None, None, None, None, None, '_StoreAction', 'FINDING_ID'),
     (('--verify-evidence',), 'verify_evidence', None, None, None, None, None, '_StoreAction', 'AUDIT_ID'),
     (('--yes-i-reviewed',), 'yes_i_reviewed', None, None, None, None, None, '_StoreAction', 'PATCH_ID'),
@@ -90,10 +97,10 @@ FROZEN_EXCLUSIVE = [
     ('--analyze', '--compare', '--index', '--plan', '--policy', '--privacy', '--prompt', '--search',
      '--set-policy'),
     ('--attempts', '--benchmark', '--benchmark-cases', '--claims', '--console', '--doctor',
-     '--minimize', '--ochiai', '--report', '--rules', '--skills', '--status', '--transition', '--verify-evidence'),
+     '--minimize', '--models', '--ochiai', '--report', '--rules', '--skills', '--status', '--transition', '--verify-evidence'),
 ]
-SECTIONS = ("Modos (escolha um)", "Ações no repositório (escolha uma)", "Repositório e seleção", "Análise local",
-            "Revisão e provedor", "Lentes", "Política de envio", "Decisões e patches", "Saída e dados")
+SECTIONS = ("Modes (choose one)", "Repository actions (choose one)", "Repository and selection", "Local analysis",
+            "Review and provider", "Lenses", "Send policy", "Decisions and patches", "Output and data")
 
 
 @pytest.fixture
@@ -149,47 +156,67 @@ def test_parse_semantics_match_origin_main():
 
 def test_skill_choices_are_still_validated(capsys):
     err = _error(["--skill", "inexistente", "--skills"], capsys)
-    assert "escolha inválida" in err and "context-builder" in err
+    assert "invalid choice" in err and "context-builder" in err
     args = cli._build_parser().parse_intermixed_args(["--skill", "code-review", "/ajuda", "--budget-tokens", "7"])
     assert (args.skill, args.words, args.budget_tokens) == ("code-review", ["/ajuda"], 7)
 
 
 # ---------------------------------------------------------------- help
 
-EXAMPLE_COMMANDS = ("anaconda update", "anaconda analisar .", "anaconda ajuda analisar",
-                    'anaconda --console "Como funciona o cache?"')
+EXAMPLE_COMMANDS = ("anaconda skill", "anaconda update", "anaconda forensics .", "anaconda help forensics",
+                    "anaconda rsi status", 'anaconda --console "How does the cache work?"')
 
 
-def test_help_is_sectioned_portuguese_and_short(plain, capsys):
+def test_help_is_sectioned_english_and_short(plain, capsys):
     out = _help(capsys).out
     usage = out.split("\n\n", 1)[0].splitlines()
-    assert usage[0].startswith("Uso: anaconda ") and len(usage) == 3
+    assert usage[0].startswith("Usage: anaconda ") and len(usage) == 3
     assert [line.split()[0] for line in usage[1:]] == ["anaconda", "anaconda"]
-    for title in ("Argumentos", "Opções", *SECTIONS, "Exemplos"):
+    for title in ("Arguments", "Options", *SECTIONS, "Examples"):
         assert f"\n{title}:\n" in out
-    assert "mostrar esta ajuda e sair" in out and "mostrar a versão e sair" in out
-    for english in ("usage:", "options:", "positional arguments", "show this help", "show program's"):
-        assert english not in out
-    assert "--skill FOCO" in out and "{context-builder" not in out and "--skills" in out
+    assert "show this help and exit" in out and "show the version and exit" in out
+    for portuguese in ("Uso:", "Argumentos:", "Opções:", "Exemplos:", "mostrar esta ajuda"):
+        assert portuguese not in out
+    assert "--skill FOCUS" in out and "{context-builder" not in out and "--skills" in out
     for example in EXAMPLE_COMMANDS:
         assert f"\n  {example}  " in out
+    examples = out.split("\nExamples:\n", 1)[1]
+    assert examples.index("anaconda skill") < examples.index("anaconda update")
     assert max(len(line) for line in out.splitlines()) <= 98
     assert "\x1b" not in out
 
 
-def test_help_metavars_are_portuguese_and_choices_are_listed(plain, capsys):
+def test_help_metavars_are_english_and_choices_are_listed(plain, capsys):
     out = _help(capsys).out
     flat = " ".join(out.split())
-    for invocation in ("--repo CAMINHO", "--scope CAMINHO", "--model MODELO", "--review-bytes BYTES",
-                       "--test-results ARQUIVO_JSON", "--allow-path CAMINHO", "--deny-path CAMINHO", "--to ESTADO",
-                       "--note NOTA", "--ledger-dir DIRETORIO", "--evidence-file ARQUIVO_JSON",
-                       "--expected-root RAIZ", "--case-id ID", "--provider PROVEDOR", "--format FORMATO",
-                       "--rule REGRA", "--send-mode MODO"):
+    for invocation in ("--repo PATH", "--scope PATH", "--model MODEL", "--review-bytes BYTES",
+                       "--test-results JSON_FILE", "--allow-path PATH", "--deny-path PATH", "--to STATE",
+                       "--note NOTE", "--ledger-dir DIRECTORY", "--evidence-file JSON_FILE",
+                       "--expected-root ROOT", "--case-id ID", "--provider PROVIDER", "--format FORMAT",
+                       "--rule RULE", "--send-mode MODE"):
         assert invocation in out, invocation
-    assert "{" not in out and "STATE" not in out
-    assert "codex ou claude-code" in flat and "json, markdown, text ou sarif" in flat and "allow ou deny" in flat
-    assert "compact com --search" in flat
+    assert "{" not in out and "CAMINHO" not in out
+    assert "codex or claude-code" in flat and "json, markdown, text or sarif" in flat and "allow or deny" in flat
+    assert "compact with --search" in flat
     assert all(rule in flat for rule in _RULES)
+
+
+def test_help_explains_major_options_in_english(plain, capsys):
+    out = " ".join(_help(capsys).out.split())
+    for description in (
+        "open a session and apply an optional initial command",
+        "list Codex models as JSON for ChatGPT login",
+        "record a local source analysis",
+        "confirm authorization for the scope",
+        "filter --forensic, --search, or --index",
+        "model requested from the provider",
+        "select lenses using signals from the authorized inventory",
+        "provider send policy: allow or deny",
+        "confirm the review by repeating the full patch ID",
+        "directory where ANACONDA stores reviews",
+    ):
+        assert description in out
+    assert all(action.help.isascii() for action in cli._build_parser()._actions if action.help)
 
 
 @pytest.mark.parametrize("columns", [80, 60, 40])
@@ -202,18 +229,18 @@ def test_narrow_help_stacks_usage_and_examples_instead_of_dropping(monkeypatch, 
     assert " ".join(EXAMPLE_COMMANDS[-1].split()) in flat
     # argparse never breaks an option invocation (3.12 prints "--budget-bytes BYTES, --budget-tokens BYTES").
     assert max(len(line) for line in out.splitlines() if not line.startswith("  -")) <= max(40, columns - 2)
-    examples = out.split("\nExemplos:\n", 1)[1].splitlines()
-    assert examples[:2] == ["  anaconda update", "      atualizar a instalação do ANACONDA"]
-    assert out.startswith("Uso: anaconda\n         abrir o console\n")
+    examples = out.split("\nExamples:\n", 1)[1].splitlines()
+    assert examples[:2] == ["  anaconda skill", "      open the skill tutorial"]
+    assert out.startswith("Usage: anaconda\n           open the console\n")
 
 
 def test_help_description_column_follows_width(monkeypatch, capsys):
     monkeypatch.setenv("COLUMNS", "40")
     narrow = _help(capsys).out
-    assert "\n  --doctor        conferir" in narrow  # max_help_position 18 at 40 columns
+    assert "\n  --doctor        check" in narrow  # max_help_position 18 at 40 columns
     monkeypatch.setenv("COLUMNS", "100")
     wide = _help(capsys).out
-    assert "\n  --doctor                      conferir" in wide  # 32 from 96 columns on
+    assert "\n  --doctor                      check" in wide  # 32 from 96 columns on
 
 
 def test_help_lists_every_option_string(plain, capsys):
@@ -235,22 +262,22 @@ def test_help_fragments_style_options_metavars_and_titles():
     fragments = cli_help.help_fragments(text)
     assert "".join(t for _, t in fragments) == text
     styles = {(s, t) for s, t in fragments}
-    assert ("class:title", "Lentes:") in styles and ("class:accent", "--lente") in styles
+    assert ("class:title", "Lenses:") in styles and ("class:accent", "--lente") in styles
     assert ("class:muted", "ID") in styles and ("class:accent", "--help") in styles
-    assert ("class:title", "Uso: ") in styles and ("class:title", "Exemplos:") in styles
+    assert ("class:title", "Usage: ") in styles and ("class:title", "Examples:") in styles
     # Example descriptions use the default colour (muted vanishes on some themes).
-    assert ("class:accent", "anaconda update") in styles
-    assert not any(style == "class:muted" and "atualizar" in t for style, t in fragments)
+    assert ("class:accent", "anaconda skill") in styles and ("class:accent", "anaconda update") in styles
+    assert not any(style == "class:muted" and "update the installation" in t for style, t in fragments)
 
 
 def test_narrow_help_fragments_keep_text_and_colour_descriptions_by_default():
     text = cli._build_parser().format_help(theme.Mode(True, False, True, 40))
     fragments = cli_help.help_fragments(text)
     assert "".join(t for _, t in fragments) == text
-    assert ("", "      atualizar a instalação do ANACONDA") in fragments
-    assert ("", "    abrir o console") in fragments
-    assert ("class:accent", "anaconda --console \"Como funciona o") in fragments
-    assert ("class:accent", "cache?\"") in fragments
+    assert ("", "      open the skill tutorial") in fragments
+    assert ("", "    open the console") in fragments
+    assert ("class:accent", "anaconda --console \"How does the cache") in fragments
+    assert ("class:accent", "work?\"") in fragments
 
 
 @pytest.mark.parametrize("width", [40, 42, 44, 56])
@@ -264,36 +291,48 @@ def test_rich_help_fits_terminal_and_preserves_aliases(width):
 # ---------------------------------------------------------------- argparse errors
 
 @pytest.mark.parametrize("args, message", [
-    (["--bogus"], "argumento não reconhecido: --bogus"),
-    (["--bogus", "--zzz"], "argumentos não reconhecidos: --bogus --zzz"),
-    (["--repo"], "argumento --repo: esperava um argumento"),
-    (["--format", "xml"], "argumento --format: escolha inválida: 'xml'"),
-    (["--plan", "--analyze"], "argumento --analyze: não permitido junto com o argumento --plan"),
-    (["--slice", "abc"], "argumento --slice: valor inteiro inválido: 'abc'"),
+    (["--bogus"], "unrecognized arguments: --bogus"),
+    (["--bogus", "--zzz"], "unrecognized arguments: --bogus --zzz"),
+    (["--repo"], "argument --repo: expected one argument"),
+    (["--format", "xml"], "argument --format: invalid choice: 'xml'"),
+    (["--plan", "--analyze"], "argument --analyze/--forense/--forensic: not allowed with argument --plan"),
+    (["--plan", "--forense"], "argument --analyze/--forense/--forensic: not allowed with argument --plan"),
+    (["--slice", "abc"], "argument --slice: invalid int value: 'abc'"),
 ])
-def test_argparse_errors_are_short_and_portuguese(plain, capsys, args, message):
+def test_argparse_errors_are_short_and_in_english(plain, capsys, args, message):
     err = _error(args, capsys)
     lines = err.splitlines()
-    assert len(lines) == 2 and lines[0].startswith(f"anaconda: erro: {message}")
-    assert lines[1] == "Use anaconda --help para ver as opções."
+    assert len(lines) == 2 and lines[0].startswith(f"anaconda: error: {message}")
+    assert lines[1] == "Use anaconda --help to see the options."
     assert "uso:" not in err.casefold() and "usage" not in err
 
 
-def test_translate_covers_required_ambiguous_and_number():
-    assert cli_help.translate("the following arguments are required: --to") == \
-        "os seguintes argumentos são obrigatórios: --to"
-    assert cli_help.translate("ambiguous option: --re could match --repo, --report") == \
-        "opção ambígua: --re pode corresponder a --repo, --report"
-    assert cli_help.translate("unrecognized arguments: --a") == "argumento não reconhecido: --a"
-    assert cli_help.translate("unrecognized arguments: --a b") == "argumentos não reconhecidos: --a b"
+@pytest.mark.parametrize("args", [["--skill"], ["--skill", "code-revew"]])
+def test_invalid_focus_directs_users_to_the_english_tutorial(plain, capsys, args):
+    error = _error(args, capsys)
+    assert "argument --skill:" in error
+    assert error.splitlines()[-1] == "Use anaconda skill to see the available review focuses."
+
+
+@pytest.mark.parametrize("message", [
+    "the following arguments are required: --to",
+    "ambiguous option: --re could match --repo, --report",
+    "unrecognized arguments: --a",
+    "unrecognized arguments: --a b",
+])
+def test_english_errors_preserve_argparse_details(plain, capsys, message):
+    with pytest.raises(SystemExit) as exit_info:
+        cli._build_parser().error(message)
+    assert exit_info.value.code == 2
+    assert capsys.readouterr().err.splitlines()[0] == f"anaconda: error: {message}"
 
 
 def test_unknown_option_suggests_closest_on_the_hint_line(plain, capsys):
     assert _error(["--rep", "x"], capsys).splitlines() == [
-        "anaconda: erro: argumento não reconhecido: --rep",
-        "Você quis dizer --repo?  Use anaconda --help."]
-    assert _error(["--auth", "/ajuda"], capsys).splitlines()[1] == "Você quis dizer --authorized?  Use anaconda --help."
-    assert "você quis dizer" not in _error(["--bogus"], capsys).casefold()
+        "anaconda: error: unrecognized arguments: --rep",
+        "Did you mean --repo?  Use anaconda --help."]
+    assert _error(["--auth", "/ajuda"], capsys).splitlines()[1] == "Did you mean --authorized?  Use anaconda --help."
+    assert "did you mean" not in _error(["--bogus"], capsys).casefold()
 
 
 def test_error_message_stays_terminal_safe(plain, capsys):
@@ -302,10 +341,10 @@ def test_error_message_stays_terminal_safe(plain, capsys):
 
 
 def test_rich_error_is_a_mark_and_an_indented_hint(rich, capsys):
-    assert _error(["--rep"], capsys) == ("✗ argumento não reconhecido: --rep\n"
-                                         "  Você quis dizer --repo?  Use anaconda --help.\n")
-    assert _error(["--bogus"], capsys) == ("✗ argumento não reconhecido: --bogus\n"
-                                           "  Use anaconda --help para ver as opções.\n")
+    assert _error(["--rep"], capsys) == ("✗ unrecognized arguments: --rep\n"
+                                         "  Did you mean --repo?  Use anaconda --help.\n")
+    assert _error(["--bogus"], capsys) == ("✗ unrecognized arguments: --bogus\n"
+                                           "  Use anaconda --help to see the options.\n")
 
 
 def test_rich_error_hint_styles_commands_as_accent():
@@ -318,7 +357,7 @@ def test_rich_error_hint_styles_commands_as_accent():
 
 def test_rich_error_with_colour_keeps_exit_code(color, capsys):
     err = _error(["--rep"], capsys)
-    assert "\x1b[" in err and "argumento não reconhecido: --rep" in ANSI.sub("", err)
+    assert "\x1b[" in err and "unrecognized arguments: --rep" in ANSI.sub("", err)
 
 
 # ---------------------------------------------------------------- runtime errors
@@ -511,6 +550,19 @@ def test_skills_on_tty_is_a_two_column_list(rich, capsys):
     for name, description in SKILLS.items():
         assert f"  {name} " in out and description in flat
     assert "{" not in out and "\\u00" not in out
+
+
+def test_skills_on_tty_uses_english_presentation(rich, capsys):
+    assert cli.main(["--skills"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Review focuses" in out and "use --skill FOCUS" in out
+    assert "Identify the relevant contracts" in out
+
+
+def test_skill_flags_have_english_help(plain, capsys):
+    out = " ".join(_help(capsys).out.split())
+    assert "list the available review focuses" in out
+    assert "review focus to apply. See --skills for available focuses" in out
 
 
 def test_doctor_and_skills_plain_stay_json(monkeypatch, capsys):

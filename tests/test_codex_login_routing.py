@@ -28,7 +28,7 @@ def clients(monkeypatch):
     return login, codex_status, claude_status, ask
 
 
-@pytest.mark.parametrize("command", ["/login entrar", "/login codex entrar", "codex login"])
+@pytest.mark.parametrize("command", ["/login entrar", "/login sign-in", "/login codex entrar", "codex login"])
 @pytest.mark.parametrize("provider", ["codex", "claude-code"])
 def test_console_explicit_login_always_targets_codex(command, provider, clients, capsys):
     login, codex_status, claude_status, ask = clients
@@ -40,11 +40,15 @@ def test_console_explicit_login_always_targets_codex(command, provider, clients,
     codex_status.assert_not_called()
     claude_status.assert_not_called()
     ask.assert_not_called()
-    assert "codex" in capsys.readouterr().out.casefold()
+    out = capsys.readouterr().out.casefold()
+    assert "codex" in out and "/models" in out
+    if provider == "claude-code":
+        assert "/provider codex" in out
 
 
 @pytest.mark.parametrize("args", [
     ["codex", "login"],
+    ["login", "sign-in"],
     ["login", "codex", "entrar"],
     ["/login", "entrar"],
     ["/login", "codex", "entrar"],
@@ -60,15 +64,17 @@ def test_one_shot_explicit_login_routes_to_codex(args, clients, capsys):
     codex_status.assert_not_called()
     claude_status.assert_not_called()
     ask.assert_not_called()
-    assert "codex" in capsys.readouterr().out.casefold()
+    out = capsys.readouterr().out.casefold()
+    assert "codex" in out and "anaconda --console models" in out
 
 
 def test_device_login_routes_locally_from_shell_and_console(clients):
     login, codex_status, claude_status, ask = clients
 
-    assert cli.main(["--provider", "claude-code", "login", "dispositivo"]) == 0
-    login.assert_called_once_with(device=True)
-    login.reset_mock()
+    for verb in ("device", "dispositivo"):
+        assert cli.main(["--provider", "claude-code", "login", verb]) == 0
+        login.assert_called_once_with(device=True)
+        login.reset_mock()
     terminal.Session(provider="claude-code").execute("/login codex dispositivo")
     login.assert_called_once_with(device=True)
     codex_status.assert_not_called()
@@ -94,7 +100,8 @@ def test_diagnostics_do_not_start_login_and_offer_next_step(provider, command, e
     if expected == "codex":
         codex_status.assert_called_once_with()
         claude_status.assert_not_called()
-        assert "/login entrar" in output or "anaconda codex login" in output
+        assert "/login sign-in" in output or "anaconda codex login" in output
+        assert "/models" in output
     else:
         claude_status.assert_called_once_with()
         codex_status.assert_not_called()
@@ -105,13 +112,13 @@ def test_failed_codex_diagnostic_offers_explicit_login(clients, capsys):
     login, codex_status, claude_status, ask = clients
     codex_status.return_value = False
 
-    with pytest.raises(ValueError, match=r"/login entrar") as error:
+    with pytest.raises(ValueError, match=r"/login sign-in") as error:
         terminal.Session(provider="codex").execute("/login")
-    assert "/login dispositivo" in str(error.value)
+    assert "/login device" in str(error.value)
 
     assert cli.main(["codex", "login", "status"]) == 1
     message = capsys.readouterr().err
-    assert "anaconda codex login" in message and "anaconda login dispositivo" in message
+    assert "anaconda codex login" in message and "anaconda login device" in message
 
     login.assert_not_called()
     claude_status.assert_not_called()
@@ -197,7 +204,7 @@ def test_failed_login_does_not_report_success(clients, capsys):
 
     output = capsys.readouterr()
     assert "Falha sintética" in output.err
-    assert "confirmado" not in output.out.casefold()
+    assert "confirmed" not in output.out.casefold()
     ask.assert_not_called()
 
 
@@ -207,7 +214,7 @@ def test_cancelled_browser_login_returns_to_the_console(clients, monkeypatch, ca
     monkeypatch.setattr(terminal, "interactive_console", lambda _: None)
     monkeypatch.setattr(sys, "stdin", io.StringIO("/login entrar\n/login\n/sair\n"))
     assert terminal.session(provider="codex") == 0
-    assert "cancelado" in capsys.readouterr().out.casefold()
+    assert "Login cancelled." in capsys.readouterr().out
     status.assert_called_once_with()
     ask.assert_not_called()
 
@@ -232,9 +239,9 @@ def test_welcome_offers_chatgpt_login_without_authenticating(visual, clients, mo
         assert terminal.session() == 0
         welcome = capsys.readouterr().out
 
-    login_line = next((line for line in welcome.splitlines() if "/login entrar" in line), "")
+    login_line = next((line for line in welcome.splitlines() if "/login sign-in" in line), "")
     assert "chatgpt" in login_line.casefold() and "codex" in login_line.casefold()
-    assert welcome.index("/login entrar") < welcome.index("/ajuda")
+    assert welcome.index("/login sign-in") < welcome.index("/help")
     login.assert_not_called()
     status.assert_not_called()
     claude_status.assert_not_called()

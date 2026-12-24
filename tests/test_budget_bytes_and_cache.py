@@ -95,11 +95,11 @@ def test_cache_distinguishes_local_utf8_text_from_provider_tokens(capsys, limit)
     session.chat.last_usage = None
     session.execute("/cache")
     output = capsys.readouterr().out
-    assert f"Limite local do prompt: {limit} bytes UTF-8" in output
-    assert "Contexto Git em memória: 12 bytes UTF-8" in output
-    assert "Texto do histórico em memória: 8 bytes UTF-8" in output
-    assert "Tokens lidos do cache na última resposta: não informado" in output
-    assert "Tokens gravados no cache na última resposta: não informado" in output
+    assert f"Local prompt limit: {limit} UTF-8 bytes" in output
+    assert "Git context in memory: 12 UTF-8 bytes" in output
+    assert "Stored chat text: 8 UTF-8 bytes" in output
+    assert "Tokens read from cache: unavailable" in output
+    assert "Tokens written to cache: unavailable" in output
     assert session.chat.history == [("olá", "🌱")] and session.chat.last_usage is None
 
 
@@ -111,13 +111,13 @@ def test_cache_reports_separate_utf8_bytes_for_stored_base_slice(capsys):
 
     session.execute("/cache")
     output = capsys.readouterr().out
-    assert "Contexto Git em memória: 10 bytes UTF-8\n" in output
-    assert "Recorte-base Git em memória: 6 bytes UTF-8" in output
-    assert "Último prompt: 2400 bytes UTF-8\n" in output
+    assert "Git context in memory: 10 UTF-8 bytes\n" in output
+    assert "Base Git slice in memory: 6 UTF-8 bytes" in output
+    assert "Last prompt: 2400 UTF-8 bytes\n" in output
 
     session.chat.context = base
     session.execute("/cache")
-    assert "Recorte-base Git em memória" not in capsys.readouterr().out
+    assert "Base Git slice in memory" not in capsys.readouterr().out
 
 
 def test_source_context_reuses_utf8_metadata_without_serializing_or_storing_bytes():
@@ -196,9 +196,9 @@ def test_dense_source_preview_numbers_every_line_without_breaking_citations(proj
 @pytest.mark.parametrize("usage, incoming, outgoing", [
     ({"input_tokens": 91, "output_tokens": 14, "cached_input_tokens": 53}, "91", "14"),
     ({"input_tokens": 0, "output_tokens": 0}, "0", "0"),
-    ({"input_tokens": 17}, "17", "não informado"),
-    (None, "não informado", "não informado"),
-    ({"input_tokens": False, "output_tokens": -2}, "não informado", "não informado"),
+    ({"input_tokens": 17}, "17", "unavailable"),
+    (None, "unavailable", "unavailable"),
+    ({"input_tokens": False, "output_tokens": -2}, "unavailable", "unavailable"),
 ])
 def test_cache_reports_last_prompt_bytes_and_response_usage(monkeypatch, capsys, provider, usage, incoming, outgoing):
     sent = []
@@ -211,33 +211,33 @@ def test_cache_reports_last_prompt_bytes_and_response_usage(monkeypatch, capsys,
     session = Session(provider=provider, model=DEFAULT_MODELS[provider])
     session.execute("/cache")
     before = capsys.readouterr().out
-    input_label = "Tokens de entrada sem cache" if provider == "claude-code" else "Tokens de entrada"
-    assert "Último prompt: não informado" in before
-    assert f"{input_label} na última resposta: não informado" in before
-    assert "Tokens de saída na última resposta: não informado" in before
+    input_label = "Uncached input tokens" if provider == "claude-code" else "Input tokens"
+    assert "Last prompt: unavailable" in before
+    assert f"{input_label}: unavailable" in before
+    assert "Output tokens: unavailable" in before
 
     session.ask("Quanto é a soma? 🌱", authorized=True)
     assert "Resposta local." in capsys.readouterr().out
     session.execute("/cache")
     output = capsys.readouterr().out
-    assert f"Último prompt: {len(sent[0].encode('utf-8'))} bytes UTF-8" in output
-    assert f"{input_label} na última resposta: {incoming}" in output
-    assert f"Tokens de saída na última resposta: {outgoing}" in output
+    assert f"Last prompt: {len(sent[0].encode('utf-8'))} UTF-8 bytes" in output
+    assert f"{input_label}: {incoming}" in output
+    assert f"Output tokens: {outgoing}" in output
     if usage and "cached_input_tokens" in usage:
-        assert f"Tokens lidos do cache na última resposta: {usage['cached_input_tokens']}" in output
+        assert f"Tokens read from cache: {usage['cached_input_tokens']}" in output
     assert session.chat.last_usage is usage
 
 
 @pytest.mark.parametrize("execution,expected", [
     ({"elapsed_ms": 0}, "0"),
     ({"elapsed_ms": 37}, "37"),
-    ({}, "não informado"),
-    ({"elapsed_ms": None}, "não informado"),
-    ({"elapsed_ms": -1}, "não informado"),
-    ({"elapsed_ms": True}, "não informado"),
-    ({"elapsed_ms": False}, "não informado"),
-    ({"elapsed_ms": 1.5}, "não informado"),
-    ({"elapsed_ms": "37"}, "não informado"),
+    ({}, "unavailable"),
+    ({"elapsed_ms": None}, "unavailable"),
+    ({"elapsed_ms": -1}, "unavailable"),
+    ({"elapsed_ms": True}, "unavailable"),
+    ({"elapsed_ms": False}, "unavailable"),
+    ({"elapsed_ms": 1.5}, "unavailable"),
+    ({"elapsed_ms": "37"}, "unavailable"),
 ], ids=["zero", "positive", "missing", "none", "negative", "true", "false", "float", "string"])
 def test_cache_reports_measured_local_duration(monkeypatch, capsys, execution, expected):
     submit = Mock(return_value=("Resposta local.", None, {"provider_execution": execution}))
@@ -248,8 +248,8 @@ def test_cache_reports_measured_local_duration(monkeypatch, capsys, execution, e
     session.ask("Quanto é a soma?", authorized=True)
     capsys.readouterr()
     session.execute("/cache")
-    assert f"Duração local em ms na última resposta: {expected}" in capsys.readouterr().out
-    assert "Duração local em ms na última resposta: não informado" in before
+    assert f"Local duration (ms): {expected}" in capsys.readouterr().out
+    assert "Local duration (ms): unavailable" in before
 
 
 @pytest.mark.parametrize("provider", ["codex", "claude-code"])
@@ -271,10 +271,10 @@ def test_cache_duration_matches_simulated_receipt(tmp_path, monkeypatch, capsys,
     assert receipt["provider_execution"]["elapsed_ms"] == 37
     capsys.readouterr()
     session.execute("/cache")
-    assert "Duração local em ms na última resposta: 37" in capsys.readouterr().out
+    assert "Local duration (ms): 37" in capsys.readouterr().out
     session.execute("/limpar")
     session.execute("/cache")
-    assert "Duração local em ms na última resposta: não informado" in capsys.readouterr().out
+    assert "Local duration (ms): unavailable" in capsys.readouterr().out
     assert transport.call_count == 1
 
 
@@ -286,11 +286,11 @@ def test_cache_duration_is_unknown_when_a_new_response_has_no_measurement(monkey
     session.ask("Primeira pergunta.", authorized=True)
     capsys.readouterr()
     session.execute("/cache")
-    assert "Duração local em ms na última resposta: 37" in capsys.readouterr().out
+    assert "Local duration (ms): 37" in capsys.readouterr().out
     session.ask("Segunda pergunta.", authorized=True)
     capsys.readouterr()
     session.execute("/cache")
-    assert "Duração local em ms na última resposta: não informado" in capsys.readouterr().out
+    assert "Local duration (ms): unavailable" in capsys.readouterr().out
 
 
 def test_cache_reports_final_utf8_prompt_after_budget_eviction_without_reserializing(monkeypatch, capsys):
@@ -317,7 +317,7 @@ def test_cache_reports_final_utf8_prompt_after_budget_eviction_without_reseriali
     session.ask(question, authorized=True)
     capsys.readouterr()
     session.execute("/cache")
-    assert f"Último prompt: {budget} bytes UTF-8" in capsys.readouterr().out
+    assert f"Last prompt: {budget} UTF-8 bytes" in capsys.readouterr().out
     assert sent == [(wire, [message])]
     assert len(serialized) == 5
 
@@ -334,10 +334,10 @@ def test_cache_retains_accepted_measurement_after_failures_and_clears_with_conte
     capsys.readouterr()
     session.execute("/cache")
     accepted = capsys.readouterr().out
-    assert "Último prompt: " in accepted and "bytes UTF-8" in accepted
-    assert "Tokens de entrada na última resposta: 31" in accepted
-    assert "Tokens de saída na última resposta: 7" in accepted
-    assert "Duração local em ms na última resposta: 41" in accepted
+    assert "Last prompt: " in accepted and "UTF-8 bytes" in accepted
+    assert "Input tokens: 31" in accepted
+    assert "Output tokens: 7" in accepted
+    assert "Local duration (ms): 41" in accepted
 
     for message in ("falha sintética", "resposta vazia"):
         with pytest.raises(ValueError, match=message):
@@ -351,18 +351,18 @@ def test_cache_retains_accepted_measurement_after_failures_and_clears_with_conte
         session.ask("Novo contexto.", authorized=True)
     session.execute("/cache")
     output = capsys.readouterr().out
-    assert "Último prompt: não informado" in output
-    assert "Tokens de entrada na última resposta: não informado" in output
-    assert "Duração local em ms na última resposta: não informado" in output
+    assert "Last prompt: unavailable" in output
+    assert "Input tokens: unavailable" in output
+    assert "Local duration (ms): unavailable" in output
 
     session.ask("Pergunta retomada.", authorized=True)
     session.execute("/limpar")
     session.execute("/cache")
     output = capsys.readouterr().out
-    assert "Último prompt: não informado" in output
-    assert "Tokens de entrada na última resposta: não informado" in output
-    assert "Tokens de saída na última resposta: não informado" in output
-    assert "Duração local em ms na última resposta: não informado" in output
+    assert "Last prompt: unavailable" in output
+    assert "Input tokens: unavailable" in output
+    assert "Output tokens: unavailable" in output
+    assert "Local duration (ms): unavailable" in output
 
 
 @pytest.mark.parametrize("first_provider,next_provider,outcome", [
@@ -387,12 +387,13 @@ def test_cache_retains_last_response_when_rebinding_fails(project, monkeypatch, 
     def reported_cache():
         capsys.readouterr()
         session.execute("/cache")
-        fields = ("Último prompt:", "Duração local em ms", "Tokens ", "A entrada do Codex", "Uso parcial")
+        fields = ("Last prompt:", "Local duration (ms)", "Input tokens", "Uncached input tokens",
+                  "Output tokens", "Tokens read", "Tokens written", "Total input tokens", "Codex input", "Partial usage")
         return [line for line in capsys.readouterr().out.splitlines() if line.startswith(fields)]
 
     session.ask("Explique src/cost.py.")
     before = reported_cache()
-    assert "Duração local em ms na última resposta: 45" in before
+    assert "Local duration (ms): 45" in before
     previous_context = session.chat.context
     if first_provider != next_provider:
         session.execute("/provedor " + next_provider)
@@ -431,15 +432,15 @@ def test_cache_switches_attribution_after_a_new_success(project, monkeypatch, ca
     capsys.readouterr()
     session.execute("/cache")
     output = capsys.readouterr().out
-    assert "Duração local em ms na última resposta: 29" in output
+    assert "Local duration (ms): 29" in output
     if next_provider == "claude-code":
-        assert "Tokens de entrada sem cache na última resposta: 11" in output
-        assert "Tokens de entrada total na última resposta: 31" in output
-        assert "A entrada do Codex" not in output
+        assert "Uncached input tokens: 11" in output
+        assert "Total input tokens: 31" in output
+        assert "Codex input" not in output
     else:
-        assert "Tokens de entrada na última resposta: 211" in output
-        assert "A entrada do Codex já inclui as leituras do cache." in output
-        assert "Tokens de entrada sem cache" not in output
+        assert "Input tokens: 211" in output
+        assert "Codex input already includes tokens read from the cache." in output
+        assert "Uncached input tokens" not in output
     assert session.chat.last_usage is usage[next_provider]
     assert consent.call_count == 2 and submit.call_count == 2
     assert session.chat.history == [("Reveja src/cost.py.", "Nova resposta.")]
@@ -455,9 +456,9 @@ def test_cache_clears_last_response_after_explicit_context_change(project, monke
     capsys.readouterr()
     session.execute("/cache")
     output = capsys.readouterr().out
-    assert "Último prompt: não informado" in output
-    assert "Tokens de entrada na última resposta: não informado" in output
-    assert "Duração local em ms na última resposta: não informado" in output
+    assert "Last prompt: unavailable" in output
+    assert "Input tokens: unavailable" in output
+    assert "Local duration (ms): unavailable" in output
     assert not session.chat.history and not session.chat.approved and session.chat.context is None
 
 
@@ -468,8 +469,8 @@ def test_cache_preserves_each_reported_write_spelling(capsys, field, value):
     session = Session()
     session.chat.last_usage = usage
     session.execute("/cache")
-    expected = "não informado" if value is None else str(value)
-    assert f"Tokens gravados no cache na última resposta: {expected}" in capsys.readouterr().out
+    expected = "unavailable" if value is None else str(value)
+    assert f"Tokens written to cache: {expected}" in capsys.readouterr().out
     assert session.chat.last_usage is usage
 
 
@@ -483,7 +484,7 @@ def test_cache_does_not_sum_alias_counts_or_discard_reported_zero(capsys, usage,
     session = Session()
     session.chat.last_usage = usage
     session.execute("/cache")
-    assert f"Tokens gravados no cache na última resposta: {expected}" in capsys.readouterr().out
+    assert f"Tokens written to cache: {expected}" in capsys.readouterr().out
     assert session.chat.last_usage is usage
 
 
@@ -503,14 +504,14 @@ def test_failed_reply_keeps_last_reported_usage_and_clear_resets_it(monkeypatch,
     assert session.chat.last_usage is usage
     capsys.readouterr()
     session.execute("/cache")
-    expected = "não informado" if value is None else str(value)
-    assert f"Tokens gravados no cache na última resposta: {expected}" in capsys.readouterr().out
+    expected = "unavailable" if value is None else str(value)
+    assert f"Tokens written to cache: {expected}" in capsys.readouterr().out
     session.execute("/limpar")
     session.execute("/cache")
     output = capsys.readouterr().out
-    assert "Tokens gravados no cache na última resposta: não informado" in output
-    assert "Contexto Git em memória: 0 bytes UTF-8" in output
-    assert "Texto do histórico em memória: 0 bytes UTF-8" in output
+    assert "Tokens written to cache: unavailable" in output
+    assert "Git context in memory: 0 UTF-8 bytes" in output
+    assert "Stored chat text: 0 UTF-8 bytes" in output
     assert not session.chat.history and session.chat.last_usage is None
 
 
@@ -552,12 +553,12 @@ def test_budget_help_uses_bytes_name_and_unit_for_both_spellings(capsys):
     assert stopped.value.code == 0
     output = capsys.readouterr().out
     # The short usage no longer lists options; the option row documents both spellings and the unit.
-    assert "\nRevisão e provedor:\n" in output
+    assert "\nReview and provider:\n" in output
     detail = next(line for line in output.splitlines() if line.lstrip().startswith("--budget-bytes"))
     assert all(value in detail for value in ("--budget-bytes", "--budget-tokens", "BYTES"))
     help_text = " ".join(output.split())
     assert "BUDGET_TOKENS" not in help_text
-    assert "uma unidade por byte UTF-8 (padrão 32000)" in help_text
+    assert "one unit per UTF-8 byte (default: 32000)" in help_text
 
 
 @pytest.mark.parametrize("budget", [0, 2049])

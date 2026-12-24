@@ -22,8 +22,8 @@ def test_initial_consent_returns_to_the_same_console(tmp_path, capsys, key):
         pipe.send_text(key)
         finished = terminal._initial_command(state, ("/implementar", "Documente a soma."), ui, authorized=False)
         assert not finished
-        assert "Enviar este pedido de patch?" in stream.getvalue()
-        assert "Cancelado. Nada foi enviado." in capsys.readouterr().out
+        assert "Send this patch request? Type yes to send (Enter cancels)" in stream.getvalue()
+        assert "Cancelled. Nothing was sent." in capsys.readouterr().out
         assert not state.chat.approved and not state.chat.history
         assert not state.data_dir.exists()
         pipe.send_text("/ler soma.py\r")

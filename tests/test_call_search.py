@@ -190,7 +190,7 @@ def test_command_help_json_and_console_stay_local(project, tmp_path, capsys):
     assert _hits(report) == [("src/store.py", 3), ("src/store.py", 12)]
     assert cli.main(["search", "calls:checkout", *args]) == 0
     out = capsys.readouterr().out
-    assert "src/price.py:1" in out and "chamada src/store.py:3" in out
+    assert "src/price.py:1" in out and "call src/store.py:3" in out
     session = terminal.Session(repo=project.repo, scope=project.scope, data_dir=tmp_path / "profile")
     session.execute("/search callers:total")
     out = capsys.readouterr().out

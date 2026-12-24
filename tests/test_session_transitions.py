@@ -88,12 +88,13 @@ def test_send_rejects_legacy_destination_before_transport(monkeypatch, tmp_path)
         implementation.send("pedido local", "claude", "fixture-model", False)
 
 
-def test_objective_survives_plain_checkpoint_and_can_be_cleared(project, capsys):
+@pytest.mark.parametrize("set_goal, clear_goal", [("objetivo", "sem-objetivo"), ("objective", "clear-objective")])
+def test_objective_survives_plain_checkpoint_and_can_be_cleared(project, capsys, set_goal, clear_goal):
     repo, profile = project
     session = Session(data_dir=profile)
     session.execute(f'/repo "{repo}"')
     session.execute("/escopo src")
-    session.execute("/checkpoint objetivo Conferir o valor calculado")
+    session.execute(f"/checkpoint {set_goal} Conferir o valor calculado")
     session.execute("/checkpoint")
     session.execute("/escopo other")
     capsys.readouterr()
@@ -102,7 +103,7 @@ def test_objective_survives_plain_checkpoint_and_can_be_cleared(project, capsys)
     assert session.scope == "src"
     assert "Conferir o valor calculado" in capsys.readouterr().out
 
-    session.execute("/checkpoint sem-objetivo")
+    session.execute(f"/checkpoint {clear_goal}")
     session.execute("/retomar")
     assert "Conferir o valor calculado" not in capsys.readouterr().out
     assert "objective" not in resume(profile, repo)
@@ -177,10 +178,10 @@ def test_resume_warns_fully_for_restored_model(project, monkeypatch, capsys, swi
     if switch_model:
         session.execute("/modelo fixture-outro")
     session.ask("Primeira pergunta", authorized=True)
-    assert "Identidade do modelo inconclusiva nesta resposta de conversa." in capsys.readouterr().out
+    assert "Could not verify the model used for this answer." in capsys.readouterr().out
 
     session.execute("/retomar")
     assert session.model == "fixture-original"
     capsys.readouterr()
     session.ask("Pergunta após retomar", authorized=True)
-    assert "Identidade do modelo inconclusiva nesta resposta de conversa." in capsys.readouterr().out
+    assert "Could not verify the model used for this answer." in capsys.readouterr().out
