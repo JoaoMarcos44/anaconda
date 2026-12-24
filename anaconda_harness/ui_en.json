@@ -795,6 +795,8 @@
  "Revisão do checkout: {}": "Checkout revision: {0}",
  "Revisão do checkout: {} (com alterações locais não commitadas)": "Checkout revision: {0} (with uncommitted local changes)",
  "Revisão oficial verificada: {}": "Official revision verified: {0}",
+ "Canal de atualização: {}": "Update channel: {0}",
+ "Use anaconda update ou anaconda update main.": "Use anaconda update or anaconda update main.",
  "Revisão pelo modelo": "Formal review",
  "Saída do avaliador já existia antes da execução.": "The output of the evaluator existed before the run.",
  "Scope: .": "Scope: root",

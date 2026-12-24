@@ -317,7 +317,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         return
     if command in {"/checkpoint", "/indexar"}:
         param = shown_param(command)
-    if value and not param:
+    if value and not param and command != "/update":
         if command == "/context-window":
             raise ValueError("/context-window takes no arguments. Use /budget tokens TEXT to preview a question.")
         raise _usage_error(command, one_shot=session.one_shot, extra=True)
@@ -359,7 +359,10 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         _help(arg, active_skill=session.skill, short=not session.one_shot)
     elif command == "/update":
         from .updater import update_package
-        update_package()
+        channel = arg.casefold() if arg else ""
+        if channel not in {"", "main"}:
+            raise ValueError("Use anaconda update ou anaconda update main.")
+        update_package(*filter(None, [channel]))
         return False
     elif command == "/login":
         _login(session, arg)

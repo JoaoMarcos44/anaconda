@@ -115,6 +115,7 @@ def search_selector(query: str) -> tuple[str | None, str, bool, str | None]:
 
 # What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
 _SHOWN_PARAMS = {
+    "/update": "[main]",  # The conversation guide lists the bare command, so this costs no prompt bytes.
     "/indexar": "[--linguagem=NOME] [--lote=N]",
     "/ler": "CAMINHO[:LINHA]",
     "/checkpoint": "[objetivo TEXTO|sem-objetivo]",
@@ -336,7 +337,7 @@ ENGLISH_HELP = {
     "/help": ("[COMMAND]", "Show all commands or explain one. Try /help code-review."),
     "/login": ("[sign-in|device|codex|claude-code]", "Check login status or start Codex sign-in explicitly."),
     "/doctor": ("", "Check the local installation."),
-    "/update": ("", "Update the installed ANACONDA package."),
+    "/update": ("", "Update the installed ANACONDA package. Use /update main to follow main instead of stable."),
     "/repo": ("PATH", "Select a Git repository."),
     "/config": ("[on|off]", "Include explicitly selected configuration files."),
     "/cache": ("", "Inspect local caches and the last reported token usage."),
@@ -523,9 +524,9 @@ def parse_command(line: str) -> tuple[str, str] | None:
     if value and not parts[0].startswith(("/", "-")) and name in COMMANDS and (
             not parts[0].isascii() or _reads_as_sentence(parts[0], value)):
         return None  # "histórico de vendas" and "testar a função soma" are questions.
-    if name == "/anaconda" and value.casefold() == "update":
+    if name == "/anaconda" and value.casefold().split() in (["update"], ["update", "main"]):
         # A pasted shell command is local. Questions about the command stay questions.
-        return "/update", ""
+        return "/update", " ".join(value.casefold().split()[1:])
     if _bare(parts[0]) == "/modelos" and value and value.split(maxsplit=1)[0].isalpha():
         return None  # "modelos disponíveis" stays a question. An explicit /modelos stays local.
     if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:
