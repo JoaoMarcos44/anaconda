@@ -22,7 +22,9 @@ from .patching import Limits, Validation, _git_path, _invalid_path, _protected, 
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, finish, require_identity
 from .review import validate_settings
-from .sandbox_git import Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree
+from .sandbox_git import (
+    UNFINISHED_CODE, UNPROVEN_CODE, Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree,
+)
 from .snapshot import _repository_location, inventory, read_inventory, repository_root
 
 
@@ -382,6 +384,8 @@ def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str]) -> tu
         return [f"testes novos na base excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
     if base.code == 0:
         return ["teste novo não falha na base (sem RED)"], extras
+    if base.code == UNFINISHED_CODE:
+        return ["o processo dos testes novos na base terminou antes de o pytest concluir (sem RED)"], extras
     if base.code not in (1, 2):
         return [f"testes novos na base terminaram com código {base.code}, não com RED (1 ou 2)"], extras
     return [], extras
@@ -405,11 +409,13 @@ def _verify_in_worktree(root: Path, commit: str, tests, diff: str,
         reasons, extras_base = _red_on_base(root, commit, diff, new_tests)
         if reasons:
             return reasons, extras_base
-    reasons, extras = _green_on_candidate(root, commit, diff, targets)
+    reasons, extras = _green_on_candidate(root, commit, diff, targets, tuple(new_tests))
     return reasons, {**extras_base, **extras}
 
 
-def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str]) -> tuple[list[str], dict]:
+def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str],
+                        new_tests: tuple[str, ...] = ()) -> tuple[list[str], dict]:
+    """Every new test has to pass. A skipped test keeps the RED result unanswered."""
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets]
     with with_worktree(root, commit) as worktree:
         applied = apply_patch(worktree, diff)
@@ -417,10 +423,14 @@ def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str]) 
             return ["git apply --check falhou no worktree descartável"], {"aplicacao": _outcome(applied)}
         if reasons := applied_reasons(worktree, diff):
             return reasons, {"aplicacao": _outcome(applied)}
-        tests = execute(command, worktree, TEST_TIMEOUT_S)
+        tests = execute(command, worktree, TEST_TIMEOUT_S, must_pass=new_tests)
     extras = {"testes": _outcome(tests, command)}
     if tests.timed_out:
         return [f"testes excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
+    if tests.code == UNFINISHED_CODE:
+        return ["o processo de teste terminou antes de o pytest concluir"], extras
+    if tests.code == UNPROVEN_CODE:
+        return ["teste novo pulado ou sem aprovação no candidato (sem GREEN)"], extras
     if tests.code != 0:
         return [f"testes reprovados (código {tests.code})"], extras
     return [], extras

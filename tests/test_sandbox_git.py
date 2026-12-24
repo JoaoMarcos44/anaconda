@@ -571,3 +571,60 @@ def test_output_failure_never_reports_success(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox_git, "_read_bounded", failed_read)
     with pytest.raises(ValueError, match="saída"):
         execute([sys.executable, "-c", "pass"], tmp_path, 20)
+
+
+_SUITE = {
+    "test_ok.py": "import os\n\n\ndef test_ok():\n    os.chdir('/')\n    import helper\n    assert helper.VALUE == 1\n",
+    "helper.py": "VALUE = 1\n",
+    "test_bad.py": "def test_bad():\n    assert False\n",
+    "test_broken.py": "def test_broken(:\n",
+    "test_skip.py": "import pytest\n\n\ndef test_a():\n    pass\n\n\n@pytest.mark.skip\ndef test_b():\n    pass\n",
+    "test_none.py": "VALUE = 1\n",
+    "test_exit.py": "import os\n\n\ndef test_exit():\n    os._exit(CODE)\n",
+}
+
+
+def _reviewed_pytest(folder, *targets, **options):
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets]
+    return sandbox_git.execute_reviewed(command, folder, 60, **options)
+
+
+@pytest.fixture
+def suite(tmp_path):
+    folder = tmp_path / "pasta de testes"
+    folder.mkdir()
+    for name, source in _SUITE.items():
+        (folder / name).write_text(source, encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("targets, code", [
+    (["test_ok.py"], 0), (["test_bad.py"], 1), (["test_ok.py", "test_bad.py"], 1), (["test_broken.py"], 2),
+    (["ausente.py"], 4), (["test_none.py"], 5), (["test_skip.py"], 0),
+])
+def test_reviewed_pytest_keeps_its_documented_exit_codes(suite, targets, code):
+    result = _reviewed_pytest(suite, *targets)
+    assert (result.code, result.timed_out) == (code, False), result.output
+
+
+@pytest.mark.parametrize("code", [0, 1, 2, 5, 137])
+def test_reviewed_pytest_rejects_a_process_that_ends_early(suite, code):
+    path = suite / "test_exit.py"
+    path.write_text(path.read_text("utf-8").replace("CODE", str(code)), encoding="utf-8")
+    result = _reviewed_pytest(suite, "test_exit.py")
+    assert result.code == sandbox_git.UNFINISHED_CODE and not result.timed_out
+    assert f"terminou com código {code} antes" in result.output
+
+
+@pytest.mark.parametrize("required, code", [
+    ((), 0), (("test_ok.py",), 0), (("test_ok.py", "test_skip.py"), sandbox_git.UNPROVEN_CODE),
+    (("test_ok.py", "test_none.py"), sandbox_git.UNPROVEN_CODE), (("ausente.py",), sandbox_git.UNPROVEN_CODE),
+])
+def test_reviewed_pytest_requires_a_pass_from_each_named_file(suite, required, code):
+    result = _reviewed_pytest(suite, "test_ok.py", "test_skip.py", "test_none.py", must_pass=required)
+    assert result.code == code, result.output
+
+
+def test_required_passes_need_a_pytest_command(tmp_path):
+    with pytest.raises(ValueError, match="must_pass"):
+        sandbox_git.execute_reviewed([sys.executable, "-c", "pass"], tmp_path, 5, must_pass=("test_a.py",))
