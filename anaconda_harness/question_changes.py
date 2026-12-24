@@ -8,8 +8,8 @@ from .question_usage import _folded
 
 
 class Changes(NamedTuple):
-    kind: str  # "commit", "last", "since" or "pending"
-    value: str = ""  # a revision, a number of commits, the base ("" finds it) or "explicit"
+    kind: str  # "commit", "last", "since", "days" or "pending"
+    value: str = ""  # a revision, a number of commits, the base ("" finds it), days back or "week", or "explicit"
 
 
 # Matched without accents and in lower case, with every position kept.
@@ -48,6 +48,14 @@ _MINE = re.compile(rf"\b(?:minhas?|meus?|nossas?|my|our|mis?|mes|meinen?|le\s+mi
 
 _ONLY_DIFF = re.compile(r"^\W*(?:git\s+diff|diff)\W*$")
 
+_DAY = (r"(?:(?P<today>hoje|today|hoy|aujourd'hui|heute|oggi)|(?P<yesterday>ontem|yesterday|ayer|hier|gestern|ieri)|"
+        r"(?P<week>(?:n?est[ae]|this|cette|diese)\s+(?:semana|week|semaine|woche))|"
+        r"(?P<lastweek>(?:ultima|last|past|derniere|letzte)\s+(?:semana|week|semaine|woche)|semana\s+passada|semana\s+pasada)|"
+        rf"(?:ultim[oa]s|last|past|derniers|letzten)\s+(?P<days>{_COUNT})\s+(?:dias|days|jours|tagen?)|"
+        rf"(?P<ago>{_COUNT})\s+(?:dias\s+atras|days\s+ago))")
+_WHAT = rf"(?:mud\w*|alter\w*|chang\w*|cambi\w*|commits?|{_THINGS}|geandert|change)"
+_DATED = re.compile(rf"\b{_WHAT}\b[^.?!\n]{{0,60}}?\b{_DAY}\b|\b{_DAY.replace('?P<', '?P<b_')}\b[^.?!\n]{{0,60}}?\b{_WHAT}\b")
+
 # The commit has to be the subject. "Onde o último commit é lido?" is about code that handles commits.
 _EFFECT = (r"(?:mud\w*|alter\w*|modific\w*|chang\w*|afet\w*|affect\w*|afect\w*|quebr\w*|break\w*|broke\w*|impact\w*|introdu\w*|"
            r"cambi\w*|rompe\w*|ander\w*|geandert|melhor\w*|improv\w*|pior\w*)")
@@ -75,6 +83,14 @@ def _is_subject(folded: str) -> bool:
     return _ABOUT.search(folded) is not None or len(folded.split()) <= _SHORT_WORDS
 
 
+def _days(match) -> Changes:
+    found = {name.removeprefix("b_"): value for name, value in match.groupdict().items() if value}
+    if "week" in found:
+        return Changes("days", "week")
+    count = found.get("days") or found.get("ago")
+    return Changes("days", _NUMBERS.get(count, count) if count else "0" if "today" in found else "1" if "yesterday" in found else "7")
+
+
 def asked_changes(question: str) -> Changes | None:
     """What the question asks the changes of, or None when it asks about the code as it is."""
     folded = _folded(question)
@@ -91,6 +107,8 @@ def asked_changes(question: str) -> Changes | None:
         count = match[1] or match[2]
         count = _NUMBERS.get(count, count).lstrip("0")
         return Changes("last", count) if count else None
+    if match := _DATED.search(folded):
+        return _days(match)
     for pattern in (_AGAINST, _SINCE):
         if match := pattern.search(folded):
             start, end = match.span(1)

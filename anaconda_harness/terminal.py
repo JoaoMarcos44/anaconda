@@ -205,7 +205,7 @@ class Session:
                 exc.during_conversation = True  # shown as a conversation failure; the exception stays as raised
                 raise
         if chat is not self.chat:
-            self.chat, self.use_sources = chat, True
+            source_offer.accepted(self, chat, source)
         inconclusive = (result.get("provider_execution") or {}).get("evaluation_status") == "inconclusive"
         if not _rich():
             if inconclusive:

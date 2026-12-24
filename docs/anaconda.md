@@ -396,6 +396,8 @@ Confira [como ler as linhas selecionadas](context-search.md#linhas-do-prompt) e 
 
 O console abre com as fontes Git desligadas. Ao perguntar por uma função, um arquivo ou uma mudança deste repositório, como em `explique total()` ou `revise o último commit`, o console mostra as fontes e pede confirmação. Digite `sim` para enviar. Com Enter, nada vai: repita a pergunta para enviar só o texto, sem o código. Depois de um `/contexto off`, o console não oferece as fontes até `/contexto on` ou `/limpar`.
 
+Fora do console, `anaconda perguntar "explique total()"` envia só a pergunta e avisa quando ela trata do código. Para incluí-lo, use `anaconda --repo . --scope . --authorized perguntar "explique total()"`.
+
 Se a pergunta diz para não enviar nada, ela não é enviada. Use `/buscar` ou `/ler` para ver o código localmente.
 
 ### Perguntar sobre o que mudou
@@ -409,6 +411,8 @@ Uma pergunta sobre mudanças envia só as linhas mudadas, com as removidas e o t
 | `revise o commit HEAD~2` ou `revise o commit 1b228dc` | A diferença daquele commit |
 | `revise minha branch` ou `o que mudou em relação à main?` | Tudo desde o ponto em que a branch saiu da `main` |
 | `o que mudou desde v1.2?` | Tudo desde a tag, a branch ou o commit citado |
+| `o que mudou hoje?`, `nesta semana` ou `nos últimos 3 dias` | Tudo desde o começo do dia, pelo relógio deste computador |
+| `o último commit quebra algo?` | As mudanças e os lugares fora delas que usam as funções alteradas ou removidas |
 | `o que mudou em src/loja.py no último commit?` | Só as mudanças do arquivo, da pasta ou do nome citado |
 
 Nas fontes, `+12|` marca a linha 12 nova, `-|` uma linha removida e `12|` uma linha sem mudança. Uma mesclagem é comparada com o primeiro pai. A confirmação mostra a mensagem do commit, que também é enviada, e diz o que ficou fora por tamanho, política ou tipo de arquivo. De arquivos removidos, movidos sem mudança ou sem texto vai só o nome.
@@ -417,7 +421,7 @@ As duas versões de cada arquivo passam pela política e pela verificação de p
 
 Um pedido de alteração, como `corrija o bug do último commit`, usa os arquivos que mudaram como alvos do patch e informa ao modelo as linhas novas.
 
-Alterações sem commit não são enviadas. Ao pedir `revise minhas mudanças` com arquivos alterados, o console informa quais são e o próximo passo.
+Alterações sem commit não são enviadas. Ao pedir `revise minhas mudanças` com arquivos alterados ou novos, o console informa quais são e o próximo passo.
 
 ### Investigar código Java
 

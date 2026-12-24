@@ -382,3 +382,19 @@ def test_excessive_directory_listing_stops_without_silently_discarding_candidate
     with pytest.raises(ValueError, match="/repo PATH"):
         discovery.discover_repositories(home)
     assert len(visits) < 5000
+
+
+def test_an_empty_folder_falls_back_to_the_projects_of_the_home(home, monkeypatch):
+    session = home / "sessions" / "empty"
+    session.mkdir(parents=True)
+    first = repository(home / "Projects" / "alpha")
+    second = repository(home / "code" / "beta")
+    repository(home / "Documents" / "personal")
+    original, visited = Path.iterdir, []
+    monkeypatch.setattr(Path, "iterdir", lambda path: (visited.append(path), original(path))[1])
+
+    assert discovery.discover_repositories(session) == ordered(first, second)
+    assert discovery.discover_repositories(session, "beta") == (second,)
+    assert home not in visited and home / "Documents" not in visited
+    near = repository(session / "near")
+    assert discovery.discover_repositories(session) == (near,)  # what is close is enough

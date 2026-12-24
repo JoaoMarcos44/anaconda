@@ -10,10 +10,11 @@ import hashlib
 import re
 import time
 from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from . import envelope, privacy, snapshot as snapshots
+from . import changes_impact, envelope, privacy, snapshot as snapshots
 from .chat_context import SourceContext
 from .context_callers import _shown
 from .engineering_context import is_test_path
@@ -73,6 +74,7 @@ class _File(NamedTuple):
     pieces: list[_Piece]
     found: tuple  # definitions of the new version
     added: frozenset[int]  # every new line, also the ones of pieces left out
+    before: str | None  # the previous version
 
 
 class _Found(NamedTuple):
@@ -195,15 +197,41 @@ def _since(git, head, value):
                   tuple(commits))
 
 
+def _untracked(git, revision):
+    """New source files that no commit has yet. Only their names are listed, and only on this screen."""
+    scope = [] if revision.scope == "." else ["--", revision.scope]
+    try:
+        listing = git.run("--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--full-name", *scope)
+        paths = [path.decode("utf-8") for path in listing.split(b"\0") if path]
+    except ValueError:
+        return []
+    return sorted(path for path in paths if not snapshots.exclusion(path, b"100644", revision.policy.includes))
+
+
+def _dated(git, head, value):
+    """The commits since a day of this computer's calendar: 0 is today, 1 since yesterday, "week" since Monday."""
+    today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    start = today - timedelta(days=today.weekday() if value == "week" else min(int(value), 3650))
+    day = f"{start:%Y-%m-%d}"
+    commits = git.chain(f"--max-count={_MAX_COMMITS}", f"--max-age={int(start.timestamp())}", head)
+    if not commits:
+        raise ValueError(f"Nenhum commit desde {day}. Para ver o commit mais recente, pergunte: revise o último commit.")
+    span = _last(git, head, head, len(commits))
+    notes = (f"só os {_MAX_COMMITS} commits mais recentes desse período",) if len(commits) == _MAX_COMMITS else ()
+    return span._replace(title=f"só as mudanças desde {day} até o commit {head[:12]}, com as linhas removidas",
+                         notes=(*span.notes, *notes))
+
+
 def _pending(git, revision, asked):
     """Edits without a commit are never sent: say so, or answer with the last commits when there is none."""
     index = snapshots.inventory(revision.location, revision.scope, permits=revision.policy.includes)
-    if changed := uncommitted(revision.root, revision.commit, [*index.entries, *index.oversized]):
+    changed = uncommitted(revision.root, revision.commit, [*index.entries, *index.oversized])
+    if changed := changed + _untracked(git, revision):
         raise ValueError(f"As alterações sem commit não são enviadas: {_named(changed)}. O ANACONDA só lê o que está em um "
                          "commit. Faça o commit e pergunte: revise o último commit.")
     if asked.value:
-        raise ValueError("Nenhum arquivo do escopo tem alterações sem commit. Um arquivo novo só aparece depois do "
-                         "primeiro commit dele. Para ver o commit mais recente, pergunte: revise o último commit.")
+        raise ValueError("Nenhum arquivo do escopo tem alterações sem commit. Para ver o commit mais recente, pergunte: "
+                         "revise o último commit.")
     try:
         return _since(git, revision.commit, "")
     except ValueError:
@@ -215,6 +243,8 @@ def _range(git, revision, asked: Changes):
         return _pending(git, revision, asked)
     if asked.kind == "since":
         return _since(git, revision.commit, asked.value)
+    if asked.kind == "days":
+        return _dated(git, revision.commit, asked.value)
     if asked.kind == "last":
         return _last(git, revision.commit, revision.commit, min(int(asked.value), _MAX_COMMITS))
     if (target := git.commit(_fixed(asked.value, revision.commit))) is None:
@@ -510,7 +540,7 @@ def _collect(git, revision, span, filenames=(), question=""):
             endings.append(path)
         else:
             added = frozenset(n for piece in pieces for n in range(piece.at, piece.at + piece.added))
-            files.append(_File(path, lines, pieces, _definitions(path, new), added))
+            files.append(_File(path, lines, pieces, _definitions(path, new), added, old))
     return _Found(files, deleted, emptied, endings, unread, withheld, beyond, moved, sum(outside.values()), others)
 
 
@@ -562,8 +592,11 @@ def select(revision, budget, asked: Changes, filenames=(), names=(), question=""
         notes.append("só o começo das mudanças por falta de espaço (cite o arquivo): " + _named([item.path for item in parts]))
     chosen = [(item.path, blocks[item.path]) for item in files if item.path in blocks]
     text = "\n".join([*notes, *([_LEGEND] if chosen else []), *(block.text for _, block in chosen)])
-    return SourceContext(revision, tuple(path for path, _ in chosen), text, notes=tuple(notes),
-                         lines_by_path=tuple((path, block.lines) for path, block in chosen))
+    context = SourceContext(revision, tuple(path for path, _ in chosen), text, notes=tuple(notes),
+                            lines_by_path=tuple((path, block.lines) for path, block in chosen))
+    if chosen and span.target == revision.commit and changes_impact.asks_impact(question):
+        return changes_impact.with_uses(context, revision, files, budget)
+    return context
 
 
 def _definitions(path, source):

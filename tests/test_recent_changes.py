@@ -72,6 +72,8 @@ ASKED = [
     ("revise minha branch", ("since", "")), ("review my pull request", ("since", "")),
     ("o que mudou em relação à main?", ("since", "main")), ("compare com a main", ("since", "main")),
     ("o que mudou desde v1.2?", ("since", "v1.2")), ("what changed since HEAD~3?", ("since", "HEAD~3")),
+    ("o que mudou hoje?", ("days", "0")), ("what changed since yesterday?", ("days", "1")), ("o que mudou nesta semana?", ("days", "week")),
+    ("revise as mudanças da semana passada", ("days", "7")), ("quais arquivos mudaram nos últimos três dias?", ("days", "3")),
     ("revise minhas mudanças", ("pending", "")), ("o que eu mudei?", ("pending", "")),
     ("por que minhas mudanças quebram o teste?", ("pending", "")), ("git diff", ("pending", "")),
     ("review my uncommitted changes", ("pending", "explicit")), ("revise as alterações sem commit", ("pending", "explicit")),
@@ -81,7 +83,7 @@ NOT_ASKED = [
     "o que faz a função que lê o último commit?", "explique total()", "o que faz commit()?", "como faço um commit?",
     "where is the last commit read?", "o que é um commit atômico?", "revise a função merge_branch", "o que faz main()?",
     "revise contra SQL injection", "o que acontece com mudanças não salvas?", "revise src/loja.py", "quem chama commit?",
-    "por que o commit falha em ledger.py?", "por que aparece o erro 'uncommitted changes'?", "how do we detect uncommitted changes?",
+    "o que devo fazer hoje?", "hoje está frio", "por que o commit falha em ledger.py?", "por que aparece o erro 'uncommitted changes'?", "how do we detect uncommitted changes?",
     "explique o módulo de branch",
 ]
 
@@ -346,7 +348,83 @@ def test_a_strange_revision_is_only_a_name(repo, value):
 
 
 def test_a_word_after_since_keeps_the_usual_sources(repo):
-    assert len(repo.sources("o que mudou desde ontem?").paths) == 4
+    assert len(repo.sources("o que mudou desde sempre?").paths) == 4
+
+
+def commit_at(repo, days, files, message):
+    from datetime import datetime, timedelta
+    moment = (datetime.now().astimezone() - timedelta(days=days)).isoformat()
+    repo.write(files)
+    git(repo.path, "add", "-A")
+    env = {**snapshot._environment(), "GIT_AUTHOR_NAME": "F", "GIT_AUTHOR_EMAIL": "f@example.invalid", "GIT_COMMITTER_NAME": "F",
+           "GIT_COMMITTER_EMAIL": "f@example.invalid", "GIT_AUTHOR_DATE": moment, "GIT_COMMITTER_DATE": moment}
+    subprocess.run([snapshot._git_executable(), "-C", str(repo.path), "commit", "-q", "-m", message], env=env, check=True, timeout=60)
+
+
+def test_the_changes_of_a_day_or_a_week(tmp_path):
+    made = Repo(tmp_path / "repo")
+    for days, name in ((40, "a"), (5, "b"), (1, "c"), (0, "d")):
+        commit_at(made, days, {f"{name}.py": f"{name} = 1\n"}, f"Arquivo {name}")
+    for question, paths in (("o que mudou hoje?", ("d.py",)), ("o que mudou desde ontem?", ("c.py", "d.py")),
+                            ("o que mudou nos últimos 10 dias?", ("b.py", "c.py", "d.py")),
+                            ("o que mudou nos últimos 90 dias?", ("a.py", "b.py", "c.py", "d.py"))):
+        sources = made.sources(question)
+        assert sources.paths == paths and "só as mudanças desde 20" in sources.notes[0], question
+    old = Repo(tmp_path / "velho")
+    commit_at(old, 40, {"a.py": "a = 1\n"}, "Antigo")
+    with pytest.raises(ValueError, match="Nenhum commit desde 20.*revise o último commit"):
+        old.sources("o que mudou nesta semana?")
+
+
+def test_a_new_file_without_a_commit_is_named_but_ignored_ones_are_not(repo):
+    repo.commit({".gitignore": "build/\n"})
+    repo.write({"build/gerado.py": "x = 1\n", "src/token.py": "T = 1\n", "notas.md": "x\n"})
+    assert repo.sources("revise o commit HEAD~1").paths
+    with pytest.raises(ValueError, match="Nenhum arquivo do escopo tem alterações sem commit"):
+        repo.sources("revise as alterações sem commit")
+    repo.write({"src/novo.py": "NAO_ENVIAR = 1\n"})
+    for question in ("revise minhas mudanças", "revise as alterações sem commit"):
+        with pytest.raises(ValueError, match="não são enviadas: src/novo.py[.]"):
+            repo.sources(question)
+
+
+SHOP = {"src/preco.py": "def total(itens):\n    return sum(itens)\n\n\ndef antigo(x):\n    return x\n\n\ndef isolado():\n    return 1\n",
+        "src/loja.py": "from .preco import antigo, total\n\n\ndef fechar(itens):\n    return total(itens)\n\n\ndef abrir():\n    return antigo(1)\n",
+        "src/outro.py": "def total(x):\n    return 0\n\n\ndef usa():\n    return total(3)\n",
+        "tests/test_p.py": "from src.preco import total\n\n\ndef test_total():\n    assert total([]) == 0\n"}
+CHANGED = "def total(itens, imposto):\n    return sum(itens) + imposto\n\n\ndef isolado():\n    return 2\n\n\ndef nova():\n    return 3\n"
+
+
+@pytest.fixture
+def shop(tmp_path):
+    made = Repo(tmp_path / "loja")
+    made.commit(SHOP)
+    made.commit({"src/preco.py": CHANGED}, "Imposto obrigatório")
+    return made
+
+
+def test_a_question_about_breakage_adds_who_uses_what_changed(shop):
+    sources = shop.sources("o último commit quebra algo?")
+    assert sources.paths == ("src/preco.py", "src/loja.py", "tests/test_p.py")
+    assert "5|    return total(itens)" in sources.text and "9|    return antigo(1)" in sources.text
+    assert "return total(3)" not in sources.text  # another function with the same name
+    notes = "\n".join(sources.notes)
+    assert "nomes removidos e ainda usados fora dos arquivos mudados, lugares nas fontes: antigo 1/1" in notes
+    assert "lugares nas fontes que usam o que mudou, fora dos arquivos mudados: total 2/2" in notes
+    assert "nenhum uso encontrado fora dos arquivos mudados: isolado" in notes and "nova" not in notes
+    assert shop.sources("revise o último commit").paths == ("src/preco.py",)
+
+
+def test_the_uses_respect_the_policy_the_secrets_and_the_budget(shop):
+    shop.commit({"src/chave.py": f"from .preco import total\n{SECRET}\n\n\ndef cobra():\n    return total([])\n",
+                 "interno/x.py": "from src.preco import total\n\n\ndef oculto():\n    return total([])\n"})
+    shop.commit({"src/preco.py": CHANGED.replace("+ imposto", "* imposto")})
+    set_policy(shop.profile, shop.path, ["."], ["interno"], True)
+    prompt = shop.prompt("o último commit afeta alguém?")
+    assert "AKIA" not in prompt.text and "cobra" not in prompt.text and "oculto" not in prompt.text
+    assert "arquivos fora das fontes por possível segredo: src/chave.py" in prompt.sources.notes
+    for budget in (3_000, 4_000, 6_000):
+        assert shop.prompt("o último commit afeta alguém?", budget=budget).size() <= budget
 
 
 def test_the_conversation_moves_between_the_changes_and_the_code(repo, monkeypatch):

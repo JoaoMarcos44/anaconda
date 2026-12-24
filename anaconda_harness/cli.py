@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 from review_ledger.models import LedgerError
 
-from . import claude_code, cli_views, sarif, theme
+from . import claude_code, cli_views, sarif, source_offer, theme
 from .claims import claim_graph
 from .codex import review
 from .commands import parse_command
@@ -595,7 +595,8 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
             if args.repo is not None and not args.scope:
                 raise ValueError("Para incluir fontes na pergunta, informe também --scope.")
             if args.scope is not None and args.repo is None:
-                raise ValueError("Um escopo de fontes exige --repo e --authorized.")
+                raise ValueError("Um escopo de fontes exige --repo e --authorized. Na pasta do projeto, acrescente --repo . "
+                                 "--authorized.")
         elif args.repo is None and not other_mode:
             raise ValueError("Informe uma pergunta ou escolha uma operação em --help.")
         human_view = args.format is None and on_json is None and theme.mode().rich
@@ -670,6 +671,10 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
                     print("ANACONDA: " + tr(f"alterações sem commit que não foram enviadas: {', '.join(map(display_path, changed[:5]))}"),
                           file=sys.stderr)
             print_answer(result["answer"])
+            if question is not None and args.repo is None and source_offer.about_the_code(
+                    GitScope(Path.cwd(), ".", args.ledger_dir), question):
+                print("ANACONDA: " + tr("O código não foi com a pergunta. Para incluí-lo, acrescente --repo . --scope . --authorized."),
+                      file=sys.stderr)
         elif args.format == "markdown":
             print(audit_markdown(args.ledger_dir, result))
         elif on_json is not None:
