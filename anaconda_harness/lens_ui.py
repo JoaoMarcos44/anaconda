@@ -5,10 +5,12 @@ import re
 
 from . import classes, console_ui, investigations, lenses, report_ui, theme
 from .display import Cancelled, safe_text as _safe
+from .i18n import tr, word
 from .inspection import require_finding_directory
 from .ledger import classify_finding
 from .snapshot import repository_root
 from .theme import Field, Line, Note, Spans, Title, emit
+from .workflow import resolve_finding_id
 
 _QUESTION_CASE = "Registrar este caso local? Digite sim para registrar (Enter cancela): "
 _CONTRACT = ("Somente leitura estática do escopo autorizado. A confirmação em execução fica com uma pessoa, "
@@ -16,12 +18,12 @@ _CONTRACT = ("Somente leitura estática do escopo autorizado. A confirmação em
 
 
 def _active(session) -> str:
-    return ", ".join(session.lenses) or "nenhuma"
+    return ", ".join(session.lenses) or word("nenhuma")
 
 
 def _displayed_active(session) -> str:
     """Rich: the lens titles people read (the IDs stay in the plain text and in /lentes)."""
-    return ", ".join(_safe(_lens_title(ident)) for ident in session.lenses) or "nenhuma"
+    return ", ".join(_safe(_lens_title(ident)) for ident in session.lenses) or word("nenhuma")
 
 
 def _rich() -> bool:
@@ -48,7 +50,7 @@ def _rich_list(session) -> None:
             blocks.append(Spans((marker, ("accent", item.id + " " * (column - theme.cells(item.id) + 2)),
                                  ("title", _safe(item.title))), hang=indent))
         blocks += [Spans((("", " " * indent), ("muted", cwes)), hang=indent),
-                   Spans((("", " " * indent), ("", _safe(item.summary))), hang=indent)]
+                   Spans((("", " " * indent), ("", tr(_safe(item.summary)))), hang=indent)]
     emit(*blocks, Line(""), Field("Lentes ativas", _active(session)))
 
 
@@ -61,7 +63,7 @@ def _list(session) -> None:
         cwes = ", ".join(f"CWE-{c}" for c in item.cwes)
         blocks.append(Spans((("", "  "), ("accent", item.id), ("muted", " · "), ("title", _safe(item.title)),
                              ("muted", f" · {cwes}")), hang=6))
-        blocks.append(Spans((("", "      "), ("", _safe(item.summary))), hang=6))
+        blocks.append(Spans((("", "      "), ("", tr(_safe(item.summary)))), hang=6))
     emit(*blocks, Field("Lentes ativas", _active(session)))
 
 
@@ -252,7 +254,7 @@ def _summary(session, resolution) -> None:
 
 def _create_hypothesis(session, entry: dict, *, authorized: bool) -> None:
     from .investigation_ui import _set_case
-    if not authorized and console_ui.ask(_QUESTION_CASE).strip().casefold() != "sim":
+    if not authorized and not console_ui.agreed(_QUESTION_CASE):
         raise Cancelled("Cancelado. Nada foi registrado.")
     hypothesis = (f"Classe {entry['id']} ({entry['nome']}), bucket {entry['bucket']}: hipótese para "
                 "verificação humana; a revisão estática não a confirma.")
@@ -314,6 +316,8 @@ def handle_classify(session, arg: str) -> None:
         raise ValueError("Use /classificar ID_DO_ACHADO CLASSE.")
     finding_id, class_name = parts
     schema, ident = classes.normalize(class_name)
-    require_finding_directory(session.data_dir, repository_root(session.repo), finding_id, directory=session.repo)
+    root = repository_root(session.repo)
+    finding_id = resolve_finding_id(session.data_dir, finding_id, repository=root)  # screens show the short ID
+    require_finding_directory(session.data_dir, root, finding_id, directory=session.repo)
     record = classify_finding(session.data_dir, finding_id, schema, ident, "humano")
     emit(Note(f"{_safe(record['finding_id'])} · {record['class_id']} ({record['origin']})", "ok"))

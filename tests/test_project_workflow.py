@@ -310,7 +310,7 @@ def test_create_generate_review_test_and_apply_are_separate(workspace, monkeypat
     assert tested["diff_sha256"] == record["diff_sha256"]
     assert cli.main(["patches", pid, "--ledger-dir", str(profile)]) == 0
     inspected = capsys.readouterr().out
-    assert "Last local check" in inspected and "base 1" in inspected and "candidate 0" in inspected
+    assert "Last local check" in inspected and "failed on the base (exit code 1) · passed with the patch" in inspected
     assert run.call_count == 2 and ledger.patch_record(profile, pid) == tested
     assert (root / "soma/app.py").read_bytes() == original and not (root / "tests/test_soma.py").exists()
     assert cli.main([*reviewed, "aplicar", pid]) == 0

@@ -240,6 +240,14 @@ class CatalogCliTests(unittest.TestCase):
         self.assertIn("CWE-78", out)
         self.assertIn("fora do catálogo", out)
         self.assertEqual([c["class_id"] for c in finding_classes(self.data, finding_id)], ["CWE-78"])
+        # Screens show the first eight characters, so that is what people type.
+        short = finding_id.removeprefix("finding_")[:8]
+        code, out, err = self.console([f'/repo "{self.repo}"', f"/classificar {short} CWE-22", "/classificar 00000000 CWE-22",
+                                       "/sair"], reviewer=False)
+        self.assertEqual(code, 0, err)
+        self.assertIn("CWE-22", out)
+        self.assertIn("ID do achado não encontrado: 00000000", out)
+        self.assertEqual({c["class_id"] for c in finding_classes(self.data, finding_id)}, {"CWE-22", "CWE-78"})
 
 
 if __name__ == "__main__":

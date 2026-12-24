@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import privacy, report_ui, theme
 from .display import safe_text as _safe
+from .i18n import tr, tr_field
 from .inspection import audit_markdown
 from .ledger import classes_by_finding
 from .reporting import classes_section, source_mode, symbol_label
@@ -50,7 +51,7 @@ _LISTED = 5
 
 
 def _skip_label(reason) -> str:
-    return _SKIP_REASONS.get(reason, "outro motivo")
+    return tr(_SKIP_REASONS.get(reason, "outro motivo"))
 
 
 def _listed(paths) -> str:
@@ -86,7 +87,7 @@ def _skipped_notes(result: dict, paths_by_reason: dict, one_shot: bool = False) 
     if routine:
         number = sum(skipped[reason] for reason in routine)
         files = _count(number, "file", "files")
-        reasons = ", ".join(_ROUTINE_SKIPS[key][skipped[key] != 1] for key in routine)
+        reasons = ", ".join(tr(_ROUTINE_SKIPS[key][skipped[key] != 1]) for key in routine)
         notes.append(Line(f"{files} excluded ({reasons}).", "muted"))
     for reason, number in skipped.items():
         if not number or reason in _ROUTINE_SKIPS:
@@ -304,6 +305,8 @@ def _fit_tail(text: str, room: int) -> str:
 
 def _summary_rows(rows, fit: tuple[str, ...] = ()) -> list:
     """Rich: aligned ``label  value`` lines whose values carry their own tones; ``fit`` labels never wrap."""
+    fit = tuple(map(tr, fit))
+    rows = [(tr(label), parts) for label, parts in rows]
     width = max(theme.cells(label) for label, _ in rows)
     room = max(theme.MIN_WIDTH, theme.mode().width - width - 4)
     return [Spans((("", "  "), ("label", label + " " * (width - theme.cells(label) + 2)),
@@ -359,10 +362,11 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
         coverage = {}
     rows = [("Achados", report_ui.count_spans(findings))]
     if isinstance(coverage.get("scanned"), list):
-        rows.append(("Arquivos", (("", _count(len(coverage["scanned"]), "arquivo analisado", "arquivos analisados")),)))
+        rows.append(("Arquivos", (("", tr(_count(len(coverage["scanned"]), "arquivo analisado", "arquivos analisados"))),)))
     rows += [("Repositório", (("", _path_label(result.get("repository"))),)),
              ("Commit", (("", _safe(str(result.get("commit"))[:12])),)),
-             ("Escopo", (("", _path_label(result.get("scope"))),)), ("Método", (("", _method(result)),))]
+             ("Escopo", (("", tr_field("Escopo", _path_label(result.get("scope")))[1]),)),
+             ("Método", (("", tr(_method(result))),))]
     blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows, fit=("Repositório",))]
     blocks += _batch_lines(coverage)
     blocks += _forensic_blocks(result)
@@ -431,7 +435,7 @@ def _show_privacy(result: dict) -> None:
         blocks.append(_none())
     blocks.append(_heading("Sinais encontrados"))
     if not rich and not result["flags"]:
-        blocks.append(Line("  nenhum"))
+        blocks.append(_none())
     for flag in result["flags"]:
         location = _safe(flag["path"])
         if flag["line"] is not None:

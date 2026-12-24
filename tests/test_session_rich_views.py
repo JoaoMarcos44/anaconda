@@ -364,7 +364,8 @@ def test_patch_list_is_a_two_line_card(rich, monkeypatch):
          "motivo": ""}])
     patch_ui._list(SimpleNamespace(data_dir="x"))
     lines = _lines(_text(out))
-    assert lines[1] == "aaaaaaaa  APPLIED     2026-12-11 10:22  x.py"
+    # The same local time format as /historico.
+    assert re.fullmatch(r"aaaaaaaa  APPLIED     11/12(/2026)? 10:22  x\.py", lines[1])
     assert lines[2] == "  patch_" + "a" * 32 and ("  patch_" + "a" * 32) in _styled(out, "muted")
 
 

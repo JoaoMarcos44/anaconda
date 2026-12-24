@@ -16,6 +16,7 @@ def _environment(home: Path) -> dict[str, str]:
     env = {name: os.environ[name] for name in names if name in os.environ}
     env.update({name: str(home) for name in ("TEMP", "TMP", "TMPDIR", "HOME", "APPDATA", "LOCALAPPDATA", "USERPROFILE")})
     env.update({
+        "ANACONDA_LANG": "source",
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",

@@ -258,7 +258,7 @@ class Session:
         if requested_line is not None and not result["withheld"] and requested_line > result["total_lines"]:
             raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
         rich = _rich()
-        total = _count(result["total_lines"], "line", "lines")
+        total = tr(_count(result["total_lines"], "line", "lines"))
         if rich:
             emit(Title(_path_label(result["path"]), note=f"{result['commit'][:12]} · {total}"))
         else:
@@ -558,7 +558,7 @@ class Session:
                                    f"({_safe(peak['name'])})."))
             blocks += [Spans((("warn", f"{finding['rule_id']}  "),
                               ("accent", f"{_path_label(finding['path'])}:{finding['line']}  "),
-                              ("", _safe(finding["observation"]))), hang=2)
+                              ("", tr(_safe(finding["observation"])))), hang=2)
                        for finding in result["findings"]]
             blocks += _closing(result, self.one_shot)
             emit(*blocks)

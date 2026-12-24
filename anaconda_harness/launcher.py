@@ -34,16 +34,17 @@ def main() -> int:
     if len(sys.argv) == 2 and sys.argv[1].casefold() in {"update", "/update"}:
         # An incomplete installation may not be able to import the full console yet.
         from .display import safe_text
+        from .i18n import tr
         from .updater import update_package
 
         utf8_for_msys()
         try:
             return update_package()
         except (ValueError, OSError, RuntimeError) as exc:
-            print(f"ANACONDA: {safe_text(exc)}", file=sys.stderr)
+            print(f"ANACONDA: {tr(safe_text(exc))}", file=sys.stderr)
             return 1
         except KeyboardInterrupt:
-            print("ANACONDA: atualização interrompida.", file=sys.stderr)
+            print(tr("ANACONDA: atualização interrompida."), file=sys.stderr)
             return 130
 
     from .cli import main as cli_main

@@ -650,7 +650,7 @@ def _localized(block: Block) -> Block:
     if isinstance(block, (Item, Note)) or isinstance(block, Line) and not block.hard:
         return replace(block, text=tr(block.text))
     if isinstance(block, Commands):
-        return replace(block, rows=tuple((tr_usage(str(usage)), tr(text)) for usage, text in block.rows))
+        return replace(block, rows=tuple((tr_usage(tr(usage)), tr(text)) for usage, text in block.rows))
     if isinstance(block, Meter):
         return replace(block, label=tr(block.label))
     if isinstance(block, Spans) and not block.data:
