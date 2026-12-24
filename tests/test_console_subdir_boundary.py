@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.provenance import Reply
@@ -42,7 +42,7 @@ def reports(tmp_path_factory):
         "path": "src/a.py", "line": 2, "quote": "    assert value > 0", "observation": "Hipótese sintética distinta",
         "recommendation": "Revisar contrato", "references": [],
     }]}
-    with patch.object(repository_actions.claude_code, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": "fixture"})):
+    with patch.object(providers.claude_code, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": "fixture"})):
         code, output, error = run_cli("--repo", repo, "--scope", "src", "--target", "src/a.py",
                                       "--config-path", "pyproject.toml", "--authorized", "--ledger-dir", profile,
                                       "--provider", "claude-code", "--model", "fixture")
@@ -131,7 +131,7 @@ def test_narrowed_report_cannot_expose_history_of_a_root_authorized_case(tmp_pat
         assert run_cli("caso-evento", event, *options, "--case-id", case_id)[0] == 0
     reply = Reply(json.dumps({"summary": "Fixture sintética", "findings": [], "limitations": []}), None,
                   {"reported_model": "fixture"})
-    with patch.object(repository_actions.claude_code, "review", return_value=reply):
+    with patch.object(providers.claude_code, "review", return_value=reply):
         code, output, error = run_cli(*options, "--case-id", case_id, "--authorized", "--provider", "claude-code",
                                       "--model", "fixture")
     assert code == 0, error

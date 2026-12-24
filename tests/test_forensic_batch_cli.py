@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli, console_ui, snapshot, terminal, triage
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.integrity import verify_seal
@@ -101,7 +101,7 @@ def test_shell_alias_and_completion(project, capsys):
 def test_filtered_index_updates_only_visible_path_suggestions_and_never_reads_blobs(project, capsys, monkeypatch):
     repo, profile, args, sources = project
     monkeypatch.setattr(snapshot, "_read_files", lambda *_a, **_k: pytest.fail("index read blobs"))
-    monkeypatch.setattr(repository_actions.codex, "review", lambda *_a, **_k: pytest.fail("index contacted a provider"))
+    monkeypatch.setattr(providers.codex, "review", lambda *_a, **_k: pytest.fail("index contacted a provider"))
     session = terminal.Session(repo=repo, scope="src", data_dir=profile)
     session.execute("/indexar --linguagem=Rust --lote=2")
     out = capsys.readouterr().out
@@ -141,6 +141,6 @@ def test_index_rejects_invalid_filters_before_reading_the_tree(project, monkeypa
 def test_invalid_batch_never_reads_blobs_or_contacts_provider(project, monkeypatch, capsys, flags):
     _, _, args, _ = project
     monkeypatch.setattr(snapshot, "_read_files", lambda *_a, **_k: pytest.fail("blob read"))
-    monkeypatch.setattr(repository_actions.codex, "review", lambda *_a, **_k: pytest.fail("provider"))
+    monkeypatch.setattr(providers.codex, "review", lambda *_a, **_k: pytest.fail("provider"))
     assert cli.main([*args[:-1], *flags]) == 1
     assert "batch" in capsys.readouterr().err.casefold()

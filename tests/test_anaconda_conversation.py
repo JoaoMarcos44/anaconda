@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import repository_actions
 from anaconda_harness import cli, conversation, terminal
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
@@ -36,7 +37,7 @@ def commit(repo):
 @pytest.fixture
 def codex(monkeypatch):
     transport = Mock(return_value=("Texto do modelo.", {"cached_input_tokens": 0}))
-    monkeypatch.setattr(conversation.codex, "complete", transport)
+    monkeypatch.setattr(providers.codex, "complete", transport)
     return transport
 
 
@@ -58,8 +59,8 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
         f"with pathlib.Path({str(log)!r}).open('a', encoding='utf-8') as f: print(json.dumps(prompt), file=f)\n"
         "pathlib.Path(args[args.index('-o')+1]).write_bytes(b'/sair\\nresposta\\x1b[2J')\n"
         "print(json.dumps({'type':'turn.completed','usage':{'cached_input_tokens':7}}))\n", encoding="utf-8")
-    monkeypatch.setattr(conversation.codex, "verified_binary", lambda: ([sys.executable, str(child)], "a" * 64))
-    monkeypatch.setattr(conversation.codex, "_login_status", lambda *_: True)
+    monkeypatch.setattr(providers.codex, "verified_binary", lambda: ([sys.executable, str(child)], "a" * 64))
+    monkeypatch.setattr(providers.codex, "_login_status", lambda *_: True)
     monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
     monkeypatch.setenv("CODEX_REFRESH_TOKEN_URL_OVERRIDE", "https://example.invalid")
     monkeypatch.setattr(sys, "stdin", io.StringIO(
@@ -252,7 +253,7 @@ def test_sensitive_assignment_in_seeded_history_stops_before_provider(codex):
 ])
 def test_login_spelling_and_command_stay_local(exitcode, message, codex, monkeypatch, capsys):
     script = f"import sys; print('Logged in using ChatGPT'); print('upstream-private-detail'); sys.exit({exitcode})"
-    monkeypatch.setattr(conversation.codex, "executable", lambda: [sys.executable, "-c", script])
+    monkeypatch.setattr(providers.codex, "executable", lambda: [sys.executable, "-c", script])
     assert cli.main(["codex", "login", "status"]) == exitcode
     assert cli.main(["/login"]) == exitcode
     output = capsys.readouterr()
@@ -308,7 +309,7 @@ def test_claude_native_history_and_reported_cache_usage(git_scope, monkeypatch):
     replies = [Reply("resposta do Claude", usage, {"reported_model": "fixture"}) for usage in
                ({"cache_creation_input_tokens": 73}, {"cached_input_tokens": 73}, None)]
     client = Mock(side_effect=replies)
-    monkeypatch.setattr(conversation.claude_code, "complete", client)
+    monkeypatch.setattr(providers.claude_code, "complete", client)
     chat = Conversation()
     settings = ChatSettings(provider="claude-code", model="fixture")
     first = chat.ask("pergunta um", settings, git_scope, confirm=lambda _: True)
@@ -331,7 +332,7 @@ def test_sensitive_path_is_withheld_from_preview_audit_and_chat(git_scope, codex
     args = ["--repo", str(git_scope.location), "--scope", path, "--authorized",
             "--ledger-dir", str(git_scope.profile)]
     audit = Mock(return_value=({"summary": "ok", "findings": [], "limitations": []}, None))
-    monkeypatch.setattr(repository_actions.codex, "review", audit)
+    monkeypatch.setattr(providers.codex, "review", audit)
     assert cli.main([*args, "--privacy"]) == 0
     preview_text = capsys.readouterr().out
     preview = json.loads(preview_text)

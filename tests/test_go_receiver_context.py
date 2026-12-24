@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import conversation
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
@@ -98,7 +99,7 @@ def test_go_large_budget_confirms_and_sends_only_the_proven_method(tmp_path, mon
     repo, profile = tmp_path / "repo", tmp_path / "profile"
     commit = fixture_repository(repo, {PATH: SOURCE}, "Go large budget")
     preview, sent = [], []
-    monkeypatch.setattr(conversation.codex, "complete",
+    monkeypatch.setattr(providers.codex, "complete",
                         lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Simulado.", None))
     confirm = lambda context: preview.append(context) or True
     result = conversation.Conversation().ask(f"Explique Reader.Read() em `{PATH}`.",
@@ -119,7 +120,7 @@ def test_go_large_budget_blocks_unknown_method_before_consent_or_send(tmp_path, 
     repo, profile = tmp_path / "repo", tmp_path / "profile"
     fixture_repository(repo, {PATH: SOURCE}, "Go unknown receiver")
     confirm, send = Mock(return_value=True), Mock(return_value=("Simulado.", None))
-    monkeypatch.setattr(conversation.codex, "complete", send)
+    monkeypatch.setattr(providers.codex, "complete", send)
     with pytest.raises(ValueError, match="Método Go qualificado não pôde ser comprovado"):
         conversation.Conversation().ask(f"Explique {reference} em `{PATH}`.",
             conversation.ChatSettings(budget=16_000), conversation.GitScope(repo, "src", profile), confirm=confirm)
@@ -133,7 +134,7 @@ def test_go_missing_parser_is_reported_before_confirmation(tmp_path, monkeypatch
     fixture_repository(repo, {PATH: SOURCE}, "Go missing parser")
     confirm, send = Mock(return_value=True), Mock(return_value=("Simulado.", None))
     monkeypatch.setattr("anaconda_harness.target_context.go_excerpt_variants", lambda *_args: ({}, {}))
-    monkeypatch.setattr(conversation.codex, "complete", send)
+    monkeypatch.setattr(providers.codex, "complete", send)
     with pytest.raises(ValueError, match="Método Go qualificado não pôde ser comprovado"):
         conversation.Conversation().ask(f"Explique Reader.Read() em `{PATH}`.",
             conversation.ChatSettings(budget=16_000), conversation.GitScope(repo, "src", profile), confirm=confirm)
@@ -163,7 +164,7 @@ def test_go_call_with_shadowed_type_name_does_not_select_a_method(tmp_path, monk
               "func (Reader) Read() int { return 1 }\nfunc (Other) Read() int { return 2 }\n" + use + "\n")
     fixture_repository(repo, {PATH: source}, "Go shadowed receiver")
     confirm, send = Mock(return_value=True), Mock(return_value=("Simulado.", None))
-    monkeypatch.setattr(conversation.codex, "complete", send)
+    monkeypatch.setattr(providers.codex, "complete", send)
     with pytest.raises(ValueError):
         conversation.Conversation().ask(f"Explique Reader.Read() em `{PATH}`.",
             conversation.ChatSettings(budget=16_000), conversation.GitScope(repo, "src", profile), confirm=confirm)

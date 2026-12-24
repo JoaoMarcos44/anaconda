@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import repository_actions
 from anaconda_harness import cli, conversation
 from anaconda_harness.experiment_data import fixture_repository
@@ -11,7 +12,7 @@ from anaconda_harness.experiment_data import fixture_repository
 
 @pytest.fixture(autouse=True)
 def offline():
-    with (patch.object(repository_actions.codex, "review", side_effect=AssertionError("provider")),
+    with (patch.object(providers.codex, "review", side_effect=AssertionError("provider")),
           patch.object(conversation.Prompt, "submit", side_effect=AssertionError("model"))):
         yield
 

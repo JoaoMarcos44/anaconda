@@ -13,19 +13,17 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from . import claude_code, codex
+from . import providers
 from .ledger import audit_attempt, load, save
 from .languages import language_for
 from .locking import audit_lock
 from .planning import inventory_order, plan
 from .policy import ScopePolicy, policy_for, set_policy
 from .privacy import display_path, privacy_flags
-from .provenance import digest, finish, require_identity
+from .provenance import digest, require_identity
 from .reporting import compare_evidence, source_digests
 from .retrieval import search_index, search_locations
-from .review import (
-    AUDIT_PROVIDERS, DEFAULT_MODELS, ProviderError, TIMEOUT_SECONDS, render_prompt, unique_object,
-)
+from .review import DEFAULT_MODELS, ProviderError, TIMEOUT_SECONDS, unique_object
 from .slicing import physical_lines
 from .snapshot import DEFAULT_REVIEW_BYTES, Inventory, _scope, inventory, read_inventory, repository_root
 from .triage import analyze
@@ -236,6 +234,7 @@ def _compare(request, context):
 
 def _review(request, context):
     index, case, policy = context.index, context.case, context.policy
+    provider = providers.get(request.provider)
     lens_ids, lens_selection, use_index = _lens_ids(request.lenses), None, False
     if request.auto_lenses:
         selected_ids, lens_selection, use_index = _lens_selection(index)
@@ -245,10 +244,10 @@ def _review(request, context):
     options = {"skill": request.skill}
     if prompt_focus is not None:
         options["case_focus"] = prompt_focus
-    render = partial(claude_code.audit_prompt if request.provider == "claude-code" else render_prompt, **options)
+    render = partial(provider.audit_prompt, **options)
     selected, selection, skipped, digests, git_blobs = _select_review(
         context.location, request.profile, index, context.targets, context.configs, context.budget, render)
-    destination = {"provider": AUDIT_PROVIDERS[request.provider], "model": request.model, "skill": request.skill,
+    destination = {"provider": provider.client, "model": request.model, "skill": request.skill,
                    "access_program_requested": "daybreak_blue" if request.blue else "default"}
     partial_selection = bool(skipped or selection.get("context_selection", {}).get("omissions")
                              or len(selected) < selection["eligible_count"])
@@ -264,7 +263,7 @@ def _review(request, context):
     exhausted = _exhausted(case, source_bytes, selection) if case is not None else []
     if case is not None:
         base["investigation_budget"] = case["budget_status"]
-    capability = {"serving_model_metadata": "unavailable" if request.provider == "codex" else "checked_on_response"}
+    capability = {"serving_model_metadata": "checked_on_response" if provider.reports_model else "unavailable"}
     blockers = {"capacity_blockers": context.capacity} if context.capacity else {}
     if request.action == "plan":
         return {**base, **capability, "mode": "offline_plan", "selected": list(selected), "skipped": skipped,
@@ -311,11 +310,8 @@ def _audit(request, context, selected, options, destination, selection_id, base,
         if case is not None:
             investigations.register_attempt(request.profile, request.repo, request.case_id, attempt_id,
                                             request_id=attempt_id)
-        if request.provider == "claude-code":
-            reply = claude_code.review(selected, request.model, **options, authorized=request.authorized)
-        else:
-            reply = codex.review(selected, request.model, request.blue, **options)
-        finish(reply, request.model)
+        reply = providers.get(request.provider).audit(selected, request.model, authorized=request.authorized,
+                                                      blue=request.blue, **options)
         execution.update(reply.execution, usage=reply.usage)
         require_identity(request.model, execution)
         try:

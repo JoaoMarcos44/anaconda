@@ -18,25 +18,6 @@ DESTINATIONS = {"claude": "Claude (API retirada)", "codex": "Codex CLI", "claude
 AUDIT_PROVIDERS = {"codex": "codex-exec", "claude-code": "claude-code-cli"}
 
 
-def provider_capabilities(provider: str) -> dict:
-    """Describe transport behavior, independent of installation or account access."""
-    if provider == "codex":
-        return {
-            "conversation": {"supported": True, "identity_check": "unavailable",
-                             "reason": "Codex does not confirm which model produced the answer."},
-            "formal_audit": {"supported": False, "identity_check": "preflight",
-                             "reason": "ANACONDA stops before sending because codex exec --json cannot verify model identity."},
-        }
-    if provider == "claude-code":
-        return {
-            "conversation": {"supported": True, "identity_check": "response",
-                             "reason": "ANACONDA checks model identity when the response includes it."},
-            "formal_audit": {"supported": True, "identity_check": "response",
-                             "reason": "The response must match the requested model and pass all review checks."},
-        }
-    raise ValueError("Choose a provider from " + ", ".join(DEFAULT_MODELS) + ".")
-
-
 class ProviderError(ValueError):
     """A sanitized provider failure suitable for the console and experiment journal."""
     def __init__(self, kind: str, message: str, *, usage: dict | None = None, reported_model: str | None = None):

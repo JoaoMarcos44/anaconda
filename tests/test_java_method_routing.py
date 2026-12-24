@@ -7,6 +7,7 @@ import sys
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import cli, conversation, envelope
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
@@ -39,7 +40,7 @@ def test_cli_proposes_new_java_method_in_explicit_file(java_repo, monkeypatch, r
         sent.append(prompt)
         return "Proposta Java.", None
 
-    monkeypatch.setattr(conversation.codex, "complete", complete)
+    monkeypatch.setattr(providers.codex, "complete", complete)
     question = f"Implemente um {reference} em {PATH}."
     args = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(profile),
             "--authorized", "--format", "json", "--prompt", question]
@@ -62,7 +63,7 @@ def test_cli_proposes_new_java_method_in_explicit_file(java_repo, monkeypatch, r
 def test_cli_proposes_new_java_method_in_preselected_file(java_repo, monkeypatch, reference):
     repo, profile = java_repo
     sent, results = [], []
-    monkeypatch.setattr(conversation.codex, "complete",
+    monkeypatch.setattr(providers.codex, "complete",
                         lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
     args = ["--repo", str(repo), "--scope", PATH, "--ledger-dir", str(profile),
             "--format", "json", "--prompt", f"Implemente um {reference}."]
@@ -91,7 +92,7 @@ def test_preselected_java_proposal_keeps_exact_scope_and_existing_symbol_checks(
     (repo / untracked).write_text("class NaoRastreado {}\n", encoding="utf-8")
     set_policy(profile, repo, ["src"], ["src/privado"], True)
     sent = []
-    monkeypatch.setattr(conversation.codex, "complete",
+    monkeypatch.setattr(providers.codex, "complete",
                         lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
 
     def run(scope, question):
@@ -127,7 +128,7 @@ def test_preselected_java_proposal_requires_jdk_to_verify_other_methods(java_rep
     repo, profile = java_repo
     sent = []
     monkeypatch.setattr("anaconda_harness.java_context.find_methods", lambda *_args: None)
-    monkeypatch.setattr(conversation.codex, "complete",
+    monkeypatch.setattr(providers.codex, "complete",
                         lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
     args = ["--repo", str(repo), "--scope", PATH, "--ledger-dir", str(profile), "--authorized",
             "--format", "json", "--prompt", "Implemente um novo método normalizar() usando ausente()."]
@@ -139,7 +140,7 @@ def test_preselected_java_proposal_requires_jdk_to_verify_other_methods(java_rep
 def test_preselected_java_proposal_does_not_authorize_later_missing_method(java_repo, monkeypatch):
     repo, profile = java_repo
     sent, confirmations = [], []
-    monkeypatch.setattr(conversation.codex, "complete",
+    monkeypatch.setattr(providers.codex, "complete",
                         lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
     chat = conversation.Conversation()
     scope = conversation.GitScope(repo, PATH, profile)
@@ -161,7 +162,7 @@ def test_preselected_java_proposal_does_not_enable_large_file_exception(tmp_path
     source = "class Grande { int base() { return 8; } }\n" + "// preenchimento\n" * 4000
     fixture_repository(repo, {path: source}, "Explicit large Java file")
     sent = []
-    monkeypatch.setattr(conversation.codex, "complete",
+    monkeypatch.setattr(providers.codex, "complete",
                         lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
     args = ["--repo", str(repo), "--scope", path, "--ledger-dir", str(profile), "--authorized", "--format", "json"]
     assert cli.main([*args, "--prompt", "Implemente um novo método normalizar() usando o método `Grande.base`."]) == 1
@@ -174,7 +175,7 @@ def test_preselected_java_proposal_does_not_enable_large_file_exception(tmp_path
 def test_console_new_java_method_requires_confirmation(java_repo, monkeypatch, capsys):
     repo, profile = java_repo
     sent = []
-    monkeypatch.setattr(conversation.codex, "complete",
+    monkeypatch.setattr(providers.codex, "complete",
                         lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Proposta Java.", None))
     question = f"Implemente um novo método normalizar() em {PATH}."
     monkeypatch.setattr(sys, "stdin", io.StringIO(
@@ -403,7 +404,7 @@ def test_unscoped_conversation_preserves_escaped_call_as_prose(tmp_path, monkeyp
         sent.append(prompt)
         return "Java.", None
 
-    monkeypatch.setattr(conversation.codex, "complete", complete)
+    monkeypatch.setattr(providers.codex, "complete", complete)
     conversation.Conversation().ask(r'Explique o literal "\u0063alcular()".', conversation.ChatSettings(),
                                     data_dir=tmp_path / "profile")
     prompt, = sent

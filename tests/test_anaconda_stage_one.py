@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli
 from anaconda_harness.provenance import Reply
 from anaconda_harness.ledger import recent_attempts
@@ -47,13 +47,13 @@ def workspace(tmp_path):
 def test_index_covers_all_candidates_and_audits_rotate(workspace):
     commit, run, data = workspace
     commit({f"src/a{i:02d}.py": f"value = {i}\n" for i in range(34)})
-    with patch.object(repository_actions.codex, "review", side_effect=AssertionError):
+    with patch.object(providers.codex, "review", side_effect=AssertionError):
         index = run("--scope", "src", "--index")
     assert index["eligible_count"] == 34 and len(index["files"]) == 34
     assert all(set(item) == {"path", "oid", "bytes"} for item in index["files"])
     assert not data.exists()
     answer = {"summary": "fixture", "limitations": [], "findings": []}
-    with patch.object(repository_actions.codex, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": cli.DEFAULT_MODEL})):
+    with patch.object(providers.codex, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": cli.DEFAULT_MODEL})):
         first = run("--scope", "src")["coverage"]["submitted"]
     second = run("--scope", "src", "--plan")["selected"]
     assert len(first) == 32 and len(set(first) | set(second)) == 34
@@ -65,7 +65,7 @@ def test_persisted_rules_apply_to_inventory_plan_and_outbound(workspace):
     policy = run("--set-policy", "--allow-path", "src", "--deny-path", "src/private", "--send-mode", "deny")
     assert policy["policy"]["configured"]
     assert run("--policy")["policy"] == policy["policy"]
-    with patch.object(repository_actions.codex, "review", side_effect=AssertionError):
+    with patch.object(providers.codex, "review", side_effect=AssertionError):
         index = run("--scope", "src", "--index")
         assert [item["path"] for item in index["files"]] == ["src/a.py"]
         assert index["skipped"]["policy"] == 1
@@ -79,7 +79,7 @@ def test_flagged_source_never_reaches_provider_or_report(workspace):
     commit, run, data = workspace
     marker = "-----BEGIN PRIVATE KEY-----"
     commit({"a.py": '# synthetic header only\nheader = "' + marker + '"\n'})
-    with patch.object(repository_actions.codex, "review", side_effect=AssertionError):
+    with patch.object(providers.codex, "review", side_effect=AssertionError):
         privacy = run("--scope", ".", "--privacy")
         assert privacy["flags"] == [{"path": "a.py", "line": 2, "rule": "private_key_header"}]
         assert not privacy["allowed_to_send"] and marker not in str(privacy)
@@ -97,12 +97,12 @@ def test_preview_binds_scope_commit_destination_and_prompt(workspace):
     preview = run(*options, "--privacy")
     assert preview["allowed_to_send"] and not data.exists()
     assert (plan["provider"], plan["skill"]) == ("claude-code-cli", "code-review")
-    assert plan["planning"]["prompt_reserve_bytes"] == len(repository_actions.claude_code.audit_prompt(
+    assert plan["planning"]["prompt_reserve_bytes"] == len(providers.claude_code.audit_prompt(
         {"src/a.py": source}, skill="code-review").encode("utf-8"))
     approval = ("--expect-selection", preview["selection_id"])
     answer = {"summary": "Revisão sintética.", "limitations": [], "findings": []}
-    with patch.object(repository_actions.codex, "review", side_effect=AssertionError), \
-         patch.object(repository_actions.claude_code, "review", return_value=Reply(json.dumps(answer), {"input_tokens": 7}, {"reported_model": "fixture"})) as provider:
+    with patch.object(providers.codex, "review", side_effect=AssertionError), \
+         patch.object(providers.claude_code, "review", return_value=Reply(json.dumps(answer), {"input_tokens": 7}, {"reported_model": "fixture"})) as provider:
         for change in (("--scope", "."), ("--provider", "codex"), ("--model", "other"),
                        ("--skill", "evidence-review")):
             assert "prévia" in run(*options, *change, *approval, ok=False)
@@ -125,7 +125,7 @@ def test_both_providers_use_privacy_policy_and_evidence_verification(workspace):
     invalid = {"summary": "Revisão sintética.", "limitations": [], "findings": [
         {"path": "a.py", "line": 1, "quote": "x = 2", "observation": "outro valor",
          "recommendation": "conferir o valor"}]}
-    with patch.object(repository_actions.claude_code, "review", return_value=Reply(json.dumps(invalid), None, {"reported_model": cli.DEFAULT_MODELS["claude-code"]})) as provider:
+    with patch.object(providers.claude_code, "review", return_value=Reply(json.dumps(invalid), None, {"reported_model": cli.DEFAULT_MODELS["claude-code"]})) as provider:
         assert "citação" in run(*options, ok=False)
         failed, = recent_attempts(data)
         assert failed["state"] == "failed" and failed["audit_id"] is None
