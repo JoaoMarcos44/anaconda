@@ -180,3 +180,12 @@ def test_suggested_tests_limit_matches_and_omit_unsafe_paths():
         f"tests/group{i:02}/test_item.py" for i in range(8)
     )
     assert suggested_tests(("pkg/unrelated.js",), paths) == ()
+
+
+def test_signatures_after_a_long_elif_chain():
+    """Generated dispatchers have thousands of branches, and each elif is one level deeper in the tree."""
+    chain = "".join(f"elif modo == {i}:\n    valor = {i}\n" for i in range(1, 3000))
+    source = ("modo = 0\nif modo == 0:\n    def antes(): pass\n" + chain + "else:\n    class Fim:\n"
+              "        def __init__(self, a): pass\n        def usar(self): pass\n    def depois(): pass\n")
+    assert public_signatures({"pkg/modos.py": source}) == {"pkg/modos.py": (
+        "def antes():\nclass Fim:\n    def __init__(self, a):\n    def usar(self):\ndef depois():")}

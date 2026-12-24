@@ -131,7 +131,7 @@ def _legacy_matches(conn, finding_id: str, identity: str, observation: str) -> b
     for row in conn.execute("SELECT finding_json FROM anaconda_audit_findings WHERE finding_id = ?", (finding_id,)):
         try:
             finding = json.loads(row[0])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return False
         if not isinstance(finding, dict) or finding.get("observation") != observation:
             return False

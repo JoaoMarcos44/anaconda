@@ -124,7 +124,10 @@ def score(data: Any) -> dict[str, Any]:
 
 def _read_json(path: str | Path) -> Any:
     content = read_limited(path, MAX_BENCHMARK_BYTES)
-    return json.loads(content.decode("utf-8-sig"), object_pairs_hook=unique_object)
+    try:
+        return json.loads(content.decode("utf-8-sig"), object_pairs_hook=unique_object)
+    except RecursionError:
+        raise ValueError("O arquivo JSON tem níveis demais de aninhamento.") from None
 
 
 def _reference() -> tuple[dict, str]:

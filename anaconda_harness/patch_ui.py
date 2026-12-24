@@ -146,16 +146,31 @@ def _summary(session, preparation) -> None:
     emit(*blocks)
 
 
-def _diff_style(line: str) -> str:
-    if line.startswith(("+++", "---")):
-        return "muted"
-    if line.startswith("+"):
-        return "diff.add"
-    if line.startswith("-"):
-        return "diff.del"
-    if line.startswith("@@"):
-        return "diff.hunk"
-    return ""
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def _diff_styles(lines: list[str]) -> list[str]:
+    """Style each line by its position. Inside a hunk, ``--- text`` is a removed SQL comment, not a file header."""
+    styles = []
+    old = new = 0  # lines that the current hunk still has on each side
+    for line in lines:
+        inside = old or new
+        if hunk := None if inside else _HUNK.match(line):
+            styles.append("diff.hunk")
+            old, new = (int(count) if count else 1 for count in hunk.groups())
+        elif not inside and line.startswith(("+++", "---")):
+            styles.append("muted")
+        elif line.startswith("+"):
+            styles.append("diff.add")
+            new = max(0, new - 1)
+        elif line.startswith("-"):
+            styles.append("diff.del")
+            old = max(0, old - 1)
+        else:
+            styles.append("")
+            if not line.startswith("\\"):  # "\ No newline at end of file" belongs to neither side.
+                old, new = max(0, old - 1), max(0, new - 1)
+    return styles
 
 
 _OUTPUT = 1500  # characters of test output shown
@@ -168,9 +183,9 @@ def _cutoff(text: str, limit: int) -> str:
 
 def _diff_summary(lines: list[str]) -> str:
     """``2 arquivos · +12 −3`` (files from the ``+++`` headers)."""
-    files = sum(1 for line in lines if line.startswith("+++ "))
-    more = sum(1 for line in lines if line.startswith("+") and not line.startswith("+++"))
-    less = sum(1 for line in lines if line.startswith("-") and not line.startswith("---"))
+    styles = _diff_styles(lines)
+    files = sum(1 for line, style in zip(lines, styles) if style == "muted" and line.startswith("+++ "))
+    more, less = styles.count("diff.add"), styles.count("diff.del")
     m = theme.mode()
     return (f"{files} {'file' if files == 1 else 'files'} {theme.glyph('dot', m)} "
             f"+{more} {'−' if m.unicode else '-'}{less}")
@@ -183,11 +198,12 @@ def _lines(diff: str) -> list[str]:
 
 def _show_diff(diff: str) -> None:
     lines = _lines(diff)  # only LF splits: safe_text shows any other break as \u000d etc.
+    styles = _diff_styles(lines)
     if _rich():  # broken by cell, the line style kept, a continuation marker in the sign column
         from .terminal import code_fragments
-        theme.emit_fragments(code_fragments([(line, _diff_style(line)) for line in lines], indent=2))
+        theme.emit_fragments(code_fragments(list(zip(lines, styles)), indent=2))
         return
-    emit(*(Spans((("", "  "), (_diff_style(line), _safe(line))), hang=4) for line in lines))
+    emit(*(Spans((("", "  "), (style, _safe(line))), hang=4) for line, style in zip(lines, styles)))
 
 
 def _situation(tests: dict) -> Note:
