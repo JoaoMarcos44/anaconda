@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import conversation
 from anaconda_harness.commands import ENGLISH_HELP
 from anaconda_harness.conversation import ChatSettings, Conversation, Prompt
@@ -162,13 +163,13 @@ def test_native_workspace_inside_checkout_is_rejected_before_client(tmp_path, mo
     fixture_repository(repo, {"src/app.py": "value = 1\n"}, "local workspace control")
     scratch = repo / "scratch"
     scratch.mkdir()
-    monkeypatch.setattr(conversation.codex.tempfile, "tempdir", str(scratch))
-    monkeypatch.setattr(conversation.codex, "verified_binary", lambda: (["unused-local-stub"], "a" * 64))
-    monkeypatch.setattr(conversation.codex, "_login_status", lambda *args: True)
+    monkeypatch.setattr(providers.codex.tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr(providers.codex, "verified_binary", lambda: (["unused-local-stub"], "a" * 64))
+    monkeypatch.setattr(providers.codex, "_login_status", lambda *args: True)
     client = Mock(side_effect=AssertionError("unexpected client execution"))
-    monkeypatch.setattr(conversation.codex, "capture", client)
-    with pytest.raises(conversation.codex.ProviderError, match="fora de um checkout Git") as failure:
-        conversation.codex.native("Pergunta local", ChatSettings().model, False)
+    monkeypatch.setattr(providers.codex, "capture", client)
+    with pytest.raises(providers.codex.ProviderError, match="fora de um checkout Git") as failure:
+        providers.codex.native("Pergunta local", ChatSettings().model, False)
     assert failure.value.execution["provider_calls"] == 0
     client.assert_not_called()
     assert not list(scratch.iterdir())

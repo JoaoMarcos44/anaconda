@@ -450,16 +450,11 @@ class LiveProvider:
 
     def respond(self, request: Request) -> Response:
         require_live_authorization()
-        if self.name == "claude-code":
-            from . import claude_code
-            reply = claude_code.complete(request.prompt, self.model, authorized=True)
-            text, usage = reply.text, reply.usage
-        else:
-            from . import codex
-            text, usage = codex.complete(request.prompt, self.model, False)
-        usage = usage or {}
+        from . import providers
+        reply = providers.get(self.name).complete(request.prompt, self.model, authorized=True)
+        usage = reply.usage or {}
         input_tokens, output_tokens = usage.get("input_tokens"), usage.get("output_tokens")
-        return Response(text, input_tokens if type(input_tokens) is int else None, output_tokens if type(output_tokens) is int else None)
+        return Response(reply.text, input_tokens if type(input_tokens) is int else None, output_tokens if type(output_tokens) is int else None)
 
 
 # Decisions

@@ -4,6 +4,7 @@ import shutil
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import conversation, java_context
 from anaconda_harness.experiment_data import fixture_repository
 
@@ -70,7 +71,7 @@ def test_reduced_java_imports_preserve_references_wildcards_and_consent(tmp_path
         return capture(*args, **kwargs)
 
     monkeypatch.setattr(java_context, "capture", observe_capture)
-    monkeypatch.setattr(conversation.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
+    monkeypatch.setattr(providers.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
 
     def ask(context_budget, consent=True):
         default = conversation.ChatSettings()
@@ -116,7 +117,7 @@ class Example {
     default = conversation.ChatSettings()
     overhead = conversation.Prompt(default.instructions, None, [{"role": "user", "content": question}]).size()
     previews = []
-    monkeypatch.setattr(conversation.codex, "complete", lambda *_args, **_kwargs: ("Java.", None))
+    monkeypatch.setattr(providers.codex, "complete", lambda *_args, **_kwargs: ("Java.", None))
 
     def ask(budget):
         conversation.Conversation().ask(question, conversation.ChatSettings(budget=overhead + 1 + budget),
@@ -137,7 +138,7 @@ def test_many_ambiguous_imports_keep_roomy_context_and_parser_output_bounded(tmp
     source = "import a.B;\n" * count + "\nfinal class Header {\n    int answer() {\n        return 21;\n    }\n}\n"
     fixture_repository(repo, {path: source}, "Java parser output limit")
     previews, sent = [], []
-    monkeypatch.setattr(conversation.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
+    monkeypatch.setattr(providers.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
     conversation.Conversation().ask(f"Confira o método `Header.answer` em {path}.",
                                     conversation.ChatSettings(budget=128000),
                                     conversation.GitScope(repo, "src", profile),
@@ -160,7 +161,7 @@ def test_reduced_imports_do_not_guess_for_overloads_or_shared_lines(tmp_path, mo
     overhead = conversation.Prompt(settings.instructions, None, [{"role": "user", "content": question}]).size()
     scope = conversation.GitScope(repo, "src", profile)
     previews, sent = [], []
-    monkeypatch.setattr(conversation.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
+    monkeypatch.setattr(providers.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))
 
     chat = conversation.Conversation()
     chat.ask(question, conversation.ChatSettings(budget=overhead + 10000), scope,

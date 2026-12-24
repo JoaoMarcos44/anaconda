@@ -3,6 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import conversation
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.experiment_data import fixture_repository
@@ -27,7 +28,7 @@ def test_failed_turn_keeps_approved_history_for_a_short_retry(source, monkeypatc
     }[failure]
     usage = {"cached_input_tokens": 7}
     transport = Mock(side_effect=[("resposta inicial", usage), bad, ("resposta final", None)])
-    monkeypatch.setattr(conversation.codex, "complete", transport)
+    monkeypatch.setattr(providers.codex, "complete", transport)
     settings = ChatSettings(budget=4096)
     chat = Conversation()
     confirm = Mock(return_value=True)
@@ -62,7 +63,7 @@ def test_failed_turn_keeps_approved_history_for_a_short_retry(source, monkeypatc
 
 def test_preview_and_declined_new_target_do_not_authorize_a_later_retry(source, monkeypatch):
     transport = Mock(return_value=("resposta local", None))
-    monkeypatch.setattr(conversation.codex, "complete", transport)
+    monkeypatch.setattr(providers.codex, "complete", transport)
     settings = ChatSettings()
     chat = Conversation()
     accepted = Mock(return_value=True)
@@ -94,7 +95,7 @@ def test_first_failed_submission_requires_new_consent(source, monkeypatch, failu
     bad = (ProviderError("unavailable", "falha local simulada")
            if failure == "provider" else KeyboardInterrupt())
     transport = Mock(side_effect=[bad, ("recuperado", None)])
-    monkeypatch.setattr(conversation.codex, "complete", transport)
+    monkeypatch.setattr(providers.codex, "complete", transport)
     chat = Conversation()
     settings = ChatSettings()
     confirm = Mock(return_value=True)
@@ -116,7 +117,7 @@ def test_switching_providers_and_back_never_revives_old_turns(source, monkeypatc
     usage = {"input_tokens": 19}
     transport = Mock(side_effect=[("resposta anterior", usage), ("nova resposta", None)])
     consent = Mock(return_value=True)
-    monkeypatch.setattr(conversation.codex, "complete", transport)
+    monkeypatch.setattr(providers.codex, "complete", transport)
     monkeypatch.setattr(session, "confirm_sources", consent)
     session.execute("pergunta anterior")
     session.execute("/provedor codex")

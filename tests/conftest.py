@@ -1,5 +1,6 @@
 """Keep synthetic tests independent of the operator's environment."""
 import os
+import sys
 
 import pytest
 
@@ -55,6 +56,23 @@ def pin_interface_language(monkeypatch):
 def assume_provider_client_installed(monkeypatch):
     # Simulate an installed client to reach the confirmation step without depending on a local installation.
     monkeypatch.setattr("anaconda_harness.terminal.client_present", lambda provider: True)
+
+
+@pytest.fixture(autouse=True)
+def skip_when_bubblewrap_is_missing(monkeypatch):
+    """Skip a test only when it starts the real Linux sandbox. CI installs Bubblewrap and stops if it is absent."""
+    from anaconda_harness import sandbox_git
+
+    program, command = sandbox_git._BWRAP, sandbox_git._linux_command
+    if sys.platform != "linux" or os.path.lexists(program):
+        return
+
+    def linux_command(*args):
+        if sandbox_git._BWRAP == program:  # a test about a missing or broken program sets another one
+            pytest.skip(f"Install the bubblewrap package to run this test. {program} was not found.")
+        return command(*args)
+
+    monkeypatch.setattr(sandbox_git, "_linux_command", linux_command)
 
 
 @pytest.fixture

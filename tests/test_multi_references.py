@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import claude_code, cli, codex
 from anaconda_harness.inspection import inspect_report
 from anaconda_harness.provenance import Reply
@@ -65,8 +65,8 @@ def audit(project, answer, monkeypatch, capsys, *, provider="codex", budget=None
         supplied.append(files.copy())
         return Reply(json.dumps(answer), None, {"reported_model": model})
 
-    monkeypatch.setattr(repository_actions.codex, "review", reply)
-    monkeypatch.setattr(repository_actions.claude_code, "review", reply)
+    monkeypatch.setattr(providers.codex, "review", reply)
+    monkeypatch.setattr(providers.claude_code, "review", reply)
     args = ["--repo", str(repo), "--scope", "src", "--authorized", "--ledger-dir", str(profile),
             "--provider", provider, "--model", "fixture-model"]
     if budget is not None:

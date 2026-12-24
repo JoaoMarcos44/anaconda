@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli, lens_ui
 from anaconda_harness.ledger import finding_classes
 from anaconda_harness.provenance import Reply
@@ -66,7 +66,7 @@ class CatalogCliTests(unittest.TestCase):
 
     def cli(self, args):
         stdout, stderr = io.StringIO(), io.StringIO()
-        with patch.object(repository_actions.codex, "review", side_effect=self.fake), \
+        with patch.object(providers.codex, "review", side_effect=self.fake), \
              patch("anaconda_harness.codex.require_identity_transport"), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             code = cli.main(list(args))
@@ -84,7 +84,7 @@ class CatalogCliTests(unittest.TestCase):
 
         transport = patch("anaconda_harness.codex.require_identity_transport") if reviewer else nullcontext()
         with transport, patch("builtins.input", side_effect=read_input), \
-             patch.object(repository_actions.codex, "review", side_effect=self.fake), \
+             patch.object(providers.codex, "review", side_effect=self.fake), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             code = cli.main(["--console", "--ledger-dir", str(self.data)])
         return code, stdout.getvalue(), stderr.getvalue()

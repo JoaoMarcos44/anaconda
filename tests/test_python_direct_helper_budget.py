@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import conversation, python_bindings, python_closure, slicing, terminal
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt, SourceContext
 from anaconda_harness.experiment_data import fixture_repository
@@ -189,7 +190,7 @@ def test_long_python_preview_warns_before_unicode_followup(long_contexts, monkey
     for layer in (slicing, python_bindings, python_closure):
         monkeypatch.setattr(layer, "parse_source", parsed)
     monkeypatch.setattr("anaconda_harness.chat_context._numbered_source", numbered)
-    monkeypatch.setattr(conversation.codex, "complete", transport)
+    monkeypatch.setattr(providers.codex, "complete", transport)
     monkeypatch.setattr("builtins.input", answer)
     chat, session = Conversation(), terminal.Session()
 

@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from anaconda_harness import repository_actions
+from anaconda_harness import providers
 from anaconda_harness import cli, investigations
 from anaconda_harness.integrity import verify_seal
 from anaconda_harness.ledger import _store, audit_attempt, save
@@ -137,8 +137,8 @@ def test_local_analysis_does_not_block_a_token_budget_through_public_cli(project
     case_file.write_text(json.dumps({"hypothesis": "Check value", "contract": "Preserve value",
                                      "budgets": {"total_tokens": 100}}), encoding="utf-8")
     monkeypatch.setattr(socket.socket, "connect", lambda *args, **kwargs: pytest.fail("unexpected network"))
-    monkeypatch.setattr(repository_actions.claude_code, "review", lambda *args, **kwargs: pytest.fail("unexpected provider"))
-    monkeypatch.setattr(repository_actions.codex, "review", lambda *args, **kwargs: pytest.fail("unexpected provider"))
+    monkeypatch.setattr(providers.claude_code, "review", lambda *args, **kwargs: pytest.fail("unexpected provider"))
+    monkeypatch.setattr(providers.codex, "review", lambda *args, **kwargs: pytest.fail("unexpected provider"))
 
     def run(*args):
         result = cli.main([str(arg) for arg in args])

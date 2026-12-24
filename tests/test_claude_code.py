@@ -11,8 +11,9 @@ from unittest.mock import Mock
 
 import pytest
 
+from anaconda_harness import providers
 from anaconda_harness import claude_code as cc
-from anaconda_harness import cli, terminal
+from anaconda_harness import cli
 from anaconda_harness.claims import claim_graph
 from anaconda_harness.conversation import ChatSettings, Conversation
 from anaconda_harness.integrity import verify_seal
@@ -197,7 +198,7 @@ def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, sta
 
 def test_explicit_codex_login_in_claude_session_never_queries_claude(monkeypatch, tmp_path, capsys):
     status = Mock(return_value=True)
-    monkeypatch.setattr(terminal.codex, "logged_in", status)
+    monkeypatch.setattr(providers.codex, "logged_in", status)
     claude_status = Mock(return_value={"auth_method": "claude.ai"})
     monkeypatch.setattr(cc, "authentication_status", claude_status)
     args = ["--provider", "claude-code", "--ledger-dir", str(tmp_path / "profile")]

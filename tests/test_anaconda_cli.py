@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from anaconda_harness import providers
 from anaconda_harness import repository_actions
 from anaconda_harness import cli, codex
 from anaconda_harness.ledger import _store
@@ -83,7 +84,7 @@ class AnacondaTests(unittest.TestCase):
         self.assertIsNone(unknown["provider_execution"].get("usage"))
         self.assertEqual(unknown["provider_execution"]["provider_calls"], 0)
         positive = Reply(json.dumps(self.answer), {"input_tokens": 55}, {"reported_model": "fixture-model"})
-        with patch.object(repository_actions.claude_code, "review", return_value=positive):
+        with patch.object(providers.claude_code, "review", return_value=positive):
             code, output, error = self.run_cli([*self.args, "--provider", "claude-code"])
         self.assertEqual(code, 0, error)
         report = json.loads(output)
@@ -107,7 +108,7 @@ class AnacondaTests(unittest.TestCase):
         code, document, error = self.run_cli(["--report", report["audit_id"], "--format", "markdown", *ledger_args])
         self.assertEqual(code, 0, error)
         self.assertIn("ANACONDA", document)
-        with patch.object(repository_actions.codex, "review", side_effect=AssertionError):
+        with patch.object(providers.codex, "review", side_effect=AssertionError):
             code, result, error = self.run_cli(self.args + ["--plan"])
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(result)["planning"]["modules"][0]["previous_coverage"], 1)
@@ -124,7 +125,7 @@ class AnacondaTests(unittest.TestCase):
 
     def test_offline_plan_does_not_send_or_initialize_a_profile(self):
         self.git_fixture()
-        with patch.object(repository_actions.codex, "review", side_effect=AssertionError):
+        with patch.object(providers.codex, "review", side_effect=AssertionError):
             code, result, error = self.run_cli(self.args + ["--plan"])
         self.assertEqual(code, 0, error)
         self.assertFalse(self.data.exists())
@@ -137,7 +138,7 @@ class AnacondaTests(unittest.TestCase):
         self.git_fixture()
         nested = self.repo / "nested"
         nested.mkdir()
-        with patch.object(repository_actions.codex, "review", side_effect=AssertionError):
+        with patch.object(providers.codex, "review", side_effect=AssertionError):
             code, _, error = self.run_cli(["--repo", str(nested), "--scope", ".", "--plan",
                                           "--authorized", "--ledger-dir", str(self.data)])
         self.assertNotEqual(code, 0)
@@ -149,7 +150,7 @@ class AnacondaTests(unittest.TestCase):
                           {"quote": "fabricated"}, {"quote": "\n"}, {"line": 0}):
             with self.subTest(overrides=overrides):
                 response = {**self.answer, "findings": [{**self.finding, **overrides}]}
-                with patch.object(repository_actions.codex, "review", return_value=Reply(json.dumps(response), None, {"reported_model": "fixture-model"})), patch.object(repository_actions, "save") as save:
+                with patch.object(providers.codex, "review", return_value=Reply(json.dumps(response), None, {"reported_model": "fixture-model"})), patch.object(repository_actions, "save") as save:
                     code, _, _ = self.run_cli(self.args)
                 self.assertNotEqual(code, 0)
                 save.assert_not_called()
@@ -170,7 +171,7 @@ class AnacondaTests(unittest.TestCase):
     def test_provider_failure_leaves_an_attempt_without_a_report(self):
         self.git_fixture()
         failure = repository_actions.ProviderError("provider_error", "O cliente encerrou com código 8.")
-        with patch.object(repository_actions.claude_code, "review", side_effect=failure):
+        with patch.object(providers.claude_code, "review", side_effect=failure):
             code, _, message = self.run_cli([*self.args, "--provider", "claude-code"])
         self.assertNotEqual(code, 0)
         self.assertIn("8", message)
@@ -196,7 +197,7 @@ class AnacondaTests(unittest.TestCase):
             self.assertIsNone(pending["audit_id"])
             return Reply(json.dumps(self.answer), None, {"reported_model": "fixture-model"})
 
-        with patch.object(repository_actions.codex, "review", side_effect=provider):
+        with patch.object(providers.codex, "review", side_effect=provider):
             code, out, error = self.run_cli(self.args)
         self.assertEqual(code, 0, error)
         report = json.loads(out)
@@ -211,7 +212,7 @@ class AnacondaTests(unittest.TestCase):
         self.git_fixture()
         for failure, exit_code, state in [(KeyboardInterrupt(), 130, "interrupted"),
                 (codex.ProviderError("access_rejected", "synthetic-private-diagnostic"), 1, "refused")]:
-            with patch.object(repository_actions.codex, "review", side_effect=failure):
+            with patch.object(providers.codex, "review", side_effect=failure):
                 code, _, _ = self.run_cli(self.args)
             self.assertEqual(code, exit_code)
             latest = self.attempts()[0]
@@ -222,13 +223,13 @@ class AnacondaTests(unittest.TestCase):
 
     def test_closed_profile_never_sends_and_failed_report_is_not_recorded(self):
         self.git_fixture()
-        with patch.object(repository_actions.codex, "review", return_value=Reply(json.dumps(self.answer), None, {"reported_model": "fixture-model"})):
+        with patch.object(providers.codex, "review", return_value=Reply(json.dumps(self.answer), None, {"reported_model": "fixture-model"})):
             self.assertEqual(self.run_cli(self.args)[0], 0)
         store = _store(self.data)
         with store.connect() as conn, store.transaction(conn):
             conn.execute("""CREATE TRIGGER reject_test_audit BEFORE INSERT ON anaconda_audits
                 BEGIN SELECT RAISE(ABORT, 'synthetic report failure'); END""")
-        with patch.object(repository_actions.codex, "review", return_value=Reply(json.dumps(self.answer), None, {"reported_model": "fixture-model"})) as provider:
+        with patch.object(providers.codex, "review", return_value=Reply(json.dumps(self.answer), None, {"reported_model": "fixture-model"})) as provider:
             self.assertEqual(self.run_cli(self.args)[0], 1)
             provider.assert_called_once()
         failed, done = self.attempts()
@@ -237,7 +238,7 @@ class AnacondaTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT count(*) FROM anaconda_audits").fetchone()[0], 1)
             conn.execute("""CREATE TRIGGER reject_test_attempt BEFORE INSERT ON anaconda_attempts
                 BEGIN SELECT RAISE(ABORT, 'synthetic attempt failure'); END""")
-        with patch.object(repository_actions.codex, "review") as provider:
+        with patch.object(providers.codex, "review") as provider:
             self.assertEqual(self.run_cli(self.args)[0], 1)
             provider.assert_not_called()
         self.assertEqual(self.attempts(), [failed, done])
@@ -245,8 +246,8 @@ class AnacondaTests(unittest.TestCase):
     def test_abrupt_exit_leaves_an_open_attempt_queryable_after_restart(self):
         self.git_fixture()
         child = subprocess.run([sys.executable, "-c",
-            "import os, sys\nfrom anaconda_harness import cli, repository_actions\n"
-            "repository_actions.codex.review = lambda *a, **kw: os._exit(52)\nraise SystemExit(cli.main(sys.argv[1:]))",
+            "import os, sys\nfrom anaconda_harness import cli, providers\n"
+            "providers.codex.review = lambda *a, **kw: os._exit(52)\nraise SystemExit(cli.main(sys.argv[1:]))",
             *self.args], capture_output=True, timeout=15)
         self.assertEqual(child.returncode, 52, child.stderr)
         pending, = self.attempts()

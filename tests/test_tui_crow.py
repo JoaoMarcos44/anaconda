@@ -8,6 +8,7 @@ import threading
 import pytest
 from prompt_toolkit.input import create_pipe_input
 
+from anaconda_harness import providers
 from anaconda_harness import console_ui, terminal
 from anaconda_harness.commands import COMMANDS
 
@@ -57,7 +58,7 @@ def test_ctrl_c_during_a_command_cancels_only_the_command(line, note, monkeypatc
     monkeypatch.setattr(session, "ask", interrupt)
     monkeypatch.setattr(session, "local_analysis", interrupt)
     monkeypatch.setattr(session, "audit", interrupt)
-    monkeypatch.setattr(terminal.codex, "login_chatgpt", interrupt)
+    monkeypatch.setattr(providers.codex, "login_chatgpt", interrupt)
     assert session.execute(line) is None
     assert note in capsys.readouterr().out
 
