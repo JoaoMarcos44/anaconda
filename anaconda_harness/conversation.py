@@ -6,7 +6,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from copy import copy
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
 from . import chat_context, chat_history, claude_code, codex, envelope, java_context, privacy, question_focus, snapshot as snapshots
@@ -37,6 +37,7 @@ from .question_target import (
     _AdjacentNames, _Frame, _InvalidTraceLine, _LANGUAGE_QUALIFIED_SUFFIXES, _NEW_JAVA_METHOD_PREFIX,
     _SOURCE_SUFFIXES, _TraceFrame, _frame_file as _frame_file, _frame_match as _frame_match,
     _guard_java_signature, _question_frames, _question_target, _reordered_caller, _single_symbol,
+    separate_scripts,
 )
 from .target_context import (
     _UnresolvedName, _WholeFile, _covered_imports as _covered_imports, _cross_file_context,
@@ -477,6 +478,18 @@ class Prompt:
         return reply.text, reply.usage, {"attempt_id": receipt_id, "provider_execution": execution}
 
 
+def _scoped_file(revision: Revision | None, name: str) -> bool:
+    """Whether the scope has a file with this name. Only asked about a name that mixes scripts."""
+    if revision is None:
+        return False
+    try:
+        entries = inventory(revision.location, revision.scope, permits=revision.policy.includes).entries
+    except Exception:  # noqa: BLE001 - building the context reports the same failure with its next step
+        return False
+    name = name.replace("\\", "/")
+    return any(path == name or path.endswith("/" + name) for path in entries)
+
+
 def source_budget(settings: ChatSettings, question: str) -> int:
     """Bytes left for source after instructions, the serialized question and one separator."""
     return settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
@@ -538,6 +551,8 @@ class Conversation:
         self.approved = False
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
+        typed, in_scope = question, partial(_scoped_file, revision)
+        question = separate_scripts(question, in_scope)
         target = _question_target(question, go_scope=revision.scope) if revision and revision.line is None else ((), ())
         if target[1] and _NEW_JAVA_METHOD_PREFIX.search(question) and any(
             not path.casefold().endswith(".java") for path in target[0]
@@ -566,7 +581,7 @@ class Conversation:
         compare_traces = (self.approved and bool(frames) and bool(self._frames) and frames != self._frames
                           and not symbols and not self.target[1]
                           and all(isinstance(p, _Frame) for p in (*paths, *self.target[0])))
-        last_question = self.history[-1][0] if self.history else ""
+        last_question = separate_scripts(self.history[-1][0], in_scope) if self.history else ""
         # The adjacent name can be a definition in this file or a caller elsewhere.
         # Resolve again before retaining an approval for the same names and path.
         compare_caller = (
@@ -595,7 +610,7 @@ class Conversation:
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ):
-            remaining = source_budget(settings, question)
+            remaining = source_budget(settings, typed)
             # Keep the usual half-budget ceiling for untargeted sources.
             available = remaining if any(target) else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             try:

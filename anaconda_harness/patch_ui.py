@@ -202,7 +202,7 @@ def _show_diff(diff: str) -> None:
         from .terminal import code_fragments
         theme.emit_fragments(code_fragments(list(zip(lines, styles)), indent=2))
         return
-    emit(*(Spans((("", "  "), (style, _safe(line))), hang=4) for line, style in zip(lines, styles)))
+    emit(*(Spans((("", "  "), (style, _safe(line))), hang=4, data=True) for line, style in zip(lines, styles)))
 
 
 def _situation(tests: dict) -> Note:
@@ -501,7 +501,7 @@ def _card(r: dict) -> list:
                      ("", _safe(", ".join(r["arquivos"])))), hang=4),
               Line(f"  {_safe(r['id'])}", "muted")]
     if r["motivo"]:
-        blocks.append(Spans((("muted", f"  {_safe(_cutoff(r['motivo'], _REASON))}"),), hang=2))
+        blocks.append(Spans((("muted", f"  {_safe(_cutoff(r['motivo'], _REASON))}"),), hang=2, data=True))
     return blocks
 
 

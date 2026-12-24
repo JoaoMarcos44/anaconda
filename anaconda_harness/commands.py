@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from ._syntax import module_refs
+from .i18n import language
 from .review import SKILLS
 
 
@@ -14,6 +15,7 @@ COMMANDS = {
     "/perguntar": ("TEXTO", "enviar uma pergunta ao modelo, inclusive texto que começa com um comando"),
     "/contexto": ("[on|off]", "consultar ou escolher se a conversa inclui fontes Git"),
     "/config": ("[on|off]", "incluir configurações Git indicadas explicitamente"),
+    "/idioma": ("[pt|en|auto]", "consultar ou escolher o idioma da interface; o modelo responde no idioma da pergunta"),
     "/cache": ("", "ver o uso do cache de contexto e os tokens de cache da última resposta"),
     "/compact": ("[preview] [keep N]", "Shorten older chat turns locally. Use /compact preview to check the savings first."),
     "/context-window": ("", "Show the local byte budget, estimated tokens and any model limits reported by the catalog."),
@@ -191,7 +193,7 @@ COMMAND_EXAMPLES = {
 # The command specifications above also drive completion, validation and the model's help.
 COMMAND_GROUPS = {
     "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/contexto", "/context-window",
-                            "/cache", "/compact", "/limpar", "/sair"),
+                            "/cache", "/compact", "/limpar", "/idioma", "/sair"),
     "Repositório e análise local": ("/repo", "/escopo", "/config", "/analisar", "/regras", "/indexar", "/buscar", "/ler", "/mais",
                                     "/fatiar", "/arquitetura", "/ochiai", "/minimizar", "/benchmark"),
     "Planejar e enviar": ("/plano", "/privacidade", "/politica", "/cobertura", "/auditar", "/provedor",
@@ -277,6 +279,7 @@ ENGLISH_COMMANDS = {
     "/ask": ("/perguntar", "TEXT", "Send an explicit question, even if it starts with a command."),
     "/context": ("/contexto", "[on|off]", "Show or change whether chat uses Git sources."),
     "/budget": ("/orcamento", "[BYTES]", "Show or set the UTF-8 byte limit. Use /budget preview TEXT for a local preview or /budget tokens TEXT to include a token count."),
+    "/language": ("/idioma", "[pt|en|auto]", "Show or set the interface language. The model answers in the language of your question."),
     "/clear": ("/limpar", "[keep N]", "Clear the chat. In a session, /clear keep N retains the latest N turns and the context."),
     "/scope": ("/escopo", "PATH", "Select a file or directory in the repository."),
     "/index": ("/indexar", "[--language=NAME] [--batch=N]", "List eligible files and enable path completion."),
@@ -382,6 +385,18 @@ _ALIASES = {**SHORTCUTS, "-h": "/ajuda", "--help": "/ajuda",
             **{alias: row[0] for alias, row in ENGLISH_COMMANDS.items()}}
 
 
+_PORTUGUESE_COMMANDS = {
+    **{alias: row[0] for alias, row in ENGLISH_COMMANDS.items() if alias not in FOCUS_COMMANDS},
+    **PORTUGUESE_NAMES, "/help": "/ajuda", "/search": "/buscar", "/quit": "/sair", "/exit": "/sair",
+    "/forensics": "/forense", "/compact": "/compactar", "/context-window": "/janela", "/window": "/janela",
+}
+
+
+def portuguese_name(name: str) -> str:
+    """The spelling that Portuguese screens show for a command. Every spelling keeps working."""
+    return _PORTUGUESE_COMMANDS.get(name, name)
+
+
 def _without_accents(text: str) -> str:
     return "".join(char for char in unicodedata.normalize("NFD", text) if not unicodedata.combining(char))
 
@@ -407,6 +422,7 @@ def _bare(word: str) -> str:
 
 # Words that also open ordinary sentences. Without a slash they stay local only with one argument.
 _SENTENCE_WORDS = frozenset({"/testar", "/esforco", "/forense", "/compactar", "/janela", "/context-window"})
+COMPACT_WORDS = {"preview": "preview", "previa": "preview", "prévia": "preview", "keep": "keep", "manter": "keep"}
 _ONE_ARGUMENT = re.compile(r"""(?:--\S+(?:\s+|\Z))*(?:"[^"]*"|'[^']*'|\S*[^\s?])?""")
 
 
@@ -416,7 +432,7 @@ def _reads_as_sentence(word: str, value: str) -> bool:
     if key not in _SENTENCE_WORDS:
         return False
     if key == "/compactar":
-        return value.split(maxsplit=1)[0].casefold() not in {"keep", "preview"}
+        return value.split(maxsplit=1)[0].casefold() not in COMPACT_WORDS
     return not COMMANDS[command_name(word)][0] or not _ONE_ARGUMENT.fullmatch(value)
 
 
@@ -463,6 +479,8 @@ def parse_command(line: str) -> tuple[str, str] | None:
     value = parts[1] if len(parts) == 2 else ""
     key = "/" + parts[0].removeprefix("/").casefold()
     if key == "/help":
+        if language() == "pt":  # /ajuda english still opens the English list
+            return "/ajuda", value
         return "/ajuda", "english" if not value else f"english {value}"
     if key == "/skills" and value:
         # A focus ID, even a misspelled one, stays local. "skills available?" is a question.
@@ -478,7 +496,7 @@ def parse_command(line: str) -> tuple[str, str] | None:
                 return None
             raise ValueError(f"Use {key} by itself, then ask a question. See /skill for examples.")
         return "/skill", FOCUS_COMMANDS[key]
-    if key == "/compact" and value and not parts[0].startswith("/") and value.split()[0].casefold() not in {"keep", "preview"}:
+    if key == "/compact" and value and not parts[0].startswith("/") and value.split()[0].casefold() not in COMPACT_WORDS:
         return None
     if name == "/criar" and value and not parts[0].startswith("/"):
         return None  # A sentence such as "criar uma calculadora" must never create a directory.

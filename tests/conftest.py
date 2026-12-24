@@ -46,6 +46,12 @@ def isolate_terminal_color_overrides(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def pin_interface_language(monkeypatch):
+    # Assertions quote the source texts. A Portuguese or a C locale must give the same result.
+    monkeypatch.setenv("ANACONDA_LANG", "en")
+
+
+@pytest.fixture(autouse=True)
 def assume_provider_client_installed(monkeypatch):
     # Simulate an installed client to reach the confirmation step without depending on a local installation.
     monkeypatch.setattr("anaconda_harness.terminal.client_present", lambda provider: True)

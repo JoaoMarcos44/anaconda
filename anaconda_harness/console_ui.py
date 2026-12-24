@@ -31,8 +31,9 @@ from .display import safe_text as _safe
 from .engineering_context import is_test_path, valid_test_target
 from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS,
                        PORTUGUESE_NAMES, SKILL_HINTS,
-                       SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command, parse_command,
+                       SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command, parse_command, portuguese_name,
                        rsi_shell_action, search_selector, shown_description, shown_param)
+from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage
 from .console_hints import bar, fit_fragments, idle_toolbar, welcome_actions
 from ._syntax.outline import supports_definitions, supports_imports
 from .languages import LANGUAGES, language_for
@@ -109,10 +110,12 @@ class _ConsoleCompleter(Completer):
         self.scope_root = "."
 
     def matching_commands(self, token: str) -> list[str]:
-        """Prefer English until the typed prefix identifies a legacy spelling."""
+        """One spelling per command, in the interface language, until the typed prefix asks for another one."""
         prefix = "/" + token.removeprefix("/").casefold()
         matches = [name for name in self.commands if name.casefold().startswith(prefix)]
         if "/help" in self.commands:
+            if language() == "pt":
+                return [name for name in matches if portuguese_name(name) == name] or matches
             return [name for name in matches if name in ENGLISH_TOPICS] or matches
         return matches
 
@@ -124,7 +127,7 @@ class _ConsoleCompleter(Completer):
             for name in self.matching_commands(token):
                 candidate = explicit_command(name if slash else name[1:])
                 yield Completion(candidate, start_position=-len(token),
-                                 display=_safe(candidate), display_meta=_safe(self.commands[name]))
+                                 display=_safe(candidate), display_meta=_safe(tr(self.commands[name])))
             return
 
         codex_match = re.fullmatch(r"\s*/?codex\s+(.*)", text, flags=re.IGNORECASE)
@@ -148,8 +151,8 @@ class _ConsoleCompleter(Completer):
         argument = match.group(2).lstrip()
         if command in {"analisar", "buscar", "indexar"}:
             argument = re.sub(r"^(?:--(?:lote|batch|linguagem|language)(?:=| +)\S+ +)+", "", argument)
-            if language := re.fullmatch(r"--(?:linguagem|language)(?:=| +)([^ ]*)", argument):
-                prefix = language.group(1).rsplit(",", 1)[-1]
+            if named := re.fullmatch(r"--(?:linguagem|language)(?:=| +)([^ ]*)", argument):
+                prefix = named.group(1).rsplit(",", 1)[-1]
                 labels = LANGUAGES
                 if self.paths and command != "indexar":
                     labels = {language_for(path) for path in self.paths} - {None}
@@ -170,12 +173,15 @@ class _ConsoleCompleter(Completer):
                     continue
                 candidate = name if argument.startswith("/") else name[1:]
                 if candidate.startswith(argument.casefold()):
-                    yield Completion(candidate, start_position=-len(argument), display_meta=_safe(description))
+                    yield Completion(candidate, start_position=-len(argument), display_meta=_safe(tr(description)))
+            whole = "all" if english else "tudo"
+            if whole.startswith(argument.casefold()):
+                yield Completion(whole, start_position=-len(argument), display_meta=tr("Every command with its description"))
             if "english".startswith(argument.casefold()):
-                yield Completion("english", start_position=-len(argument), display_meta="English shortcuts")
+                yield Completion("english", start_position=-len(argument), display_meta=tr("English shortcuts"))
             if english:
                 if "keys".startswith(argument.casefold()):
-                    yield Completion("keys", start_position=-len(argument), display_meta="Keyboard shortcuts and accessibility")
+                    yield Completion("keys", start_position=-len(argument), display_meta=tr("Keyboard shortcuts and accessibility"))
                 return
             groups = set()
             for topic, group in HELP_GROUPS.items():
@@ -210,7 +216,8 @@ class _ConsoleCompleter(Completer):
                 if effort.startswith(prefix.casefold()):
                     yield Completion(effort, start_position=-len(prefix))
             return
-        if command == "compact" and (count := re.fullmatch(r"(?:preview\s+)?keep\s+([0-9]*)", argument, re.I)):
+        if command == "compact" and (count := re.fullmatch(r"(?:(?:preview|pr[eé]via)\s+)?(?:keep|manter)\s+([0-9]*)",
+                                                           argument, re.I)):
             from .conversation import MAX_PAIRS
 
             for n in range(MAX_PAIRS + 1):
@@ -219,10 +226,10 @@ class _ConsoleCompleter(Completer):
                 hint = ("Include the latest turn in compaction." if n == 0 else
                         "Keep the latest turn in full (default)." if n == 1 else
                         f"Keep the latest {n} full turns.")
-                yield Completion(str(n), start_position=-len(count[1]), display_meta=hint)
+                yield Completion(str(n), start_position=-len(count[1]), display_meta=tr(hint))
             return
-        if command == "compact" and argument.casefold().startswith("preview "):
-            argument = argument[8:].lstrip()
+        if command == "compact" and (preview := re.match(r"(?:preview|pr[eé]via)\s+", argument, re.I)):
+            argument = argument[preview.end():]
             command = "compact preview"
         choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off"),
                    "compact": ("preview", "keep"), "compact preview": ("keep",),
@@ -231,18 +238,20 @@ class _ConsoleCompleter(Completer):
                    "orcamento": ("prever", "tokens"), "limpar": ("manter",),
                    "checkpoint": ("objective", "clear-objective", "objetivo", "sem-objetivo"),
                    "fatiar": ("off",), "caso": ("off",), "investigar": ("off",),
-                   "investigar CLASSE": ("criar", "detalhes")}
+                   "investigar CLASSE": ("criar", "detalhes"), "idioma": CHOICES}
         if alias:
             choices.update(orcamento=("preview", "tokens"), limpar=("keep",), lentes=("auto", "off", "coverage"))
             choices["investigar CLASSE"] = ("create", "details")
+        if language() == "pt":
+            choices.update({"compact": ("previa", "manter"), "compact preview": ("manter",)})
         if command in choices:
             for option in choices[command]:
                 if option.casefold().startswith(argument.casefold()):
                     hint = SKILL_HINTS.get(option, "Return to general assistance.") if command == "skill" else ""
                     if command in {"compact", "compact preview"}:
-                        hint = ("Measure the savings without changing history." if option == "preview"
+                        hint = ("Measure the savings without changing history." if option in {"preview", "previa"}
                                 else "Choose how many complete turns to keep.")
-                    yield Completion(option, start_position=-len(argument), display=_safe(option), display_meta=hint)
+                    yield Completion(option, start_position=-len(argument), display=_safe(option), display_meta=tr(hint))
         if command == "buscar" and "@" in argument:
             try:
                 direction, _, _, path_prefix = search_selector(argument)
@@ -602,7 +611,7 @@ class _ConsoleUI:
         width = max(1, self._width() - 4)
         repo, scope, model = self._context
         root_scope = scope == "."
-        scope, model = "root" if root_scope else _safe(scope), _safe(model)
+        scope, model = tr_field("Scope", "root")[1] if root_scope else _safe(scope), _safe(model)
         separator = ("class:muted", " " + theme.glyph("dot", mode) + " ")
         avail = max(1, width - 2)
         name = _safe(_basename(str(repo)))  # before escaping: an escape's ``\`` is not a folder
@@ -614,7 +623,7 @@ class _ConsoleUI:
         if room >= 2 or room >= get_cwidth(model):
             line += [separator, ("class:muted", _cut_right(model, room, ellipsis=ellipsis))]
             if self._skill:
-                focus = f"Focus {self._skill}"
+                focus = tr(f"Focus {self._skill}")
                 if room >= get_cwidth(model) + 3 + get_cwidth(focus):
                     line += [separator, ("class:accent", focus)]
         mark = [("class:accent", theme.glyph("diamond", mode) + " ")]
@@ -632,7 +641,7 @@ class _ConsoleUI:
             hints = (_CTRL_C_HINT, "Press Ctrl+D to exit", "Ctrl+D", "^D")
         else:
             hints = (_PLACEHOLDER, _PLACEHOLDER_SHORT, "Ask")
-        return [("class:muted", next((hint for hint in hints if get_cwidth(hint) <= available), ""))]
+        return [("class:muted", next((hint for hint in map(tr, hints) if get_cwidth(hint) <= available), ""))]
 
     def mark_error(self, failed: bool = True) -> None:
         """The next prompt arrow turns ``warn`` after a failed command and back after a good one."""
@@ -670,10 +679,11 @@ class _ConsoleUI:
         if name in _PATH_COMMANDS and not self._completer.paths and " " in text:
             key = alias or name
             param = ENGLISH_COMMANDS[alias][1] if alias else shown_param(name)
-            hint = ("Run /index to complete paths with Tab" if alias
+            english = alias and language() != "pt"
+            hint = ("Run /index to complete paths with Tab" if english
                     else "Tab completa caminhos depois de /indexar")
             if get_cwidth(f" {key} {param} · {hint} ") > width:
-                hint = "Tab after /index" if alias else "Tab após /indexar"
+                hint = "Tab after /index" if english else "Tab após /indexar"
             return bar([(1, [("class:bottom-toolbar.key", key), ("", " " + param)]),
                          (2, [("", hint)])], width)
         if alias or name in COMMANDS:
@@ -697,11 +707,11 @@ class _ConsoleUI:
                     if get_cwidth(key) + 1 > width:
                         return fit_fragments([("class:bottom-toolbar.key", "/skill" if name == "/skill" else "/help")], width)
                     return fit_fragments(parts[:2], width)
-                return bar([(1, [("", "Usage" if english else "Uso")]),
+                return bar([(1, [("", tr("Usage") if english else "Uso")]),
                              (2, [("class:bottom-toolbar.key", topic)])], width)
-            hints = [("", _safe(description))]
+            hints = [("", _safe(tr(description)))]
             if name == "/orcamento":
-                unit = "UTF-8 bytes" if alias else "bytes UTF-8"
+                unit = "UTF-8 bytes" if alias and language() != "pt" else "bytes UTF-8"
                 preview = "preview TEXT" if alias else "prever TEXTO"
                 hints += [("", f"{unit} · {preview}"), ("", unit)]
             elif name in _PATH_COMMANDS and self._completer.paths:
@@ -712,28 +722,28 @@ class _ConsoleUI:
                     parts += [sep, (style, hint + " ")]
                     break
         elif codex_action == "logout":
-            parts = [("", " Command unavailable"), sep, ("class:bottom-toolbar.key", "codex login"),
+            parts = [("", " " + tr("Command unavailable")), sep, ("class:bottom-toolbar.key", "codex login"),
                      ("", " [status] ")]
         elif codex_action == "login":
             parts = [("", " "), ("class:bottom-toolbar.key", "codex login"), ("", " [status]"), sep,
-                     ("", "sign in or check login status ")]
+                     ("", tr("sign in or check login status") + " ")]
         elif name in {"/rsi", "/anaconda"} and (action := rsi_shell_action(name, text[len(words[0]):])):
             parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
                      ("", "execute no terminal ")]
         elif name and text.startswith(("/", "-")):
             matches = self._completer.matching_commands(name)
             if matches:
-                action = " complete" if matches[0] in ENGLISH_TOPICS else " completar"
+                action = " complete" if matches[0] in ENGLISH_TOPICS and language() != "pt" else " completar"
                 parts = [("", " "), ("class:bottom-toolbar.key", "Tab"), ("", action), sep,
                          ("", _safe("  ".join(matches[:4])) + " ")]
             else:
-                parts = [("", " Unknown command"), sep,
-                         ("class:bottom-toolbar.key", "/help"), ("", " ")]
+                parts = [("", " " + tr("Unknown command")), sep,
+                         ("class:bottom-toolbar.key", shown_usage("/help")), ("", " ")]
         elif choose_provider:
             return choose_provider
         elif self._context_indicator:
             provider = ("class:bottom-toolbar.value", self._destination)
-            git = ("", "Git on" if self._sources else "Git off")
+            git = ("", tr("Git on" if self._sources else "Git off"))
             meter = ("class:bottom-toolbar.value", self._context_indicator)
             parts = bar([(1, [provider]), (1, [git]), (2, [meter])], width)
         else:
@@ -743,7 +753,7 @@ class _ConsoleUI:
                 destination = self._destination
                 sources = "com fontes Git" if self._sources else "sem fontes Git"
                 if get_cwidth(destination + sep[1] + sources) > width:
-                    sources = "Git on" if self._sources else "Git off"
+                    sources = tr("Git on" if self._sources else "Git off")
                 if get_cwidth(destination + sep[1] + sources) > width:
                     destination = destination.replace(" · Daybreak Blue", " · Blue")
                 parts = [("class:bottom-toolbar.value", destination), sep, ("", sources)]
@@ -773,16 +783,16 @@ class _ConsoleUI:
             prefix = [("class:accent", crow), ("", "\n")]
         head = [*prefix, *brand]
         title_width = brand_width + get_cwidth(version_label)
-        if title_width + 2 + get_cwidth(_SUBTITLE) <= width:
-            head += [("class:muted", "  " + _SUBTITLE + version_label), ("", "\n")]
+        subtitle = tr(_SUBTITLE)
+        if title_width + 2 + get_cwidth(subtitle) <= width:
+            head += [("class:muted", "  " + subtitle + version_label), ("", "\n")]
         else:
             if version_label and title_width <= width:
                 head.append(("class:muted", version_label))
             head.append(("", "\n"))
             tail_mode = theme.Mode(rich=mode.rich, color=mode.color, unicode=mode.unicode, width=width)
-            subtitle = _SUBTITLE if get_cwidth(_SUBTITLE) <= width else "defensive code review"
-            if get_cwidth(subtitle) > width:
-                subtitle = "code review"
+            subtitle = next((text for text in (subtitle, tr("defensive code review"))
+                             if get_cwidth(text) <= width), tr("code review"))
             head += theme.render([theme.Line(subtitle, "muted")], tail_mode)
         rule = theme.glyph("rule", mode) * min(width - 1, motion.RULE_CELLS)
         return head + [("class:muted", rule), ("", "\n")]
@@ -816,12 +826,12 @@ class _ConsoleUI:
         if get_cwidth(model_label) <= room:
             blocks.append(theme.Field("Model", model_label, indent="  "))
         else:
-            blocks += [theme.Spans((("label", "  Model"), ("muted", f" {theme.glyph('dot', mode)} "),
+            blocks += [theme.Spans((("label", "  " + tr("Model")), ("muted", f" {theme.glyph('dot', mode)} "),
                                     ("", provider))), theme.Line("    " + _safe(model))]
         fields = theme.render(blocks, mode)
         actions = theme.render([theme.Title("Get started"), *welcome_actions(provider, mode.width)], mode)
         if motion.reduced_motion():
-            still = motion.crow(None, mode) + " reduced motion"
+            still = motion.crow(None, mode) + " " + tr("reduced motion")
             wordmark += theme.render([theme.Line(still, "muted")], mode)
         used = sum(value.count("\n") for _, value in wordmark + fields)
         if used > room_for_intro:
@@ -862,7 +872,7 @@ class _ConsoleUI:
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources
-        self._context_indicator = context_indicator
+        self._context_indicator = tr(context_indicator)
         self._skill = skill if skill in SKILLS else None
         self._completer.paths = tuple(paths)
         self._completer.model_ids = tuple(model_ids)
@@ -886,6 +896,7 @@ class _ConsoleUI:
 
         session = PromptSession(key_bindings=bindings, input=self._session.input, output=self._output,
                                 style=self._style, color_depth=self._color_depth)
+        _drop_typed_ahead(self._session.input)
         try:
             lines = theme.wrap(_safe(prompt), max(theme.MIN_WIDTH, self._width() - 5))
             return session.prompt("\n".join(lines))
@@ -900,6 +911,25 @@ class _ConsoleUI:
 
     def write(self, text: object) -> None:
         self._print(_safe(text, keep_newlines=True))
+
+
+def _drop_typed_ahead(source) -> None:
+    """A consent is given after its question is on screen: discard keys typed before it (real terminals only)."""
+    if not interactive_terminal():
+        return
+    from prompt_toolkit.input.typeahead import clear_typeahead
+
+    clear_typeahead(source)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            while msvcrt.kbhit():
+                msvcrt.getwch()
+        else:
+            import termios
+            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except Exception:  # noqa: BLE001 - termios.error is not an OSError; the prompt still asks for the exact words
+        pass
 
 
 def _console_input():
@@ -939,6 +969,7 @@ def active(console: _ConsoleUI | None):
 
 def ask(prompt: str) -> str:
     """Read a confirmation: through the running console, else ``input()`` (scripts, pipes, tests)."""
+    prompt = tr(prompt)
     if _ACTIVE is not None:
         return _ACTIVE.confirm(prompt)
     return input(prompt)

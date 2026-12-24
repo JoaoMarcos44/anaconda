@@ -13,28 +13,46 @@ _QUOTED_REFERENCE = re.compile(r"""`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'"""
 _REFERENCE_CHUNK = re.compile(r'''[^\s`"()\[\]{};]+''')
 _POSIX_WORD = re.compile(r"(?:[A-Za-z]:)?[\w./-]+")
 _SOURCE_SUFFIXES = SOURCE_EXTENSIONS | CITED_DATA_EXTENSIONS
-_NAMED_DEFINITION = re.compile(r"\b(função|funcao|function|método|metodo|method)\s+`([^`\r\n]+)`")
+# People ask in their own language. The labels and the small words beside a file cover the common ones; a name with
+# parentheses or backticks works in any language.
+_FUNCTION_LABEL = (r"fun[cç][aã]o|function|funci[oó]n|fonction|funzione|funktion|funkcj[aęi]|functie|"
+                   r"функци[а-я]{1,3}|関数|函数|函數|함수")
+_METHOD_LABEL = r"m[eé]todo|method|m[eé]thode|metod[aęy]|метод[а-я]{0,3}|メソッド|方法|메서드"
+_FILE_LABEL = r"arquivo|file|archivo|fichero|fichier|datei|plik\w{0,2}|файл[а-я]{0,3}|ファイル|文件|檔案|파일"
+_NAMED_DEFINITION = re.compile(rf"(?<![A-Za-zÀ-ɏЀ-ӿ_])({_FUNCTION_LABEL}|{_METHOD_LABEL})\s*`([^`\r\n]+)`", re.IGNORECASE)
+_IS_METHOD_LABEL = re.compile(_METHOD_LABEL, re.IGNORECASE)
 _JAVA_UNICODE_ESCAPE = re.compile(r"\\u+[0-9a-fA-F]{4}")
-_JAVA_METHOD_LABELS = {"método", "metodo", "method"}
 _JAVA_SIGNATURE_ARGUMENTS = re.compile(r"\(([^)]*)\)")
-_JAVA_SIGNATURE_LABEL = re.compile(r"\b(?:m[eé]todo|method)\s+[`\"']?$", re.IGNORECASE)
+_JAVA_SIGNATURE_LABEL = re.compile(rf"(?:{_METHOD_LABEL})\s*[`\"']?$", re.IGNORECASE)
 _JAVA_PRIMITIVE_TYPES = {"boolean", "byte", "char", "short", "int", "long", "float", "double"}
-_NEW_JAVA_METHOD_PREFIX = re.compile(r"\b(?:novo\s+m[eé]todo|new\s+method)\s+`?", re.IGNORECASE)
+_NEW_JAVA_METHOD_PREFIX = re.compile(
+    r"\b(?:(?:novo|nuevo|nuovo)\s+m[eé]todo|new\s+method|nouvelle\s+m[eé]thode|neuen?\s+methode)\s+`?", re.IGNORECASE)
 _NEW_JAVA_FILE_OR_CLASS = re.compile(
-    r"\b(?:nov[oa]\s+(?:arquivo|classe)|(?:arquivo|classe)\s+nov[oa]|new\s+(?:java\s+)?(?:file|class))\b",
+    r"\b(?:nov[oa]\s+(?:arquivo|classe)|(?:arquivo|classe)\s+nov[oa]|new\s+(?:java\s+)?(?:file|class)|"
+    r"nuev[oa]\s+(?:archivo|fichero|clase)|nuov[oa]\s+(?:file|classe)|nouve(?:au|lle)\s+(?:fichier|classe)|"
+    r"neuen?\s+(?:datei|klasse))\b",
     re.IGNORECASE,
 )
 _EXPLICIT_FREE_FUNCTION_SUFFIXES = {".go", ".rs"}
 _LANGUAGE_QUALIFIED_SUFFIXES = {".go", ".py", ".rs", ".ts", ".tsx"}
 _ADJACENT_BEFORE = re.compile(
-    r"\s*(?:[,:—–-]\s*)?(?:(?:em|de|do|da|no|na|in|of|from)\s+)?"
-    r"(?:(?:o\s+|the\s+)?(?:arquivo|file|m[óo]dulo|module)\s+)?\(?\s*", re.IGNORECASE)
+    r"\s*(?:[,:—–-]\s*)?(?:(?:em|de|do|da|no|na|in|of|from|en|del|dans|du|nel|nella|di|della|im|aus|von|w|z|в|из|на)\s+)?"
+    rf"(?:(?:(?:o|the|el|le|il|der|dem|das)\s+)?(?:{_FILE_LABEL}|m[óo]dulo|module|modul)\s+)?\(?\s*", re.IGNORECASE)
 _ADJACENT_AFTER = re.compile(
-    r"\s*\)?\s*(?:[,:—–-]\s*)?(?:(?:a|o|the)\s+)?(?:(?:fun[çc][ãa]o|function|m[ée]todo|method)\s+)?", re.IGNORECASE)
+    r"\s*\)?\s*(?:[,:—–-]\s*)?(?:(?:a|o|the|la|el|le|il|die)\s+)?(?:(?:の|内の|中的|里的|裡的|的|의|에\s*있는)\s*)?"
+    rf"(?:(?:{_FUNCTION_LABEL}|{_METHOD_LABEL})\s*)?", re.IGNORECASE)
 _QUALIFIER_AFTER = re.compile(r"\s*(?:\.|::)\s*[^\W\d]")
 _LINE_SUFFIX = re.compile(r":(\d+)(?::(\d+))?$")
 _LINE_AFTER = re.compile(r":(\d+)(?::\d+)?(?![\w/])(?!:(?!\s|$))")  # Rust ends a panic location with `:`
 _PYTHON_FRAME_LINE = re.compile(r"\s*,\s*line\s+(\d+)")  # Python traceback: File "/abs/x.py", line N
+# Chinese, Japanese, Korean, Thai, Lao, Burmese and Khmer: text can touch a name without a space.
+_UNSPACED = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff"
+_UNSPACED_CHAR = re.compile(f"[{_UNSPACED}]")
+_MIXED_WORD = re.compile(r"[\w$./\\:~-]+")
+_SPACED_RUN = re.compile(f"[^{_UNSPACED}]+")
+_LATIN_EXTENSION = re.compile(r".+\.[A-Za-z0-9]+")
+_LINE_NUMBER = re.compile(r"(?::\d+){0,2}")
+_WIDE_CALL = re.compile("(?<=[A-Za-z0-9_$])（）")
 _QUALIFIED_CALL = re.compile(r"(?<![\w.])(\w+)\.(\w+)\(\)")
 _RUST_BLOCK_DELIMITER = re.compile(r"/\*|\*/")
 
@@ -80,6 +98,49 @@ def _reference_words(question):
             yield reference, True, match.start(), match.end()
         start = match.end()
     yield from _unquoted_reference_words(question, start, len(question))
+
+
+def _separate(text, exists):
+    parts, position = [], 0
+    for word in _MIXED_WORD.finditer(text):
+        token = word[0]
+        if not _UNSPACED_CHAR.search(token):
+            continue
+        # `get合計()` is an identifier, and `docs/メモ2.py` can be a real file.
+        if text.startswith("(", word.end()) and _UNSPACED_CHAR.match(token[-1]):
+            continue
+        shown, last = [], 0
+        name = _LATIN_EXTENSION.match(token)
+        if (name and _UNSPACED_CHAR.search(name[0]) and PurePosixPath(name[0]).suffix.casefold() in _SOURCE_SUFFIXES
+                and exists(name[0])):
+            last = _LINE_NUMBER.match(token, name.end()).end()
+            shown = [token[:last], " " if last < len(token) else ""]
+        for run in _SPACED_RUN.finditer(token, last):
+            if not re.search(r"[^\W\d_]", run[0]) or re.fullmatch(r"\.\w+", run[0]):
+                continue  # a number, or the extension of `メモ.py`
+            before = run.start() > last and run[0][0] != "_"
+            after = run.end() < len(token) and run[0][-1] not in "/\\_"
+            shown += [token[last:run.start()], " " if before else "", run[0], " " if after else ""]
+            last = run.end()
+        parts += [text[position:word.start()], *shown, token[last:]]
+        position = word.end()
+    return "".join([*parts, text[position:]])
+
+
+def separate_scripts(question, exists=lambda name: False):
+    """The question with a space between a name and the script it touches, such as ``谁调用了total()``.
+
+    Only target selection reads this copy; the model gets the question as typed. Quoted text stays as it is, and
+    ``exists(path)`` keeps a file whose name mixes scripts.
+    """
+    if not _UNSPACED_CHAR.search(question):
+        return question
+    question = _WIDE_CALL.sub("()", question)
+    parts, position = [], 0
+    for quoted in _QUOTED_REFERENCE.finditer(question):
+        parts += [_separate(question[position:quoted.start()], exists), quoted[0]]
+        position = quoted.end()
+    return "".join([*parts, _separate(question[position:], exists)])
 
 
 def _java_identifier(name):
@@ -234,7 +295,7 @@ def _qualified_reference(question, definitions, path_spans):
     if len(definitions) == 1 and not parentheses:
         definition, = definitions
         parts = definition[2].split(".")
-        if definition[1] in _JAVA_METHOD_LABELS and len(parts) == 2 and all(map(str.isidentifier, parts)):
+        if _IS_METHOD_LABEL.fullmatch(definition[1]) and len(parts) == 2 and all(map(str.isidentifier, parts)):
             return definition[2]
     return ""
 
@@ -282,7 +343,7 @@ def _reordered_caller(left, right):
 
 
 _CALL_FOR = re.compile(
-    r"(?<![\w.:`])(`?)([^\W\d]\w*)\(\)\1(?:[ \t]+\w+)*?[ \t]+(?:for|para)[ \t]+`([^`\n]+)`", re.I
+    r"(?<![\w.:`])(`?)([^\W\d]\w*)\(\)\1(?:[ \t]+\w+)*?[ \t]+(?:for|para|pour|per|für|для)[ \t]+`([^`\n]+)`", re.I
 )
 
 
@@ -312,7 +373,8 @@ def _adjacent_target(question, path_spans, suffix):
             else:
                 continue
             prefix = question[:match.start()]
-            qualified = (prefix.rstrip().endswith((".", "::")) or prefix[-1:].isalnum() or prefix[-1:] == "_"
+            glued = (prefix[-1:].isalnum() or prefix[-1:] == "_") and not _UNSPACED_CHAR.match(prefix[-1:])
+            qualified = (prefix.rstrip().endswith((".", "::")) or glued
                          or _QUALIFIER_AFTER.match(question, match.end()))
             if gap.strip() and pattern.fullmatch(gap) and not qualified:
                 names.add(_adjacent_name(match[1], suffix))
@@ -476,7 +538,7 @@ def _question_target(question, *, java_scope="", go_scope=""):
     definitions = list(_NAMED_DEFINITION.finditer(question))
     names = [(match[2], match.start(2) - 1, match.end()) for match in definitions]
     qualified = {(match.start(2) - 1, match.end()) for match in definitions
-                 if match[1] in _JAVA_METHOD_LABELS and "." in match[2]
+                 if _IS_METHOD_LABEL.fullmatch(match[1]) and "." in match[2]
                  and all(map(_java_identifier, _JAVA_UNICODE_ESCAPE.sub("a", match[2]).split(".")))}
     paths = set()
     path_spans = []
@@ -486,7 +548,7 @@ def _question_target(question, *, java_scope="", go_scope=""):
         windows = "\\" in raw
         name, label, _ = _path_reference(question, raw, quoted, end)
         suffix = PurePosixPath(name).suffix.casefold()
-        named_file = start > 0 and re.search(r"\b(?:arquivo|file)\s+$", question[max(0, start - 20):start], re.I)
+        named_file = start > 0 and re.search(rf"\b(?:{_FILE_LABEL})\s+$", question[max(0, start - 20):start], re.I)
         parts = re.split(r"[/?:*<>|,']", name) if windows else ()
         source_part = any(PurePosixPath(part).suffix.casefold() in _SOURCE_SUFFIXES for part in parts)
         if windows and not quoted:
@@ -512,7 +574,7 @@ def _question_target(question, *, java_scope="", go_scope=""):
     if scoped_proposal:
         suffix = ".java"
     method_requested = suffix in _EXPLICIT_FREE_FUNCTION_SUFFIXES and any(
-        match[1] in _JAVA_METHOD_LABELS for match in definitions
+        _IS_METHOD_LABEL.fullmatch(match[1]) for match in definitions
     )
     new_positions = set()
     adjacent, explicit = _adjacent_target(question, path_spans, suffix) if len(paths) == 1 else ("", False)

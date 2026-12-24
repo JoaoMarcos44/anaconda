@@ -15,6 +15,7 @@ import threading
 import time
 
 from . import theme
+from .i18n import tr
 
 _FLIGHT = ("╲•▼•╱", "─•▼•─", "╱•▼•╲", "─•▼•─")
 _FLIGHT_ASCII = ("\\'v'/", "-'v'-", "/'v'\\", "-'v'-")
@@ -43,8 +44,37 @@ def announce(message: str) -> bool:
     if not _current:
         return False
     from .display import safe_text
-    _current[-1].set_label(safe_text(message).removesuffix(_CANCEL_SUFFIX))
+    _current[-1].set_label(tr(safe_text(message).removesuffix(_CANCEL_SUFFIX)))
     return True
+
+
+_terminal_keys: tuple[int, list] | None = None  # the descriptor and its settings while typed keys are hidden
+
+
+def _hide_typed_keys() -> None:
+    """Keep keys typed during the wait for the next prompt instead of breaking the status line (POSIX terminals)."""
+    global _terminal_keys
+    if _terminal_keys is not None or os.name == "nt":
+        return  # a Windows console shows keys only when a program reads them
+    with suppress(Exception):  # decoration: without a terminal to adjust, the wait goes on as before
+        import termios
+        descriptor = sys.stdin.fileno()
+        # A background job that changes the terminal is stopped by the system.
+        if not os.isatty(descriptor) or os.tcgetpgrp(descriptor) != os.getpgrp():
+            return
+        settings = termios.tcgetattr(descriptor)
+        quiet = [*settings[:3], settings[3] & ~termios.ECHO, *settings[4:]]
+        _terminal_keys = descriptor, settings
+        termios.tcsetattr(descriptor, termios.TCSANOW, quiet)
+
+
+def _show_typed_keys() -> None:
+    global _terminal_keys
+    saved, _terminal_keys = _terminal_keys, None
+    if saved is not None:
+        with suppress(Exception):
+            import termios
+            termios.tcsetattr(saved[0], termios.TCSANOW, saved[1])
 
 
 def reduced_motion() -> bool:
@@ -173,15 +203,16 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
             if len(when) <= room:
                 parts.append(("class:muted", gap + when))
     used = theme.cells("".join(text for _, text in leading + icon + parts))
-    spare = width - used - len(HINT) - 1
-    if width >= 40 and spare >= 1 and HINT not in label:
+    hint = tr(HINT)
+    spare = width - used - theme.cells(hint) - 1
+    if width >= 40 and spare >= 1 and hint not in label:
         # Only one sprite moves. Never shorten the label or displace the cancel hint for the snake.
         if not static and not prompt and spare >= _RUN_CELLS + 4:
             icon = [("class:accent", crow(None, m))]
             parts.append(("", " " * (spare - _RUN_CELLS - 2)))
             parts.extend(_snake_run(t, _RUN_CELLS, 7, m))
             spare = 2
-        parts += [("", " " * spare), ("class:muted", HINT)]
+        parts += [("", " " * spare), ("class:muted", hint)]
     return fit(leading + icon + parts)
 
 
@@ -195,7 +226,8 @@ class Waiting:
 
     def __init__(self, label: str, *, prompt: bool = False, stream=None, output=None, m: theme.Mode | None = None,
                  clock=time.monotonic, wait=None, delay: float = DELAY, interval: float = INTERVAL):
-        self.label, self.clock, self.delay, self.interval = label, clock, delay, interval
+        self.label = tr(label.removesuffix(_CANCEL_SUFFIX))
+        self.clock, self.delay, self.interval = clock, delay, interval
         self.prompt = prompt
         stream = sys.stdout if stream is None else stream
         self.m = theme.mode(stream) if m is None else m
@@ -226,12 +258,14 @@ class Waiting:
 
     def __enter__(self):
         if self.active:
+            _hide_typed_keys()
             self._start = self.clock()
             self._thread = threading.Thread(target=self._loop, name="anaconda-progress", daemon=True)
             try:
                 self._thread.start()
                 _current.append(self)
             except RuntimeError:  # The command can still run without a progress line.
+                _show_typed_keys()
                 self._thread = None
                 self.output = None
             except KeyboardInterrupt:
@@ -272,6 +306,7 @@ class Waiting:
             self._paused = True
             if not self.active:
                 return
+            _show_typed_keys()
             with suppress(Exception):
                 self._erase()
             with suppress(Exception):
@@ -324,6 +359,8 @@ class Waiting:
         finally:
             with self._lock:
                 self._paused = False
+                if self.active:
+                    _hide_typed_keys()
                 if self.static:
                     self._refresh.set()
 
@@ -359,9 +396,10 @@ def intro_frames(width: int, m: theme.Mode) -> list[list[tuple[str, str]]]:
 
 def farewell(m: theme.Mode, commands: int, minutes: int) -> list[tuple[str, str]]:
     """A perched crow and the session counts, omitting zero values."""
-    counts = [f"{commands} command{'s' if commands != 1 else ''}" if commands else "", f"{minutes} min" if minutes else ""]
+    counts = [tr(f"{commands} command{'s' if commands != 1 else ''}") if commands else "",
+              f"{minutes} min" if minutes else ""]
     counts = f" {theme.glyph('dot', m)} ".join(item for item in counts if item)
     shades = theme.scales(len(counts))
-    return [("", "  "), ("class:accent", theme.glyph("crow", m)), ("", "  Goodbye."),
+    return [("", "  "), ("class:accent", theme.glyph("crow", m)), ("", "  " + tr("Goodbye.")),
             *([("", "  ")] if counts else []), *((f"class:{style}", char) for style, char in zip(shades, counts)),
             ("", "\n")]

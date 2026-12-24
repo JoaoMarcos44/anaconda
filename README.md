@@ -25,6 +25,12 @@ Use **`/help keys`** for keyboard shortcuts and accessibility settings. In the s
 
 [Full skill tutorial and context guide](docs/skills.md)
 
+## Language
+
+The model answers in the language of your question, whatever it is. A formal review has no question, so it follows the interface language.
+
+The console, the errors and `--help` appear in Portuguese on a Portuguese system and in English elsewhere. Use **`/language pt`**, **`/language en`** or **`/language auto`** during a session, or set `ANACONDA_LANG` to `pt`, `en` or `auto`. JSON output and exported files stay the same. Every command works in both languages.
+
 ## English command shortcuts
 
 Run `anaconda help english` for a local reference or `anaconda help budget` for a single command. Use a slash in the console. Press Tab to complete commands and indexed paths. The shell also accepts `--lens`, `--auto-lenses`, `--coverage` and `--tests` as equivalents of `--lente`, `--lentes-auto`, `--cobertura` and `--testes`.
@@ -126,6 +132,8 @@ anaconda ajuda analisar
 O primeiro comando examina as fontes de `HEAD` localmente, aplica regras aos arquivos Python e imprime o ID da análise. Digite `anaconda` para abrir o [console interativo](docs/anaconda.md#console-interativo). No prompt `◢•▼•◣ ›`, escreva uma pergunta ou um comando. Use a barra inicial para deixar o comando explícito. Por exemplo, `/criar soma` cria um projeto e `criar uma calculadora` é uma mensagem de conversa. Os nomes em português aceitam acento, como `/orçamento` e `/histórico`. No shell, escreva o comando sem a barra.
 
 Uma cobrinha desenha a linha de abertura. Enquanto você digita ou espera uma resposta, ela persegue um ponto dourado no prompt. Para usar o console sem animações, defina `ANACONDA_REDUCED_MOTION=1`.
+
+Em um sistema em português, o console, os erros e o `--help` aparecem em português. Troque com `/idioma pt`, `/idioma en` ou `/idioma auto`, ou defina `ANACONDA_LANG`. O modelo responde no idioma da pergunta. `/ajuda` mostra um índice que cabe na tela, e `/ajuda tudo` traz a descrição de cada comando.
 
 ## Começar no PowerShell
 

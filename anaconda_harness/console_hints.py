@@ -5,6 +5,7 @@ from prompt_toolkit.utils import get_cwidth
 
 from . import theme
 from .commands import first_steps
+from .i18n import tr, usage as shown_usage
 
 
 def _fit(text: str, width: int, *, ellipsis: str = "…") -> str:
@@ -44,11 +45,11 @@ def fit_fragments(fragments: list[tuple[str, str]], width: int, *, ellipsis: str
 
 def welcome_actions(provider: str, width: int):
     """One row per action. Keep the command intact before adding optional hints."""
-    commands, full_hints = zip(*first_steps(provider))
+    commands, full_hints = zip(*((shown_usage(command), tr(hint)) for command, hint in first_steps(provider)))
     column = max(map(get_cwidth, commands)) + 4
     claude = provider == "claude-code"
-    hints = ("Check Claude Code" if claude else "ChatGPT via Codex",
-             "Local analysis", "Skill tutorial", "All commands")
+    hints = tuple(map(tr, ("Check Claude Code" if claude else "ChatGPT via Codex",
+                           "Local analysis", "Skill tutorial", "All commands")))
     if width >= column + max(map(get_cwidth, full_hints)):
         hints = full_hints
     show_hints = width >= column + max(map(get_cwidth, hints))
@@ -90,11 +91,11 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
     shortcuts = [(key, "Tab"), sep, (key, "/ajuda")]
     expanded = [shortcuts[0], ("", " completar"), *shortcuts[1:]]
     provider = [("class:bottom-toolbar.value", destination), sep]
-    git = [("", "Git on" if sources else "Git off")]
+    git = [("", tr("Git on" if sources else "Git off"))]
     if indicator:
         status = [("class:bottom-toolbar.value", indicator)]
         small = [("class:bottom-toolbar.value", indicator.partition(" | ")[0])]
-        help_keys = [(key, "/skill"), sep, (key, "/context-window")]
+        help_keys = [(key, "/skill"), sep, (key, shown_usage("/context-window"))]
         for left, right in (
             (provider + git + [sep] + status, help_keys),
             (git + [sep] + status, help_keys),

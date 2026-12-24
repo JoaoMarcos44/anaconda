@@ -16,6 +16,7 @@ import textwrap
 
 from . import theme
 from .display import safe_text
+from .i18n import tr, usage as tr_usage, word
 
 HELP_POSITION_MAX = 32  # wide help: the description column of argparse
 HELP_POSITION_MIN = 18  # narrow help: never squeeze the description column below this
@@ -75,6 +76,9 @@ class _Formatter(argparse.HelpFormatter):
         if hasattr(self, "_set_color"):
             self._set_color(False)
 
+    def _expand_help(self, action):
+        return tr(super()._expand_help(action))
+
 
 class Parser(argparse.ArgumentParser):
     """ArgumentParser with the ANACONDA help layout and error format."""
@@ -106,11 +110,11 @@ class Parser(argparse.ArgumentParser):
         position = min(HELP_POSITION_MAX, max(HELP_POSITION_MIN, width // 3))
         formatter = _Formatter(self.prog, max_help_position=position, width=width)
         for group in (self._positionals, self._optionals, *self._sections):
-            formatter.start_section(group.title)
+            formatter.start_section(tr(group.title))
             formatter.add_arguments(group._group_actions)
             formatter.end_section()
         body = formatter.format_help()
-        start = "\n".join(_wrap(START, width))
+        start = "\n".join(_wrap(tr(START), width))
         text = _usage_text(width) + "\n\n" + start + "\n\n" + body + "\n" + _examples_text(width)
         if m.rich:
             text = "\n".join(part for line in text.split("\n") for part in _fit_rich_help_line(line, width))
@@ -127,17 +131,19 @@ class Parser(argparse.ArgumentParser):
 
     # ------------------------------------------------------------ errors
     def error(self, message):
-        message = safe_text(message)
+        source = safe_text(message)
+        message = tr(source)
         options = [s for action in self._actions for s in action.option_strings]
-        if message.startswith("argument --skill:"):
+        if source.startswith("argument --skill:"):
             hint = (("", "Use "), ("accent", "anaconda skill"), ("", " to see the available review focuses."))
         else:
-            hint = hint_parts(_suggestion(message, options))
+            hint = hint_parts(_suggestion(source, options))
+        hint = tuple((style, tr(text)) for style, text in hint)
         if theme.mode(sys.stderr).rich:
             theme.emit(theme.Note(message, kind="error"), theme.Spans((("", "  "), *hint), hang=2),
                        stream=sys.stderr)
         else:
-            print(f"{self.prog}: error: {message}", file=sys.stderr)
+            print(f"{self.prog}: {word('error')}: {message}", file=sys.stderr)
             print("".join(text for _, text in hint), file=sys.stderr)
         self.exit(2)
 
@@ -171,12 +177,17 @@ def _table(rows, lead: str, indent: str, width: int) -> list[str]:
     return [lead + lines[0][len(lead):], *lines[1:]]
 
 
+def _localized(rows):
+    return tuple((tr_usage(tr(command)), tr(text)) for command, text in rows)
+
+
 def _usage_text(width: int) -> str:
-    return "\n".join(_table(USAGE, f"{TITLE_USAGE}: ", " " * (len(TITLE_USAGE) + 2), width))
+    title = tr(TITLE_USAGE)
+    return "\n".join(_table(_localized(USAGE), f"{title}: ", " " * (len(title) + 2), width))
 
 
 def _examples_text(width: int) -> str:
-    return f"{TITLE_EXAMPLES}:\n" + "\n".join(_table(EXAMPLES, "", "  ", width)) + "\n"
+    return f"{tr(TITLE_EXAMPLES)}:\n" + "\n".join(_table(_localized(EXAMPLES), "", "  ", width)) + "\n"
 
 
 # ---------------------------------------------------------------- rich colouring
@@ -201,7 +212,8 @@ def _command(text: str) -> theme.Fragments:
 
 
 def _usage_line(line: str) -> theme.Fragments:
-    head, body = line[:len(TITLE_USAGE) + 2], line[len(TITLE_USAGE) + 2:]
+    lead = len(tr(TITLE_USAGE)) + 2
+    head, body = line[:lead], line[lead:]
     out: theme.Fragments = [("class:title" if head.strip() else "", head)] if head else []
     if body.startswith("    "):  # stacked description
         return out + [("", body)]
@@ -224,19 +236,20 @@ def help_fragments(text: str) -> theme.Fragments:
     """Style the help text line by line; the text itself is never changed."""
     lines = text.split("\n")
     out: theme.Fragments = []
-    section = TITLE_USAGE
+    title_usage, title_examples = tr(TITLE_USAGE), tr(TITLE_EXAMPLES)
+    section = title_usage
     for index, line in enumerate(lines):
         newline = [("", "\n")] if index < len(lines) - 1 else []
-        if section == TITLE_USAGE and not line:
+        if section == title_usage and not line:
             section = ""
-        if section == TITLE_USAGE:
+        if section == title_usage:
             out += [*_usage_line(line), *newline]
             continue
         if line and not line.startswith(" ") and line.endswith(":"):
             section = line[:-1]
             out += [("class:title", line), *newline]
             continue
-        if section == TITLE_EXAMPLES and line.startswith("  "):
+        if section == title_examples and line.startswith("  "):
             out += [*_example_line(line), *newline]
             continue
         match = _INVOCATION.match(line)

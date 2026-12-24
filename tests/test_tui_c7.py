@@ -366,7 +366,7 @@ def test_rich_answer_has_header_code_indent_footer_and_short_repeat_warning(monk
     session.ask("segunda")
     second = capsys.readouterr().out
     assert "── Answer · Codex CLI · gpt-x" in first
-    assert "      codigo()" in first
+    assert "  ```\n    codigo()\n  ```" in first  # without colour the fences stay
     assert "Sources: 1 file · 2,048 UTF-8 bytes · commit abcdef123456" in first
     assert "/read src/a.py:12" in first and "/clear" in first
     assert "Could not verify the model used for this answer." in first
