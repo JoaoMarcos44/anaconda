@@ -8,6 +8,7 @@ from threading import Event
 
 import pytest
 
+from anaconda_harness import repository_actions
 from anaconda_harness import claude_code, cli, investigations
 from anaconda_harness.ledger import _store, audit_attempt, recent_attempts, save
 from anaconda_harness.locking import audit_lock
@@ -73,9 +74,9 @@ def test_full_audit_links_block_analysis_before_creating_a_report(project, monke
     existing = report_for(project)
     investigations.link_audit(profile, repo, case["id"], existing["audit_id"], request_id="first")
     monkeypatch.setattr(investigations, "MAX_LINKS", 1)
-    actual_analyze = cli.analyze
+    actual_analyze = repository_actions.analyze
     calls = []
-    monkeypatch.setattr(cli, "analyze", lambda *a, **kw: (calls.append(True), actual_analyze(*a, **kw))[1])
+    monkeypatch.setattr(repository_actions, "analyze", lambda *a, **kw: (calls.append(True), actual_analyze(*a, **kw))[1])
     assert cli.main([*options(project), "--analyze"]) == 1
     assert not calls and count_audits(profile) == 1
     assert "limit" in capsys.readouterr().err.casefold()
@@ -121,9 +122,9 @@ def test_pending_audit_keeps_capacity_for_recovery(project, monkeypatch, capsys,
     repo, profile, case = project
     pending = report_for(project, pending=True)
     monkeypatch.setattr(investigations, limit_name, 1 if limit_name == "MAX_LINKS" else 2)
-    actual_analyze = cli.analyze
+    actual_analyze = repository_actions.analyze
     calls = []
-    monkeypatch.setattr(cli, "analyze", lambda *a, **kw: (calls.append(True), actual_analyze(*a, **kw))[1])
+    monkeypatch.setattr(repository_actions, "analyze", lambda *a, **kw: (calls.append(True), actual_analyze(*a, **kw))[1])
     assert cli.main([*options(project), "--analyze"]) == 1
     assert not calls and count_audits(profile) == 1
     state = investigations.link_audit(profile, repo, case["id"], pending["audit_id"], request_id="recover")

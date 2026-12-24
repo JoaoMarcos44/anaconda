@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli
 from anaconda_harness.provenance import Reply
 
@@ -66,7 +67,7 @@ class ConsoleFlowsTests(unittest.TestCase):
 
         capability = patch("anaconda_harness.codex.require_identity_transport") if reviewer else nullcontext()
         with capability, patch("builtins.input", side_effect=read_input), \
-             patch.object(cli, "review", side_effect=reviewer or no_provider), \
+             patch.object(repository_actions.codex, "review", side_effect=reviewer or no_provider), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             code = cli.main(list(args))
         output = stdout.getvalue()
@@ -211,7 +212,7 @@ class ConsoleFlowsTests(unittest.TestCase):
         answer = {"summary": "Valor constante.", "limitations": [], "findings": [
             {"path": "src/a.py", "line": 1, "quote": "valor = 1", "observation": "O valor é fixo.",
              "recommendation": "Conferir o contrato."}]}
-        with patch.object(cli.claude_code, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": "fixture"})) as provider:
+        with patch.object(repository_actions.claude_code, "review", return_value=Reply(json.dumps(answer), None, {"reported_model": "fixture"})) as provider:
             code, output, error, _ = self.session([
                 f"/repo {repo}", "/daybreak", "/provedor claude-code", "/daybreak on", "/modelo fixture",
                 "/skill evidence-review", "/plano", "/auditar", "sim", "/findings", "/checkpoint", "/sair",
@@ -221,7 +222,7 @@ class ConsoleFlowsTests(unittest.TestCase):
         self.assertIn("Daybreak Blue exige o provedor Codex", output)
         finding_id = re.search(r"finding_[0-9a-f]{64}", output).group()
         audit_id = re.search(r"audit_[0-9a-f]{32}", output).group()
-        with patch.object(cli.claude_code, "review", side_effect=AssertionError("unexpected API call")):
+        with patch.object(repository_actions.claude_code, "review", side_effect=AssertionError("unexpected API call")):
             code, output, error, _ = self.session([
                 f"/repo {repo}", "/retomar", "/provedor", f"/estado {finding_id}",
                 f"/decidir {finding_id} UNDER_REVIEW Conferindo o contrato.",

@@ -5,6 +5,7 @@ import pytest
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, console_ui, snapshot, terminal, triage
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import load
@@ -113,6 +114,6 @@ def test_language_completion_is_based_on_index_and_is_offline():
 ])
 def test_invalid_language_never_reads_a_blob_or_contacts_provider(mixed, capsys, monkeypatch, action):
     _, _, args = mixed
-    monkeypatch.setattr(cli, "inventory", lambda *_a, **_k: pytest.fail("invalid filter read the tree"))
+    monkeypatch.setattr(repository_actions, "inventory", lambda *_a, **_k: pytest.fail("invalid filter read the tree"))
     assert cli.main([*args, "--authorized", *action]) == 1
     assert "language" in capsys.readouterr().err.casefold()

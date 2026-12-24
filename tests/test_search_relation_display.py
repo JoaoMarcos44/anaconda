@@ -2,6 +2,7 @@
 
 import pytest
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, conversation, retrieval, snapshot
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.terminal import Session
@@ -11,7 +12,7 @@ from anaconda_harness.terminal import Session
 def local_only(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("unexpected provider call")
-    monkeypatch.setattr(cli, "review", unexpected)
+    monkeypatch.setattr(repository_actions.codex, "review", unexpected)
     monkeypatch.setattr(conversation.Prompt, "submit", unexpected)
 
 

@@ -221,10 +221,11 @@ class _LensSession:
     def __init__(self, selection):
         self.lenses, self.repo, self.scope, self.selection = (), "r", ".", selection
 
-    def review_options(self):
-        return []
+    def review_settings(self):
+        return {}
 
-    def run_cli(self, args):
+    def repository_action(self, action, **values):
+        assert (action, values) == ("plan", {"lenses": (), "auto_lenses": True})
         return {"lens_selection": self.selection}
 
 

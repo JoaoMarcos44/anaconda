@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from anaconda_harness import repository_actions
 from anaconda_harness import claude_code, cli, codex
 from anaconda_harness.provenance import Reply
 from anaconda_harness.review import INSTRUCTIONS
@@ -76,7 +77,7 @@ def test_cli_roundtrip_renders_escaped_cause_impact_and_preconditions(tmp_path, 
         "-c", "core.hooksPath=", "commit", "-qm", "fixture")
     payload = '<script>bad</script>\n## FORGED\n[click](https://bad.example)'
     answer["findings"][0].update(cause=payload, impact=payload, preconditions=[payload])
-    monkeypatch.setattr(cli.claude_code, "review", lambda files, model, **kw:
+    monkeypatch.setattr(repository_actions.claude_code, "review", lambda files, model, **kw:
                         Reply(json.dumps(answer), None, {"reported_model": model}))
     profile = tmp_path / "ledger"
     reports = []

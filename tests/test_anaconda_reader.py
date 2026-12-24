@@ -690,7 +690,7 @@ def test_alternating_reader_and_search_keep_the_file_order_and_binary_coverage(r
     requests = _blob_reads(monkeypatch)
     session.execute("/ler src/c.py")
     for _ in range(2):
-        result = session.run_cli([f"--repo={repo}", "--scope=src", "--authorized", "--search=rate"])
+        result = session.repository_action("search", query="rate")
         assert result == gold
         assert result["coverage"]["skipped"]["binary"] == 1
     assert [len(r) for r in requests] == [1, 2, 1]

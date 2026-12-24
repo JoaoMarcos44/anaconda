@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from anaconda_harness import repository_actions
 from anaconda_harness import cli, commands
 
 
@@ -33,7 +34,7 @@ def catalogue(monkeypatch):
         pytest.fail("catalogue must not use Git, reach a provider or read any source")
 
     monkeypatch.setitem(sys.modules, "anaconda_harness.codex_models", SimpleNamespace(catalog=get_models))
-    monkeypatch.setattr(cli, "review", reject)
+    monkeypatch.setattr(repository_actions.codex, "review", reject)
     monkeypatch.setattr(cli.Conversation, "ask", reject)
     monkeypatch.setattr("subprocess.Popen", reject)
     monkeypatch.setattr("socket.socket", reject)

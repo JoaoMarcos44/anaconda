@@ -605,7 +605,7 @@ def test_session_reuses_search_analysis_without_reusing_query_results(repo, tmp_
     session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
 
     def query_console(query):
-        return session.run_cli([f"--repo={repo}", "--scope=src", "--authorized", f"--search={query}"])
+        return session.repository_action("search", query=query)
 
     for query in queries:
         result = query_console(query)
@@ -626,14 +626,13 @@ def test_search_reuse_does_not_keep_imports_from_a_newly_withheld_file(repo, tmp
     write(repo, "src/cart.py", "from .fees import total as fee\ndef checkout(): return fee()\n")
     commit(repo)
     session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
-    args = [f"--repo={repo}", "--scope=src", "--authorized", "--search=callers:total"]
-    initial = session.run_cli(args)
+    initial = session.repository_action("search", query="callers:total")
     assert initial["coverage"]["relations"] == 1
     with monkeypatch.context() as changed:
         changed.setattr(retrieval, "privacy_flags", lambda files: ["fixture"] if "src/fees.py" in files else [])
-        assert session.run_cli(args) == search(repo, "callers:total", "src")
-        assert not session.run_cli(args)["results"]
-    assert session.run_cli(args) == initial
+        assert session.repository_action("search", query="callers:total") == search(repo, "callers:total", "src")
+        assert not session.repository_action("search", query="callers:total")["results"]
+    assert session.repository_action("search", query="callers:total") == initial
 
 
 def test_search_reuses_only_the_still_visible_subset(repo, tmp_path, monkeypatch):
@@ -643,7 +642,6 @@ def test_search_reuses_only_the_still_visible_subset(repo, tmp_path, monkeypatch
     write(repo, "src/extra.py", "def extra_total(): return 22\n")
     commit(repo)
     session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "ledger")
-    args = [f"--repo={repo}", "--scope=src", "--authorized", "--search=total"]
     checked, parsed = [], []
     real_parse = retrieval.parse_source
 
@@ -659,7 +657,7 @@ def test_search_reuses_only_the_still_visible_subset(repo, tmp_path, monkeypatch
     monkeypatch.setattr(retrieval, "parse_source", record)
     monkeypatch.setattr(retrieval, "privacy_flags", privacy)
     for _ in range(3):
-        rows = session.run_cli(args)["results"]
+        rows = session.repository_action("search", query="total")["results"]
         assert rows and all(r["path"] == "src/fees.py" for r in rows)
     assert checked == ["src/extra.py", "src/fees.py"] * 3
     assert parsed == ["def total(): return 17\n"]
