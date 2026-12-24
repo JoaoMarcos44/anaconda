@@ -265,6 +265,8 @@ def _show_result(result) -> None:
         short = implementation.short_id(result.patch_id)
         emit(Note("Nothing was applied or executed. Review the diff above.", "warn"),
              Line(f"Next: /test {short}, /apply {short} or /discard {short}", "muted"))
+    elif result.state == "REJEITADO":
+        emit(Line("Nothing was applied. Adjust the request and use /implement again.", "muted"))
 
 
 def _create(session, arg: str, authorized: bool) -> None:
@@ -391,7 +393,8 @@ def _confirm_application(session, patch_id: str, *, test_only: bool = False) -> 
     if not answer:
         raise Cancelled("Cancelled. Nothing was applied.")
     if answer != implementation.short_id(patch_id):
-        raise ValueError("The short patch ID does not match. Nothing was applied.")
+        raise ValueError("The short patch ID does not match. Nothing was executed." if test_only else
+                         "The short patch ID does not match. Nothing was applied.")
 
 
 def _last_check(check: dict) -> Field:
@@ -487,6 +490,8 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
     applied = implementation.apply(session.data_dir, session.repo, patch_id, verification=verification)
     emit(Note(f"Patch {patch_id} APPLIED to the working tree. Nothing was committed; review with git diff.", "ok"))
     emit(*_undo_blocks(*_applied_files(session.repo, applied or record)))
+    if not getattr(session, "one_shot", False):
+        emit(Line("After you commit, ask: review the last commit.", "muted"))
 
 
 def _applied_files(repo, record: dict) -> tuple[list[str], list[str]]:
@@ -552,7 +557,22 @@ _STATES = {"VALIDADO": "info", "APLICADO": "ok", "REJEITADO": "error", "DESCARTA
 _STATE_LABELS = {"VALIDADO": "VALIDATED", "APLICADO": "APPLIED", "REJEITADO": "REJECTED", "DESCARTADO": "DISCARDED"}
 
 
+def _pending_patch(session, command: str) -> str:
+    """The newest patch still waiting for a review on the current commit, for a command without an ID."""
+    head = implementation._head(repository_root(session.repo))
+    waiting = [r["id"] for r in patches(session.data_dir) if r["estado"] == "VALIDADO" and r["commit_base"] == head]
+    if not waiting:
+        raise ValueError("No patch is waiting for a review on this commit. Use /patches to see the others.")
+    short = implementation.short_id(waiting[0])
+    if command == "/descartar":  # It cannot be undone and has no other confirmation.
+        raise ValueError(f"Use /discard {short} to discard the newest patch.")
+    emit(Line(f"Using the newest patch ({short})", "muted"))
+    return waiting[0]
+
+
 def handle_patch(session, command: str, arg: str | None, *, authorized: bool = False) -> None:
+    if command in {"/testar", "/aplicar", "/descartar"} and not arg:
+        arg = _pending_patch(session, command)
     if command == "/criar":
         _create(session, arg or "", authorized)
     elif command == "/implementar":

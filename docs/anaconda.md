@@ -161,7 +161,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/doctor` | Verificar o ambiente local e a disponibilidade dos executáveis. |
 | `/criar NOME [PEDIDO]` | Criar um projeto Python independente com Git e testes. `/criar --previa NOME` mostra os arquivos sem gravar nada. |
 | `/implementar TEXTO` e `/patches [PATCH_ID]` | Pedir e validar estaticamente uma proposta, listar os patches ou abrir um diff salvo com seus resultados. |
-| `/testar PATCH_ID`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Revisar e testar um patch em cópias descartáveis, aplicar após nova verificação ou descartar. O commit da implementação é manual. [Guia do auto-RSI](auto-rsi.md) |
+| `/testar PATCH_ID`, `/aplicar PATCH_ID` e `/descartar PATCH_ID` | Revisar e testar um patch em cópias descartáveis, aplicar após nova verificação ou descartar. No console, `/testar` e `/aplicar` sem ID usam o patch mais recente que aguarda revisão no commit atual e mostram qual é; a confirmação continua a mesma. O commit da implementação é manual. [Guia do auto-RSI](auto-rsi.md) |
 
 Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma retomada.
 Sem análise ativa nem caso selecionado, o console usa a análise mais recente do escopo
@@ -396,6 +396,10 @@ Confira [como ler as linhas selecionadas](context-search.md#linhas-do-prompt) e 
 ### Incluir o código em uma pergunta
 
 O console abre com as fontes Git desligadas. Ao perguntar por uma função, um arquivo ou uma mudança deste repositório, como em `explique total()` ou `revise o último commit`, o console mostra as fontes e pede confirmação. Digite `sim` para enviar. Com Enter, nada vai: repita a pergunta para enviar só o texto, sem o código. Depois de um `/contexto off`, o console não oferece as fontes até `/contexto on` ou `/limpar`.
+
+Quando a pergunta cita outro repositório, como em `explique total() no repositório loja`, o console procura uma cópia local com esse nome e oferece o código dela, com o caminho na confirmação. Se outras fontes já estão ligadas, ele indica o `/repo CAMINHO` em vez de responder com o código errado. Para só ver um arquivo, escreva `abra src/loja.py`: a leitura é local e nada é enviado.
+
+Respostas soltas, como `sim` sem nenhuma confirmação aberta, e IDs copiados da tela não viram perguntas. O console explica o que são e indica o comando.
 
 Fora do console, `anaconda perguntar "explique total()"` envia só a pergunta e avisa quando ela trata do código. Para incluí-lo, use `anaconda --repo . --scope . --authorized perguntar "explique total()"`.
 

@@ -124,6 +124,18 @@ _READ = re.compile(
     r"(?:(?:the|o|a|um|uma)\s+)?(?:(?:file|arquivo)\s+)?"
     r"(?:(?P<quote>[\"'])(?P<quoted_path>[\w][\w./\\ -]*)(?P=quote)|(?P<path>[\w][\w./\\-]*))"
 )
+# "Abra src/loja.py", with nothing else to answer: the whole request is the file, and maybe its line and repository.
+_OPEN = re.compile(
+    r"(?:(?:please|por favor)\s*,?\s*)?"
+    r"(?:(?:(?:voce\s+)?(?:pode|poderia|consegue)|(?:can|could|would|will)\s+you|(?:eu\s+)?(?:quero|queria|preciso)|"
+    r"(?:i\s+want|i\s+need|let\s+me|i'd\s+like)(?:\s+to)?)\s+)?(?:me\s+)?"
+    r"(?:abra|abre|abrir|open(?:\s+up)?|veja|ver|see|view|mostra|exiba|exibe|exibir|display)\s+"
+    r"(?:(?:me|nos|(?:pra|para)\s+mim)\s+)?(?:(?:the|o|a)\s+)?(?:(?:file|arquivo)\s+)?"
+    r"(?P<quote>[\"'`]?)(?P<path>\w[\w./\\-]*\.\w+)(?P=quote)"
+    r"(?P<line>:\d+|,?\s+(?:(?:na|at|on)\s+)?(?:linha|line)\s+\d+)?"
+    rf"(?:\s+(?:no|do|in|from|of)\s+(?:(?:the|o)\s+)?(?:{_NAME}\s+)?(?:repositorio|repository|repo|projeto|project)(?:\s+{_NAME})?)?"
+    r"(?:\s*,?\s*(?:please|por favor))?\s*[.!?]*"
+)
 _SEARCH_IN_REPO = re.compile(
     r"\b(?:busque|buscar|procure|procurar|encontre|localize|find|search|look for|locate|where|onde)\s+"
     r"(?P<target>.{1,300}?)\s+(?:no|na|do|da|em|in|inside|within)\s+"
@@ -205,6 +217,11 @@ def _repository(text: str) -> str | None:
     return None
 
 
+def named_repository(text: str) -> str | None:
+    """The repository that a question names: "no repositório loja", "in the loja repo"."""
+    return _repository(text)
+
+
 def keep_local(text: str) -> None:
     """A question always goes to the model: refuse the one that says to send nothing. /ask still sends it."""
     normalized = _normalize(text)
@@ -253,6 +270,8 @@ def detect_intent(text: str) -> Intent | None:
         return None if _NEGATION.search(normalized) else Intent("rsi", repository, True)
     if _NEGATION.search(_LOCAL_ONLY.sub(" ", normalized)):
         return None
+    if (opened := _OPEN.fullmatch(normalized)) and "." + opened["path"].rsplit(".", 1)[1] in SOURCE_EXTENSIONS | {".md"}:
+        return Intent("read", repository)
     read = _READ.search(normalized)
     if read:
         path = (read.group("quoted_path") or read.group("path")).rstrip(".")
