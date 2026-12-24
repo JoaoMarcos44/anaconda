@@ -158,7 +158,8 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
                                    include_config=session.include_config)
     if index.repo != root:
         raise ValueError("The repository changed during discovery. Please retry.")
-    emit(Field("Git inventory", f"{len(index.entries)} eligible files at {index.commit[:12]}"))
+    count = len(index.entries)
+    emit(Field("Git inventory", f"{count} eligible file{'s' if count != 1 else ''} at {index.commit[:12]}"))
     if intent.action == "read":
         paths, line = read_targets(index, text)
         path = paths[0] if len(paths) == 1 else _choose(
@@ -181,7 +182,7 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
                              explore=explore, progress=progress)
     if match.searched:
         searched, total = match.searched
-        emit(Field("Searched", f"contents of {searched} of {total} candidate files"))
+        emit(Field("Searched", f"contents of {searched} of {total} candidate file{'s' if total != 1 else ''}"))
     if match.withheld:
         emit(Note(f"Privacy checks withheld {_count(match.withheld, 'file', 'files')}. Nothing was sent.", "warn"))
     if match.partial:

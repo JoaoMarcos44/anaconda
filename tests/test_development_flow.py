@@ -557,8 +557,12 @@ def test_portuguese_discovery_keeps_the_literal_scope_name(discovery_root, proje
         project.execute("/scope Answer")
         project.execute("Find cart.py")
     output = capsys.readouterr().out
+    assert "1 arquivo elegível no commit" in output
     assert "Escopo local: Answer" in output
     assert "Escopo: Answer" in output and "Answer/cart.py" in output
+    project.execute("Where is total defined?")
+    output = capsys.readouterr().out
+    assert "1 eligible file at" in output and "1 of 1 candidate file\n" in output
 
 
 def test_scope_after_discovery_limits_only_local_lookups_and_previews(discovery_root, project, capsys):
