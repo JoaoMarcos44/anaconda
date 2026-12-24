@@ -16,6 +16,7 @@ from .claims import claim_graph
 from .codex import review
 from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
+from .development_intent import request_intent
 from .display import ErrorContext, human_error, kilobytes, print_answer, safe_text
 from .inspection import audit_markdown
 from .integrity import verify_seal
@@ -492,6 +493,8 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
         if args.prompt is not None and positional is not None:
             raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
         command = parse_command(positional) if positional is not None else None
+        if positional is not None and request_intent(positional, command):
+            command = ("_development", positional)
         if args.batch is not None:
             if args.batch < 1:
                 raise ValueError("The first batch number is 1.")
@@ -542,7 +545,8 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
             args.prompt = question  # Explicit questions may discuss a misspelled command.
         command = _patch_command(args, command)
         if args.effort is not None:
-            if not (args.console or question is not None or command and command[0] in {"/implementar", "/criar"}):
+            if not (args.console or question is not None
+                    or command and command[0] in {"/implementar", "/criar", "_development"}):
                 raise ValueError("Use --effort with a question, --console, create or implement.")
             from .codex_models import validate_effort
             validate_effort(args.provider, args.model or DEFAULT_MODELS[args.provider], args.effort)
@@ -566,7 +570,9 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
             if command is not None and command[0] == "/auditar" and args.authorized and (args.repo is None or not (args.scope or args.case_id)):
                 raise ValueError("Para dispensar a confirmação de envio, informe --repo e --scope ou --case-id.")
             keep_open = args.console
-            if args.provider == "codex" and args.format is None and command in (("/modelos", ""), ("/modelo", "")):
+            if args.format is None and command and (
+                    command[0] == "_development" or
+                    args.provider == "codex" and command in (("/modelos", ""), ("/modelo", ""))):
                 # A terminal can accept a choice. Redirected listings and --models must exit.
                 from .console_ui import interactive_terminal
                 keep_open = keep_open or interactive_terminal()

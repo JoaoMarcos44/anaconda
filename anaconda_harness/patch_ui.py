@@ -90,9 +90,10 @@ def _request_options(arg: str) -> _Request:
 
 def _context_blocks(preparation) -> list[theme.Block]:
     blocks: list[theme.Block] = []
+    optional = tuple(path for path in preparation.suggested_tests if path not in preparation.tests)
     for label, paths in (("New modules", preparation.new_files),
                          ("Supporting signatures (read-only)", preparation.neighbors),
-                         ("Suggested tests (optional, use --tests)", preparation.suggested_tests)):
+                         ("Suggested tests (optional, use --tests)", optional)):
         if paths:
             blocks.append(Title(label, level=2))
             blocks.extend(Item(_safe(path)) for path in paths)
@@ -309,23 +310,29 @@ def _implement(session, options: _Request, authorized: bool, *,
         if (preparation.commit, preparation.prompt) != initial_project:
             raise ValueError("The project changed during creation. Review with /implement --preview. Nothing was sent.")
         preparation = replace(preparation, new_project=True)
-    repair = preparation.repair if options.repair_id else None
-    if options.repair_id and repair is None:
+    if options.repair_id and preparation.repair is None:
         raise ValueError("Repair details are missing. Check the proposal with /patches. Nothing was sent.")
-    if options.preview:
+    offer_patch(session, preparation, authorized=authorized)
+
+
+def offer_patch(session, preparation: implementation.Preparation, *,
+                authorized: bool = False) -> implementation.Result | None:
+    """Show the exact prepared request and share the same consent gate for both entry points."""
+    if preparation.preview:
         emit(Title("Local implementation preview"))
     _summary(session, preparation)
+    repair = preparation.repair
     if repair is not None:
         emit(Field("Repair proposal", repair.patch_id),
              Field("Preserved tests", _safe(", ".join(repair.new_tests))),
              Note("The request includes the previous diff and tests. Pytest output remains in local history.", "info"))
     if session.effort:
         emit(*effort_blocks(session.effort))
-    if options.preview:
+    if preparation.preview:
         if not preparation.policy.allow_send:
             emit(Note("Repository policy blocks sending to the provider.", "warn"))
         emit(Note("Nothing was sent, executed or applied.", "info"))
-        return
+        return None
     if not authorized and console_ui.ask("Send this patch request? Type yes to send (Enter cancels): "
                                          ).strip().casefold() not in {"yes", "sim"}:
         raise Cancelled("Cancelled. Nothing was sent.")
@@ -336,6 +343,7 @@ def _implement(session, options: _Request, authorized: bool, *,
     _show_result(result)
     if result.state == "REJEITADO" and session.one_shot:
         raise ValueError(f"Patch {result.patch_id} REJECTED. See anaconda patches {result.patch_id}.")
+    return result
 
 
 def _confirm_application(session, patch_id: str, *, test_only: bool = False) -> None:

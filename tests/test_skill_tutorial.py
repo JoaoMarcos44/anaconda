@@ -36,6 +36,9 @@ def test_tutorial_is_english_and_read_only(command, capsys, tmp_path):
     assert "/compact preview ---" in text and "/context-window ---" in text
     assert "/compact ---" in text and "locally" in text and "latest" in text
     assert "/analyze" in text and "/create --preview shop" in text and "/implement" in text
+    assert "Find files related to cart" in text and "Fix src/cart.py" in text
+    assert "/repo PATH" in text and "List local repositories" in text
+    assert "Read src/cart.py" in text and "number" in text
     assert "/patches PATCH_ID ---" in text and "/test PATCH_ID ---" in text
     assert "/models ---" in text and "/model 1 ---" in text and "/help effort ---" in text
     assert "/provider ---" in text
@@ -51,6 +54,19 @@ def test_command_and_explanation_fit_together_in_an_80_column_console(capsys):
     terminal.Session().execute("/skill")
     lines = capsys.readouterr().out.splitlines()
     assert all(get_cwidth(line) <= 80 for line in lines), max(lines, key=get_cwidth)
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("/help repo", ("List local repositories", "number", "Enter")),
+    ("/help read", ("Read src/cart.py", "/more", "HEAD")),
+    ("/help search", ("Find files related to cart", "Where is total defined?", "/scope")),
+])
+def test_discovery_help_explains_the_next_step_locally(command, expected, capsys, tmp_path):
+    state = terminal.Session(data_dir=tmp_path / "profile")
+    state.execute(command)
+    out = capsys.readouterr().out
+    assert all(phrase in out for phrase in expected)
+    assert not state.data_dir.exists()
 
 
 def test_tutorial_create_example_is_a_local_preview(tmp_path, capsys):
@@ -116,6 +132,7 @@ def test_repository_help_distinguishes_static_sources_from_running_tests(capsys)
     assert "before sending" in text and "review" in text
     assert "/implement --preview --repair=PATCH_ID TEXT ---" in text
     assert "short patch ID" in text and "/apply PATCH_ID ---" in text
+    assert "Fix src/cart.py" in text and "/ask TEXT" in text and "README.md" in text
     session.execute("/help create")
     text = capsys.readouterr().out
     assert "/create --preview shop ---" in text and "/create shop ---" in text

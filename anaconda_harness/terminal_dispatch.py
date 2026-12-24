@@ -360,6 +360,9 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         show_window(session)
     elif command == "/limpar":
         session.chat = Conversation()
+        session.local_checkout = None
+        if session.page and "location" in session.page:
+            session.page = None
         session.identity_warned = False  # a new conversation: the full warning again
         session.ast_cache = AstCache()
         session.lookup_cache = LookupCache()

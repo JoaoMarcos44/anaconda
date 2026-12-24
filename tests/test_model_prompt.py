@@ -94,6 +94,25 @@ def test_model_name_is_safe_in_the_toolbar(monkeypatch):
     assert "\\u001b" in hint and "\x1b" not in hint
 
 
+@pytest.mark.parametrize("width", [22, 40, 80])
+def test_repository_choice_previews_the_checkout_instead_of_a_cached_model(monkeypatch, width):
+    from pathlib import Path
+
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=Output(width))
+        paths = tuple(Path("Projects") / f"shop-{n:02}" for n in range(1, 22))
+
+        def prompt():
+            assert "Enter" in line(ui._placeholder())
+            for text, expected in (("21", "shop-21"), ("22", "Invalid")):
+                ui._session.default_buffer.reset(document=Document(text))
+                hint = line(ui._toolbar())
+                assert expected in hint and get_cwidth(hint) <= width
+
+        monkeypatch.setattr(ui._session, "prompt", prompt)
+        ui.read("repo", ".", "model", repository_choices=paths, model_ids=MODELS)
+
+
 def test_ctrl_c_hint_has_priority(monkeypatch):
     placeholder, _, _ = inspect_prompt(monkeypatch, interrupt=True)
     assert "Ctrl+C" in line(placeholder) and "exit" in line(placeholder)

@@ -1,4 +1,5 @@
 """List Codex models and resolve only selections made from this session's list."""
+from .commands import numbered_choice as model_by_number
 from .display import safe_text as _safe
 from .review import validate_settings
 from .theme import Commands, Field, Line, Note, Title, emit
@@ -26,20 +27,27 @@ def show_models(session):
     if session.effort:
         blocks.extend(effort_blocks(session.effort))
     rows = []
+    listed = False
     for number, model in enumerate(models, 1):
         default = model["default_reasoning_effort"]
         efforts = ", ".join(_safe(level) + (" (default)" if level == default else "")
                             for level in model["reasoning_efforts"])
-        rows.append((f"{number}. {_safe(model['id'])}", efforts or "No levels reported"))
+        selected = model["id"] == session.model
+        listed |= selected
+        marker = "* " if selected else "  "
+        rows.append((f"{marker}{number}. {_safe(model['id'])}", efforts or "No levels reported"))
     choosing = bool(rows) and not session.one_shot
     if rows:
-        blocks.extend((Title("Models and reasoning levels", level=2), Commands(tuple(rows), column=23, stack=True)))
+        if not listed:
+            blocks.append(Note("The selected ID is not in this catalog. Choose a listed model or use /model ID.", "info"))
+        blocks.extend((Title("Models and reasoning levels", note="* selected" if listed else "", level=2),
+                       Commands(tuple(rows), column=23, stack=True)))
         if choosing:
             blocks.append(Line("Use /model N LEVEL to set effort or /context-window to check limits.", "muted"))
         else:
             blocks.append(Line("Run anaconda --console models to choose a number or use --model ID.", "muted"))
     else:
-        blocks.append(Note("No models were listed by Codex.", "info"))
+        blocks.append(Note("No models were listed by Codex. Check /login or select a known model with /model ID.", "info"))
     blocks.append(Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
     if choosing:
         blocks.append(Line("Type a model number and press Enter. Press Enter alone to cancel.", "brand"))
@@ -51,15 +59,6 @@ def show_models(session):
         model["id"]: (model.get("context_window"), model.get("max_context_window"))
         for model in models if "context_window" in model or "max_context_window" in model
     }
-
-
-def model_by_number(model_ids: tuple[str, ...], number: str) -> str | None:
-    """Use the displayed order and bound the conversion of pasted numbers."""
-    digits = number.lstrip("0")
-    if not digits.isascii() or not digits.isdecimal() or len(digits) > len(str(len(model_ids))):
-        return None
-    index = int(digits) - 1
-    return model_ids[index] if index < len(model_ids) else None
 
 
 def resolve_model(session, value):

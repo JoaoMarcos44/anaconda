@@ -209,6 +209,27 @@ def _focused_sources(index: snapshot.Inventory, selected: tuple[str, ...]) -> tu
     return targets, engineering_context.public_signatures(sources)
 
 
+def _include_documents(index: snapshot.Inventory, overall: snapshot.Inventory, location: Path,
+                       policy: ScopePolicy, paths: tuple[str, ...]) -> tuple[snapshot.Inventory, snapshot.Inventory]:
+    documents = tuple(path for path in paths if snapshot.is_document_path(path))
+    if not documents:
+        return index, overall
+    if len(paths) > snapshot.MAX_FILES:
+        raise ValueError("The selected files exceed the read budget.")
+    entries = {}
+    for path in documents:
+        if index.scope != "." and path != index.scope and not path.startswith(index.scope + "/"):
+            continue
+        document = snapshot.inventory_document(location, path, permits=policy.includes)
+        if document.commit != index.commit or document.commit != overall.commit:
+            raise ValueError("The commit changed while selecting documentation. Please retry.")
+        if path not in document.entries:
+            raise ValueError("The selected documentation file is unavailable at HEAD or excluded by policy.")
+        entries[path] = document.entries[path]
+    return (replace(index, entries={**index.entries, **entries}),
+            replace(overall, entries={**overall.entries, **entries}))
+
+
 def failed_on_base_and_candidate(outcomes: dict) -> bool:
     """Only pytest failures or collection errors qualify, never timeouts or interrupted commands."""
     for key in ("testes_base", "testes"):
@@ -220,7 +241,7 @@ def failed_on_base_and_candidate(outcomes: dict) -> bool:
 
 
 def _repair_plan(data_dir: Path, reference: str, index: snapshot.Inventory, overall: snapshot.Inventory,
-                 policy: ScopePolicy) -> Repair:
+                 policy: ScopePolicy, location: Path) -> tuple[Repair, snapshot.Inventory, snapshot.Inventory]:
     """Recover only a reviewed candidate that failed its tests on this exact base."""
     previous = patch_record(data_dir, resolve_id(data_dir, reference))
     outcomes = previous["desfechos"] or {}
@@ -232,6 +253,11 @@ def _repair_plan(data_dir: Path, reference: str, index: snapshot.Inventory, over
     diff = outcomes.get("diff")
     if not isinstance(diff, str) or _sha(diff) != previous["diff_sha256"]:
         raise ValueError("Falha de integridade no diff a corrigir.")
+    try:
+        paths = tuple(_diff_files(diff))
+    except ValueError:
+        raise ValueError("Falha de integridade no diff a corrigir.") from None
+    index, overall = _include_documents(index, overall, location, policy, paths)
     validation = validate_patch(diff, overall, policy)
     if (not validation.accepted or list(validation.files) != previous["arquivos"]
             or any(index.scope != "." and not path.startswith(index.scope + "/") for path in validation.files)):
@@ -242,7 +268,8 @@ def _repair_plan(data_dir: Path, reference: str, index: snapshot.Inventory, over
     tests = tuple(path for path in new if _new_test(path))
     if not tests or not (targets or modules) or list(new) != outcomes.get("arquivos_novos"):
         raise ValueError("O patch a corrigir precisa de código de produção e testes novos identificáveis.")
-    return Repair(previous["id"], diff, targets, modules, tests, _test_targets(outcomes["testes_solicitados"]))
+    return (Repair(previous["id"], diff, targets, modules, tests, _test_targets(outcomes["testes_solicitados"])),
+            index, overall)
 
 
 def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
@@ -269,8 +296,10 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
     if repair_id is not None:
         if tests or target_paths or new_files:
             raise ValueError("--corrigir reutiliza os alvos e os testes. Não pode ser combinado com --alvo, --novo ou --testes.")
-        repair = _repair_plan(data_dir, repair_id, index, overall, policy)
+        repair, index, overall = _repair_plan(data_dir, repair_id, index, overall, policy, location)
         target_paths, new_files, tests = repair.targets, repair.modules, repair.extra_tests
+    else:
+        index, overall = _include_documents(index, overall, location, policy, target_paths)
     focused = bool(target_paths or new_files)
     if focused:
         new_files = _new_modules(root, location, index, policy, new_files)
@@ -468,6 +497,8 @@ def implement(preparation: Preparation, *, provider: str, model: str, blue: bool
             raise ValueError("A política mudou desde a preparação. Repita o pedido e a confirmação. Nada foi enviado.")
         if not current_policy.allow_send:
             raise ValueError("A política deste repositório bloqueia o envio ao provedor.")
+        if snapshot.repository_revision(preparation.location) != (preparation.root, preparation.commit):
+            raise ValueError("HEAD changed since the preview. Review a fresh request. Nothing was sent.")
         return _implement_locked(preparation, provider, model, blue, data_dir, effort)
 
 

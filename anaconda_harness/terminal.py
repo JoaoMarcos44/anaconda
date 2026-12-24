@@ -15,6 +15,7 @@ from review_ledger.models import LedgerError
 from . import cli, codex, motion, terminal_chat, terminal_dispatch, terminal_history, theme
 from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
+from .development_intent import request_intent
 from .display import Cancelled, activity, print_answer, repository_hint, safe_text as _safe
 from .inspection import repository_report
 from .languages import filter_argument, language_for
@@ -103,6 +104,8 @@ class Session:
     model: str = cli.DEFAULT_MODEL
     model_ids: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
     choosing_model: bool = field(default=False, init=False, repr=False, compare=False)
+    repository_choices: tuple[Path, ...] = field(default=(), init=False, repr=False, compare=False)
+    local_checkout: Path | None = field(default=None, init=False, repr=False, compare=False)
     model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
     model_windows: dict[str, tuple[int | None, int | None]] = field(default_factory=dict, init=False, repr=False, compare=False)
     budget: int = 32_000
@@ -231,6 +234,7 @@ class Session:
         return options
 
     def clear_navigation(self):
+        self.local_checkout = None
         self.paths = ()
         self.indexed_directory = "."
         self.page = None
@@ -238,19 +242,28 @@ class Session:
         self.ast_cache = AstCache()
         self.lookup_cache = LookupCache()
 
-    def read_page(self, path: str, previous=None):
+    def read_page(self, path: str, previous=None, *, location: Path | None = None,
+                  expected_commit: str | None = None):
         requested_line = None
         if previous:
             start = previous["next_line"]
+            location = previous.get("location")
+            expected_commit = previous["commit"]
         else:
             path, requested_line = _read_reference(path)
+            if location is None and self.local_checkout is not None:
+                location = self.local_checkout
+                emit(Field("Repository", _path_label(location)))
             start = requested_line if requested_line is not None else 1
             if requested_line is not None and not self.one_shot and _rich():
                 start = max(1, requested_line - _CONTEXT_BEFORE)
+        if location is not None and location != self.repo and (previous or not expected_commit):
+            from .development_flow import check_checkout
+            check_checkout(location)
         try:
-            result = read_source(self.repo, self.scope, path, self.data_dir, start=start,
+            result = read_source(location or self.repo, self.scope, path, self.data_dir, start=start,
                                  include_config=self.include_config, tabs=_TAB, cache=self.lookup_cache,
-                                 expected_commit=previous["commit"] if previous else None)
+                                 expected_commit=expected_commit)
         except RevisionChanged:
             if not previous:
                 raise
@@ -268,8 +281,9 @@ class Session:
                                   ("muted", f"  ·  {result['commit'][:12]}  ·  {total}"))))
         if result["withheld"]:
             self.page = None
-            emit(Note("Arquivo ocultado pela verificação de privacidade.", "warn"))
-            _fields(result["flags"])
+            emit(Note("File withheld by the privacy check.", "warn"))
+            for flag in result["flags"]:
+                emit(Field("Line", str(flag["line"] or "unknown")), Field("Rule", _safe(flag["rule"])))
             return
         if rich:
             theme.emit_fragments(_numbered_fragments(enumerate(result["lines"], start), mark=requested_line))
@@ -280,6 +294,8 @@ class Session:
             self.page = None
         else:
             self.page = {key: result[key] for key in ("commit", "path", "next_line")}
+            if location is not None and location != self.repo:
+                self.page["location"] = location
             next_line = result["next_line"]
             if self.one_shot:
                 # A copyable literal for ordinary paths in Bash, PowerShell and cmd.
@@ -632,6 +648,15 @@ class Session:
     def execute(self, line: str):
         """Run one line. Ctrl+C cancels the running command, never the session."""
         line = line.strip()
+        if self.repository_choices and line.isdecimal():
+            from .development_flow import select_checkout
+            self.commands_run += 1
+            try:
+                return select_checkout(self, line)
+            except KeyboardInterrupt:
+                emit(Note("Repository selection cancelled.", "warn"))
+                return None
+        self.repository_choices = ()
         parsed: tuple[str, str] | None
         if self.choosing_model and line.isascii() and line.isdecimal():
             # Reuse /model validation and chat transitions. Invalid numbers allow a retry.
@@ -641,7 +666,12 @@ class Session:
             parsed = parse_command(line)
         if line and (parsed is None or parsed[0] != "/sair"):
             self.commands_run += 1
+        action = parsed[0] if parsed else "/perguntar"
         try:
+            if intent := request_intent(line, parsed):
+                from .development_flow import handle_request
+                action = "/implementar" if intent.action in {"implement", "preview"} else "/buscar"
+                return handle_request(self, line, intent)
             if parsed is None:
                 if line:
                     self.ask(line)
@@ -652,7 +682,7 @@ class Session:
                 emit(Line(following, "muted"))
             return result
         except KeyboardInterrupt:
-            emit(Note(_CANCELLED.get(parsed[0] if parsed else "/perguntar", "Command cancelled."), "warn"))
+            emit(Note(_CANCELLED.get(action, "Command cancelled."), "warn"))
             return None
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
@@ -704,6 +734,8 @@ def _initial_command(state: Session, command: tuple[str, str], console, *, autho
         reader = console_ui.active(console)
     try:
         with reader:
+            if command[0] == "_development":
+                return state.execute(command[1]) is False
             return state.execute_command(*command, authorized=authorized) is False
     except EOFError:
         raise ValueError("Input closed before confirmation. Nothing was sent.") from None
@@ -785,7 +817,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         from .model_ui import effort_blocks
         emit(*effort_blocks(state.effort))
     if welcome_state == "none":
-        emit(Note("No Git repository here. Use /repo PATH to select one.", "warn"))
+        emit(Note("No Git repository here. Use /repo PATH or type “List local repositories”.", "warn"))
     elif welcome_state == "empty":
         emit(Note("This repository has no commits. Create an initial commit before inspecting sources.", "warn"))
     from . import console_ui
@@ -799,7 +831,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                                      provider=state.provider, sources=state.use_sources, blue=state.blue,
                                      scope_root=state.indexed_directory, model_ids=state.model_ids,
                                      model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
-                                     skill=state.skill, choosing_model=state.choosing_model)
+                                     skill=state.skill, choosing_model=state.choosing_model,
+                                     repository_choices=state.repository_choices)
                         if console else input(f"\n{meter}{focus} | /context-window | /skill\nanaconda> "))
                 try:
                     if state.execute(line) is False:

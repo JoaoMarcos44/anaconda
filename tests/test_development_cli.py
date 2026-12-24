@@ -44,6 +44,7 @@ def test_preview_binds_repeatable_options_without_changing_request(project, monk
     def prepare(location, scope, data_dir, request, tests, **options):
         calls.append((request, tests, options))
         return SimpleNamespace(root=repo, location=repo, commit="b" * 40, bytes=90, estimated_tokens=23,
+                               preview=options["preview"], repair=None,
                                targets=options["target_paths"], new_files=options["new_files"],
                                neighbors=("src/tax.py",), suggested_tests=("src/tests/test_cart.py",),
                                tests=tests, mapping=("src/cart.py", "src/tax.py"), policy=SimpleNamespace(allow_send=True))
@@ -187,6 +188,7 @@ def test_patch_confirmation_rejects_incorrect_short_id_after_yes(monkeypatch):
 def test_send_confirmation_accepts_english_and_existing_affirmative(project, monkeypatch, answer):
     repo, profile = project
     preparation = SimpleNamespace(root=repo, location=repo, commit="b" * 40, bytes=90, estimated_tokens=23,
+                                  preview=False, repair=None,
                                   targets=("src/cart.py",), new_files=(), neighbors=(), suggested_tests=(),
                                   tests=(), mapping=("src/cart.py",), policy=SimpleNamespace(allow_send=True))
     result = SimpleNamespace(patch_id="patch_" + "a" * 32, state="VALIDADO", response=None,

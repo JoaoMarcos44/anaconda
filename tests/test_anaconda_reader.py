@@ -430,9 +430,9 @@ def test_citations_keep_privacy_scope_policy_and_head_checks(repo, tmp_path, cap
 
     session.execute("/ler src/hidden.py:999")
     hidden = capsys.readouterr().out
-    assert "Arquivo ocultado" in hidden and "synthetic-private-value" not in hidden
+    assert "File withheld by the privacy check" in hidden and "synthetic-private-value" not in hidden
     assert cli.main(["ler", "src/hidden.py:999", *options]) == 0
-    assert "Arquivo ocultado" in capsys.readouterr().out
+    assert "File withheld by the privacy check" in capsys.readouterr().out
     for reference in ("src/blocked.py:1", "other/outside.py:1"):
         with pytest.raises(ValueError, match="indisponível"):
             session.execute("/ler " + reference)

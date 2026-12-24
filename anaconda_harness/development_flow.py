@@ -1,0 +1,226 @@
+"""Local exploration and consent for ordinary software engineering requests."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from . import console_ui, engineering_context, implementation, patch_ui, repository_discovery, snapshot
+from .commands import numbered_choice
+from .development_intent import Intent
+from .development_targets import find_targets, read_targets
+from .display import Cancelled
+from .policy import policy_for
+from .review import validate_settings
+from .terminal_views import _count, _path_label, _working
+from .theme import Field, Item, Line, Note, Title, emit
+
+if TYPE_CHECKING:
+    from .terminal import Session
+
+
+def _show_choices(items, heading: str, hint: str):
+    shown = items[:50]
+    emit(Title(heading, note=str(len(items)), level=2),
+         *(Line(f"  {number}. {_path_label(item)}") for number, item in enumerate(shown, 1)))
+    if len(shown) < len(items):
+        emit(Note(f"Showing the first {len(shown)} matches. Use {hint} for another path.", "info"))
+    return shown
+
+
+def _choose(items, kind: str, *, interactive: bool, file_hint: str = "/implement --target=PATH TEXT"):
+    heading = "Matching repositories" if kind == "repository" else "Matching files"
+    hint = "/repo PATH" if kind == "repository" else file_hint
+    shown = _show_choices(items, heading, hint)
+    if not interactive:
+        raise ValueError(f"Please narrow the selection with {hint}. Nothing was sent.")
+    answer = console_ui.ask(f"Choose a {kind} number (Enter cancels): ").strip()
+    if not answer:
+        raise Cancelled("Cancelled. Nothing was sent.")
+    selected = numbered_choice(shown, answer)
+    if selected is None:
+        raise ValueError("Choose a number from the list. Nothing was sent.")
+    return selected
+
+
+def check_checkout(selected: Path) -> None:
+    if not repository_discovery.is_repository(selected):
+        raise ValueError("The checkout is no longer available. List local repositories again.")
+    root, state = snapshot.repository_context(selected)
+    if root != selected or state != "repo":
+        raise ValueError("The selected checkout needs a readable Git commit. Use /repo PATH.")
+
+
+def select_checkout(session: Session, number: str) -> None:
+    """Use the displayed list without repeating discovery or enabling chat sources."""
+    selected = numbered_choice(session.repository_choices, number)
+    if selected is None:
+        raise ValueError("Choose a repository number from the list or press Enter to cancel.")
+    session.repository_choices = ()
+    check_checkout(selected)
+    if selected != session.repo:
+        session.select_repository(selected)
+        session.use_sources = False
+    emit(Field("Selected repository", _path_label(selected)), Line("Nothing was sent.", "muted"))
+
+
+def _repository(session: Session, intent: Intent) -> tuple[Path, Path, bool] | None:
+    current, state = snapshot.repository_context(session.repo)
+    name = intent.repository
+    if current is not None and intent.action != "repositories":
+        if not name or repository_discovery.matches_repository(current, name):
+            if state != "repo":
+                raise ValueError("This repository needs a readable commit before inspecting files.")
+            return current, session.repo, False
+        if session.use_sources or session.scope != "." or session.investigation_id or current != session.repo:
+            raise ValueError("The request names a different repository. Use /repo PATH to switch explicitly.")
+    if current is None and not name and session.local_checkout and intent.action != "repositories":
+        check_checkout(session.local_checkout)
+        return session.local_checkout, session.local_checkout, False
+
+    emit(Line("Searching nearby development folders for Git repositories…", "muted"))
+    with _working("Looking for local repositories"):
+        found = repository_discovery.discover_repositories(session.repo, name)
+    if not found:
+        raise ValueError("No matching local Git repository found. Use /repo PATH to select one.")
+    if intent.action == "repositories":
+        shown = _show_choices(found, "Local Git repositories", "/repo PATH")
+        if not session.one_shot:
+            session.repository_choices = shown
+            emit(Line("Type a repository number and press Enter. Press Enter alone to cancel.", "brand"))
+        emit(Line("Use /repo PATH to select a checkout. Nothing was sent.", "muted"))
+        return None
+
+    if len(found) == 1 and name and current is None:
+        selected = found[0]
+    else:
+        selected = _choose(found, "repository", interactive=not session.one_shot and intent.action != "preview")
+    check_checkout(selected)
+    remember = current is None and not session.one_shot and intent.action in {"explore", "read"}
+    return selected, selected, remember
+
+
+def _remember_checkout(session: Session, location: Path) -> None:
+    if session.local_checkout != location:
+        session.local_checkout = location
+        if session.page and session.page.get("location") != location:
+            session.page = None
+        emit(Line("Using this checkout for local follow-ups. Use /repo PATH to select it for other commands.",
+                  "muted"))
+
+
+def handle_request(session: Session, text: str, intent: Intent) -> None:
+    """Never send a failed or cancelled development request through ordinary chat."""
+    emit(Title("Exploring locally"))
+    if intent.rsi:
+        emit(Note("RSI measures context selection. No RSI cycle has started.", "info"))
+        if intent.action == "rsi":
+            selected = _repository(session, intent) if intent.repository else None
+            if selected:
+                emit(Field("Repository", _path_label(selected[0])), Field("Scope", _path_label(session.scope)))
+            repo = "." if selected else "PATH"
+            scope = "." if session.scope == "." else "SCOPE"
+            emit(Line("Run the local estimate from the repository root in your shell."),
+                 Line(f"  anaconda rsi cycle --preview --repo {repo} --scope {scope}"),
+                 Line("A real cycle requires a sealed --dev-set, --authorized and patch review."))
+            return
+        emit(Line("Preparing the requested software change as a patch for review.", "muted"))
+    resolved = _repository(session, intent)
+    if resolved is None:
+        return
+    root, location, remember = resolved
+    policy = policy_for(session.data_dir, root)
+    if not policy.includes(session.scope):
+        raise ValueError("Repository policy excludes the selected scope. Nothing was sent.")
+    emit(Field("Repository", _path_label(root)), Field("Scope", _path_label(session.scope)),
+         Line("Indexing committed files at HEAD…", "muted"))
+    with _working("Indexing Git files"):
+        index = snapshot.inventory(location, session.scope, permits=policy.includes,
+                                   include_config=session.include_config)
+    if index.repo != root:
+        raise ValueError("The repository changed during discovery. Please retry.")
+    emit(Field("Git inventory", f"{len(index.entries)} eligible files at {index.commit[:12]}"))
+    if intent.action == "read":
+        paths, line = read_targets(index, text)
+        path = paths[0] if len(paths) == 1 else _choose(
+            paths, "file", interactive=not session.one_shot, file_hint="/read PATH")
+        reference = f"{path}:{line}" if line else path
+        emit(Field("Reading", _path_label(reference)))
+        session.read_page(reference, location=location, expected_commit=index.commit)
+        if remember:
+            _remember_checkout(session, location)
+        emit(Line("Nothing was sent.", "muted"))
+        return
+    emit(Line("Looking for matching files, definitions and tests…", "muted"))
+    explore = intent.action == "explore"
+    with _working("Finding relevant files") as activity:
+        def progress(batch: int, searched: int, total: int) -> None:
+            activity.set_label(f"Searching batch {batch} · {searched} of {total} files checked")
+
+        session.lookup_cache.bind(index, location, session.scope, session.data_dir, policy, session.include_config)
+        match = find_targets(index, text, repository=intent.repository, cache=session.lookup_cache,
+                             explore=explore, progress=progress)
+    if match.searched:
+        searched, total = match.searched
+        emit(Field("Searched", f"contents of {searched} of {total} candidate files"))
+    if match.withheld:
+        emit(Note(f"Privacy checks withheld {_count(match.withheld, 'file', 'files')}. Nothing was sent.", "warn"))
+    if match.partial:
+        emit(Note("Partial results. Use /scope PATH to narrow the search.", "warn"))
+    if match.layout:
+        if remember:
+            _remember_checkout(session, location)
+        emit(Title("Project layout", level=2),
+             *(Field(_path_label(folder), f"{n} file{'s' if n != 1 else ''}") for folder, n in match.layout),
+             Line("Use /index for a file list. Nothing was sent.", "muted"))
+        return
+    if match.locations and not explore:
+        emit(*(Item(f"{_path_label(path)}:{line}") for path, line in match.locations))
+    targets, tests = match.targets, match.tests
+    if match.choices:
+        choice = _choose(match.choices, "file", interactive=not session.one_shot and intent.action == "implement")
+        targets = (*targets, choice)
+        tests = engineering_context.suggested_tests(targets, list(index.entries))
+    if not targets:
+        if match.searched or match.partial:
+            raise ValueError("No match in the files searched. Try /search TERM or specify a tracked path.")
+        raise ValueError("No matching files in this scope. Try /search TERM or specify a tracked path.")
+    for path in targets:
+        if snapshot.is_document_path(path):
+            if (session.scope != "." and path != session.scope and not path.startswith(session.scope + "/")
+                    or not policy.includes(path)):
+                raise ValueError("The documentation file is outside the selected scope or repository policy.")
+            if explore:
+                document = snapshot.inventory_document(location, path, permits=policy.includes)
+                if document.commit != index.commit or path not in document.entries:
+                    raise ValueError("The requested documentation file is unavailable at this commit.")
+
+    if explore:
+        lines = dict(match.locations)
+        emit(Title("Matching files", level=2),
+             *(Item(_path_label(path) + (f":{lines[path]}" if path in lines else "")) for path in targets))
+        if tests:
+            emit(Field("Related tests", ", ".join(map(_path_label, tests))))
+        if remember:
+            _remember_checkout(session, location)
+        elif location != session.repo and location != session.local_checkout:
+            emit(Line("Use /repo PATH to select this checkout for follow-up commands.", "muted"))
+        emit(Line("Use /read PATH to inspect a file. Nothing was sent.", "muted"))
+        return
+
+    if intent.action not in {"implement", "preview"}:
+        raise ValueError("Unknown local action. Nothing was sent.")
+    validate_settings(session.provider, session.model, session.blue, None)
+    preview = session.one_shot or intent.action == "preview" or not policy.allow_send
+    emit(Field("Reading", ", ".join(map(_path_label, targets))),
+         Line("Checking related files and privacy before preparing the patch request…", "muted"))
+    with _working("Reading selected files and checking privacy"):
+        prepared = implementation.prepare(location, session.scope, session.data_dir, text, tests,
+                                          include_config=session.include_config, target_paths=targets, preview=preview)
+    if (prepared.root, prepared.commit, prepared.policy) != (root, index.commit, policy):
+        raise ValueError("The checkout or policy changed during discovery. Please retry. Nothing was sent.")
+    result = patch_ui.offer_patch(session, prepared)
+    if result is not None and result.state == "VALIDADO" and location != session.repo:
+        use_sources = session.use_sources
+        session.select_repository(location, session.scope)
+        session.use_sources = use_sources
+        emit(Field("Selected repository", _path_label(location)))

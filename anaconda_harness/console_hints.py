@@ -4,7 +4,9 @@ from __future__ import annotations
 from prompt_toolkit.utils import get_cwidth
 
 from . import theme
-from .commands import first_steps
+from .commands import first_steps, numbered_choice
+from .display import safe_text
+from .privacy import display_path
 
 
 def _fit(text: str, width: int, *, ellipsis: str = "…") -> str:
@@ -81,6 +83,37 @@ def bar(segments: list[tuple[int, list[tuple[str, str]]]], width: int) -> list[t
         lowest = min(priority for priority, _ in segments)
         segments.pop(next(i for i, (priority, _) in enumerate(segments) if priority == lowest))
     return fit_fragments(join(segments), width)
+
+
+def choice_toolbar(width: int, number: str, repositories, models) -> list[tuple[str, str]]:
+    """Preview the exact numbered entry without accessing the filesystem."""
+    choice = numbered_choice(repositories or models, number)
+    if choice is None:
+        kind = "repository" if repositories else "model"
+        hint = f"Invalid {kind} number"
+        return bar([(1, [("", hint if len(hint) + 2 <= width else "Invalid number")])], width)
+    label = safe_text(display_path(choice.name) if repositories else choice)
+    connector = " selects " if get_cwidth(" Enter selects " + label + " ") <= width else ": "
+    return bar([(1, [("class:bottom-toolbar.key", "Enter"), ("", connector),
+                     ("class:bottom-toolbar.value", label)])], width)
+
+
+def development_toolbar(width: int, action: str, indicator: str) -> list[tuple[str, str]]:
+    """Keep the pending action visible even when the secondary hints do not fit."""
+    full, short = {
+        "implement": ("Prepare patch", "Patch"),
+        "preview": ("Local preview", "Preview"),
+        "explore": ("Search files locally", "Files"),
+        "read": ("Read file locally", "Read"),
+        "repositories": ("Find repositories", "Repos"),
+        "rsi": ("Show RSI guidance", "RSI help"),
+    }[action]
+    hint = full if len(full) + 8 <= width else short
+    detail = "Confirm before sending" if action == "implement" else "Local only"
+    segments = [(3, [("class:bottom-toolbar.key", "Enter"), ("", " " + hint)]), (2, [("", detail)])]
+    if indicator:
+        segments.append((1, [("class:bottom-toolbar.value", indicator)]))
+    return bar(segments, width)
 
 
 def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) -> list[tuple[str, str]]:

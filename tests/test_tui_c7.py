@@ -142,6 +142,7 @@ def test_apply_runs_the_reviewed_tests_under_the_crow_after_confirming(environme
 
 def test_implement_asks_the_provider_under_the_crow(monkeypatch, crow, capsys):
     preparation = SimpleNamespace(root="repo", commit="c" * 40, bytes=10, estimated_tokens=3, tests=(),
+                                  preview=False, repair=None,
                                   targets=("calc.py",), mapping=("calc.py",), location="repo",
                                   new_files=(), neighbors=(), suggested_tests=())
     monkeypatch.setattr(implementation, "prepare", lambda *a, **k: preparation)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import sys
 from collections import deque
@@ -27,13 +27,14 @@ import time
 
 from . import motion, theme
 from ._version import package_version
+from .development_intent import request_intent
 from .display import safe_text as _safe
 from .engineering_context import is_test_path, valid_test_target
 from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS,
                        PORTUGUESE_NAMES, SKILL_HINTS,
                        SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command, parse_command,
                        rsi_shell_action, search_selector, shown_description, shown_param)
-from .console_hints import bar, fit_fragments, idle_toolbar, welcome_actions
+from .console_hints import bar, choice_toolbar, development_toolbar, fit_fragments, idle_toolbar, welcome_actions
 from ._syntax.outline import supports_definitions, supports_imports
 from .languages import LANGUAGES, language_for
 from .model_ui import model_by_number
@@ -522,6 +523,7 @@ class _ConsoleUI:
         self._sources = False
         self._context_indicator = ""
         self._choosing_model = False
+        self._repository_choices: tuple[Path, ...] = ()
         self._failed = False
         self._intro_played = False
         self._animation: asyncio.Task[None] | None = None
@@ -632,8 +634,9 @@ class _ConsoleUI:
         available = max(0, self._width() - 4 - prompt_width)
         if self._ctrl_c.armed_at is not None:
             hints = (_CTRL_C_HINT, "Press Ctrl+D to exit", "Ctrl+D", "^D")
-        elif self._choosing_model:
-            hints = ("Type a model number and press Enter", "Number + Enter", "N+Enter")
+        elif self._choosing_model or self._repository_choices:
+            kind = "repository" if self._repository_choices else "model"
+            hints = (f"Type a {kind} number and press Enter", "Number + Enter", "N+Enter")
         else:
             hints = (_PLACEHOLDER, _PLACEHOLDER_SHORT, "Ask")
         return [("class:muted", next((hint for hint in hints if get_cwidth(hint) <= available), ""))]
@@ -647,15 +650,9 @@ class _ConsoleUI:
         sep = ("class:bottom-toolbar.muted", " · ")
         state = "ativas" if self._sources else "desativadas"
         text = self._session.default_buffer.text.lstrip()
-        if self._choosing_model and (number := text.rstrip()).isascii() and number.isdecimal():
-            model = model_by_number(self._completer.model_ids, number)
-            if model is None:
-                hint = "Invalid model number" if width >= 22 else "Invalid number"
-                return bar([(1, [("", hint)])], width)
-            model = _safe(model)
-            connector = " selects " if get_cwidth(" Enter selects " + model + " ") <= width else ": "
-            return bar([(1, [("class:bottom-toolbar.key", "Enter"), ("", connector),
-                             ("class:bottom-toolbar.value", model)])], width)
+        if (self._repository_choices or self._choosing_model) and (number := text.rstrip()).isdecimal():
+            if self._repository_choices or number.isascii():
+                return choice_toolbar(width, number, self._repository_choices, self._completer.model_ids)
         choose_provider = None
         if self._destination == "claude":
             # A retired checkpoint has no usable destination until the operator picks one.
@@ -667,6 +664,7 @@ class _ConsoleUI:
         name = command_name(words[0])
         alias = english_alias(words[0])
         codex_action = words[1].casefold() if name == "/codex" and len(words) > 1 else None
+        parsed = None
         if name in COMMANDS or name == "/anaconda":
             # The first word alone cannot distinguish "achados" from "achados importantes?".
             try:
@@ -678,6 +676,8 @@ class _ConsoleUI:
                     name = alias = None
                 else:
                     name = parsed[0]
+        if len(text) <= 4096 and not text.startswith(("/", "-")) and (intent := request_intent(text, parsed)):
+            return development_toolbar(width, intent.action, self._context_indicator)
         if choose_provider and name in {"/perguntar", "/implementar", "/plano", "/privacidade", "/auditar"}:
             return choose_provider
         if name in _PATH_COMMANDS and not self._completer.paths and " " in text:
@@ -870,7 +870,8 @@ class _ConsoleUI:
     def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
              sources: bool = False, blue: bool = False, scope_root: str = ".", model_ids: Iterable[str] = (),
              model_efforts: dict[str, tuple[str, ...]] | None = None, effort: str | None = None,
-             context_indicator: str = "", skill: str | None = None, choosing_model: bool = False) -> str:
+             context_indicator: str = "", skill: str | None = None, choosing_model: bool = False,
+             repository_choices: tuple[Path, ...] = ()) -> str:
         label = f"{model} · {effort}" if effort else model
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
@@ -880,6 +881,7 @@ class _ConsoleUI:
         self._completer.paths = tuple(paths)
         self._completer.model_ids = tuple(model_ids)
         self._choosing_model = choosing_model and bool(self._completer.model_ids)
+        self._repository_choices = repository_choices
         self._completer.model_efforts = dict(model_efforts or {})
         self._completer.current_model = model
         self._completer.scope_root = scope_root

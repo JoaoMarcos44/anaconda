@@ -88,6 +88,26 @@ def test_no_catalog_entries_preserve_current_model_without_suggesting_a_number(c
     output = capsys.readouterr().out
     assert "No models" in output and "/model N" not in output and "press Enter" not in output
     assert state.model == "custom-model" and state.model_ids == ()
+    assert "/login" in output and "/model ID" in output
+
+
+@pytest.mark.parametrize("rich", [False, True])
+def test_selected_marker_moves_without_using_color_and_disappears_for_an_unlisted_id(catalog, capsys, rich, request):
+    if rich:
+        request.getfixturevalue("rich_tty")(width=90)
+    state = terminal.Session(model="gpt-beta")
+    for command, expected in (("/models", "* 2. gpt-beta"), ("1", "* 1. gpt-alpha")):
+        state.execute(command)
+        if command == "1":
+            state.execute("/models")
+        text = capsys.readouterr().out
+        assert expected in text and "* selected" in text
+        assert text.count("* 1.") + text.count("* 2.") == 1
+    state.execute("/model custom-model")
+    state.execute("/models")
+    text = capsys.readouterr().out
+    assert "* 1." not in text and "* 2." not in text
+    assert "not in this catalog" in text and state.model == "custom-model"
 
 
 @pytest.mark.parametrize("number", ["0", "3", "99999999999999999999999999999999999999999999999999"])

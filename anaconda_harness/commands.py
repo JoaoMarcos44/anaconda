@@ -431,6 +431,15 @@ def rsi_shell_action(name: str, value: str) -> str | None:
     return None
 
 
+def numbered_choice[T](items: tuple[T, ...], number: str) -> T | None:
+    """Resolve a displayed one-based choice without parsing unbounded pasted numbers."""
+    digits = number.lstrip("0")
+    if not digits.isascii() or not digits.isdecimal() or len(digits) > len(str(len(items))):
+        return None
+    index = int(digits) - 1
+    return items[index] if index < len(items) else None
+
+
 def parse_command(line: str) -> tuple[str, str] | None:
     """Reserve command syntax locally. Free text can still be sent with /perguntar."""
     parts = line.strip().split(maxsplit=1)
