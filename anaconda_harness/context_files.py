@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import PurePosixPath
 
-from . import chat_context, cross_file, privacy, question_focus, snapshot as snapshots
+from . import chat_context, cross_file, envelope, privacy, question_focus, snapshot as snapshots
 from .review import ProviderError
 from .slicing import parse_source, physical_lines
 from .snapshot import CITED_DATA_EXTENSIONS, _scope, inventory
@@ -26,8 +26,17 @@ def _cited_data_name(filename):
         return ""
 
 
+def _cited_path(filename):
+    """The cited path relative to the repository. One such as `C:\\x.py` or `../x.py` is never looked for."""
+    try:
+        return _scope(filename)
+    except ValueError:
+        raise ValueError(f"O caminho citado não é relativo ao repositório: {envelope.escape(privacy.display_path(str(filename)))}. "
+                         "Cite um arquivo do projeto, como src/loja.py.") from None
+
+
 def _cited_scope(filename):
-    return None if isinstance(filename, _Frame) else _scope(filename)
+    return None if isinstance(filename, _Frame) else _cited_path(filename)
 
 
 def _without_frames(target, available):

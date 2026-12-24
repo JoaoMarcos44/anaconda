@@ -10,10 +10,11 @@ from .context_callers import (
     _INFERENCE_SUFFIXES, _companions_named, _definition_alone, _files_naming, _oversized_definitions, _oversized_note,
     _read_all, _same_name_note, _with_companions,
 )
+from .context_files import _cited_path
 from .question_target import _Frame
 from .question_focus import named_words
 from .question_usage import asked_usage, asks_about_tests, asks_comparison
-from .snapshot import MAX_FILE_BYTES, _scope
+from .snapshot import MAX_FILE_BYTES
 from .target_context import _FILE_TARGET_CONTEXT, _excerpt_context
 
 _NOTE_BYTES = 256  # room for the line that says what the sources leave out
@@ -59,7 +60,7 @@ def _usage_context(index, revision, budget, filenames, question):
     name, written_as_code = asked
     path = None
     if filenames:
-        literal = _scope(filenames[0])
+        literal = _cited_path(filenames[0])
         matches = {p for p in (literal, f"{index.scope}/{literal}") if p in index.resolution_paths} or {
             p for p in index.resolution_paths if "/" not in literal and PurePosixPath(p).name == literal}
         if len(matches) != 1:

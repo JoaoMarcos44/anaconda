@@ -34,7 +34,8 @@ _REPO_AFTER = re.compile(
     rf"""\b(?:reposit[oó]rio|repository|repo|projeto|project)\s+(?:(?:chamado|named)\s+)?["']?(?P<name>{_NAME})""",
     re.IGNORECASE,
 )
-_REPO_BEFORE = re.compile(rf"\b(?P<name>{_NAME})\s+(?:repository|repo|project|projeto)\b", re.IGNORECASE)
+# From the start of the word only: trying every part of a long one takes quadratic time.
+_REPO_BEFORE = re.compile(rf"(?<!\w)(?<!\w[.-])(?P<name>{_NAME})\s+(?:repository|repo|project|projeto)\b", re.IGNORECASE)
 _NOT_REPO_NAMES = {
     "a", "aberto", "about", "across", "after", "against", "an", "and", "ao", "aos", "as", "at",
     "ate", "atual", "before", "behind", "below", "between", "by", "com", "contra", "current", "da",
@@ -102,6 +103,11 @@ _LOCAL_ONLY = re.compile(
     r"(?:^|\s)--(?:preview|previa)\b|\b(?:(?:do not|dont|don't|never|without) send(?:ing)?|"
     r"(?:nao|sem|nunca) envi(?:e|ar)|local only|offline|apenas localmente)\b"
 )
+_SEND_NOTHING = re.compile(
+    r"\b(?:nao|sem|nunca)\s+envi(?:e|ar|em)\s+(?:nada|codigo|(?:o|meu|nenhum)\s+codigo|as\s+fontes|(?:o|os)\s+arquivos?)\b|"
+    r"\b(?:(?:do\s+not|dont|don't|never)\s+send|without\s+sending)\s+(?:anything|(?:any|my|the)\s+(?:code|files?|sources?))\b|"
+    r"\b(?:apenas|somente|so)\s+localmente\b|\b(?:local\s+only|only\s+locally)\b"
+)
 _NEGATED_PREVIEW = re.compile(
     r"\b(?:nao|nunca|never|dont|don't|do not)\s+"
     r"(?:(?:faca|mostre|gere|show|make|generate)\s+)?(?:(?:uma|a|the)\s+)?"
@@ -116,7 +122,7 @@ _READ = re.compile(
 )
 _SEARCH_IN_REPO = re.compile(
     r"\b(?:busque|buscar|procure|procurar|encontre|localize|find|search|look for|locate|where|onde)\s+"
-    r"(?P<target>.+?)\s+(?:no|na|do|da|em|in|inside|within)\s+"
+    r"(?P<target>.{1,300}?)\s+(?:no|na|do|da|em|in|inside|within)\s+"
     rf"(?:(?:the|o|a)\s+)?(?:{_NAME}\s+)?(?:repositorio|repository|repo|projeto|project)\b"
 )
 _REPOSITORIES = re.compile(r"\b(?:repositorios?|repositories|repository|repos?|projects|projetos)\b")
@@ -193,6 +199,13 @@ def _repository(text: str) -> str | None:
     if re.search(r"\b(?:in|on|of|no|do|em|explore)\s+anaconda\b", text, re.I):
         return "anaconda"
     return None
+
+
+def keep_local(text: str) -> None:
+    """A question always goes to the model: refuse the one that says to send nothing. /ask still sends it."""
+    if _SEND_NOTHING.search(_normalize(text)):
+        raise ValueError("You asked to send nothing, and a question always goes to the model. Use /search or /read to look "
+                         "locally, or /ask TEXT to send it.")
 
 
 def detect_intent(text: str) -> Intent | None:

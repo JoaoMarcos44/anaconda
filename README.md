@@ -194,7 +194,7 @@ E como vejo quais arquivos foram selecionados?
 /sair
 ```
 
-Para perguntar sobre seu código, use `/repo CAMINHO` e `/escopo CAMINHO`. A primeira pergunta mostra o commit, os arquivos selecionados e o destino para sua confirmação. Use `/contexto off` para voltar à conversa sem arquivos e `/limpar` para descartar o histórico e o cache local. Uma pergunta avulsa também funciona fora de um repositório. Para revisar só o que mudou, pergunte `revise o último commit` ou `revise minha branch`.
+Para perguntar sobre seu código, abra o console na pasta do projeto e cite uma função ou um arquivo, ou escolha outro com `/repo CAMINHO` e `/escopo CAMINHO`. A primeira pergunta mostra o commit, os arquivos selecionados e o destino para sua confirmação. Use `/contexto off` para voltar à conversa sem arquivos e `/limpar` para descartar o histórico e o cache local. Uma pergunta avulsa também funciona fora de um repositório. Para revisar só o que mudou, pergunte `revise o último commit` ou `revise minha branch`.
 
 ```shell
 anaconda perguntar "Como uso o comando /ler?" --format json

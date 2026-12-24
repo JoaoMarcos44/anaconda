@@ -115,7 +115,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/ajuda [COMANDO\|GRUPO]` e `/sair` | Mostrar ajuda ou encerrar a sessão. `/ajuda investigação` reúne os comandos de casos; no console, `/ajuda` mostra um índice e `/ajuda tudo`, o catálogo completo. |
 | `/idioma [pt\|en\|auto]` | Consultar ou trocar o idioma da interface. O modelo responde no idioma da pergunta. |
 | `/update` | Atualizar o pacote no ambiente Python desta instalação. |
-| Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
+| Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Quando a pergunta trata do código e as fontes estão desligadas, o console oferece as fontes para você conferir antes do envio. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
 | `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. Mesmo desligado, um arquivo de dados citado por caminho na pergunta pode ir; arquivos citados só por literal no código e caminhos ocultos exigem `/config on`. |
 | `/analisar [CAMINHO ou BYTES]` ou `/forense` | Examinar o código de `HEAD` no escopo atual e executar as regras locais nos arquivos Python. `/forense --linguagem=Java,Rust src` restringe a leitura às linguagens e à pasta indicadas. |
@@ -392,6 +392,12 @@ Confira [como ler as linhas selecionadas](context-search.md#linhas-do-prompt) e 
 
 `/tokens` e o Markdown exportado mostram o uso informado pelo provedor. As contagens de leitura, criação e gravação do cache aparecem separadamente. Quando o provedor informa `reasoning_output_tokens`, a contagem de raciocínio aparece junto à de saída. O valor zero é preservado. No Markdown, um campo ausente ou inválido aparece como “não informado”.
 
+### Incluir o código em uma pergunta
+
+O console abre com as fontes Git desligadas. Ao perguntar por uma função, um arquivo ou uma mudança deste repositório, como em `explique total()` ou `revise o último commit`, o console mostra as fontes e pede confirmação. Digite `sim` para enviar. Com Enter, nada vai: repita a pergunta para enviar só o texto, sem o código. Depois de um `/contexto off`, o console não oferece as fontes até `/contexto on` ou `/limpar`.
+
+Se a pergunta diz para não enviar nada, ela não é enviada. Use `/buscar` ou `/ler` para ver o código localmente.
+
 ### Perguntar sobre o que mudou
 
 Uma pergunta sobre mudanças envia só as linhas mudadas, com as removidas e o trecho em volta delas:
@@ -408,6 +414,8 @@ Uma pergunta sobre mudanças envia só as linhas mudadas, com as removidas e o t
 Nas fontes, `+12|` marca a linha 12 nova, `-|` uma linha removida e `12|` uma linha sem mudança. Uma mesclagem é comparada com o primeiro pai. A confirmação mostra a mensagem do commit, que também é enviada, e diz o que ficou fora por tamanho, política ou tipo de arquivo. De arquivos removidos, movidos sem mudança ou sem texto vai só o nome.
 
 As duas versões de cada arquivo passam pela política e pela verificação de privacidade. Um possível segredo na versão atual ou na anterior deixa o arquivo inteiro fora, mesmo quando o commit só removeu o segredo.
+
+Um pedido de alteração, como `corrija o bug do último commit`, usa os arquivos que mudaram como alvos do patch e informa ao modelo as linhas novas.
 
 Alterações sem commit não são enviadas. Ao pedir `revise minhas mudanças` com arquivos alterados, o console informa quais são e o próximo passo.
 

@@ -4,15 +4,20 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import console_ui, engineering_context, implementation, patch_ui, repository_discovery, snapshot
+from . import changes_context, console_ui, engineering_context, implementation, patch_ui, repository_discovery, snapshot
 from .commands import numbered_choice
 from .development_intent import Intent
-from .development_targets import find_targets, read_targets
+from .conversation import GitScope
+from .development_targets import Selection, find_targets, names_a_path, read_targets
 from .display import Cancelled
+from .patching import Limits
 from .policy import policy_for
+from .question_changes import asked_changes
 from .review import validate_settings
 from .terminal_views import _count, _path_label, _working
 from .theme import Field, Item, Line, Note, Title, emit
+
+_MAX_WHERE = 2_000
 
 if TYPE_CHECKING:
     from .terminal import Session
@@ -125,6 +130,32 @@ def select_local_scope(session: Session, value: str) -> None:
     emit(Field("Local scope", _path_label(scope), data=True), Line("Chat sources are unchanged.", "muted"))
 
 
+def _changed_files(session: Session, location: Path, scope: str, text: str, index) -> tuple[Selection, str] | None:
+    """(the files of "corrija o último commit" as targets, the request with the lines that changed), or None."""
+    if (asked := asked_changes(text)) is None or names_a_path(text):
+        return None
+    commit, changed = changes_context.changed_lines(GitScope(location, scope, session.data_dir), asked)
+    changed = {path: lines for path, lines in changed.items() if path in index.entries}
+    if not changed:
+        return None
+    emit(Field("Changed files", _count(len(changed), "file", "files")))
+    code = [path for path in changed if not engineering_context.is_test_path(path)] or list(changed)
+    tests = engineering_context.suggested_tests(code, list(index.entries))
+    where = "\n".join(f"{path}: {_spans(lines) or 'only removed lines'}" for path, lines in changed.items() if path in code)
+    chosen = Selection(targets=tuple(code), tests=tests) if len(code) <= Limits().max_files else Selection(choices=tuple(code))
+    return chosen, f"{text}\n\nNew lines in commit {commit}, by file:\n{where[:_MAX_WHERE]}"
+
+
+def _spans(lines) -> str:
+    parts: list[list[int]] = []
+    for line in lines:
+        if parts and line == parts[-1][1] + 1:
+            parts[-1][1] = line
+        else:
+            parts.append([line, line])
+    return ", ".join(str(first) if first == last else f"{first}-{last}" for first, last in parts)
+
+
 def handle_request(session: Session, text: str, intent: Intent) -> None:
     """Never send a failed or cancelled development request through ordinary chat."""
     emit(Title("Exploring locally"))
@@ -151,7 +182,8 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
     policy = policy_for(session.data_dir, root)
     if not policy.includes(scope):
         raise ValueError("Repository policy excludes the selected scope. Nothing was sent.")
-    emit(Field("Repository", _path_label(root), data=True), Field("Scope", _path_label(scope), data=True),
+    emit(Field("Repository", _path_label(root), data=True),
+         Field("Scope", "root" if scope == "." else _path_label(scope), data=scope != "."),
          Line("Indexing committed files at HEAD…", "muted"))
     with _working("Indexing Git files"):
         index = snapshot.inventory(location, scope, permits=policy.includes,
@@ -178,8 +210,11 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
             activity.set_label(f"Searching batch {batch} · {searched} of {total} files checked")
 
         session.lookup_cache.bind(index, location, scope, session.data_dir, policy, session.include_config)
-        match = find_targets(index, text, repository=intent.repository, cache=session.lookup_cache,
-                             explore=explore, progress=progress)
+        if not explore and (changes := _changed_files(session, location, scope, text, index)):
+            match, text = changes
+        else:
+            match = find_targets(index, text, repository=intent.repository, cache=session.lookup_cache,
+                                 explore=explore, progress=progress)
     if match.searched:
         searched, total = match.searched
         emit(Field("Searched", f"contents of {searched} of {total} candidate file{'s' if total != 1 else ''}"))

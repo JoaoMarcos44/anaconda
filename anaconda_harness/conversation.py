@@ -23,7 +23,7 @@ from .provenance import Reply, finish, require_identity
 from .review import AUDIT_PROVIDERS, DEFAULT_MODELS as DEFAULT_MODELS, DESTINATIONS, MAX_REPLY_BYTES
 from .python_parsing import reuse_module_trees
 from .slicing import committed_slice
-from .snapshot import MAX_FILE_BYTES, SOURCE_EXTENSIONS, _scope, inventory, read_inventory as read_inventory
+from .snapshot import MAX_FILE_BYTES, SOURCE_EXTENSIONS, inventory, read_inventory as read_inventory
 
 from .chat_context import (
     ChatSettings, GitScope, Revision, SourceContext, _DEPENDENCY_FLOOR as _DEPENDENCY_FLOOR, _FULL_HEADER,
@@ -36,7 +36,7 @@ from .context_callers import (
     _with_named_callers, _without_secrets,
 )
 from .context_files import (
-    _capture_limit, _cited_data_files, _cited_scope, _data_blocks, _imported_names as _imported_names, _is_data,
+    _capture_limit, _cited_data_files, _cited_path, _cited_scope, _data_blocks, _imported_names as _imported_names, _is_data,
     _whole_files_context, _with_referenced_data, _without_frames,
 )
 from .partial_sources import (
@@ -133,7 +133,7 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         filenames = (index.scope,)
     requested = set()
     for filename in filenames:
-        literal = _scope(filename)
+        literal = _cited_path(filename)
         matches = {p for p in (literal, f"{index.scope}/{literal}") if p in names}
         if not matches and "/" not in filename:
             matches = {p for p in names if PurePosixPath(p).name == literal}
