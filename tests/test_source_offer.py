@@ -198,3 +198,77 @@ def test_a_checkout_found_by_a_local_search_is_the_one_offered(console, shop, tm
     assert session.repo == shop.path and session.local_checkout is None and "def total" in sent[0]
     session.ask("e agora?")
     assert "def total" in sent[1]
+
+
+@pytest.fixture
+def neighbour(tmp_path):
+    repo = Repo(tmp_path / "estoque")
+    repo.commit({"src/estoque.py": "def total(itens):\n    return len(itens)\n"}, "Estoque")
+    return repo.path
+
+
+@pytest.mark.parametrize("question", ["explique total() no repositório estoque", "explain total() in the estoque repository",
+                                      "revise o último commit do repo estoque", "explique total() no projeto Estoque"])
+def test_the_repository_that_the_question_names_is_the_one_offered(console, neighbour, capsys, question):
+    session, sent, answers = console
+    answers.append("sim")
+    session.execute(question)
+    assert "return len(itens)" in sent[0] and "return sum(itens)" not in sent[0]
+    assert session.repo == neighbour and session.use_sources
+    out = capsys.readouterr().out
+    assert "the code in the repository estoque" in out and str(neighbour) in out
+
+
+def test_with_sources_on_another_repository_is_not_answered_with_this_code(console, neighbour):
+    session, sent, answers = console
+    answers.append("sim")
+    session.execute("explique total()")
+    with pytest.raises(ValueError, match="names another repository.*estoque.*Use /repo PATH"):
+        session.execute("explique total() no repositório estoque")
+    assert len(sent) == 1 and not answers
+    session.execute("/perguntar explique total() no repositório estoque")
+    session.execute("explique total() no repositório repo")
+    session.execute("explique total() no projeto que mantenho")
+    assert len(sent) == 4
+
+
+def test_two_copies_with_the_same_name_ask_for_the_path(console, neighbour, monkeypatch):
+    session, sent, _ = console
+    monkeypatch.setattr(source_offer.repository_discovery, "discover_repositories", lambda start, name: (neighbour, neighbour / "outro"))
+    with pytest.raises(ValueError, match="names another repository"):
+        session.execute("explique total() no repositório estoque")
+    session.execute("/perguntar explique total() no repositório estoque")
+    assert len(sent) == 1 and "def " not in sent[0]
+
+
+def test_an_unknown_repository_name_does_not_change_the_question(console):
+    session, sent, answers = console
+    answers.append("sim")
+    session.execute("explique total() no repositório inexistente")
+    assert "return sum(itens)" in sent[0]
+
+
+def test_a_request_for_another_repository_names_its_path(console, neighbour):
+    session, sent, answers = console
+    answers.append("sim")
+    session.execute("explique total()")
+    with pytest.raises(ValueError, match="names a different repository. Use /repo .*estoque to switch"):
+        session.execute("abra src/estoque.py no repositório estoque")
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("request_text", ["abra src/loja.py", "abre o arquivo loja.py", "open the file loja.py, please",
+                                          "quero ver src/loja.py", "pode abrir loja.py?", "abra src/loja.py na linha 5"])
+def test_opening_a_file_reads_it_here(console, capsys, request_text):
+    session, sent, _ = console
+    session.execute(request_text)
+    out = capsys.readouterr().out
+    assert not sent and "return sum(itens)" in out and "Nothing was sent." in out
+
+
+@pytest.mark.parametrize("question", ["veja src/loja.py e explique total()", "abra loja.py: o que faz total()?", "veja o bug em loja.py"])
+def test_opening_a_file_with_a_question_still_asks_the_model(console, question):
+    session, sent, answers = console
+    answers.append("sim")
+    session.execute(question)
+    assert len(sent) == 1

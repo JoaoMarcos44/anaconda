@@ -12,7 +12,7 @@ from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import cli, codex, motion, source_offer, terminal_chat, terminal_dispatch, terminal_history, theme
+from . import cli, codex, motion, source_offer, stray_input, terminal_chat, terminal_dispatch, terminal_history, theme
 from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .development_intent import keep_local, request_intent
@@ -177,7 +177,7 @@ class Session:
         chat, source = self.chat, self.chat_source()
         if source is None and not authorized and (source := source_offer.offered(self, question)):
             chat = Conversation()
-            emit(Line("This question is about the code in this repository. It only goes after you check the sources.", "muted"))
+            emit(source_offer.reason(self, source))
             if self.chat.history:
                 emit(Note("A new chat starts with the sources. Previous messages will not be sent.", "info"))
         confirm = (lambda _: True) if authorized else self.confirm_sources
@@ -711,8 +711,9 @@ class Session:
                 action = "/implementar" if intent.action in {"implement", "preview"} else "/buscar"
                 return handle_request(self, line, intent)
             if parsed is None:
-                if line:
+                if line and not stray_input.explained(self, line):
                     keep_local(line)
+                    source_offer.check_repository(self, line)
                     self.ask(line)
                 return None
             result = self.execute_command(*parsed)

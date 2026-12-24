@@ -77,6 +77,8 @@ def _repository(session: Session, intent: Intent) -> tuple[Path, Path, bool] | N
                 raise ValueError("This repository needs a readable commit before inspecting files.")
             return current, session.repo, False
         if session.use_sources or session.scope != "." or session.investigation_id or current != session.repo:
+            if found := repository_discovery.discover_repositories(session.repo, name):
+                raise ValueError(f"The request names a different repository. Use /repo {_path_label(found[0])} to switch.")
             raise ValueError("The request names a different repository. Use /repo PATH to switch explicitly.")
     if (current is None and session.local_checkout and intent.action != "repositories"
             and (not name or repository_discovery.matches_repository(session.local_checkout, name))):

@@ -16,6 +16,7 @@ from .display import repository_hint, safe_text as _safe
 from .i18n import ENVIRONMENT, choose, language, say, tr, word
 from .inspection import repository_report
 from .languages import filter_argument
+from .ledger_patches import patches
 from .local_tools import benchmark, benchmark_cases
 from .locking import audit_lock
 from .review import DESTINATIONS, validate_settings
@@ -330,7 +331,10 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     if command in {"/repo", "/escopo"} and not value and not session.one_shot and _rich():
         _show_place(session, command)
         return
-    if not arg and param and (value or not param.startswith("[")):
+    # Without any patch, the usual line that shows how to write the command.
+    pending_patch = (command in {"/testar", "/aplicar", "/descartar"} and not value and not session.one_shot
+                     and bool(patches(session.data_dir, 1)))
+    if not arg and param and (value or not param.startswith("[")) and not pending_patch:
         raise _usage_error(command, one_shot=session.one_shot, extra=False)
     if arg and param.lstrip("[").startswith("AUDIT_ID"):
         arg = terminal_history.resolve_audit_argument(session, arg)
