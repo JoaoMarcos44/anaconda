@@ -27,6 +27,8 @@ except ImportError:  # an incomplete install must still be able to repair itself
 
 OFFICIAL_REPOSITORY = "https://github.com/JoaoMarcos44/anaconda.git"
 DISTRIBUTION = "anaconda-research-harness"
+# `stable` moves after the manual test matrix passes. Until it exists, every update follows main.
+CHANNELS = {"stable": ("stable", "main"), "main": ("main",)}
 
 
 class UpdateError(ValueError):
@@ -138,14 +140,17 @@ def _editable_checkout(direct: dict) -> Path | None:
         raise UpdateError("O diretório da instalação editável não existe ou é inválido.") from None
 
 
-def _upstream(git: str, scratch: Path, env: dict[str, str]) -> str:
-    result = _git(git, scratch, env, "ls-remote", "--exit-code", "--refs",
-                  OFFICIAL_REPOSITORY, "refs/heads/main")
+def _upstream(git: str, scratch: Path, env: dict[str, str], channel: str = "stable") -> str:
+    branches = CHANNELS[channel]
+    refs = [f"refs/heads/{branch}" for branch in branches]
+    result = _git(git, scratch, env, "ls-remote", "--exit-code", "--refs", OFFICIAL_REPOSITORY, *refs)
     rows = [line.split() for line in result.stdout.splitlines()]
-    if len(rows) != 1 or len(rows[0]) != 2 or rows[0][1] != "refs/heads/main" \
-            or not re.fullmatch(r"[0-9a-f]{40,64}", rows[0][0]):
+    found = {row[1]: row[0] for row in rows if len(row) == 2 and re.fullmatch(r"[0-9a-f]{40,64}", row[0])}
+    if len(found) != len(rows) or not found.keys() <= set(refs) or refs[-1] not in found:
         raise UpdateError("Não foi possível identificar a revisão oficial de main.")
-    return rows[0][0]
+    branch = next(branch for branch, ref in zip(branches, refs) if ref in found)
+    say(f"Canal de atualização: {branch}")
+    return found[f"refs/heads/{branch}"]
 
 
 def _same_commit(direct: dict, commit: str) -> bool:
@@ -393,8 +398,10 @@ def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
     return 0
 
 
-def update_package() -> int:
+def update_package(channel: str = "stable") -> int:
     """Update this interpreter's installation and return 0, or raise UpdateError."""
+    if channel not in CHANNELS:
+        raise UpdateError("Use anaconda update ou anaconda update main.")
     dist = _distribution()
     direct = _direct_url(dist)
     checkout = _editable_checkout(direct)
@@ -402,7 +409,7 @@ def update_package() -> int:
     git = _git_executable()
     with tempfile.TemporaryDirectory(prefix="anaconda-update-") as temporary:
         scratch = Path(temporary)
-        commit = _upstream(git, scratch, env)
+        commit = _upstream(git, scratch, env, channel)
         if checkout is not None:
             return _update_editable(dist, checkout, commit, git, scratch, env)
         if _same_commit(direct, commit) and _ready(dist, scratch, env):

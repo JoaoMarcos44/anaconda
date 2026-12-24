@@ -127,3 +127,73 @@ def test_editable_errors_do_not_claim_success(common, editable, capsys, branch, 
     assert error.value.returncode == 1
     assert capsys.readouterr().out == ""
     assert common.call_count == 1
+
+
+def _remote(monkeypatch, **heads):
+    asked = []
+
+    def git(executable, cwd, env, *args, allow_failure=False):
+        asked.append(args)
+        rows = "".join(f"{commit}\trefs/heads/{name}\n" for name, commit in heads.items() if f"refs/heads/{name}" in args)
+        return SimpleNamespace(stdout=rows, returncode=0)
+
+    monkeypatch.setattr(updater, "_git", git)
+    return asked
+
+
+@pytest.mark.parametrize("channel, heads, expected, branch", [
+    ("stable", {"main": LOCAL, "stable": OFFICIAL}, OFFICIAL, "stable"),
+    ("stable", {"main": OFFICIAL}, OFFICIAL, "main"),
+    ("main", {"main": OFFICIAL, "stable": LOCAL}, OFFICIAL, "main"),
+])
+def test_update_follows_stable_and_falls_back_to_main_until_it_exists(
+        monkeypatch, tmp_path, capsys, channel, heads, expected, branch):
+    asked = _remote(monkeypatch, **heads)
+    assert updater._upstream("git", tmp_path, {}, channel) == expected
+    assert capsys.readouterr().out == f"Canal de atualização: {branch}\n"
+    (args,) = asked
+    assert args[:4] == ("ls-remote", "--exit-code", "--refs", updater.OFFICIAL_REPOSITORY)
+
+
+@pytest.mark.parametrize("heads", [{}, {"stable": OFFICIAL}, {"main": OFFICIAL, "stable": "z" * 40}, {"main": "short"}])
+def test_an_unexpected_answer_never_selects_a_revision(monkeypatch, tmp_path, heads):
+    _remote(monkeypatch, **heads)
+    with pytest.raises(updater.UpdateError, match="revisão oficial"):
+        updater._upstream("git", tmp_path, {})
+
+
+def test_an_unknown_channel_is_refused_before_any_work(monkeypatch):
+    monkeypatch.setattr(updater, "_distribution", Mock(side_effect=AssertionError("started")))
+    with pytest.raises(updater.UpdateError, match="anaconda update main"):
+        updater.update_package("beta")
+
+
+@pytest.mark.parametrize("words, channel", [(["update"], ()), (["update", "main"], ("main",)), (["/UPDATE", "Main"], ("main",))])
+def test_the_command_line_chooses_the_channel(monkeypatch, words, channel):
+    from anaconda_harness import launcher
+
+    update = Mock(return_value=0)
+    monkeypatch.setattr(updater, "update_package", update)
+    monkeypatch.setattr("sys.argv", ["anaconda", *words])
+    assert launcher.main() == 0
+    update.assert_called_once_with(*channel)
+
+
+@pytest.mark.parametrize("line", ["/update main", "anaconda update main", "update main"])
+def test_the_console_chooses_the_channel(monkeypatch, tmp_path, line):
+    from anaconda_harness import terminal
+
+    update = Mock(return_value=0)
+    monkeypatch.setattr(updater, "update_package", update)
+    monkeypatch.chdir(tmp_path)
+    assert terminal.Session().execute(line) is False
+    update.assert_called_once_with("main")
+
+
+def test_the_console_refuses_another_channel(monkeypatch, tmp_path):
+    from anaconda_harness import terminal
+
+    monkeypatch.setattr(updater, "update_package", Mock(side_effect=AssertionError("started")))
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="anaconda update main"):
+        terminal.Session().execute("/update beta")
