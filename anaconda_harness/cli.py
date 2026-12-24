@@ -565,10 +565,15 @@ def main(argv=None, *, ast_cache=None, lookup_cache=None, on_json=None) -> int:
                 command = ("/perguntar", question)
             if command is not None and command[0] == "/auditar" and args.authorized and (args.repo is None or not (args.scope or args.case_id)):
                 raise ValueError("Para dispensar a confirmação de envio, informe --repo e --scope ou --case-id.")
+            keep_open = args.console
+            if args.provider == "codex" and args.format is None and command in (("/modelos", ""), ("/modelo", "")):
+                # A terminal can accept a choice. Redirected listings and --models must exit.
+                from .console_ui import interactive_terminal
+                keep_open = keep_open or interactive_terminal()
             from .terminal import session
             return session(data_dir=args.ledger_dir, provider=args.provider, model=model, blue=args.blue,
                            skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
-                           command=command, keep_open=args.console, authorized=args.authorized,
+                           command=command, keep_open=keep_open, authorized=args.authorized,
                            include_config=args.include_config, case_id=args.case_id,
                            reviewed=args.yes_i_reviewed, effort=args.effort)
         if question is not None:

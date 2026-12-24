@@ -77,7 +77,9 @@ Switch clients with **`/provider codex`** or **`/provider claude-code`**. Changi
 
 Use **`/login sign-in`** to sign in to ChatGPT through Codex. In a remote terminal, use **`/login device`**. Run **`/models`** to list models and reasoning levels for that login. This list can be cached. Seeing an entry does not guarantee access to the model.
 
-Use **`/model 1`** to select the first entry or **`/model ID`** to select an identifier. Changing the model starts a new chat. **`/effort`** shows the current reasoning level. Changing only the level preserves the chat.
+Right after **`models`** or **`/models`**, type a number such as **`1`** and press **Enter**. The interactive toolbar previews the model before you confirm. If the number is outside the list, try another one. Press **Enter** on an empty line to cancel. Once you choose, cancel, or enter another command or question, numbers are chat messages again.
+
+Use **`/model 1`** later in the session to select the first entry from the latest list, or **`/model ID`** to select an identifier. Changing the model starts a new chat. **`/effort`** shows the current reasoning level. Changing only the level preserves the chat.
 
 **`/model gpt-6.3-astra persistent`** requests the `persistent` reasoning level. ANACONDA accepts it only for that exact model and checks the Codex catalog before sending. It can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel. Use **`/effort auto`** to restore the Codex default. **`/help effort`** explains the options without checking your account.
 

@@ -36,6 +36,7 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
 from .console_hints import bar, fit_fragments, idle_toolbar, welcome_actions
 from ._syntax.outline import supports_definitions, supports_imports
 from .languages import LANGUAGES, language_for
+from .model_ui import model_by_number
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -202,10 +203,10 @@ class _ConsoleCompleter(Completer):
         if command == "modelo" and (model_option := re.fullmatch(r"(\S+)\s+(\S*)", argument)):
             model, prefix = model_option.groups()
             if model.isascii() and model.isdecimal():
-                number = model.lstrip("0") or "0"
-                if len(number) > len(str(len(self.model_ids))) or not 1 <= int(number) <= len(self.model_ids):
+                resolved_model = model_by_number(self.model_ids, model)
+                if resolved_model is None:
                     return
-                model = self.model_ids[int(number) - 1]
+                model = resolved_model
             for effort in self._model_effort_candidates(model):
                 if effort.startswith(prefix.casefold()):
                     yield Completion(effort, start_position=-len(prefix))
@@ -520,6 +521,7 @@ class _ConsoleUI:
         self._destination = "codex"
         self._sources = False
         self._context_indicator = ""
+        self._choosing_model = False
         self._failed = False
         self._intro_played = False
         self._animation: asyncio.Task[None] | None = None
@@ -630,6 +632,8 @@ class _ConsoleUI:
         available = max(0, self._width() - 4 - prompt_width)
         if self._ctrl_c.armed_at is not None:
             hints = (_CTRL_C_HINT, "Press Ctrl+D to exit", "Ctrl+D", "^D")
+        elif self._choosing_model:
+            hints = ("Type a model number and press Enter", "Number + Enter", "N+Enter")
         else:
             hints = (_PLACEHOLDER, _PLACEHOLDER_SHORT, "Ask")
         return [("class:muted", next((hint for hint in hints if get_cwidth(hint) <= available), ""))]
@@ -643,6 +647,15 @@ class _ConsoleUI:
         sep = ("class:bottom-toolbar.muted", " · ")
         state = "ativas" if self._sources else "desativadas"
         text = self._session.default_buffer.text.lstrip()
+        if self._choosing_model and (number := text.rstrip()).isascii() and number.isdecimal():
+            model = model_by_number(self._completer.model_ids, number)
+            if model is None:
+                hint = "Invalid model number" if width >= 22 else "Invalid number"
+                return bar([(1, [("", hint)])], width)
+            model = _safe(model)
+            connector = " selects " if get_cwidth(" Enter selects " + model + " ") <= width else ": "
+            return bar([(1, [("class:bottom-toolbar.key", "Enter"), ("", connector),
+                             ("class:bottom-toolbar.value", model)])], width)
         choose_provider = None
         if self._destination == "claude":
             # A retired checkpoint has no usable destination until the operator picks one.
@@ -857,7 +870,7 @@ class _ConsoleUI:
     def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
              sources: bool = False, blue: bool = False, scope_root: str = ".", model_ids: Iterable[str] = (),
              model_efforts: dict[str, tuple[str, ...]] | None = None, effort: str | None = None,
-             context_indicator: str = "", skill: str | None = None) -> str:
+             context_indicator: str = "", skill: str | None = None, choosing_model: bool = False) -> str:
         label = f"{model} · {effort}" if effort else model
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
@@ -866,6 +879,7 @@ class _ConsoleUI:
         self._skill = skill if skill in SKILLS else None
         self._completer.paths = tuple(paths)
         self._completer.model_ids = tuple(model_ids)
+        self._choosing_model = choosing_model and bool(self._completer.model_ids)
         self._completer.model_efforts = dict(model_efforts or {})
         self._completer.current_model = model
         self._completer.scope_root = scope_root

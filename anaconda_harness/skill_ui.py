@@ -54,7 +54,7 @@ def show_tutorial(active: str | None = None) -> None:
         Title("Choose a Codex model", level=2),
         _entry("/provider", "Check the current client's chat and formal review support."),
         _entry("/login sign-in", "Sign in to ChatGPT with the Codex CLI."),
-        _entry("/models", "List models and reasoning levels for your ChatGPT login."),
+        _entry("/models", "List models, then type a number and press Enter to select one."),
         _entry("/model 1", "Select the first listed model. Changing models starts a new chat."),
         _entry("/help effort", "Learn when to use persistent and how to reset it."),
         Title("Work with a repository", level=2),
@@ -158,7 +158,8 @@ def show_help(topic: str, active: str | None) -> None:
                  Line("Claude Code supports formal reviews when the response confirms the requested model."),
                  Line("Switching providers starts a new chat and resets model and effort settings.", "muted"))
         if key in {"/model", "/models"}:
-            emit(_entry("/model 1", "Select a model by its number in the latest list. Changing models starts a new chat."),
+            emit(Line("After /models, type a number and press Enter. Press Enter alone to cancel."),
+                 _entry("/model 1", "Select the first model from the latest list. Changing models starts a new chat."),
                  _entry("/context-window", "See the selected model's window when the catalog reports it."),
                  Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
         if key == "/effort":

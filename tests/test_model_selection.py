@@ -45,8 +45,9 @@ def test_list_catalog_without_prompt(command, rich, catalog, monkeypatch, capsys
     state.execute(command)
     output = capsys.readouterr().out.casefold()
     for text in ("1", "2", "gpt-alpha", "gpt-beta", "low", "high", "medium", "default",
-                 "selected", "/model", "--model", "account", "cache", "/context-window"):
+                 "selected", "/model", "press enter", "account", "cache", "/context-window"):
         assert text in output
+    assert "anaconda --console models" not in output
     assert state.chat.history == [("question", "answer")]
     catalog.assert_called_once_with()
     ask.assert_not_called()
@@ -76,7 +77,7 @@ def test_catalog_shows_the_default_effort_inline_and_keeps_short_rows(catalog, c
     output = capsys.readouterr().out
     assert "OpenAI" in output and "ChatGPT" in output
     assert "high (default)" in output
-    assert "anaconda --console models" in output
+    assert "Enter alone to cancel" in output
     assert all(len(row) <= 80 for row in output.splitlines() if "gpt-" in row)
 
 
@@ -85,7 +86,7 @@ def test_no_catalog_entries_preserve_current_model_without_suggesting_a_number(c
     state = terminal.Session(model="custom-model")
     state.execute("/modelos")
     output = capsys.readouterr().out
-    assert "No models" in output and "/model N" not in output
+    assert "No models" in output and "/model N" not in output and "press Enter" not in output
     assert state.model == "custom-model" and state.model_ids == ()
 
 
@@ -192,23 +193,16 @@ def test_tab_completes_loaded_model_in_real_prompt(catalog):
 
 
 def test_session_forwards_loaded_ids_to_prompt(catalog, monkeypatch):
-    class Console:
-        def __init__(self):
-            self.ids = []
-        def clear_history(self):
-            pass
-        def welcome(self, *args, **kwargs):
-            pass
-        def mark_error(self, *args):
-            pass
-        def read(self, *args, **kwargs):
-            self.ids.append(kwargs.get("model_ids", ()))
-            return ["/modelos", "/sair"][len(self.ids) - 1]
-    console = Console()
+    console = Mock()
+    console.read.side_effect = ["/modelos", "1", "/sair"]
     monkeypatch.setattr(terminal, "interactive_console", lambda _: console)
     monkeypatch.setattr(terminal, "repository_context", lambda _: (None, None))
     assert terminal.session() == 0
-    assert console.ids == [(), ("gpt-alpha", "gpt-beta")]
+    prompts = console.read.call_args_list
+    ids = ("gpt-alpha", "gpt-beta")
+    assert [call.kwargs["model_ids"] for call in prompts] == [(), ids, ids]
+    assert [call.kwargs["choosing_model"] for call in prompts] == [False, True, False]
+    assert prompts[-1].args[2] == "gpt-alpha"
     catalog.assert_called_once_with()
 
 
@@ -240,6 +234,19 @@ def test_console_selects_first_listed_model_locally(command, console_session, ca
     assert not state.chat.history and not state.identity_warned
     catalog.assert_called_once_with()
     ask.assert_not_called()
+
+
+def test_next_question_uses_the_selected_model(catalog, monkeypatch, tmp_path):
+    complete = Mock(return_value=("answer", None))
+    monkeypatch.setattr(codex, "complete", complete)
+    state = terminal.Session(model="old-model", data_dir=tmp_path)
+    state.execute("models")
+    state.execute("1")
+    complete.assert_not_called()
+    state.execute("How do I start?")
+    complete.assert_called_once()
+    assert complete.call_args.args[1] == "gpt-alpha"
+    catalog.assert_called_once_with()
 
 
 def test_console_retries_invalid_model_number(console_session, catalog, capsys):
@@ -282,13 +289,15 @@ def test_console_other_input_ends_model_selection(interruption, console_session,
     catalog.assert_called_once_with()
 
 
-def test_console_starting_with_catalog_accepts_number_and_confirms_model(catalog, monkeypatch, capsys):
+@pytest.mark.parametrize(("args", "tty"), [(["--console", "models"], False), (["models"], True)])
+def test_console_starting_with_catalog_accepts_number_and_confirms_model(args, tty, catalog, monkeypatch, capsys):
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: tty)
     monkeypatch.setattr(terminal, "interactive_console", lambda _: None)
     monkeypatch.setattr(terminal, "repository_root", lambda _: None)
     monkeypatch.setattr(terminal, "repository_state", lambda _: None)
     monkeypatch.setattr(sys, "stdin", io.StringIO("  02  \n/exit\n"))
     monkeypatch.setattr(terminal.Session, "ask", Mock(side_effect=AssertionError("model prompt")))
-    assert cli.main(["--console", "models"]) == 0
+    assert cli.main(args) == 0
     output = capsys.readouterr().out
     assert "press Enter" in output
     assert "Selected model: gpt-beta" in output
@@ -297,10 +306,20 @@ def test_console_starting_with_catalog_accepts_number_and_confirms_model(catalog
 
 @pytest.mark.parametrize("command", ["modelos", "models", "modelo", "model"])
 def test_one_shot_listing_does_not_access_git_or_submit(command, catalog, monkeypatch, capsys):
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: False)
     monkeypatch.setattr(terminal, "repository_root", Mock(side_effect=AssertionError("Git")))
     monkeypatch.setattr(terminal.Session, "ask", Mock(side_effect=AssertionError("model prompt")))
     assert cli.main([command]) == 0
-    assert "--model" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "--model ID" in output and "anaconda --console models" in output and "press Enter" not in output
+    catalog.assert_called_once_with()
+
+
+def test_explicit_text_listing_exits_even_in_a_terminal(catalog, monkeypatch, capsys):
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(terminal, "interactive_console", Mock(side_effect=AssertionError("unexpected prompt")))
+    assert cli.main(["models", "--format", "text"]) == 0
+    assert "press Enter" not in capsys.readouterr().out
     catalog.assert_called_once_with()
 
 

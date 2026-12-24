@@ -13,7 +13,7 @@ To start from a checkout, use Python 3.12–3.14 and Git. In your virtual enviro
 | **`/code-review`** | Activate code review for subsequent questions. Equivalent to `/skill code-review`. |
 | **`/skill off`** | Return to general assistance. Changing the focus starts a new chat. |
 | **`/provider`** | Check chat and formal review support. See `/help audit` for model identity requirements. |
-| **`/models`** | List models and reasoning levels from Codex for your ChatGPT login. |
+| **`/models`** | List Codex models and reasoning levels. Type a number and press Enter to select a model. |
 | **`/help effort`** | Check the requirements for `persistent` and how to restore the default. |
 | **`/context-window`** | Inspect the local byte budget, token estimate and any window sizes reported by `/models`. |
 | **`/compact preview`** | Measure potential savings without changing history. |
@@ -51,13 +51,15 @@ Use `/ask TEXT` or `anaconda --prompt "TEXT"` for a question that starts with a 
 
 ## Choose an OpenAI model
 
-Sign in to your own ChatGPT account through the official Codex CLI with **`/login sign-in`** or **`/login device`**. Use **`/models`** to list the models and reasoning levels reported by that client. To open the console with the list already displayed, run the following command after signing in.
+Sign in to your ChatGPT account through the official Codex CLI with **`/login sign-in`** or **`/login device`**. In ANACONDA, type **`models`** or **`/models`** to see the available models and reasoning levels. From an interactive shell, open the same list with this command.
 
 ```shell
-anaconda --console models
+anaconda models
 ```
 
-Use **`/model 1`** to select the first entry, or type **`/model `** and press Tab to complete an ID. Changing models starts a new chat. For scripts, `anaconda --models --format json` prints the same catalog and exits. The catalog may be cached. Listing models does not send your repository or verify access to each model.
+Type **`1`** and press **Enter** to select the first entry. Press **Enter** on an empty line to cancel. You can still use **`/model 1`** later in the session, or type **`/model `** and press Tab to complete an ID. Changing models starts a new chat.
+
+For scripts, `anaconda --models --format json` prints the catalog and exits. Redirecting `anaconda models` also prints the list and exits. Use `anaconda --console models` to keep the session open with redirected input. The catalog may be cached. Listing models does not send your repository or verify access to each model.
 
 ANACONDA accepts the `persistent` reasoning level only for `gpt-6.3-astra` and checks the catalog before sending. If the catalog advertises this combination, use **`/model gpt-6.3-astra persistent`** or start a session with these options.
 

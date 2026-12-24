@@ -299,7 +299,7 @@ ENGLISH_COMMANDS = {
     "/architecture": ("/arquitetura", "", "Map directories and local Python imports."),
     "/coverage": ("/cobertura", "", "Show files sent and changes since the last submission."),
     "/provider": ("/provedor", "[codex|claude-code]", "Show or select the provider."),
-    "/models": ("/modelos", "", "List Codex models for the ChatGPT login."),
+    "/models": ("/modelos", "", "List Codex models and choose one by number."),
     "/model": ("/modelo", "[ID|N [LEVEL]]", "Select a model by ID or number and an optional effort level."),
     "/effort": ("/esforco", "[LEVEL|auto]", "Show or set the Codex reasoning effort for this model."),
     "/plan": ("/plano", "", "Plan a review locally."),

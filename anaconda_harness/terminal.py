@@ -102,6 +102,7 @@ class Session:
     scope: str = "."
     model: str = cli.DEFAULT_MODEL
     model_ids: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
+    choosing_model: bool = field(default=False, init=False, repr=False, compare=False)
     model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
     model_windows: dict[str, tuple[int | None, int | None]] = field(default_factory=dict, init=False, repr=False, compare=False)
     budget: int = 32_000
@@ -133,10 +134,14 @@ class Session:
     def chat_settings(self) -> ChatSettings:
         return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget, self.effort)
 
-    def reset_models(self) -> None:
+    def clear_model_catalog(self) -> None:
+        self.choosing_model = False
         self.model_ids = ()
         self.model_efforts.clear()
         self.model_windows.clear()
+
+    def reset_models(self) -> None:
+        self.clear_model_catalog()
         self.effort = None
 
     def chat_source(self) -> GitScope | None:
@@ -626,13 +631,20 @@ class Session:
 
     def execute(self, line: str):
         """Run one line. Ctrl+C cancels the running command, never the session."""
-        parsed = parse_command(line)
-        if line.strip() and (parsed is None or parsed[0] != "/sair"):
+        line = line.strip()
+        parsed: tuple[str, str] | None
+        if self.choosing_model and line.isascii() and line.isdecimal():
+            # Reuse /model validation and chat transitions. Invalid numbers allow a retry.
+            parsed = ("/modelo", line)
+        else:
+            self.choosing_model = False
+            parsed = parse_command(line)
+        if line and (parsed is None or parsed[0] != "/sair"):
             self.commands_run += 1
         try:
             if parsed is None:
-                if line.strip():
-                    self.ask(line.strip())
+                if line:
+                    self.ask(line)
                 return None
             result = self.execute_command(*parsed)
             following = (_NEXT_CODEX if self.provider == "codex" else {}).get(parsed[0], _NEXT.get(parsed[0]))
@@ -787,7 +799,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                                      provider=state.provider, sources=state.use_sources, blue=state.blue,
                                      scope_root=state.indexed_directory, model_ids=state.model_ids,
                                      model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
-                                     skill=state.skill)
+                                     skill=state.skill, choosing_model=state.choosing_model)
                         if console else input(f"\n{meter}{focus} | /context-window | /skill\nanaconda> "))
                 try:
                     if state.execute(line) is False:
