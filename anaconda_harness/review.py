@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+from .i18n import reply_language
 from .integrity import unique_object as unique_object
 from .privacy import display_path, privacy_flags
 
@@ -124,7 +125,9 @@ def input_bytes(prompt: str) -> bytes:
 
 
 def render_prompt(files: dict[str, str], *, skill: str | None = None, case_focus: dict | None = None) -> str:
-    sections = [INSTRUCTIONS + json.dumps(files, ensure_ascii=False, separators=(",", ":"))]
+    # A review has no question, so the findings follow the operator's own language.
+    instructions = INSTRUCTIONS.replace("Write in English.", f"Write in {reply_language()}.", 1)
+    sections = [instructions + json.dumps(files, ensure_ascii=False, separators=(",", ":"))]
     if skill is not None:
         sections.append(f"Operator-selected review focus: {SKILLS[skill]}")
     if case_focus is not None:

@@ -358,7 +358,7 @@ def test_help_tab_only_offers_working_english_topics(capsys):
     completer = console_ui._ConsoleCompleter(terminal.completion_commands())
     options = completer.get_completions(Document("/help "), CompleteEvent(completion_requested=True))
     topics = {item.text: item.display_meta_text for item in options}
-    assert set(topics) == {name[1:] for name in ENGLISH_HELP.keys() | FOCUS_COMMANDS.keys()} | {"english", "keys"}
+    assert set(topics) == {name[1:] for name in ENGLISH_HELP.keys() | FOCUS_COMMANDS.keys()} | {"all", "english", "keys"}
     assert topics["keys"] == "Keyboard shortcuts and accessibility"
     session = terminal.Session()
     for name in topics:

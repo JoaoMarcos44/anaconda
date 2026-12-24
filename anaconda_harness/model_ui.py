@@ -1,5 +1,6 @@
 """List Codex models and resolve only selections made from this session's list."""
 from .display import safe_text as _safe
+from .i18n import word
 from .review import validate_settings
 from .theme import Commands, Field, Line, Note, Title, emit
 
@@ -30,7 +31,7 @@ def show_models(session):
     rows = []
     for number, model in enumerate(models, 1):
         default = model["default_reasoning_effort"]
-        efforts = ", ".join(_safe(level) + (" (default)" if level == default else "")
+        efforts = ", ".join(_safe(level) + (f" ({word('default')})" if level == default else "")
                             for level in model["reasoning_efforts"])
         rows.append((f"{number}. {_safe(model['id'])}", efforts or "No levels reported"))
     if rows:

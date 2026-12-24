@@ -93,6 +93,8 @@ Saving a completed audit still records its metrics in the same transaction as th
 | --- | --- |
 | Dispatch one command, change options or restore a checkpoint | `terminal_dispatch.py` |
 | Inspect a prompt preview, a source confirmation or cache use | `terminal_chat.py` |
+| Draw the Markdown of an answer | `answer_ui.py` |
+| Choose the interface language or translate a message | `i18n.py`, with the texts in `ui_pt.json` |
 | Load saved reports, history or decisions | `terminal_history.py` |
 | Render a plan, report, source listing or search result | `terminal_reports.py` |
 | Format shared labels, help, completion and diagnostics | `terminal_views.py` |

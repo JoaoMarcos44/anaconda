@@ -162,7 +162,7 @@ def finding_list(findings, *, states: dict | None = None, limit: int | None = LI
 
 def _reference_row(ref):
     text = where(ref) + "  " + _safe(ref["quote"].strip())
-    return Spans((("", "      "), ("muted", text)), hang=6)
+    return Spans((("", "      "), ("muted", text)), hang=6, data=True)
 
 
 def detailed_list(findings, *, limit: int = REPORTED, where: str | None = None) -> list:
@@ -175,12 +175,13 @@ def detailed_list(findings, *, limit: int = REPORTED, where: str | None = None) 
             blocks.append(Line(""))
         blocks.append(row(finding, sev_width, rule_width))
         if finding.get("quote"):
-            blocks.append(Spans((("", "      "), ("muted", _safe(str(finding["quote"]).strip()))), hang=6))
+            blocks.append(Spans((("", "      "), ("muted", _safe(str(finding["quote"]).strip()))), hang=6,
+                                data=True))
         blocks.extend(_reference_row(ref) for ref in finding.get("references", ()))
         if finding.get("partial_evidence"):
             blocks.append(Line("      Evidência parcial. Confira o trecho completo no commit.", "warn"))
         if finding.get("recommendation"):
-            blocks.append(Spans((("", "      "), ("", _safe(finding["recommendation"]))), hang=6))
+            blocks.append(Spans((("", "      "), ("", _safe(finding["recommendation"]))), hang=6, data=True))
     more = _more(findings, limit, where)
     return blocks + ([Line("")] + more if more else [])
 
