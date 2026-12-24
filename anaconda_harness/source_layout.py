@@ -11,7 +11,8 @@ from pathlib import PurePosixPath
 
 from .python_parsing import parse_module
 
-_PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, OverflowError)
+# CPython reports an exhausted parser stack, such as thousands of `elif`, as MemoryError.
+_PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, OverflowError, MemoryError)
 
 _GO_PACKAGE = re.compile(r"^[ \t]*package[ \t]+(\w+)", re.MULTILINE)
 

@@ -1,0 +1,111 @@
+"""Attach what a selection leaves out, and select a part of the files that cannot go whole."""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import PurePosixPath
+
+from . import envelope, file_overview, scope_lookup, snapshot as snapshots, usage_context
+from .chat_context import _refuse_secrets
+from .context_callers import (
+    _companions_named, _definition_alone, _oversized_definitions, _oversized_note, _same_name_note, _with_companions,
+)
+from .question_target import _Frame
+from .question_usage import asked_usage
+from .snapshot import MAX_FILE_BYTES, _scope
+from .target_context import _FILE_TARGET_CONTEXT, _excerpt_context
+
+_NOTE_BYTES = 256  # room for the line that says what the sources leave out
+
+
+def _attach_citations(context, note, data_text, data_rows):
+    """Keep required blocks and absence notes on every smaller approved selection."""
+    if context is None:
+        return None
+    body = context.text.partition("\n")[2] if context.text.startswith(envelope.LEGEND_HEAD) else context.text
+    text = "\n".join(part for part in (note, body, data_text) if part)
+    rows = (*context.lines_by_path, *data_rows)
+
+    def fallback():
+        return _attach_citations(context.fallback_context, note, data_text, data_rows)
+
+    def fit(limit):
+        return _attach_citations(context.fit_factory(limit - overhead), note, data_text, data_rows)
+
+    result = replace(context, text=text, paths=tuple(path for path, _ in rows), lines_by_path=rows,
+                     notes=(*note.splitlines(), *context.notes),
+                     base_context=None, fallback_factory=fallback if context.may_reduce else None,
+                     fit_factory=fit if context.fit_factory else None)
+    overhead = result.size_bytes - context.size_bytes
+    return result
+
+
+def _overview(index, revision, budget, paths, question):
+    """The outline of files that do not fit whole. One with a possible secret refuses the question, as when it fits."""
+    files = {}
+    for path in paths:
+        captured = (snapshots.read_inventory(index, [path]).files if path in index.entries
+                    else scope_lookup.oversized_texts(index, path=path))
+        files.update(captured)
+    _refuse_secrets(files)
+    return file_overview.select(revision, files, min(budget, MAX_FILE_BYTES), question)
+
+
+def _usage_context(index, revision, budget, filenames, question):
+    """The places that use a name, when the question asks for them and the scope answers; None keeps the usual routes."""
+    if (asked := asked_usage(question)) is None or len(filenames) > 1 or any(isinstance(f, _Frame) for f in filenames):
+        return None
+    name, written_as_code = asked
+    path = None
+    if filenames:
+        literal = _scope(filenames[0])
+        matches = {p for p in (literal, f"{index.scope}/{literal}") if p in index.resolution_paths} or {
+            p for p in index.resolution_paths if "/" not in literal and PurePosixPath(p).name == literal}
+        if len(matches) != 1:
+            return None  # The usual route says which file is absent or ambiguous.
+        path, = matches
+    try:
+        selected = usage_context.select(index, revision, budget - _NOTE_BYTES, name, path, declared=not written_as_code)
+    except Exception:  # noqa: BLE001 - a refinement over untrusted text: the usual routes answer instead
+        return None
+    if selected is None:
+        return None
+    context, note = selected
+    return _attach_citations(context, note, "", ()) if note else context
+
+
+def _oversized_context(index, revision, budget, path, names):
+    """The lines of the named definitions when their file is above the capture limit, or None."""
+    if (found := _oversized_definitions(index, path, names)) is None:
+        return None
+    target, source, others = found
+    _refuse_secrets({path: source})
+    budget, suffix, context = min(budget, MAX_FILE_BYTES), PurePosixPath(path).suffix.casefold(), None
+    if suffix == ".py" or suffix in _FILE_TARGET_CONTEXT:
+        try:
+            context = _excerpt_context({path: source}, revision, (path,), suffix, target.name, budget, None)
+        except (SyntaxError, ValueError, RecursionError, OverflowError, MemoryError):
+            context = None  # Without a proven excerpt the definition goes alone.
+    context = context or _definition_alone(revision, target, source, budget)
+    return context and _with_companions(context, others, budget)
+
+
+def _with_oversized(context, index, names, known, budget):
+    """Add the definitions of the same names in files too large to capture: `known` ones are not the only ones."""
+    if not index.oversized:
+        return context
+    files = {path: text for path, text in scope_lookup.oversized_texts(index, names).items() if path not in context.paths}
+    companions = _companions_named(files, names)
+    return _with_notes(_with_companions(context, companions, budget), index, names,
+                       [*known, *((d.path, d.leaf) for d, *_ in companions)], budget)
+
+
+def _with_notes(context, index, names, definitions, budget):
+    """Say when a name repeats among the sent (path, name) definitions and when another one had to stay out."""
+    try:
+        outside = _oversized_note(index, names, sent=context.paths)
+    except ValueError:
+        outside = ""  # The context already has a definition.
+    repeated = _same_name_note(leaf for path, leaf in definitions if path in context.paths)
+    note = "\n".join(filter(None, (repeated, outside)))
+    noted = _attach_citations(context, note, "", ()) if note else context
+    return noted if noted.size_bytes <= budget else context

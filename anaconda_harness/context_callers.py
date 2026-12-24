@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 import time
+from bisect import bisect_right
+from collections import Counter
 from dataclasses import replace
 from functools import cache
 from itertools import chain
@@ -24,17 +26,24 @@ _MAX_HOMONYMS = 6
 _HOMONYM_LINES = 120
 
 
-def _read_all(index, paths):
-    """Every given inventory file, read in capture-sized batches; None when any of them stays out."""
-    files, batch, size = {}, [], 0
+def _batches(index, paths):
+    """The paths in lists that fit one capture each."""
+    batch, size = [], 0
     for path in paths:
         entry = index.entries[path].size
         if batch and (len(batch) >= MAX_FILES or size + entry > MAX_TOTAL_BYTES):
-            files.update(snapshots.read_inventory(index, batch).files)
+            yield batch
             batch, size = [], 0
         batch.append(path)
         size += entry
     if batch:
+        yield batch
+
+
+def _read_all(index, paths):
+    """Every given inventory file, read in capture-sized batches; None when any of them stays out."""
+    files = {}
+    for batch in _batches(index, paths):
         files.update(snapshots.read_inventory(index, batch).files)
     return files if files.keys() == set(paths) else None
 
@@ -48,42 +57,101 @@ def _files_naming(index, paths, functions):
 
 
 def _homonyms(index, names):
-    """In a scope larger than one capture, the few definitions with the asked names: (first, its source, the others).
+    """The few definitions with the asked names, when one capture cannot show them: (first, its source, the others).
 
-    A name alone does not say which one the question means. Each answers with its own path, so none is guessed.
+    That is a scope larger than one capture or a file above its limit. A name alone does not say which definition the
+    question means. Each answers with its own path, so none is guessed.
     """
     paths = [p for p in inventory_order(index.entries, {}) if p.casefold().endswith(_INFERENCE_SUFFIXES)]
-    if not names or not paths or (files := _files_naming(index, paths, names)) is None:
+    large = scope_lookup.oversized_texts(index, names) if names else {}
+    if scope_lookup.exceeds_capture(index, paths):
+        files = _files_naming(index, paths, names) if names else None
+    else:
+        files = _read_all(index, paths) or {} if large else None
+    if files is None:
         return None
-    found = [d for path, source in files.items() for d in question_focus.definitions(path, source)]
-    chosen = []
-    for owner, leaf in map(scope_lookup.split, names):
-        same = [d for d in found if d.leaf == leaf and (not owner or d.owner == owner) and d not in chosen]
+    chosen, files = [], {**files, **large}
+    found = _definitions(files)
+    for name in names:
+        same = [d for d in _named(found, name) if d not in chosen]
         if len(chosen) + len(same) <= _MAX_HOMONYMS:
-            # `name()` more often means the function of a module than a method.
-            chosen += sorted(same, key=lambda d: bool(d.owner))
+            chosen += same
     if not chosen:
         return None
     blocked = {d.path for d in chosen if privacy.privacy_flags({d.path: files[d.path]})}
     target, *others = sorted(chosen, key=lambda d: d.path in blocked)
-    return target, files[target.path], [
-        (d, _definition_rows(files[d.path], d, _HOMONYM_LINES), files[d.path]) for d in others]
+    return target, files[target.path], _as_companions(others, files)
+
+
+def _definitions(files):
+    return [d for path, source in files.items() for d in question_focus.definitions(path, source)]
+
+
+def _named(found, name, *, exact=False):
+    """The definitions with this name: the exact spelling, or `totalPedido` for `total_pedido` when none has it.
+
+    `name()` more often means the function of a module than a method, so functions come first.
+    """
+    owner, leaf = scope_lookup.split(name)
+    same = [d for d in found if d.leaf == leaf and (not owner or d.owner == owner)]
+    same = same if same or exact else [d for d in found if question_focus.same_name(d.leaf, leaf)
+                    and (not owner or question_focus.same_name(d.owner, owner))]
+    return sorted(same, key=lambda d: bool(d.owner))
+
+
+def _as_companions(definitions, files):
+    return [(d, _definition_rows(files[d.path], d, _HOMONYM_LINES), files[d.path]) for d in definitions]
+
+
+def _companions_named(files, names):
+    """The definitions of the names in these files, unless there are too many to tell apart."""
+    defined = _definitions(files)
+    found = list(dict.fromkeys(d for name in names for d in _named(defined, name, exact=True)))
+    return _as_companions(found, files) if len(found) <= _MAX_HOMONYMS else []
+
+
+def _oversized_definitions(index, path, names):
+    """(first, its source, the others) for names that a file above the capture limit defines, or None."""
+    files = scope_lookup.oversized_texts(index, path=path)
+    chosen, found = [], _definitions(files)
+    for name in names:
+        same = _named(found, name)
+        if not name.rpartition(".")[0] and any(not d.owner for d in same):
+            same = [d for d in same if not d.owner]
+        if not same or len(chosen) + len(same) > _MAX_HOMONYMS:
+            return None
+        chosen += [d for d in same if d not in chosen]
+    if not chosen:
+        return None
+    return chosen[0], files[path], _as_companions(chosen[1:], files)
 
 
 def _definition_alone(revision, definition, source, budget):
-    """The definition itself when its dependencies cannot be proven and the whole file does not fit."""
+    """The definition itself when its dependencies cannot be proven and the whole file cannot go."""
     chat_context._refuse_secrets({definition.path: source})
     lines = physical_lines(source)
-    rows = _definition_rows(source, definition, _HOMONYM_LINES)
+    header = {}
     if definition.owner:
-        header = re.compile(rf"\b(?:class|struct|interface|enum|trait|impl|object|record)\b.*\b{re.escape(definition.owner)}\b")
-        above = next((n for n in range(definition.first - 1, 0, -1) if header.search(lines[n - 1])), None)
-        if above is not None:
-            rows = {above: lines[above - 1], **rows}
-    text = chat_context._numbered_source(f"definição sem análise de dependências: {definition.name}",
-                                         {"path": definition.path, "lines": list(rows.items())})
-    context = SourceContext(revision, (definition.path,), text, tuple(rows))
-    return context if context.size_bytes <= budget else None
+        opening = re.compile(rf"\b(?:class|struct|interface|enum|trait|impl|object|record)\b.*\b{re.escape(definition.owner)}\b")
+        above = next((n for n in range(definition.first - 1, 0, -1) if opening.search(lines[n - 1])), None)
+        header = {above: lines[above - 1]} if above is not None else {}
+    body = sorted({**header, **_definition_rows(source, definition, len(lines) + 1)}.items())
+
+    def first(count):
+        # The confirmation shows the note, so the person also knows that the end of the function stays out.
+        note = "" if count == len(body) else (
+            f"definição acima do orçamento, {count} de {len(body)} linhas nas fontes: {definition.name} em {_shown(definition.path)}")
+        block = chat_context._numbered_source(f"definição sem análise de dependências: {definition.name}",
+                                              {"path": definition.path, "lines": body[:count]})
+        return SourceContext(revision, (definition.path,), f"{note}\n{block}" if note else block,
+                             tuple(n for n, _ in body[:count]), notes=(note,) if note else ())
+
+    if (context := first(len(body))).size_bytes <= budget:
+        return context
+    # The longest beginning that fits, at least the whole signature.
+    signature = sum(n <= definition.signature_end for n, _ in body)
+    count = bisect_right(range(len(body)), budget, key=lambda count: first(count).size_bytes) - 1
+    return first(count) if count >= signature else None
 
 
 def _shown(path):
@@ -91,22 +159,27 @@ def _shown(path):
     return envelope.escape(privacy.display_path(path))
 
 
-def _oversized_note(index, names, *, required=False):
-    """Tell the model that an asked name is in a file too large to send.
+def _oversized_note(index, names, *, sent=(), required=False):
+    """Tell that a definition with an asked name stays out because its file is too large.
 
     It is an error when no other file writes the name or when the question cannot do without it.
     """
-    if (home := scope_lookup.oversized_home(index, names)) is None:
+    if (home := scope_lookup.oversized_home(index, names, sent)) is None:
         return ""
     name, path, declared_elsewhere, written_elsewhere = home
-    limit = index.size_limits[path] // 1024
+    size = -(-index.oversized[path].size // 1024)
     if written_elsewhere and not required:
         which = "outra definição" if declared_elsewhere else "definição"
-        return f"{which} fora das fontes, em arquivo acima de {limit} KiB: {name} em {_shown(path)}"
-    message = f"`{name}` está em {_shown(path)}, que passa do limite de {limit} KiB por arquivo e não entra no contexto."
-    if path.casefold().endswith(".py") and index.oversized[path].size <= snapshots.MAX_EXACT_PYTHON_BYTES:
-        message += f" Use /escopo {_shown(path)} e pergunte por {scope_lookup.split(name)[1]}()."
-    raise ValueError(message)
+        return f"{which} fora das fontes, em arquivo de {size} KiB: {name} em {_shown(path)}"
+    raise ValueError(f"`{name}` está em {_shown(path)}, de {size} KiB. Um arquivo acima de "
+                     f"{index.size_limits[path] // 1024} KiB só entra como recorte de uma função, até "
+                     f"{scope_lookup.MAX_EXCERPT_FILE_BYTES // 1024} KiB. Pergunte por uma função ou um método dele.")
+
+
+def _same_name_note(leaves):
+    """The sources carry every definition of a repeated name. The question can cite a file to choose one."""
+    repeated = [(leaf, n) for leaf, n in Counter(leaves).items() if n > 1]
+    return "\n".join(f"{n} definições com o mesmo nome (cite o arquivo para escolher uma): {leaf}" for leaf, n in repeated)
 
 
 def _name_note(ranking, names):
@@ -115,8 +188,7 @@ def _name_note(ranking, names):
     if ranking.absent:
         return f"nome não encontrado nos arquivos do escopo: {named}"
     if ranking.homes > _MAX_HOMONYMS:
-        return (f"nome definido em {ranking.homes} arquivos do escopo, aqui só parte deles; peça o arquivo para "
-                f"responder com certeza: {named}")
+        return f"nome definido em {ranking.homes} arquivos do escopo, aqui só parte deles (cite o arquivo): {named}"
     return ""
 
 
@@ -171,12 +243,13 @@ def _frame_target(index, question, deadline):
             continue
         if frame.path.startswith("/") and depth < 2:
             continue
-        if path in index.size_limits:
-            if not located:
-                return None  # The explicit path route reports the size of the required target.
-            continue
         if path not in sources:
-            source = snapshots.read_inventory(index, [path]).files.get(path)
+            if path in index.size_limits:
+                source = scope_lookup.oversized_texts(index, path=path).get(path)
+                if source is None and not located:
+                    return None  # The explicit path route reports the size of the required target.
+            else:
+                source = snapshots.read_inventory(index, [path]).files.get(path)
             sources[path] = source
             definitions[path] = question_focus.definitions(path, source) if source is not None else ()
         definition = question_focus.enclosing(definitions[path], frame.line)
@@ -298,7 +371,8 @@ def _join_companion(text, merged, path, rows, source, role):
         text, merged[path] = joined
         return text
     merged[path] = tuple(sorted(rows))
-    return text + "\n" + chat_context._numbered_source(role, {"path": path, "lines": list(rows.items())})
+    block = chat_context._numbered_source(role, {"path": path, "lines": list(rows.items())})
+    return f"{text}\n{block}" if text else block
 
 
 def _checked_companions(companions):
@@ -315,7 +389,7 @@ def _checked_companions(companions):
             yield definition, site, source
 
 
-def _try_companion(context, best, definition, source, exports, rows):
+def _try_companion(context, best, definition, source, exports, rows, role=None):
     """A caller and its reexports enter or leave together."""
     merged = dict(best.lines_by_path)
     prefix = best.text
@@ -324,15 +398,15 @@ def _try_companion(context, best, definition, source, exports, rows):
         if prefix is None:
             return None
     text = _join_companion(prefix, merged, definition.path, rows, source,
-                           f"chamador ou símbolo citado: {definition.name}")
+                           role or f"chamador ou símbolo citado: {definition.name}")
     if text is None or text == best.text:
         return None
     lines = merged[context.paths[0]] if context.lines else context.lines
     return SourceContext(context.revision, tuple(merged), text, lines, context, fallback_factory=lambda: best,
-                         lines_by_path=tuple(merged.items()), restorable=context.restorable)
+                         lines_by_path=tuple(merged.items()), restorable=context.restorable, notes=best.notes)
 
 
-def _with_companions(context, companions, budget):
+def _with_companions(context, companions, budget, role=None):
     """Prefer full results in mention order, then partial calls, then optional neighboring text."""
     best = context
     compact, expansions = [], []
@@ -340,7 +414,7 @@ def _with_companions(context, companions, budget):
         caller = definition, source, site.exports
         if site.optional:
             expansions.append((*caller, site.rows))
-        candidate = _try_companion(context, best, *caller, site.required_rows())
+        candidate = _try_companion(context, best, *caller, site.required_rows(), role)
         if candidate is None:
             continue
         if candidate.size_bytes > budget:
@@ -349,13 +423,13 @@ def _with_companions(context, companions, budget):
             continue
         if site.results:
             # A longer follow-up can shed a return without losing the approved call and its proof.
-            reduced = _try_companion(context, best, *caller, site.required_rows(include_results=False))
+            reduced = _try_companion(context, best, *caller, site.required_rows(include_results=False), role)
             if reduced is not None:
                 candidate = replace(candidate, fallback_factory=lambda previous=reduced: previous)
         best = candidate
 
     for choice in chain(compact, expansions):
-        candidate = _try_companion(context, best, *choice)
+        candidate = _try_companion(context, best, *choice, role)
         if candidate is not None and candidate.size_bytes <= budget:
             best = candidate
     return best

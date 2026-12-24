@@ -225,14 +225,24 @@ A leitura respeita a política e o escopo ativos. Arquivos com sinais de privaci
 detectados são retidos da visualização. Os filtros são heurísticos e não identificam
 todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novamente.
 
-A leitura local admite até 48 KiB por arquivo elegível. Arquivos Markdown ficam fora do inventário de código, independentemente do tamanho. Na conversa, um arquivo excluído pelo tamanho continua contando para distinguir caminhos de mesmo nome. Quando a referência identifica esse arquivo, a mensagem informa o limite da captura. Aumentar o orçamento do prompt não altera esse limite. Para recortes de arquivos maiores, veja as condições de Python e Java abaixo.
+A leitura local admite até 48 KiB por arquivo elegível. Arquivos Markdown ficam fora do inventário de código, independentemente do tamanho. Na conversa, um arquivo excluído pelo tamanho continua contando para distinguir caminhos de mesmo nome. Quando a referência identifica esse arquivo, a pergunta usa um recorte ou uma visão geral dele. Aumentar o orçamento do prompt não altera o limite. Para análises de dependências em arquivos maiores, veja as condições de Python e Java abaixo.
 
 Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura antes os arquivos de que ela trata. A procura lê localmente os arquivos permitidos pela política, até 20.000 arquivos e 64 MiB, e guarda só caminhos e contagens. Os limites do que é enviado não mudam, e a confirmação mostra a seleção como sempre.
 
 - Um nome como `total()` ou `Conta.total` leva ao arquivo que o declara. Se até seis definições têm o mesmo nome, cada uma vai com o seu caminho.
 - Uma pergunta sem nome de código começa pelos arquivos que mais compartilham palavras com ela.
-- Se a única definição está em um arquivo acima do limite, a mensagem diz qual é o arquivo. Se outros arquivos usam o nome, eles seguem com um aviso para o modelo.
+- Se nenhum arquivo do escopo escreve o nome, só esse aviso segue para o modelo.
 - Um pedido de `/implementar` sem `--alvo` usa a mesma ordem para escolher os arquivos.
+
+Um arquivo maior que o limite de leitura ou que o orçamento também pode responder:
+
+- A pergunta sobre uma função envia só o recorte dela, em arquivos de até 256 KiB. O arquivo inteiro é analisado localmente e continua fora do prompt.
+- A pergunta sobre o arquivo, como `Explique src/loja.py`, envia uma visão geral: imports, constantes, cabeçalhos de classe e todas as assinaturas. As funções ligadas à pergunta e as mais curtas entram inteiras enquanto couberem.
+- Um arquivo escolhido em `/escopo` usa o orçamento inteiro, como um arquivo citado na pergunta.
+
+Perguntas como `Quem chama total()?`, `Onde TAXA é usada?` ou `Se eu mudar total(), o que quebra?` enviam a definição e os lugares que usam o nome, com testes por último. Em Python, a chamada é comprovada pelos imports. Os outros usos são achados pelo nome no código, sem contar comentários e textos, e o aviso lista os que não têm prova do destino.
+
+A confirmação e `/orcamento prever` mostram o que ficou de fora com as mesmas palavras que o modelo lê: definições com o mesmo nome, funções cortadas, arquivos com possível segredo e usos que não couberam. Na CLI, o JSON traz essa lista em `source_notes`.
 
 Uma referência exibida por `/buscar`, como `src/total mensal.py:61`, pode ser usada
 diretamente em `/ler`. Na CLI, use `anaconda ler "src/total mensal.py:61" --repo . --scope src`.

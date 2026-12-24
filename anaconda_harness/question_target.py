@@ -127,6 +127,38 @@ def _separate(text, exists):
     return "".join([*parts, text[position:]])
 
 
+_ODD_PATH = re.compile(r"""[^\s`"'<>|;,]*[@\[\]()+$~=&!#%{}][^\s`"'<>|;,]*""")
+_MAX_ODD_PATHS = 4
+
+
+def quote_paths(question, exists):
+    """The question with backticks around a path such as ``app/[id]/page.tsx`` or ``@equipe/ui/index.ts``.
+
+    Outside quotes, those characters end a path. ``exists(path)`` tells a file of the scope from ordinary text.
+    """
+    parts, position, checked = [], 0, 0
+    for quoted in (*_QUOTED_REFERENCE.finditer(question), None):
+        end = quoted.start() if quoted else len(question)
+        while position < end and checked < _MAX_ODD_PATHS and (word := _ODD_PATH.search(question, position, end)):
+            name = _LATIN_EXTENSION.match(word[0])
+            path = name[0].removeprefix("./") if name else ""
+            opening = path.startswith("(") and path.count("(") > path.count(")")
+            path = path[opening:]
+            if "/" in path and PurePosixPath(path).suffix.casefold() in _SOURCE_SUFFIXES:
+                checked += 1
+                if exists(path):
+                    start = word.start() + word[0].index(path)
+                    last = _LINE_NUMBER.match(question, start + len(path)).end()
+                    parts += [question[position:start], f"`{question[start:last]}`"]
+                    position = last
+                    continue
+            parts.append(question[position:word.end()])
+            position = word.end()
+        parts.append(question[position:quoted.end() if quoted else len(question)])
+        position = quoted.end() if quoted else position
+    return "".join(parts)
+
+
 def separate_scripts(question, exists=lambda name: False):
     """The question with a space between a name and the script it touches, such as ``谁调用了total()``.
 

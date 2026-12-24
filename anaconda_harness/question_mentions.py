@@ -222,6 +222,11 @@ def _key(name):
     return _ascii(name).replace("_", "").replace("$", "").casefold()
 
 
+def same_name(left, right):
+    """`total_pedido`, `totalPedido` and `TotalPedido` are the same name in different conventions."""
+    return _key(left) == _key(right)
+
+
 def _near(left, right):
     """Equal keys, or one edit (insert, delete, substitute, swap) apart for names of at least six characters."""
     if left == right:

@@ -192,7 +192,11 @@ def _is_data(path):
     return not isinstance(path, _Frame) and (pure.suffix.casefold() in CITED_DATA_EXTENSIONS or pure.name == "go.mod")
 
 
-def _capture_limit(limit):
+def _capture_limit(limit, *, excerpt=False):
+    """`excerpt`: a definition of the file could still go alone."""
+    if excerpt:
+        return ValueError(f"Arquivo citado ausente da captura por exceder o limite de {limit // 1024} KiB por arquivo. "
+                          "Pergunte por uma função dele, como nome(), para enviar só o recorte.")
     return ValueError(f"Arquivo citado ausente da captura por exceder o limite de {limit // 1024} KiB por arquivo.")
 
 

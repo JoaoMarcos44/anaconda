@@ -19,6 +19,8 @@ from .snapshot import MAX_FILES, MAX_TOTAL_BYTES
 _MAX_BYTES = 64 * 1024 * 1024
 _MAX_PATHS = 20_000
 _MAX_OVERSIZED_BYTES = 1024 * 1024
+# A larger file is only searched. Up to this size its definitions are parsed, and one of them can be sent alone.
+MAX_EXCERPT_FILE_BYTES = 256 * 1024
 _MAX_TERMS = 24
 _MAX_NAMES = 12
 _MAX_COUNT = 4
@@ -81,6 +83,7 @@ class _Names:
         self.keyword = re.compile(rb"(?<![\w$])" + _KEYWORDS + _any(every))
         # A method without a keyword. An unqualified call looks the same, so this only says it may declare the name.
         self.bare = re.compile(rb"(?<![\w$.])" + _any(every) + rb"\s*(?:[(<=:]|$)", re.MULTILINE)
+        self.exact = re.compile(rb"(?<![\w$])(?:" + b"|".join(literals) + rb")(?![\w$])")
         self.literal = re.compile(_KEYWORDS + b"(?:" + b"|".join(literals) + rb")(?![\w$])")
 
     def __bool__(self):
@@ -106,12 +109,15 @@ _MAX_SCANS = 8
 _RETRY_SECONDS = 30.0
 
 
-def files_naming(index, paths, names, deadline=None):
-    """[(path, may declare)] for the files that write one of the names, in the given order; None when unknown."""
+def files_naming(index, paths, names, deadline=None, *, exact=False):
+    """[(path, may declare)] for the files that write one of the names, in the given order; None when unknown.
+
+    `exact` leaves out the other spellings of a name, such as `current` for `_current`.
+    """
     wanted, entries = _Names(names), {path: index.entries[path] for path in paths}
     if not wanted or not _scannable(entries):
         return None
-    key = index.repo, index.commit, tuple(names), len(entries), hash(tuple(entries))
+    key = index.repo, index.commit, tuple(names), exact, len(entries), hash(tuple(entries))
     known = _SCANS.get(key)
     if known is not None and (known[0] is not None or time.monotonic() - known[1] < _RETRY_SECONDS):
         _SCANS.move_to_end(key)
@@ -119,7 +125,7 @@ def files_naming(index, paths, names, deadline=None):
     found = []
     try:
         for path, contents in snapshots.scan(index, entries, deadline or _deadline()):
-            if wanted.written_in(lowered := contents.lower()):
+            if wanted.written_in(lowered := contents.lower()) and (not exact or wanted.exact.search(contents)):
                 found.append((path, wanted.may_be_declared_in(path, lowered)))
     except ValueError:
         found = None  # The previous route answers without the lookup.
@@ -146,37 +152,60 @@ def narrowed(index, paths, names, *, fits, keep=None, deadline=None):
     return None
 
 
-def oversized_home(index, names):
+def oversized_texts(index, names=(), path=None):
+    """{path: text} of the files above the capture limit that write one of the names, or of the given path alone."""
+    entries = {name: entry for name, entry in index.oversized.items()
+               if name in index.size_limits and entry.size <= MAX_EXCERPT_FILE_BYTES and path in (None, name)}
+    wanted = _Names(names)
+    if not entries or not _scannable(entries) or not (wanted or path):
+        return {}
+    found = {}
+    try:
+        for name, contents in snapshots.scan(index, entries, _deadline()):
+            if (path or wanted.written_in(contents.lower())) and (text := snapshots.text_of(contents)[0]) is not None:
+                found[name] = text
+    except ValueError:
+        return {}
+    return found
+
+
+def oversized_home(index, names, sent=()):
     """(name, path, whether a readable file declares it, whether one writes it) for a file too large to capture.
 
-    None when no such file declares any of the names, or when the lookup is out of reach.
+    None when no such file declares any of the names, or when the lookup is out of reach. `sent` are files whose
+    definition already goes.
     """
     large = {path: entry for path, entry in index.oversized.items()
-             if path in index.size_limits and entry.size <= _MAX_OVERSIZED_BYTES}
+             if path in index.size_limits and path not in sent and entry.size <= _MAX_OVERSIZED_BYTES}
     if not names or not large or not _scannable(large):
         return None
     for name in names[:_MAX_NAMES]:
         homes = {}
         try:
             for path, contents in snapshots.scan(index, large, _deadline()) if (wanted := _Names([name])) else ():
-                if wanted.written_in(contents.lower()) and _declared(wanted, path, contents, split(name)[1]):
-                    homes.setdefault(wanted.literal.search(contents) is None, path)
+                if wanted.written_in(contents.lower()) and (declared := _declared(wanted, path, contents, split(name)[1])):
+                    homes.setdefault(wanted.literal.search(contents) is None, (declared, path))
         except ValueError:
             return None
         if homes:
             found = files_naming(index, list(index.entries), [name])
             loose = min(homes)  # the exact spelling before a loose one
-            if found is None or loose and any(declares for _, declares in found):
+            if found is None:
                 return None
-            return name, homes[loose], any(declares for _, declares in found), bool(found)
+            elsewhere = bool(sent) or any(declares for _, declares in found)
+            if loose and elsewhere:
+                return None
+            declared, path = homes[loose]
+            return declared if loose else name, path, elsewhere, bool(sent) or bool(found)
     return None
 
 
 def _declared(wanted, path, contents, name):
-    if wanted.keyword.search(contents.lower()):
-        return True
-    source = contents.decode("utf-8", "replace")
-    return any(definition.leaf == name for definition in question_focus.definitions(path, source))
+    """The name as the file declares it, or an empty text."""
+    if match := wanted.keyword.search(contents.lower()):
+        return re.findall(rb"[\w$]+|[^\x00-\x7f]+", contents[match.start():match.end()])[-1].decode("utf-8", "replace")
+    found = question_focus.definitions(path, contents.decode("utf-8", "replace"))
+    return next((definition.leaf for definition in found if question_focus.same_name(definition.leaf, name)), "")
 
 
 class Ranking(NamedTuple):
