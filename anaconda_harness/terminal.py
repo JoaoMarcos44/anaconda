@@ -12,7 +12,7 @@ from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import cli, codex, motion, source_offer, stray_input, terminal_chat, terminal_dispatch, terminal_history, theme
+from . import cli, codex, motion, path_completion, source_offer, stray_input, terminal_chat, terminal_dispatch, terminal_history, theme
 from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .development_intent import keep_local, request_intent
@@ -876,7 +876,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                                      scope_root=state.indexed_directory, model_ids=state.model_ids,
                                      model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
                                      skill=state.skill, choosing_model=state.choosing_model,
-                                     repository_choices=state.repository_choices)
+                                     repository_choices=state.repository_choices, load_paths=lambda: path_completion.load(state))
                         if console else input(f"\n{tr(meter)}{focus} | {tr_usage('/context-window')} | /skill\nanaconda> "))
                 try:
                     if state.execute(line) is False:

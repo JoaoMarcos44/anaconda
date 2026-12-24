@@ -9,7 +9,7 @@ from difflib import get_close_matches
 from pathlib import Path
 
 from .cli_help import Parser
-from .commands import (COMMANDS, ENGLISH_TOPICS, SOURCE_PATH_COMMANDS, SUGGESTION_NAMES, command_name,
+from .commands import (COMMANDS, ENGLISH_TOPICS, SOURCE_PATH_COMMANDS, SUGGESTION_NAMES, command_name, meant_command,
                        english_alias, parse_command)
 from .local_tools import package_version
 from .review import DEFAULT_MODELS, SKILLS
@@ -179,6 +179,8 @@ def _command_typo(text: str) -> str | None:
         return None
     if command_name(word) in COMMANDS:
         return None
+    if len(words) == 1 and (meant := meant_command(word)):
+        return meant[1:]
     allowed = [name[1:] for name in SUGGESTION_NAMES if command_name(name)[1:] not in _NOT_SUGGESTED]
     close = get_close_matches(word, allowed, n=1, cutoff=TYPO_CUTOFF)
     return close[0] if close else None

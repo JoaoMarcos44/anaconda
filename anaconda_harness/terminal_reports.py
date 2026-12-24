@@ -316,7 +316,8 @@ def _summary_rows(rows, fit: tuple[str, ...] = ()) -> list:
 
 
 def _language_summary(counts: dict) -> str:
-    return ", ".join(f"{_safe(language)} ({_safe(count)})" for language, count in counts.items())
+    ordered = sorted(counts.items(), key=lambda item: -item[1])  # the main language of the project first
+    return ", ".join(f"{_safe(language)} ({_safe(count)})" for language, count in ordered)
 
 
 def _batch_lines(coverage: dict) -> list:
@@ -391,6 +392,31 @@ def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
         print(_screen_markdown("\n".join(classes_section(result, labels))))
 
 
+def _folders(paths: list[str]) -> list[tuple[str, int]]:
+    """Up to 20 folders that hold the files, the largest ones split first; [] when a folder list would say nothing."""
+    def children(folder, inside):
+        groups: dict[str, list[str]] = {}
+        for path in inside:
+            name, separator, _ = path[len(folder):].partition("/")
+            groups.setdefault(folder + name + "/" if separator else folder, []).append(path)
+        return groups
+
+    shown, closed = children("", paths), set()
+    while len(shown) < 12:
+        largest = max((folder for folder in shown if folder and folder not in closed), key=lambda folder: len(shown[folder]), default=None)
+        if largest is None or len(shown[largest]) < 20:
+            break
+        groups = children(largest, shown[largest])
+        if len(shown) - 1 + len(groups) > 20 or set(groups) == {largest}:
+            closed.add(largest)
+            continue
+        if largest in groups:
+            closed.add(largest)  # the files that are in the folder itself
+        del shown[largest]
+        shown.update(groups)
+    return sorted(((folder, len(inside)) for folder, inside in shown.items()), key=lambda item: (-item[1], item[0])) if len(shown) > 1 else []
+
+
 def _show_index(result: dict) -> None:
     mode = theme.mode()
     label = "Eligible" if mode.rich and mode.width < 45 else "Eligible files"
@@ -400,9 +426,16 @@ def _show_index(result: dict) -> None:
     if result.get("languages"):
         blocks.append(Field("Languages by filename", _language_summary(result["languages"])))
     blocks += _batch_lines(result)
-    blocks += [Item(f"{_path_label(item['path'])} ({_safe(item['bytes'])} bytes)")
-               for item in result["files"][:60]]
-    if len(result["files"]) > 60:
+    many = len(result["files"]) > 60
+    if many and mode.rich and (folders := _folders([item["path"] for item in result["files"]])):
+        prefix = "" if result["scope"] == "." else result["scope"] + "/"
+        blocks += [Spans((("accent", "  " + _path_label(folder or prefix or "./")), ("muted", f"  {_count(count, 'file', 'files')}")), hang=4)
+                   for folder, count in folders[:20]]
+        blocks.append(Note("Use /scope FOLDER to focus on one of them. Tab in /read completes any file.", "info"))
+        many = False
+    else:
+        blocks += [Item(f"{_path_label(item['path'])} ({_safe(item['bytes'])} bytes)") for item in result["files"][:60]]
+    if many:
         blocks.append(Note("Showing the first 60. Use Tab in /read for the remaining paths.", "info"))
     skipped = result["skipped"]
     if skipped:
@@ -623,6 +656,9 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
                                                ("warn" if partial else "muted", summary)), hang=2)], m)
     fragments += theme.render(_batch_lines(coverage), m)
     shown = 0
+    # Every caller of one function has the same destination: say it once.
+    targets = {(relation["target_path"], relation["target_line"]) for hit in found["results"] for relation in hit["relations"]}
+    target = next(iter(targets)) if found.get("direction") == "callers" and len(targets) == 1 else None
     for hit in _by_path(found["results"]):
         snippet = textwrap.dedent(str(hit["snippet"]).expandtabs(4)).strip("\n")
         fragments += theme.render([Line(""), Spans((("accent", _search_location(hit)),))], m)
@@ -633,7 +669,7 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
                             ("", f"{_path_label(relation['target_path'])}:{relation['target_line']}")), hang=6)
                      for relation in hit["relations"][:2]]
         shown += len(relations)
-        fragments += theme.render(relations, m)
+        fragments += theme.render([] if target else relations, m)
     if any(hit.get("snippet_truncated") for hit in found["results"]):
         fragments += theme.render([_search_hint(one_shot)], m)
     if hint := _search_scope_hint(coverage, one_shot):
@@ -649,6 +685,10 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
     if found.get("direction") == "defs":
         return fragments + theme.render([Line(""), Field("Commit", _safe(found["commit"][:12])),
                                          Field("Definitions", coverage.get("matched_declarations", coverage["matched_functions"]))], m)
+    if not (coverage["relations"] or coverage["unresolved_calls"] or coverage.get("matched_functions")):
+        return fragments + theme.render([Line(""), Field("Commit", _safe(found["commit"][:12]))], m)
+    if target:
+        fragments += theme.render([Field("Defined in", f"{_path_label(target[0])}:{target[1]}", data=True)], m)
     if "matched_functions" in coverage:
         fragments += theme.render([Field("Matching functions", coverage["matched_functions"])], m)
     fragments += theme.render([Line(""), Field("Commit", _safe(found["commit"][:12])),

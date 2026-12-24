@@ -9,6 +9,7 @@ import sqlite3
 
 from review_ledger.models import LedgerError
 
+from .commands import meant_command
 from .implementation import short_id
 from .ledger_patches import patches
 from .theme import Line, Note, emit
@@ -45,6 +46,9 @@ def explained(session, line: str) -> bool:
     text = line.strip()
     if text.casefold().rstrip(".!") in _ANSWERS and not session.chat.history:
         emit(Note("No confirmation is pending.", "info"), Line("Nothing was sent.", "muted"))
+        return True
+    if not session.chat.history and (meant := meant_command(text)):
+        emit(Note(f"Use {meant} for that. To send the word as a question, use /ask {text}.", "info"), Line("Nothing was sent.", "muted"))
         return True
     match = _ID.fullmatch(text)
     if match is None:

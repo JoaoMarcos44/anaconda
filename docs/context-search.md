@@ -75,6 +75,11 @@ e dos métodos qualificados em `defs:`, a busca considera `def` e `async def` de
 com vínculo único e estável. Para métodos use `defs:Tipo::método`. Nomes redefinidos podem ficar
 de fora. Para encontrar também esses usos, consulte o nome como texto.
 
+Quando nenhuma função Python tem o nome, `callers:` lista os lugares que o escrevem no código, em qualquer linguagem e
+também para métodos, com a função em volta de cada um. Use `callers:Loja.fechar` para escolher o tipo. Esses usos são
+achados pelo nome. Em JavaScript e TypeScript, `import_proven` marca os que importam o arquivo da definição. O JSON traz
+tudo em `uses`.
+
 `callers:` percorre todos os arquivos Python do escopo, sem o limite de 32 arquivos e 96 KiB de uma captura,
 porque a consulta não envia nada. A busca analisa só os arquivos que escrevem o nome e encontra chamadas em
 funções, métodos, funções aninhadas, lambdas, decoradores e no corpo do módulo ou da classe. Se uma função

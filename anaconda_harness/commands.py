@@ -459,7 +459,38 @@ def explicit_command(word: str) -> str:
 SUGGEST_CUTOFF = 0.75  # "/analizar" -> "/analisar"; "/teclas" is not "/caso"
 
 
+# What people type out of habit from other tools, and the command that does it here. It is suggested, never run.
+_MEANT = {word: command for command, words in {
+    "/update": "atualizar atualizacao atualização atualize upgrade",
+    "/buscar": "procurar procure pesquisar pesquise achar encontrar grep find rg",
+    "/ler": "abrir abra ver veja cat open view show mostrar",
+    "/auditar": "revisar revise review auditoria",
+    "/implementar": "corrigir corrija fix editar edit alterar mudar",
+    "/repo": "repositorio repositório repositorios repositórios repositories repos projeto projetos project projects cd",
+    "/indexar": "ls dir arquivos arquivo files pastas folders tree",
+    "/escopo": "pasta folder directory",
+    "/doctor": "versao versão version saude",
+    "/limpar": "apagar reset novo nova new recomecar recomeçar",
+    "/orcamento": "custo cost limite limites limits usage uso",
+    "/idioma": "lingua língua lang",
+    "/login": "conta account entrar signin",
+    "/patches": "diff diffs patch",
+    "/historico": "analises análises audits",
+}.items() for word in words.split()}
+
+
+def meant_command(word: str) -> str | None:
+    """The command, in the interface language, for a habitual word such as `atualizar` or `grep`."""
+    target = _MEANT.get(word.removeprefix("/").casefold())
+    if target is None:
+        return None
+    return portuguese_name(target) if language() == "pt" else english_name(target)
+
+
 def unknown_command(name: str, *, legacy_help: bool = False) -> ValueError:
+    if meant := meant_command(name):
+        return ValueError(f"Comando desconhecido. Você quis dizer {meant}? Digite /ajuda." if language() == "pt"
+                          else f"Unknown command. Did you mean {meant}? Use /help for examples.")
     matches = get_close_matches(name[:64], SUGGESTION_NAMES, n=1, cutoff=SUGGEST_CUTOFF)
     if not matches and not legacy_help:
         return ValueError("Unknown command. Use /help to see commands.")

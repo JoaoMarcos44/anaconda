@@ -151,6 +151,10 @@ def _search(session: Session, arg):
                                  *filters, f"--search={arg}"])
     if found is None:
         return
+    if found.get("uses"):
+        from .name_uses import blocks
+        emit(*blocks(found["uses"], found["commit"]))
+        return
     if _rich():
         theme.emit_fragments(_search_fragments(found, arg, session.one_shot))
         return

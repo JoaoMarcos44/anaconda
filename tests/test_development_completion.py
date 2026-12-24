@@ -8,7 +8,7 @@ from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 from prompt_toolkit.keys import Keys
 
-from anaconda_harness import console_ui, patch_ui
+from anaconda_harness import console_ui, patch_ui, path_completion
 from anaconda_harness.commands import parse_command
 
 
@@ -87,7 +87,7 @@ def test_never_completes_new_paths_or_text_after_request(completer, line):
 def test_paths_are_safe_bounded_and_never_read_from_disk(completer, monkeypatch):
     completer.paths = ("src/hidden.py", "src/\x1b[2J.py", "src/\u202eoculto.py", "src/a\u2028b.py",
                        *(f"src/item-{number:03}.py" for number in range(110)))
-    monkeypatch.setattr(console_ui, "display_path", lambda path: "[oculto]" if path == "src/hidden.py" else path)
+    monkeypatch.setattr(path_completion, "display_path", lambda path: "[oculto]" if path == "src/hidden.py" else path)
     with patch("os.scandir", side_effect=AssertionError("disk")), \
          patch("os.listdir", side_effect=AssertionError("disk")), \
          patch("builtins.open", side_effect=AssertionError("disk")):

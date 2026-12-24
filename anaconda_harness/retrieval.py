@@ -357,6 +357,24 @@ class _SearchCandidate(TypedDict):
     span: NotRequired[tuple[int, int]]
 
 
+_METHOD_CALLERS = re.compile(r"\s*callers:\s*([^\W\d][\w$]*)(?:\.|::)([^\W\d][\w$]*)(?:\(\))?\s*", re.IGNORECASE)
+
+
+def _method_callers(index, owner, name):
+    """`callers:Shop.close`: the proof of Python calls covers module functions, so a method answers by its name."""
+    from . import name_uses  # lazy: it reads the definitions of every language
+    uses = name_uses.find(index, name, owner=owner)
+    count = len(index.entries)
+    zeros = dict.fromkeys(("relations", "unresolved_calls", "matched_functions", "candidate_results", "returned_results"), 0)
+    return {"mode": "offline_hybrid_search", "commit": index.commit, "direction": "callers",
+            "scope": index.scope if _safe_path(index.scope) else "[caminho oculto]", "results": [],
+            **({"uses": uses} if uses else {}),
+            "coverage": {"eligible_files": count, "read_files": count, "searchable_files": count, "withheld_files": 0,
+                         "skipped": dict(sorted(index.skipped.items())), **zeros},
+            "limits": {"query_chars": MAX_QUERY_CHARS, "results": name_uses.MAX_ROWS},
+            "limitations": ["Os usos de um método são achados pelo nome, sem prova do tipo do objeto."]}
+
+
 def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | None = None) -> dict:
     """Search an already-authorized HEAD inventory without executing source code.
 
@@ -366,6 +384,8 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     if (not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS
             or any(unicodedata.category(char) in {"Cc", "Cf"} for char in query)):
         raise ValueError("Consulta inválida ou longa demais.")
+    if method := _METHOD_CALLERS.fullmatch(query):
+        return _method_callers(index, *method.groups())
     direction, query, prefix, requested_path = search_selector(query.strip())
     if requested_path is not None:
         if direction == "imports":
@@ -584,8 +604,13 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         coverage.update(matched_functions=sum(kind in {"function", "method"} for kinds in locations.values()
                                                for kind in kinds),
                         matched_declarations=sum(map(len, locations.values())), **gaps)
+    uses = None
+    if incoming and not matched and not prefix and requested_path is None and index.source_batch is None:
+        from . import name_uses  # lazy: it reads the definitions of every language
+        uses = name_uses.find(index, query)
     return {
         "mode": "offline_hybrid_search", "commit": index.commit,
+        **({"uses": uses} if uses else {}),
         **({"direction": direction} if direction else {}),
         "scope": index.scope if _safe_path(index.scope) else "[caminho oculto]",
         "results": returned, "coverage": coverage,
