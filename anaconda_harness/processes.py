@@ -63,7 +63,8 @@ def _limit_memory(pid, memory_bytes):
     if sys.platform != "linux":
         return  # macOS does not enforce RLIMIT_AS. The deadline still applies there.
     import resource
-    with suppress(ProcessLookupError):
+    # The child may exit, or lower its own hard limit, between the two calls.
+    with suppress(ProcessLookupError, PermissionError, ValueError):
         hard = resource.prlimit(pid, resource.RLIMIT_AS)[1]
         cap = 2 * memory_bytes if hard == resource.RLIM_INFINITY else min(2 * memory_bytes, hard)
         resource.prlimit(pid, resource.RLIMIT_AS, (cap, cap))

@@ -591,8 +591,20 @@ def _eol_mode(root: Path, existing: list[str]) -> list[str]:
     return ["-c", "core.autocrlf=true"] if all(i == "i/lf" for i, _ in eols) else []
 
 
+# Without the option, apply.whitespace in the repository could change or refuse content that was already reviewed.
+_APPLY = ("apply", "--whitespace=nowarn")
+
+
 def _check_tree(root: Path, extra: list[str], files: list[str], existing: list[str]) -> None:
     if existing:
+        # Git reports no change in a file with these flags, so its local edits would mix with the patch.
+        flags = _git(root, ["ls-files", "-v", "-z", "--", *existing])
+        if flags.code != 0 or flags.timed_out:
+            raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
+        if any(entry[0] == "S" or entry[0].islower() for entry in flags.output.split("\0") if entry):
+            raise ValueError("Arquivos tocados pelo patch estão marcados no Git como assume-unchanged ou skip-worktree, "
+                             "que ocultam alterações locais. Remova a marca com git update-index antes. "
+                             "Nada foi aplicado.")
         clean = _git(root, [*extra, "diff", "--quiet", "HEAD", "--", *existing])
         if clean.code == 1:
             raise ValueError("Arquivos tocados pelo patch têm alterações locais; faça commit ou stash antes. "
@@ -616,7 +628,7 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
         extra = _eol_mode(root, existing)
         _check_tree(root, extra, files, existing)
         data = diff.encode("utf-8")
-        for args in (["apply", "--check", "-"], ["apply", "-"]):
+        for args in ([*_APPLY, "--check", "-"], [*_APPLY, "-"]):
             done = _git(root, [*extra, *args], data)
             if done.code != 0 or done.timed_out:
                 raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
@@ -625,11 +637,11 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
                       if verification else {})
             record = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
         except BaseException as exc:
-            if _git(root, [*extra, "apply", "-R", "-"], data).code != 0:
+            if _git(root, [*extra, *_APPLY, "-R", "-"], data).code != 0:
                 exc.add_note("A aplicação não pôde ser desfeita automaticamente; revise com git diff.")
             raise
         if record is None:
-            if _git(root, [*extra, "apply", "-R", "-"], data).code != 0:
+            if _git(root, [*extra, *_APPLY, "-R", "-"], data).code != 0:
                 raise ValueError("O estado do patch mudou durante a aplicação e desfazê-la falhou; revise com git diff.")
             raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
         return record

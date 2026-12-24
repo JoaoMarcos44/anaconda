@@ -512,3 +512,39 @@ def test_distinguish_unknown_and_ambiguous_ids(environment, monkeypatch):
     monkeypatch.setattr(implementation, "patches", lambda *a, **k: twins)
     with pytest.raises(ValueError, match=r"ambíguo \(2 patches\)"):
         implementation.resolve_id(profile, "deadbeef")
+
+
+LONG_CALC = CALC + "".join(f"\n\ndef f{i}():\n    return {i}\n" for i in range(12))
+DIFF_LONG = ("diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1,5 +1,5 @@\n def soma(a, b):\n"
+             "-    return a - b\n+    return a + b\n \n \n def f0():\n")
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_apply_rejects_local_changes_that_git_hides(tmp_path, monkeypatch, flag):
+    monkeypatch.chdir(tmp_path)
+    repo, profile = tmp_path / "repo", tmp_path / "perfil"
+    fixture_repository(repo, {**FILES, "calc.py": LONG_CALC}, "base")
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"], text=response(DIFF_LONG + DIFF_TEST))
+    pid = unique_patch(profile)["id"]
+    git(repo, "update-index", flag, "calc.py")
+    local = (LONG_CALC + "\n# edição local\n").encode("utf-8")
+    (repo / "calc.py").write_bytes(local)
+    assert _clear(repo)  # Git sees no change
+    with pytest.raises(ValueError, match="ocultam alterações locais"):
+        implementation.apply(profile, repo, pid)
+    assert (repo / "calc.py").read_bytes() == local
+    assert not (repo / "tests" / "test_soma_novo.py").exists()
+    assert unique_patch(profile)["estado"] == "VALIDADO"
+
+
+@pytest.mark.parametrize("setting", ["fix", "error-all", "warn"])
+def test_apply_writes_the_reviewed_bytes_despite_local_whitespace_settings(environment, setting):
+    repo, profile = environment
+    spaced = DIFF_TEST.replace("soma(2, 3) == 5\n", "soma(2, 3) == 5   \n")
+    assert spaced != DIFF_TEST
+    console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"],
+            text=response(DIFF_CALC.format(op="+") + spaced))
+    git(repo, "config", "apply.whitespace", setting)
+    implementation.apply(profile, repo, unique_patch(profile)["id"])
+    assert (repo / "tests" / "test_soma_novo.py").read_bytes().endswith(b"== 5   \n")
+    assert unique_patch(profile)["estado"] == "APLICADO"

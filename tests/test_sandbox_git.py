@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from anaconda_harness import sandbox_git
+from anaconda_harness import processes, sandbox_git
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.sandbox_git import (
     OUTPUT_LIMIT, Outcome, minimal_environment, apply_patch, with_worktree, execute,
@@ -628,3 +628,66 @@ def test_reviewed_pytest_requires_a_pass_from_each_named_file(suite, required, c
 def test_required_passes_need_a_pytest_command(tmp_path):
     with pytest.raises(ValueError, match="must_pass"):
         sandbox_git.execute_reviewed([sys.executable, "-c", "pass"], tmp_path, 5, must_pass=("test_a.py",))
+
+
+_LINUX = pytest.mark.skipif(sys.platform != "linux", reason="Linux sandbox")
+
+
+def _reviewed_script(folder, source):
+    (folder / "candidato.py").write_text(source, encoding="utf-8")
+    result = sandbox_git.execute_reviewed([sys.executable, "candidato.py"], folder, 60)
+    assert result.code == 0, result.output
+    return result.output
+
+
+@_LINUX
+def test_reviewed_run_has_task_file_and_shared_memory_limits(tmp_path):
+    output = _reviewed_script(tmp_path, (
+        "import json, os, resource as r\n"
+        "shm = os.statvfs('/dev/shm')\n"
+        "print(json.dumps([r.getrlimit(r.RLIMIT_NPROC), r.getrlimit(r.RLIMIT_FSIZE), shm.f_blocks * shm.f_frsize]))\n"))
+    tasks, files, shared = json.loads(output)
+    assert tasks[0] == tasks[1] and 0 < tasks[0] - sandbox_git.SANDBOX_EXTRA_TASKS < 100_000
+    assert files == [sandbox_git.SANDBOX_FILE_LIMIT] * 2
+    assert shared <= 512 * 2**20
+
+
+@_LINUX
+def test_reviewed_run_cannot_raise_its_limits_or_fill_shared_memory(tmp_path):
+    output = _reviewed_script(tmp_path, (
+        "import resource as r\n"
+        "for kind in (r.RLIMIT_NPROC, r.RLIMIT_FSIZE, r.RLIMIT_AS):\n"
+        "    soft, hard = r.getrlimit(kind)\n"
+        "    try: r.setrlimit(kind, (soft, hard + 1)); print('elevou')\n"
+        "    except (OSError, ValueError): pass\n"
+        "try:\n"
+        "    with open('/dev/shm/enche', 'wb') as stream:\n"
+        "        for _ in range(600): stream.write(bytes(2**20))\n"
+        "    print('encheu')\n"
+        "except OSError: print('limite')\n"))
+    assert output.split() == ["limite"]
+
+
+@_LINUX
+@pytest.mark.skipif(sys.platform == "linux" and os.getuid() == 0, reason="the kernel exempts root from RLIMIT_NPROC")
+def test_fork_loop_stops_at_the_task_limit(tmp_path):
+    output = _reviewed_script(tmp_path, (
+        "import os, time\nn = 0\ntry:\n    while n < 3000:\n        if os.fork() == 0: time.sleep(3); os._exit(0)\n"
+        "        n += 1\nexcept OSError: pass\nprint(n)\n"))
+    assert 0 < int(output) <= sandbox_git.SANDBOX_EXTRA_TASKS
+
+
+@_LINUX
+def test_memory_limit_tolerates_a_child_that_lowered_its_own(monkeypatch):
+    import resource
+    calls = []
+
+    def prlimit(pid, kind, limits=None):
+        calls.append(limits)
+        if limits is not None:
+            raise ValueError("not allowed to raise maximum limit")
+        return (resource.RLIM_INFINITY, resource.RLIM_INFINITY)
+
+    monkeypatch.setattr(resource, "prlimit", prlimit)
+    processes._limit_memory(os.getpid(), 2**30)
+    assert calls == [None, (2**31, 2**31)]

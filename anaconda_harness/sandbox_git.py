@@ -27,6 +27,8 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
 
 
 SANDBOX_RAM_LIMIT = 2 * 2**30
+SANDBOX_FILE_LIMIT = 4 * 2**30  # Per file. A runaway write in the checkout uses the disk of the host.
+SANDBOX_EXTRA_TASKS = 512  # Processes and threads that a reviewed run may add on Linux.
 
 
 def _wait(process, timeout_s: float) -> int:
@@ -50,6 +52,31 @@ def _wait(process, timeout_s: float) -> int:
         os.close(fd)
 
 
+def _user_tasks() -> int:
+    """Count this user's processes and threads. Older kernels charge RLIMIT_NPROC for all of them."""
+    total, uid = 0, str(os.getuid())
+    for entry in os.scandir("/proc"):
+        if entry.name.isdigit():
+            try:
+                with open(f"/proc/{entry.name}/status", encoding="utf-8", errors="replace") as status:
+                    fields = dict(line.split(":", 1) for line in status if line.startswith(("Uid:", "Threads:")))
+                if fields["Uid"].split()[0] == uid:
+                    total += int(fields["Threads"])
+            except (OSError, KeyError, ValueError, IndexError):
+                continue  # The process exited during the scan.
+    return total
+
+
+def _limit_tasks_and_files() -> None:
+    """Stop a fork loop or an endless write before it reaches the host. The kernel exempts root from the task limit."""
+    import resource
+    for kind, value in ((resource.RLIMIT_NPROC, _user_tasks() + SANDBOX_EXTRA_TASKS),
+                        (resource.RLIMIT_FSIZE, SANDBOX_FILE_LIMIT)):
+        hard = resource.getrlimit(kind)[1]
+        cap = value if hard == resource.RLIM_INFINITY else min(value, hard)
+        resource.setrlimit(kind, (cap, cap))
+
+
 def _supervise_linux(timeout_s: float, argv: list[str]) -> int:
     """Run in a dedicated interpreter. Resource limits and child adoption must stay local."""
     import resource
@@ -60,6 +87,7 @@ def _supervise_linux(timeout_s: float, argv: list[str]) -> int:
     cap = min(n for n in limits if n != resource.RLIM_INFINITY)
     resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    _limit_tasks_and_files()
     with open("status.jsonl", "xb") as status:
         fd = status.fileno()
         with subprocess.Popen([argv[0], "--json-status-fd", str(fd), *argv[1:]], pass_fds=(fd,)) as process:
@@ -355,6 +383,7 @@ def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path
     """Build a new root from the runtime, a disposable checkout and explicit evaluation files."""
     args = [_BWRAP, "--unshare-all", "--unshare-user", "--new-session", "--die-with-parent",
             "--cap-drop", "ALL", "--clearenv", "--proc", "/proc", "--dev", "/dev",
+            "--size", str(512 * 2**20), "--tmpfs", "/dev/shm",
             "--size", str(512 * 2**20), "--tmpfs", "/tmp", "--dir", "/tmp/home"]
     path = os.pathsep.join((str(Path(sys.executable).parent), "/usr/bin", "/bin"))
     for key, value in minimal_environment({"PATH": path, "LANG": "C.UTF-8"}, "/tmp/home").items():
