@@ -433,7 +433,7 @@ def test_sources_confirmation_rich_shows_size_ranges_and_scope(capsys, rich_tty,
     context = SimpleNamespace(
         revision=SimpleNamespace(root="repo", commit="c" * 40, scope="src"), paths=("src/a.py",),
         reference_paths=(), lines_by_path=(("src/a.py", (1, 2, 4, 5, 6, 7, 8, 9)),), restorable=(),
-        may_reduce=False, size_bytes=4200)
+        may_reduce=False, size_bytes=4200, notes=())
     prompts = []
     monkeypatch.setattr(terminal, "_ask", lambda prompt: prompts.append(prompt) or "yes")
     assert session.confirm_sources(context) is True

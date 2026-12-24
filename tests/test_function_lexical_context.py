@@ -13,13 +13,15 @@ from anaconda_harness.slicing import contract_source
 @pytest.mark.parametrize("size, question, scoped, accepted", [
     (48 * 1024 + 1, "Confira calcular().", "src/grande.py", True),
     (64 * 1024, "Confira calcular() em src/grande.py.", "src/grande.py", True),
-    (64 * 1024 + 1, "Confira calcular() em src/grande.py.", "src/grande.py", False),
-    (48 * 1024 + 1, "Confira src/grande.py.", "src/grande.py", False),
-    (48 * 1024 + 1, "Confira calcular() em src/grande.py.", "src", False),
+    (64 * 1024 + 1, "Confira calcular() em src/grande.py.", "src/grande.py", True),
+    (48 * 1024 + 1, "Confira src/grande.py.", "src/grande.py", True),
+    (48 * 1024 + 1, "Confira calcular() em src/grande.py.", "src", True),
+    (256 * 1024 + 1, "Confira calcular() em src/grande.py.", "src", False),
+    (256 * 1024 + 1, "Confira src/grande.py.", "src/grande.py", False),
     (48 * 1024 + 1, "Confira calcular() em src/outro.py.", "src/grande.py", False),
     (48 * 1024 + 1, "Confira calcular() e outro().", "src/grande.py", False),
 ])
-def test_large_python_blob_is_previewed_only_for_one_named_function(tmp_path, monkeypatch, size, question, scoped, accepted):
+def test_large_python_blob_is_previewed_without_its_unrelated_text(tmp_path, monkeypatch, size, question, scoped, accepted):
     path = "src/grande.py"
     dependency = "from decimal import Decimal\n"
     body = "def calcular():\n    return Decimal(1)\n"

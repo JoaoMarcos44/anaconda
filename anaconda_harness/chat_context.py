@@ -157,6 +157,8 @@ class SourceContext:
     # that block sends them again; the confirmation lists them, so the fallback stays within what was confirmed.
     restorable: tuple[tuple[str, tuple[int, ...]], ...] = ()
     fit_factory: Callable[[int], SourceContext | None] | None = field(default=None, repr=False, compare=False)
+    # What the text tells the model about files or definitions left out. The confirmation shows the same lines.
+    notes: tuple[str, ...] = ()
 
     def __post_init__(self):
         # The envelope legend heads the text once, so size, budget and selection_id all count it.
