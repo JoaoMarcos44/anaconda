@@ -253,16 +253,63 @@ _PORTUGUESE_LABELS = {
     "provider_usage": "Consumo informado", "input_tokens": "Tokens de entrada",
     "cached_input_tokens": "Tokens lidos do cache", "output_tokens": "Tokens de saída",
     "corpus": "Corpus", "corpus_sha256": "SHA-256 do corpus", "cases": "Casos", "contract": "Contrato", "source": "Fonte",
-    "loggedIn": "Sessão ativa",
+    "loggedIn": "Sessão ativa", "logged_in": "Sessão ativa",
+    "provenance": "Origem", "evidencias": "Evidências", "references": "Referências", "role": "Papel",
+    "attempt_id": "ID da tentativa", "attempts": "Tentativas", "request_id": "ID do pedido", "selection_id": "ID da seleção",
+    "requested_model": "Modelo pedido", "reported_model": "Modelo informado", "observed_models": "Modelos observados",
+    "session_id": "ID da sessão", "provider_session_id": "ID da sessão", "invocation_id": "ID da chamada",
+    "configuration_sha256": "SHA-256 da configuração", "request_configuration_sha256": "SHA-256 do pedido",
+    "response_sha256": "SHA-256 da resposta", "binary_sha256": "SHA-256 do programa", "identity_status": "Identidade do modelo",
+    "client": "Cliente", "cli_version": "Versão da CLI", "provider_execution": "Execução", "provider_calls": "Chamadas ao provedor",
+    "evaluation_status": "Avaliação", "outcome": "Desfecho", "category": "Categoria", "phase": "Etapa",
+    "usage": "Consumo", "usage_source": "Origem do consumo", "prompt_bytes": "Bytes do prompt", "source_bytes": "Bytes das fontes",
+    "elapsed_ms": "Duração (ms)", "total_tokens": "Total de tokens", "cache_creation_input_tokens": "Tokens gravados no cache",
+    "cache_write_input_tokens": "Tokens gravados no cache", "budgets": "Orçamentos", "budget_status": "Situação do orçamento",
+    "known": "Conhecido", "limit": "Limite", "remaining": "Restante", "unknown_receipts": "Recibos sem consumo",
+    "policy": "Política", "allow": "Permitidos", "deny": "Bloqueados", "allow_send": "Envio permitido", "configured": "Configurada",
+    "current_policy": "Política atual", "event": "Evento", "type": "Tipo", "revision": "Revisão", "revisions": "Revisões",
+    "recorded_at": "Registrado em", "created_at": "Criado em", "updated_at": "Atualizado em", "next_action": "Próxima ação",
+    "stop_reason": "Motivo da parada", "completion_reason": "Motivo da conclusão", "targets": "Alvos", "configs": "Configurações",
+    "audits": "Análises", "unlinked_audits": "Análises sem vínculo", "unlinked_audits_truncated": "Há mais análises sem vínculo",
+    "sources": "Fontes", "source_validation": "Conferência das fontes", "line_ranges": "Linhas", "dependencies": "Dependências",
+    "controls": "Controles", "blob_oid": "Objeto Git", "git_blobs": "Objetos Git", "scanned_git_blobs": "Objetos Git examinados",
+    "baselines": "Referências anteriores", "authorized_directory": "Pasta autorizada", "authorized": "Autorizado",
+    "alternatives": "Alternativas", "stale": "Desatualizado", "stale_reasons": "Motivos da desatualização",
+    "can_rebase": "Pode ser atualizado", "receipt_seal": "Selo do recibo", "receipt_integrity": "Integridade do recibo",
+    "evidence_seal": "Selo da evidência", "context_omissions": "Omissões do contexto", "metrics": "Métricas",
+    "scanned": "Examinados", "syntax_error": "Erro de sintaxe", "count": "Quantidade", "fields": "Campos", "metadata": "Metadados",
+    "receipt_version": "Versão do recibo", "mode": "Modo", "synthetic": "Sintético", "association": "Associação", "authenticity": "Autenticidade", "groups": "Grupos",
+    "binary": "Programa", "auth_method": "Forma de login", "auth_preference": "Preferência de login", "auth_provider": "Conta",
+    "auth_route_compatible": "Login compatível", "observed_plan": "Plano informado", "review_budget": "Orçamento da revisão",
+    "upper": "Limite superior", "lower": "Limite inferior", "upper_inclusive": "Inclui o limite superior",
+    "mean_confidence": "Confiança média", "observed_fraction": "Fração observada", "calibration": "Calibração", "bins": "Faixas",
+    "precision": "Precisão", "recall": "Recall", "tp": "Acertos (TP)", "fp": "Falsos positivos (FP)", "fn": "Perdidos (FN)",
+    "ece": "ECE", "brier_score": "Brier",
 }
 # Fixed words of the saved records, by key, for the same interface. The JSON output keeps the originals.
 _PORTUGUESE_VALUES = {
-    "state": STATES,
-    "status": {"verified": "conferido", "same_line": "mesma linha", "moved_line": "mudou de linha",
+    "state": {**STATES, "started": "iniciada", "completed": "concluída", "interrupted": "interrompida", "failed": "falhou"},
+    "identity_status": {"matched": "confere com o modelo pedido", "mismatch": "diverge do modelo pedido",
+                        "unreported": "não informada", "not_reported": "não informada", "not_observed": "não observada"},
+    "evaluation_status": {"verified": "conferida", "inconclusive": "inconclusiva"},
+    "outcome": {"completed": "concluída", "interrupted": "interrompida", "failed": "falhou", "timeout": "tempo esgotado",
+                "integrity_mismatch": "resposta diferente do recibo", "model_mismatch": "modelo diferente do pedido",
+                "model_unverified": "modelo não confirmado"},
+    "from": STATES, "to": STATES, "authenticity": {"not_established": "não comprovada"},
+    "coverage": {"execution_and_attempt_metadata": "execução e dados da tentativa",
+                 "execution_and_binding": "execução e vínculo", "none": "nenhuma"},
+    "category": {"integrity": "integridade", "identity": "identidade do modelo", "authentication": "login",
+                 "authorization": "acesso ao modelo", "permission": "permissão", "unexpected_tool": "ferramenta inesperada",
+                 "incomplete_context": "contexto incompleto", "safety_refusal": "recusa do modelo", "usage_limit": "limite de uso",
+                 "incomplete_response": "resposta incompleta", "cancelled": "cancelada", "infrastructure": "infraestrutura"},
+    "role": {"source": "origem", "sink": "destino", "guard": "proteção", "call": "chamada", "definition": "definição",
+             "context": "contexto"},
+    "status": {"active": "ativo", "paused": "pausado", "completed": "concluído", "unsealed": "sem selo", "verified": "conferido", "same_line": "mesma linha", "moved_line": "mudou de linha",
                "evidence_changed": "trecho alterado", "ambiguous": "mais de uma ocorrência",
                "out_of_coverage": "fora da cobertura"},
     "kind": {"hypothesis": "hipótese", "source_quote": "citação do código", "human_decision": "decisão humana",
-             "imported_test_coverage": "cobertura de teste importada", "review_execution": "execução da revisão"},
+             "imported_test_coverage": "cobertura de teste importada", "review_execution": "execução da revisão",
+             "conversation": "conversa", "audit": "auditoria"},
     "relation": {"cites": "cita", "covers": "cobre", "assesses": "avalia", "supports": "sustenta",
                  "contradicts": "contradiz", "inconclusive": "inconclusiva", "alternative_to": "alternativa a",
                  "observed_in": "observada em"},
@@ -301,6 +348,11 @@ def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
     if not client.get("cli_available"):
         return Note(f"Falta: instalar o {destination} e conferir o PATH.", "warn")
     return Note(f"{destination} instalado. Login: confira com {'anaconda login' if one_shot else '/login'}", "info")
+
+
+def _shown_value(key: str, value: str) -> str:
+    """A fixed word of a saved record in the interface language."""
+    return (_PORTUGUESE_VALUES.get(key, {}).get(value) if language() == "pt" else None) or _safe(value).replace("_", " ")
 
 
 def _label(key) -> str:

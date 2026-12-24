@@ -106,8 +106,12 @@ _LOCAL_ONLY = re.compile(
 _SEND_NOTHING = re.compile(
     r"\b(?:nao|sem|nunca)\s+envi(?:e|ar|em)\s+(?:nada|codigo|(?:o|meu|nenhum)\s+codigo|as\s+fontes|(?:o|os)\s+arquivos?)\b|"
     r"\b(?:(?:do\s+not|dont|don't|never)\s+send|without\s+sending)\s+(?:anything|(?:any|my|the)\s+(?:code|files?|sources?))\b|"
-    r"\b(?:apenas|somente|so)\s+localmente\b|\b(?:local\s+only|only\s+locally)\b"
+    r"\b(?:apenas|somente|so)\s+localmente\b|\b(?:local\s+only|only\s+locally)\b|"
+    r"\b(?:no|sin)\s+envi(?:es|ar|e)\s+(?:nada|el\s+codigo|mi\s+codigo)\b|\bsolo\s+localmente\b|"
+    r"\bn'envo(?:ie|yez)\s+(?:rien|pas\s+(?:le|mon)\s+code)\b|\bsans\s+rien\s+envoyer\b|"
+    r"\b(?:sende|schicke?)\s+nichts\b|\bnichts\s+(?:senden|schicken|gesendet)\b|\bnon\s+inviare\s+(?:niente|nulla)\b"
 )
+_SEND_NOTHING_WORDS = ("不要发送", "别发送", "不要發送", "送信しない", "送らないで", "보내지 마", "전송하지 마")
 _NEGATED_PREVIEW = re.compile(
     r"\b(?:nao|nunca|never|dont|don't|do not)\s+"
     r"(?:(?:faca|mostre|gere|show|make|generate)\s+)?(?:(?:uma|a|the)\s+)?"
@@ -203,7 +207,8 @@ def _repository(text: str) -> str | None:
 
 def keep_local(text: str) -> None:
     """A question always goes to the model: refuse the one that says to send nothing. /ask still sends it."""
-    if _SEND_NOTHING.search(_normalize(text)):
+    normalized = _normalize(text)
+    if _SEND_NOTHING.search(normalized) or any(_normalize(words) in normalized for words in _SEND_NOTHING_WORDS):
         raise ValueError("You asked to send nothing, and a question always goes to the model. Use /search or /read to look "
                          "locally, or /ask TEXT to send it.")
 

@@ -102,7 +102,7 @@ class TerminalLocalViewsTests(unittest.TestCase):
         self.assertIn("first 60", text)
         self.assertIn("/read", text)
         self.assertIn("Excluded", text)
-        self.assertIn("none recorded", text)
+        self.assertIn("no files", text)
         self.assertNotIn("Languages by filename", text)
 
     def test_local_views_escape_control_characters_and_omit_raw_content(self):

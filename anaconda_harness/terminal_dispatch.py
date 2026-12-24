@@ -20,7 +20,7 @@ from .local_tools import benchmark, benchmark_cases
 from .locking import audit_lock
 from .review import DESTINATIONS, validate_settings
 from .session_state import checkpoint, resume
-from .snapshot import repository_root
+from .snapshot import repository_context, repository_revision, repository_root
 from .theme import Field, Line, Note, Spans, Title, emit
 from .reader import LookupCache
 from .triage import AstCache
@@ -113,6 +113,20 @@ def _configure_language(arg, *, one_shot: bool = False):
     emit(*blocks)
 
 
+def _show_place(session: Session, command: str) -> None:
+    """Where the session is, for /repo and /escopo without a path."""
+    root, state = repository_context(session.repo)
+    if state != "repo":
+        emit(Note(repository_hint(session.repo, console=True) or "This folder is not a Git repository.", "warn"),
+             Line("Use /repo PATH, or type “List local repositories”.", "muted"))
+        return
+    emit(Field("Repository", _path_label(root)), Field("Commit", repository_revision(root)[1][:12]),
+         Field("Scope", "root" if session.scope == "." else _path_label(session.scope)),
+         Field("Git sources in chat", "on" if session.use_sources else "off", tone="ok" if session.use_sources else "muted"),
+         Line("Use /repo PATH to change it, or type “List local repositories”." if command == "/repo" else
+              "Use /scope PATH to choose a folder or a file, or /scope . for the whole repository.", "muted"))
+
+
 def _configure_sources(session: Session, arg):
     if arg:
         if arg.casefold() not in {"on", "off"}:
@@ -180,7 +194,7 @@ def _architecture(session: Session):
     else:
         print(f"\n{tr('Arquitetura')} · {_path_label(graph['scope'])} · {_safe(graph['commit'][:12])}")
         for directory in graph["directories"]:
-            print(tr(f"  {_path_label(directory['path'])}  ({directory['direct_files']} arquivos diretos)"))
+            print(tr(f"  {_path_label(directory['path'])}  ({_count(directory['direct_files'], 'arquivo direto', 'arquivos diretos')})"))
         print(tr("Dependências Python"))
         for edge in graph["edges"]:
             print(f"  {_safe(edge['source'])} → {_safe(edge['target'])}")
@@ -313,6 +327,9 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     # A patch request is free text. Its opening quote may be part of a code example.
     arg = value if command in {"/implementar", "/criar"} else _argument(
         value, with_line=command in {"/ler", "/fatiar"}, preserve_spaces=command in SOURCE_PATH_COMMANDS)
+    if command in {"/repo", "/escopo"} and not value and not session.one_shot and _rich():
+        _show_place(session, command)
+        return
     if not arg and param and (value or not param.startswith("[")):
         raise _usage_error(command, one_shot=session.one_shot, extra=False)
     if arg and param.lstrip("[").startswith("AUDIT_ID"):
@@ -320,7 +337,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     if param.startswith("[AUDIT_ID") and not arg:
         arg = session.audit_id
         # A new console session reuses the last analysis; a one-shot command keeps its error (and exit code).
-        use_latest = command in {"/findings", "/relatorio"} and not session.investigation_id and not session.one_shot
+        use_latest = not session.investigation_id and not session.one_shot
         if not arg and use_latest:
             arg = terminal_history.latest_audit(session)
             if arg:
@@ -347,9 +364,12 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     elif command == "/login":
         _login(session, arg)
     elif command == "/tentativas":
-        result = session.run_cli([f"--attempts={arg}"] if arg else ["--attempts"])
+        prefix = terminal_history.attempt_prefix(arg or "")
+        result = session.run_cli([f"--attempts={arg}"] if arg and not prefix else ["--attempts"])
         if result is not None:
-            if result["attempts"]:
+            if result["attempts"] and (prefix or _rich() and not arg):
+                terminal_history.show_attempts(result["attempts"], prefix)
+            elif result["attempts"]:
                 _fields(result["attempts"])
             else:
                 emit(Note("Nenhuma tentativa encontrada no histórico local.", "info"),

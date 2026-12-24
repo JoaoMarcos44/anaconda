@@ -26,6 +26,8 @@ _EXAMPLES = {
 
 
 def _entry(command: str, purpose: str) -> Spans:
+    if not command.startswith(("/", "anaconda ")):
+        command = tr(command)  # a request in plain words, to type in the language of the interface
     return Spans((("", "  "), ("brand", command), ("muted", " --- "), ("", tr(purpose))), hang=4)
 
 

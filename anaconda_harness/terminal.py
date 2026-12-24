@@ -717,6 +717,8 @@ class Session:
                 return None
             result = self.execute_command(*parsed)
             following = (_NEXT_CODEX if self.provider == "codex" else {}).get(parsed[0], _NEXT.get(parsed[0]))
+            if parsed[0] in {"/repo", "/escopo"} and not parsed[1]:
+                following = None  # It only showed the current place, with its own next step.
             if result is not False and _rich() and following:
                 emit(Line(following, "muted"))
             return result
