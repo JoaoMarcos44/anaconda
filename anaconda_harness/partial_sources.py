@@ -7,10 +7,12 @@ from pathlib import PurePosixPath
 from . import envelope, file_overview, scope_lookup, snapshot as snapshots, usage_context
 from .chat_context import _refuse_secrets
 from .context_callers import (
-    _companions_named, _definition_alone, _oversized_definitions, _oversized_note, _same_name_note, _with_companions,
+    _INFERENCE_SUFFIXES, _companions_named, _definition_alone, _files_naming, _oversized_definitions, _oversized_note,
+    _read_all, _same_name_note, _with_companions,
 )
 from .question_target import _Frame
-from .question_usage import asked_usage
+from .question_focus import named_words
+from .question_usage import asked_usage, asks_about_tests, asks_comparison
 from .snapshot import MAX_FILE_BYTES, _scope
 from .target_context import _FILE_TARGET_CONTEXT, _excerpt_context
 
@@ -64,7 +66,8 @@ def _usage_context(index, revision, budget, filenames, question):
             return None  # The usual route says which file is absent or ambiguous.
         path, = matches
     try:
-        selected = usage_context.select(index, revision, budget - _NOTE_BYTES, name, path, declared=not written_as_code)
+        selected = usage_context.select(index, revision, budget - _NOTE_BYTES, name, path, declared=not written_as_code,
+                                       tests=asks_about_tests(question))
     except Exception:  # noqa: BLE001 - a refinement over untrusted text: the usual routes answer instead
         return None
     if selected is None:
@@ -87,6 +90,18 @@ def _oversized_context(index, revision, budget, path, names):
             context = None  # Without a proven excerpt the definition goes alone.
     context = context or _definition_alone(revision, target, source, budget)
     return context and _with_companions(context, others, budget)
+
+
+def _with_compared(context, index, question, resolved, budget):
+    """The other names of a comparison: "compare total() com `Caixa.fechar`" cannot be answered with one of them."""
+    known = {scope_lookup.split(name)[1] for name in resolved}
+    others = [name for name in named_words(question) if scope_lookup.split(name)[1] not in known]
+    if not others or not asks_comparison(question):
+        return context
+    paths = [path for path in index.entries if path.casefold().endswith(_INFERENCE_SUFFIXES)]
+    files = (_files_naming if scope_lookup.exceeds_capture(index, paths) else lambda *found: _read_all(*found[:2]))(
+        index, paths, others) or {}
+    return _with_companions(context, _companions_named(files, others), budget)
 
 
 def _with_oversized(context, index, names, known, budget):

@@ -40,6 +40,10 @@ class LookupCache:
             self.search_paths = frozenset()
 
 
+# Pages stay on this machine, so a file above the capture limit can still be read.
+MAX_READ_BYTES = 1024 * 1024
+
+
 def _unavailable() -> ValueError:
     return ValueError("Arquivo indisponível no escopo permitido.")
 
@@ -132,19 +136,24 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
                                permits=lambda candidate: candidate == normalized_path and policy.includes(candidate))
     if index.repo != root or index.commit != commit:
         raise RevisionChanged("HEAD mudou. Tente novamente.")
-    entry = index.entries.get(normalized_path)
+    large = normalized_path in index.oversized
+    entry = index.oversized[normalized_path] if large else index.entries.get(normalized_path)
     if entry is None or entry.oid != oid:
         raise _refused(index.skipped)
     if cache is not None:
         cache.bind(index, location, normalized_scope, data_dir, policy, include_config)
-    captured = snapshot.read_inventory(index, [normalized_path], cache=cache.blobs if cache is not None else None)
-    if normalized_path not in captured.files:
-        raise _refused(captured.skipped)
-
-    source = captured.files[normalized_path]
+    if large:
+        source, reason = snapshot.oversized_text(index, normalized_path, MAX_READ_BYTES)
+        if source is None:
+            raise _refused({reason: 1})
+    else:
+        captured = snapshot.read_inventory(index, [normalized_path], cache=cache.blobs if cache is not None else None)
+        if normalized_path not in captured.files:
+            raise _refused(captured.skipped)
+        source = captured.files[normalized_path]
     lines = physical_lines(source)
     flags = privacy_flags({normalized_path: source})
-    if cache is not None:
+    if cache is not None and not large:
         cache.keep(index, normalized_path, None if flags else source)
     result = {"path": display_path(normalized_path), "commit": commit, "start": start,
               "total_lines": len(lines), "lines": [], "next_line": None, "withheld": bool(flags)}

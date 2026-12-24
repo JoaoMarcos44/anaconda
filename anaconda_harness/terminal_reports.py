@@ -68,7 +68,7 @@ def _nothing_analyzed(result: dict, one_shot: bool = False) -> Note | None:
     skipped = {reason: number for reason, number in result["coverage"].get("skipped", {}).items()
                if number and reason not in _ROUTINE_SKIPS}
     if sum(skipped.values()) == 1 and next(iter(skipped)) in _SKIP_WHY:
-        why = _cli(_SKIP_WHY[next(iter(skipped))], one_shot)
+        why = tr(_cli(_SKIP_WHY[next(iter(skipped))], one_shot))
         return Note(f"No Python files analyzed. The only file was skipped due to {why}.", "warn")
     if skipped:
         return Note("No Python files analyzed. Check the exclusions below.", "warn")
@@ -77,7 +77,7 @@ def _nothing_analyzed(result: dict, one_shot: bool = False) -> Note | None:
 
 def _omission(reason, one_shot: bool) -> str:
     why = _SKIP_WHY.get(reason)
-    return f"skipped due to {_cli(why, one_shot)}" if why else "skipped for another reason"
+    return f"skipped due to {tr(_cli(why, one_shot))}" if why else "skipped for another reason"
 
 
 def _skipped_notes(result: dict, paths_by_reason: dict, one_shot: bool = False) -> list:
@@ -577,6 +577,10 @@ def _search_function_hint(found: dict, query: str, one_shot: bool) -> Line | Non
     if count is None:
         return None
     if not count:
+        if methods := coverage.get("qualified_methods"):
+            listed, first = ", ".join(map(_safe, methods[:_LISTED])), _safe(methods[0])
+            return Line(f"There are methods with this name: {listed}. Use anaconda search defs:{first} to see one." if one_shot
+                        else f"There are methods with this name: {listed}. Use /search defs:{first} to see one.", "muted")
         if found.get("direction") == "defs":
             return Line("No matching declaration was identified in this batch.", "muted")
         return Line("No matching module function was identified in this batch.", "muted")

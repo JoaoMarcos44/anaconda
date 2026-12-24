@@ -9,10 +9,12 @@ from .conversation import MAX_PAIRS, SourceContext
 from .display import safe_text as _safe
 from .i18n import tr, word
 from .provider_usage import TOTAL_INPUT, token_counts
+from .snapshot import repository_root
 from .review import DESTINATIONS
 from .theme import Block, Field, Item, Line, Note, Spans, Title, emit
 
 from .terminal_views import _count, _path_label, _working
+from .worktree import uncommitted
 
 if TYPE_CHECKING:
     from .terminal import Session
@@ -120,9 +122,23 @@ def preview_prompt(session: Session, question: str, *, include_tokens: bool = Fa
             where = "whole file" if lines is None else "lines " + _ranges(lines)
             blocks.append(Item(f"{_path_label(path)} ({where})"))
         blocks += _source_notes(preview.notes)
+        blocks += uncommitted_note(repository_root(session.repo), preview.commit, [path for path, _ in preview.lines_by_path])
     if preview.turns or preview.excerpts:
         blocks.append(Line("Use /clear keep 0 to remove previous turns and excerpts while keeping Git context.", "muted"))
     emit(*blocks, Note("No data was sent.", "info"))
+
+
+_MAX_RANGES = 24
+_LISTED = 5
+
+
+def uncommitted_note(root, commit, paths) -> list[Block]:
+    """Sources come from the commit: say which of them were edited since, because the answer will not see that."""
+    if not (changed := uncommitted(root, commit, paths)):
+        return []
+    named = ", ".join(map(_path_label, changed[:_LISTED])) + (f" and {len(changed) - _LISTED} more" if len(changed) > _LISTED else "")
+    return [Note(f"Changes without a commit in {_count(len(changed), 'file', 'files')} are not sent: {named}. "
+                 "Commit them to include them.", "warn")]
 
 
 def _source_notes(notes) -> list[Block]:
@@ -144,15 +160,22 @@ def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ..
     ]
     blocks += [Item(_path_label(path) + (" (reference)" if path in context.reference_paths else ""))
                for path in context.paths]
-    excerpts = [(path, lines) for path, lines in context.lines_by_path if lines is not None]
+    excerpts, summarized = [(path, lines) for path, lines in context.lines_by_path if lines is not None], False
     for path, lines in excerpts:
         where = f" in {_path_label(path)}" if len(excerpts) > 1 else ""
         rows = _ranges(lines) if theme.mode().rich else ", ".join(map(str, lines))
+        if theme.mode().rich and rows.count(",") >= _MAX_RANGES:
+            # An outline has hundreds of parts. The count and the span say more than a screen of numbers.
+            rows = f"{len(lines)} lines in {rows.count(',') + 1} parts, from {lines[0]} to {lines[-1]}"
+            summarized = True
         blocks.append(Field(f"Selected lines{where}", rows, indent="  "))
     for path, lines in context.restorable:
         blocks.append(Note(f"Imports in {_path_label(path)} covered by dependencies may be sent if a dependency "
                            "is omitted. Lines: " + ", ".join(map(str, lines)), "info"))
+    if summarized:
+        blocks.append(Line("Run /budget preview QUESTION to list every line.", "muted"))
     blocks += _source_notes(context.notes)
+    blocks += uncommitted_note(revision.root, revision.commit, context.paths)
     if context.may_reduce:
         subset = "these lines" if excerpts else ("these files" if len(context.paths) > 1 else "this file")
         blocks.append(Note(f"The size limit may restrict the request to part of {subset}.", "warn"))

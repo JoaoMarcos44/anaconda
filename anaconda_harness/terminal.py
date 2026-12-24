@@ -198,6 +198,8 @@ class Session:
             elif inconclusive:  # a safety signal: shorter after the first time, never hidden
                 emit(Line(f"{theme.glyph('warn', theme.mode())} {tr(_IDENTITY_AGAIN)}", "muted"))
             emit(*_answer_blocks(result, self.provider, self.model, first=len(self.chat.history) <= 1))
+            if result.get("selected") and not confirmed and self.chat.context:  # the confirmation has already said it
+                emit(*terminal_chat.uncommitted_note(self.chat.context.revision.root, result["commit"], result["selected"]))
         self.identity_warned = self.identity_warned or inconclusive
         if privacy_flags({"answer": result["answer"]}):  # the conversation keeps no turn with a possible secret
             emit(Note(_NOT_KEPT, "info"))

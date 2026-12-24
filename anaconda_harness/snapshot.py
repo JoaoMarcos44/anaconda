@@ -28,6 +28,8 @@ MAX_FILE_BYTES = 48 * 1024
 MAX_EXACT_PYTHON_BYTES = 64 * 1024
 MAX_EXACT_JAVA_BYTES = 96 * 1024
 MAX_TOTAL_BYTES = 96 * 1024
+# A larger file never goes whole. Up to this size its definitions are parsed, and one of them can be used alone.
+MAX_EXCERPT_FILE_BYTES = 256 * 1024
 MAX_FILES = 32
 DEFAULT_REVIEW_BYTES = 32_000
 MAX_TREE_ENTRIES = 50_000
@@ -538,6 +540,15 @@ def scan(index: Inventory, entries: dict[str, Entry], deadline: float) -> Genera
         used += entry.size
     if rows:
         yield from _blobs(index.repo, rows, env, deadline)
+
+
+def oversized_text(index: Inventory, path: str, limit: int) -> tuple[str | None, str]:
+    """(text, "") of a file above the capture limit and up to `limit` bytes, for local use, or (None, reason)."""
+    entry = index.oversized.get(path)
+    if entry is None or path not in index.size_limits or entry.size > limit:
+        return None, "file_size"
+    (_, contents), = scan(index, {path: entry}, time.monotonic() + TIMEOUT_SECONDS)
+    return text_of(contents)
 
 
 def _read_files(repo: Path, candidates: list[tuple[str, Entry]], skipped: Counter[str],

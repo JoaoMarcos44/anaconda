@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from anaconda_harness import cli, conversation, retrieval, snapshot, terminal
+from anaconda_harness import cli, conversation, retrieval, scope_lookup, snapshot, terminal
 from anaconda_harness.experiment_data import fixture_repository
 
 
@@ -29,6 +29,12 @@ def project(tmp_path, request):
         files["src/erro.py"] = "def quebrado(:\n    pass\n"
     fixture_repository(repo, files, "Local definition search")
     return repo
+
+
+def limit_files_to(monkeypatch, size):
+    """Files above `size` are neither captured nor searched as large files."""
+    monkeypatch.setattr(snapshot, "MAX_FILE_BYTES", size)
+    monkeypatch.setattr(scope_lookup, "MAX_EXCERPT_FILE_BYTES", size)
 
 
 @pytest.fixture
@@ -183,7 +189,7 @@ def test_file_size_limit_reports_count_without_scope_hint(
         request.getfixturevalue("rich_tty")
     sizes = [(project / "src" / name).stat().st_size for name in ("preco.py", "alternativo.py", "loja.py")]
     assert sizes[0] < sizes[1] < sizes[2]
-    monkeypatch.setattr(snapshot, "MAX_FILE_BYTES", sizes[2 - omitted])
+    limit_files_to(monkeypatch, sizes[2 - omitted])
     description = f"per-file size limit exceeded in {omitted} " + ("file" if omitted == 1 else "files")
     session = terminal.Session(repo=project, scope="src", data_dir=tmp_path / "profile")
     session.execute("/search defs:total")
@@ -202,7 +208,7 @@ def test_file_size_limit_reports_count_without_scope_hint(
 def test_file_size_and_ast_limits_report_both_causes(project, tmp_path, search_args, capsys, monkeypatch, request, rich):
     if rich:
         request.getfixturevalue("rich_tty")
-    monkeypatch.setattr(snapshot, "MAX_FILE_BYTES", (project / "src" / "preco.py").stat().st_size)
+    limit_files_to(monkeypatch, (project / "src" / "preco.py").stat().st_size)
     monkeypatch.setattr(retrieval, "MAX_AST_NODES", 1)
     session = terminal.Session(repo=project, scope="src", data_dir=tmp_path / "profile")
     session.execute("/search defs:total")

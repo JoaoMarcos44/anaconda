@@ -9,7 +9,7 @@ from itertools import chain
 from .java_context import find_methods
 from .languages import language_for
 from .privacy import privacy_flags
-from .snapshot import inventory, read_inventory
+from .snapshot import MAX_EXCERPT_FILE_BYTES, inventory, oversized_text, read_inventory
 
 from .python_bindings import (
     _annotation_expressions, _concrete_definition, _definition_header, _direct_helper_spans, _function_names,
@@ -312,9 +312,14 @@ def committed_slice(revision, line):
     index = inventory(revision.location, path, permits=revision.policy.includes, exact_java=exact_java)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante o fatiamento.")
-    if path not in index.entries:
+    if path not in index.entries and path not in index.oversized:
         raise ValueError("Arquivo fora da seleção elegível.")
-    source = read_inventory(index, [path], exact_java=exact_java).files.get(path)
+    if path in index.oversized:
+        source, reason = oversized_text(index, path, MAX_EXCERPT_FILE_BYTES)
+        if reason == "file_size":
+            raise ValueError(f"O arquivo passa de {MAX_EXCERPT_FILE_BYTES // 1024} KiB e não aceita fatiamento. Use /ler {path}:{line}.")
+    else:
+        source = read_inventory(index, [path], exact_java=exact_java).files.get(path)
     if source is None or privacy_flags({path: source}):
         raise ValueError("O arquivo não está disponível para fatiamento após a verificação de privacidade.")
     if exact_java:
