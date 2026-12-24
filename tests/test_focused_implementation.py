@@ -211,11 +211,11 @@ def test_new_module_never_runs_as_pytest_target_and_test_still_runs_red_when_req
     monkeypatch.setattr(implementation, "_red_on_base",
                         lambda _root, _commit, _diff, paths: (calls.append(("red", paths)) or ([], {})))
     monkeypatch.setattr(implementation, "_green_on_candidate",
-                        lambda _root, _commit, _diff, paths: (calls.append(("green", paths)) or ([], {})))
+                        lambda _root, _commit, _diff, paths, new: (calls.append(("green", paths, new)) or ([], {})))
     reasons, _ = implementation._verify_in_worktree(None, "commit", ("pkg/tests/test_newmod.py",), "diff",
                                                      ["pkg/newmod.py", "pkg/tests/test_newmod.py"])
     assert not reasons
-    assert calls == [("red", ["pkg/tests/test_newmod.py"]), ("green", ["pkg/tests/test_newmod.py"])]
+    assert calls == [("red", ["pkg/tests/test_newmod.py"]), ("green", ["pkg/tests/test_newmod.py"], ("pkg/tests/test_newmod.py",))]
 
 
 def test_preview_under_denied_policy_cannot_send(focused_repo, monkeypatch):
