@@ -61,7 +61,7 @@ def test_cli_command_typo_is_a_usage_error_and_nothing_is_sent(argv, word, sugge
 
 
 @pytest.mark.parametrize("line", [
-    "analizar .", "analisa .", "historio", "histórico", "historicos", "achado", "acahdos", "achdos", "lente",
+    "analizar .", "analisa .", "historio", "históricu", "historicos", "achado", "acahdos", "achdos", "lente",
     "lentse", "investgar", "plnao", "privacidad", "audiatr", "auditr", "ajdua", "hitorico",
     "analizar src/app.py", "lentse ./src", "acahdos audit_0123456789abcdef", "historio -", "plnao src\\app",
 ])

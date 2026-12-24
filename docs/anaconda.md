@@ -317,6 +317,8 @@ Use `/patches` para localizar a proposta. Com `/patches PATCH_ID`, consulte o di
 
 Com `/testar PATCH_ID`, revise o diff completo e confirme com `sim` e o ID curto. O teste novo deve falhar na base e passar com a mudança em árvores de trabalho descartáveis. Os testes adicionais também precisam passar. A execução usa sua autoridade local. Revise o código antes de autorizá-la.
 
+O resultado só conta quando o próprio pytest termina e informa seu código. Um processo encerrado antes disso é recusado, mesmo com código 0. Todos os testes coletados nos arquivos novos precisam passar. Um teste novo pulado também rejeita a proposta. Candidato e pytest compartilham o processo, por isso a revisão do diff continua necessária.
+
 Se a verificação passar, `/testar` mantém o patch `VALIDADO` e os arquivos do projeto intactos. O histórico guarda a hora e os códigos de saída da última verificação bem-sucedida. Por exemplo, `base 1 · candidato 0` indica que o teste detectou o problema na base e passou após a mudança. Uma reprovação muda o estado para `REJEITADO`. Para gravar a mudança, use `/aplicar PATCH_ID` e reveja o diff. O ANACONDA repete os testes antes de alterar a árvore de trabalho, sem fazer commit. Nenhum dos dois comandos pede outra resposta ao modelo.
 
 Sem terminal interativo, `testar` e `aplicar` exigem `--yes-i-reviewed PATCH_ID` com o ID completo da proposta revisada. Em uma sessão iniciada com `--console`, a confirmação vale somente para o comando inicial. Enter ou Ctrl+C na confirmação do ID curto cancela a operação.
@@ -458,7 +460,13 @@ anaconda --repo C:\lab\meu-projeto --scope src --privacy --authorized
 
 Os caminhos são literais, relativos à raiz e comparados por componentes. Repita `--allow-path` ou `--deny-path` para informar várias regras. A negação tem precedência. Para permitir envio, substitua a política informando seus caminhos e `--send-mode allow`. Cada auditoria continua exigindo autorização do operador. O perfil inicial admite o escopo explícito da chamada. Um perfil separado tem regras próprias.
 
+Um caminho permitido é exato. Uma exclusão também cobre as outras grafias do mesmo nome: maiúsculas, minúsculas e acentos gravados de forma composta ou decomposta, como ocorre em commits feitos no macOS. Arquivos como `senhas.py` e `credenciais.json` ficam fora da seleção, assim como `passwords.py`.
+
+Se o banco do histórico local estiver danificado, os comandos informam o caminho e param sem alterar o arquivo. Restaure uma cópia ou mova o arquivo para começar outro histórico. O histórico novo não contém a política anterior. Defina a política de novo antes de permitir envios.
+
 A prévia de privacidade e a auditoria verificam o texto e os caminhos selecionados para o prompt. Um formato de credencial reconhecido no nome de arquivo ou de diretório também bloqueia o envio. A prévia oculta esse caminho. Para identificadores específicos da organização, configure exclusões no escopo. Cabeçalhos de chave privada, alguns formatos conhecidos de token e atribuições literais suspeitas bloqueiam o lote inteiro. Também bloqueiam o envio credenciais embutidas em URLs e DSNs (como `postgres://usuario:senha@host` ou `usuario:senha@tcp(host)`), senhas em strings de conexão (`;Password=…`) e chaves cujo último segmento é `pwd`, `pass` ou `passphrase`, inclusive em atribuições sem aspas de arquivos `.properties`, `.env`, `.ini`, `.cfg` e `.conf`. Marcadores, referências como `${DB_PASS}` ou `<senha>` e credenciais padrão em que a senha repete o usuário não bloqueiam. Os alertas mostram caminho, linha e regra. A operação online repete a verificação sobre o próprio lote antes de chamar o Codex. Os detectores são heurísticos e podem omitir formatos desconhecidos ou sinalizar exemplos sintéticos.
+
+A verificação acompanha a sintaxe das linguagens elegíveis, como `ENV` em Dockerfile, `set` em Batch e atribuições em Makefile, Zsh e Fish. Ela reconhece nomes em português, como `senha`, `segredo` e `chave_api`, e formatos publicados de token. Referências como `$DB_PASSWORD`, valores de exemplo e rótulos como `"senha": "Digite sua senha"` são ignorados. A verificação é heurística e pode deixar passar uma credencial em formato desconhecido.
 
 ## Executar uma auditoria
 

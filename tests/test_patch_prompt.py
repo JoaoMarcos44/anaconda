@@ -37,6 +37,15 @@ def _block(header=None, patch=DIFF):
     return json.dumps(header or FIELDS, ensure_ascii=False) + "\n<<<PATCH\n" + patch + "PATCH>>>\n"
 
 
+@pytest.mark.parametrize("separator", ["\x0c", "\x0b", "\x1c", "\x85", "\u2028"])
+def test_numbered_lines_match_git_when_a_line_holds_another_separator(separator):
+    source = f"a = 1\n{separator}\ndef soma():\n    return '{separator}'\n"
+    text = _request(target_files={"m.py": source})
+    assert "     3| def soma():" in text and "     4|     return" in text
+    assert "     5| " not in text
+    assert _request(target_files={"m.py": "a = 1\r\nb = 2\r\n"}).count("     2| b = 2") == 1
+
+
 def test_full_numbered_target_with_neighbors_and_map():
     text = _request()
     assert "     1| def soma(a, b):" in text

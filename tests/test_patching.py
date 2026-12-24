@@ -349,6 +349,20 @@ _ESCAPES = [
     ("exit(0)",),
     ("import pytest", "pytest.exit('fim', returncode=0)"),
     ("import atexit as a", "a.register(print)"),
+    ("__import__('os')._exit(0)",),
+    ("__import__(name='os')._exit(0)",),
+    ("import importlib", "importlib.import_module('os')._exit(0)"),
+    ("from importlib import import_module as carrega", "carrega('subprocess').run(['x'])"),
+    ("import os", "getattr(os, '_exit')(0)"),
+    ("getattr(__import__('os'), 'kill')(1, 9)",),
+    ("import sys", "sys.modules['os']._exit(0)"),
+    ("import os", "vars(os)['_exit'](0)"),
+    ("import os", "os.__dict__['_exit'](0)"),
+    ("import os", "os.system('x')"),
+    ("import os as o", "o.popen('x')"),
+    ("import os", "os.fork()"),
+    ("from os import posix_spawn",),
+    ("import pty",),
 ]
 
 
@@ -356,6 +370,36 @@ _ESCAPES = [
 @pytest.mark.parametrize("lines", _ESCAPES)
 def test_ast_resolves_aliases_and_rejects_forced_exit(path: str, lines) -> None:
     rejected(create(path, lines), "saída forçada")
+
+
+@pytest.mark.parametrize("lines", [
+    ("import importlib", "json = importlib.import_module('json')"),
+    ("valor = getattr(objeto, 'kill', None)",),
+    ("import os", "valor = getattr(os, nome, None)"),
+    ("dados = {'os': 1}", "valor = dados['os']", "outro = vars(dados)['system']"),
+    ("import platform", "nome = platform.system()"),
+])
+def test_dynamic_lookups_without_a_process_function_stay_allowed(lines) -> None:
+    result = validate(create("pkg/novo.py", lines))
+    assert result.accepted, result.reasons
+
+
+@pytest.mark.parametrize("line", ["from unittest import SkipTest", "np = pytest.importorskip('numpy')"])
+def test_reject_added_skip_exceptions(line) -> None:
+    rejected(create("tests/test_novo.py", ("import pytest", line)), "supressão")
+
+
+@pytest.mark.parametrize("char", ["\u202e", "\u2066", "\u2069"])
+def test_reject_added_bidirectional_controls_but_allow_removing_them(char) -> None:
+    line = f"acesso = 'usuario{char} # administrador'"
+    result = rejected(edit("pkg/modulo.py", added=(line,)), "bidirecional")
+    assert all(char not in reason for reason in result.reasons)
+    assert validate(edit("pkg/modulo.py", removed=(line,))).accepted is True
+
+
+@pytest.mark.parametrize("char", ["\u202e", "\u200b", "\u2028", "\ufeff"])
+def test_reject_invisible_characters_in_paths(char) -> None:
+    rejected(create(f"tests/test_a{char}b.py"), "")
 
 
 def test_ast_checks_parseable_edited_fragment() -> None:

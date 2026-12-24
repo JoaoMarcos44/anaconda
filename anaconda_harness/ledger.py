@@ -11,7 +11,7 @@ from uuid import uuid4
 from review_ledger.models import LedgerError as LedgerError
 from review_ledger.storage import Store as Store
 
-from .integrity import LOCAL_METHODS, seal, verify_seal
+from .integrity import BROKEN_EVIDENCE, LOCAL_METHODS, seal, verify_seal
 from .ledger_attempts import (
     _save_audit_metrics,
     audit_attempt as audit_attempt,
@@ -32,7 +32,7 @@ from .ledger_patches import (
     transition_patch as transition_patch,
     verify_patch as verify_patch,
 )
-from .ledger_store import _create_tables, _has_table, _json, _missing, _store
+from .ledger_store import _audit_metadata, _create_tables, _has_table, _json, _missing, _object, _store
 from .provenance import require_identity
 from .review import ProviderError
 
@@ -217,7 +217,7 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
 
 def _verified_report(conn, audit_id, metadata):
     """Assemble and verify a report against the same SQLite read transaction."""
-    report = {**metadata, "audit_id": audit_id, "findings": [json.loads(item[0]) for item in conn.execute(
+    report = {**metadata, "audit_id": audit_id, "findings": [_object(item[0], BROKEN_EVIDENCE) for item in conn.execute(
         "SELECT finding_json FROM anaconda_audit_findings WHERE audit_id = ? ORDER BY position", (audit_id,),
     )]}
     anchor = None
@@ -246,6 +246,6 @@ def load(data_dir: Path, audit_id: str) -> dict:
             ).fetchone() if tables else None
             if row is None:
                 raise ValueError(f"ID de análise não encontrado: {audit_id}.")
-            return _verified_report(conn, audit_id, json.loads(row[0]))
+            return _verified_report(conn, audit_id, _audit_metadata(row[0]))
         finally:
             conn.rollback()

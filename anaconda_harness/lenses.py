@@ -31,7 +31,7 @@ from ._lenses.scan import (
 from ._lenses.scopes import NEIGHBORHOOD as NEIGHBORHOOD, _Context as _Context
 from ._lenses.syntax import (
     MAX_INDENT as MAX_INDENT, MAX_JOIN as MAX_JOIN, MAX_LINE as MAX_LINE, _functions as _functions, _logic,
-    _trim,
+    _scan_lines, _trim as _trim,
 )
 
 FILE = Path(__file__).with_name("lenses.json").resolve()
@@ -80,7 +80,7 @@ def select(texts_by_path: dict[str, str]) -> Selection:
         if language is None:
             omitted.append(path)
             continue
-        files[path] = (language, [_trim(line) for line in texts_by_path[path].splitlines()])
+        files[path] = (language, _scan_lines(language, texts_by_path[path]))
     exhausted = False
     index = _Index(files, time.monotonic() + TIME_BUDGET_SECONDS, WORK_BUDGET)
     for path, (language, lines) in files.items():

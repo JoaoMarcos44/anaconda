@@ -22,7 +22,9 @@ from .patching import Limits, Validation, _git_path, _invalid_path, _protected, 
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, finish, require_identity
 from .review import validate_settings
-from .sandbox_git import Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree
+from .sandbox_git import (
+    UNFINISHED_CODE, UNPROVEN_CODE, Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree,
+)
 from .snapshot import _repository_location, inventory, read_inventory, repository_root
 
 
@@ -411,6 +413,8 @@ def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str]) -> tu
         return [f"testes novos na base excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
     if base.code == 0:
         return ["teste novo não falha na base (sem RED)"], extras
+    if base.code == UNFINISHED_CODE:
+        return ["o processo dos testes novos na base terminou antes de o pytest concluir (sem RED)"], extras
     if base.code not in (1, 2):
         return [f"testes novos na base terminaram com código {base.code}, não com RED (1 ou 2)"], extras
     return [], extras
@@ -434,11 +438,13 @@ def _verify_in_worktree(root: Path, commit: str, tests, diff: str,
         reasons, extras_base = _red_on_base(root, commit, diff, new_tests)
         if reasons:
             return reasons, extras_base
-    reasons, extras = _green_on_candidate(root, commit, diff, targets)
+    reasons, extras = _green_on_candidate(root, commit, diff, targets, tuple(new_tests))
     return reasons, {**extras_base, **extras}
 
 
-def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str]) -> tuple[list[str], dict]:
+def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str],
+                        new_tests: tuple[str, ...] = ()) -> tuple[list[str], dict]:
+    """Every new test has to pass. A skipped test keeps the RED result unanswered."""
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets]
     with with_worktree(root, commit) as worktree:
         applied = apply_patch(worktree, diff)
@@ -446,10 +452,14 @@ def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str]) 
             return ["git apply --check falhou no worktree descartável"], {"aplicacao": _outcome(applied)}
         if reasons := applied_reasons(worktree, diff):
             return reasons, {"aplicacao": _outcome(applied)}
-        tests = execute(command, worktree, TEST_TIMEOUT_S)
+        tests = execute(command, worktree, TEST_TIMEOUT_S, must_pass=new_tests)
     extras = {"testes": _outcome(tests, command)}
     if tests.timed_out:
         return [f"testes excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
+    if tests.code == UNFINISHED_CODE:
+        return ["o processo de teste terminou antes de o pytest concluir"], extras
+    if tests.code == UNPROVEN_CODE:
+        return ["teste novo pulado ou sem aprovação no candidato (sem GREEN)"], extras
     if tests.code != 0:
         return [f"testes reprovados (código {tests.code})"], extras
     return [], extras
@@ -612,8 +622,20 @@ def _eol_mode(root: Path, existing: list[str]) -> list[str]:
     return ["-c", "core.autocrlf=true"] if all(i == "i/lf" for i, _ in eols) else []
 
 
+# Without the option, apply.whitespace in the repository could change or refuse content that was already reviewed.
+_APPLY = ("apply", "--whitespace=nowarn")
+
+
 def _check_tree(root: Path, extra: list[str], files: list[str], existing: list[str]) -> None:
     if existing:
+        # Git reports no change in a file with these flags, so its local edits would mix with the patch.
+        flags = _git(root, ["ls-files", "-v", "-z", "--", *existing])
+        if flags.code != 0 or flags.timed_out:
+            raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
+        if any(entry[0] == "S" or entry[0].islower() for entry in flags.output.split("\0") if entry):
+            raise ValueError("Arquivos tocados pelo patch estão marcados no Git como assume-unchanged ou skip-worktree, "
+                             "que ocultam alterações locais. Remova a marca com git update-index antes. "
+                             "Nada foi aplicado.")
         clean = _git(root, [*extra, "diff", "--quiet", "HEAD", "--", *existing])
         if clean.code == 1:
             raise ValueError("Arquivos tocados pelo patch têm alterações locais; faça commit ou stash antes. "
@@ -637,7 +659,7 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
         extra = _eol_mode(root, existing)
         _check_tree(root, extra, files, existing)
         data = diff.encode("utf-8")
-        for args in (["apply", "--check", "-"], ["apply", "-"]):
+        for args in ([*_APPLY, "--check", "-"], [*_APPLY, "-"]):
             done = _git(root, [*extra, *args], data)
             if done.code != 0 or done.timed_out:
                 raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
@@ -646,11 +668,11 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
                       if verification else {})
             record = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
         except BaseException as exc:
-            if _git(root, [*extra, "apply", "-R", "-"], data).code != 0:
+            if _git(root, [*extra, *_APPLY, "-R", "-"], data).code != 0:
                 exc.add_note("A aplicação não pôde ser desfeita automaticamente; revise com git diff.")
             raise
         if record is None:
-            if _git(root, [*extra, "apply", "-R", "-"], data).code != 0:
+            if _git(root, [*extra, *_APPLY, "-R", "-"], data).code != 0:
                 raise ValueError("O estado do patch mudou durante a aplicação e desfazê-la falhou; revise com git diff.")
             raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
         return record

@@ -123,3 +123,19 @@ def test_exited_real_group_with_unreaped_leader(tmp_path):
             if time.monotonic() >= deadline:
                 pytest.fail("synthetic process did not exit")
             time.sleep(0.01)
+
+
+_ALLOCATE = "import sys; sys.stdin.read(1); bytearray(int(sys.argv[1])); print('ok')"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is enforced on Linux")
+def test_resource_limits_bound_the_memory_of_a_parser_process(tmp_path):
+    def allocate(megabytes, limits):
+        return processes.capture([sys.executable, "-I", "-c", _ALLOCATE, str(megabytes * 1024 * 1024)], tmp_path, b"x",
+                                 lambda stream: stream.read(), time.monotonic() + 20, resource_limits=limits)
+
+    limits = processes.ProcessLimits(memory_bytes=256 * 1024 * 1024, max_processes=2)
+    assert allocate(32, limits).strip() == b"ok"
+    assert allocate(600, None).strip() == b"ok"
+    with pytest.raises(ProviderError, match="terminou com código"):
+        allocate(600, limits)

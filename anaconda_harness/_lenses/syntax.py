@@ -560,13 +560,42 @@ def _functions(language: str, lines: list[str], minimum: int = 3) -> list[tuple[
 MAX_INDENT = 1024
 
 
+_LONG_LINE = 256
+_MAX_GAP = 64
+_GAP = re.compile(r"\s{%d,}" % (_MAX_GAP + 1))
+_INNER_GAP = re.compile(r"(?<=\S)" + _GAP.pattern)
+
+
 def _trim(line: str) -> str:
-    """Bound a line; deep indentation is capped (not the code after it) so a sink is never cut away. Lines with a
-    capped indentation get no guard credit (see _without_blocks)."""
+    """Bound a line; deep indentation and wide gaps are capped (not the code after them) so a sink is never cut away.
+    Lines with a capped indentation get no guard credit (see _without_blocks)."""
     indent = len(line) - len(line.lstrip())
     if indent > MAX_INDENT:
         line = line[:MAX_INDENT] + line[indent:]
+    if len(line) > _LONG_LINE:
+        line = _INNER_GAP.sub(" " * _MAX_GAP, line)
     return line[:MAX_LINE]
+
+
+def _scan_lines(language: str, text: str) -> list[str]:
+    """Lines read by the scan. A long comment in a line of code becomes a short gap: once blanked, it would be a run of
+    thousands of spaces, which the patterns with several optional parts take minutes to reject."""
+    lines = [_trim(line) for line in text.splitlines()]
+    if all(len(line) <= _LONG_LINE for line in lines):
+        return lines
+    code = _without_blocks(language, lines)
+    for i, line in enumerate(lines):
+        if len(line) <= _LONG_LINE:
+            continue
+        parts, start = [], 0
+        for gap in _GAP.finditer(code[i]):
+            comment = line[gap.start():gap.end()].strip()
+            if comment.startswith(("//", "#")) or comment.startswith("/*") and comment.endswith("*/"):
+                parts.append(line[start:gap.start()] + " " * _MAX_GAP)
+                start = gap.end()
+        if parts:
+            lines[i] = "".join(parts) + line[start:]
+    return lines
 
 
 def _c8_end_anonymous(code: list[str], i: int, start: int) -> int:

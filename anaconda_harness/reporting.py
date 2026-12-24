@@ -33,6 +33,12 @@ def _literal(value) -> str:
     return _MARKDOWN.sub(r"\\\1", html.escape(text, quote=False))
 
 
+def _item(value) -> str:
+    """Literal text that opens a line or list item, where leading spaces start a code block or change the nesting."""
+    text = _literal(value)
+    return "&#32;" + text[1:] if text.startswith(" ") else text
+
+
 def symbol_label(span):
     name = span.get("name") or "method"
     return f"{span['owner']}::{name}" if span.get("owner") else name
@@ -49,19 +55,19 @@ def source_mode(item):
 def _source_inventory(files):
     lines = ["", "## Fontes do commit", "Os hashes SHA-256 usam os bytes originais de cada arquivo lido."]
     for item in files:
-        lines.append(f"- {_literal(item['path'])} · {_literal(item['language'])} · {_literal(source_mode(item))}"
+        lines.append(f"- {_item(item['path'])} · {_literal(item['language'])} · {_literal(source_mode(item))}"
                      f" · {_literal(item['lines'])} linhas · {_literal(item['bytes'])} bytes")
         lines.append(f"  - SHA-256 {_literal(item['sha256'])}")
         if references := item.get("imports"):
             lines.append("  - Importações declaradas, sem resolução dos destinos")
             for ref in references:
-                lines.append(f"    - {_literal(ref['module'])} · linha {_literal(ref['line'])}")
+                lines.append(f"    - {_item(ref['module'])} · linha {_literal(ref['line'])}")
             if item.get("omitted_imports"):
                 lines.append(f"    - Outras referências omitidas por limite de exibição: {_literal(item['omitted_imports'])}")
         for span in item["spans"]:
             label = symbol_label(span)
             shared = " · linha compartilhada" if span.get("isolated") is False else ""
-            lines.append(f"  - {_literal(label)} ({_literal(span['kind'])}) · "
+            lines.append(f"  - {_item(label)} ({_literal(span['kind'])}) · "
                          f"linhas {_literal(span['line'])}–{_literal(span['end_line'])}{shared}")
         if item["omitted_spans"]:
             lines.append(f"  - Outros intervalos omitidos por limite de exibição: {_literal(item['omitted_spans'])}")
@@ -97,7 +103,7 @@ def _data_lines(value, indent="", *, labels=None):
     while pending:
         current, level, label = pending.pop()
         if label is not None:
-            prefix = f"{level}- {_literal(label)}"
+            prefix = f"{level}- {_item(label)}"
             if not isinstance(current, (dict, list)):
                 lines.append(f"{prefix}: {_literal(current)}")
                 continue
@@ -112,7 +118,7 @@ def _data_lines(value, indent="", *, labels=None):
             for index in range(len(current) - 1, -1, -1):
                 pending.append((current[index], level, f"Item {index + 1}"))
         else:
-            lines.append(f"{level}- {_literal(current)}")
+            lines.append(f"{level}- {_item(current)}")
     return lines
 
 
@@ -126,7 +132,7 @@ def classes_section(report: dict, classes: dict[str, list[dict]]) -> list[str]:
     lines = ["", "## Classes de falha"]
     for finding_id in labeled:
         labels = ", ".join(f"{_literal(c['class_id'])} ({_literal(c['origin'])})" for c in classes[finding_id])
-        lines.append(f"- {_literal(finding_id)}: {labels}")
+        lines.append(f"- {_item(finding_id)}: {labels}")
     return lines
 
 
@@ -199,7 +205,7 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
     submitted = coverage.get("scanned" if local else "submitted")
     lines.extend(["", "## Escopo e cobertura", "Arquivos analisados localmente:" if local else "Arquivos enviados para inspeção:"])
     if isinstance(submitted, list):
-        lines.extend(f"- {_literal(path)}" for path in submitted)
+        lines.extend(f"- {_item(path)}" for path in submitted)
         if not submitted:
             lines.append("- Nenhum arquivo registrado.")
     else:
@@ -244,14 +250,14 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
     skipped = coverage.get("skipped")
     if isinstance(skipped, dict):
         lines.append("Omissões registradas:")
-        lines.extend(f"- {_literal(reason)}: {_literal(count)}" for reason, count in
+        lines.extend(f"- {_item(reason)}: {_literal(count)}" for reason, count in
                      sorted(skipped.items(), key=lambda item: str(item[0])))
         if not skipped:
             lines.append("- Nenhuma omissão registrada.")
     else:
         lines.append("Omissões: não informadas.")
 
-    lines.extend(["", "## Resumo", _literal(report.get("summary"))])
+    lines.extend(["", "## Resumo", _item(report.get("summary"))])
     if batch := coverage.get("source_batch"):
         lines.append(f"Lote {int(batch['number'])} de {int(batch['count'])} · {int(batch['files'])} de "
                      f"{int(batch['eligible_files'])} fontes elegíveis antes da leitura.")
@@ -307,7 +313,7 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
             preconditions = finding.get("preconditions", [])
             if isinstance(preconditions, list) and preconditions:
                 lines.append("- Condições prévias declaradas:")
-                lines.extend(f"  - {_literal(condition)}" for condition in preconditions)
+                lines.extend(f"  - {_item(condition)}" for condition in preconditions)
             references = finding.get("references", [])
             if not isinstance(references, list):
                 raise ValueError("finding references must be a list")
@@ -329,7 +335,7 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
                 decision = decisions[finding["finding_id"]]
                 lines.append(f"- Estado manual na exportação: {_literal(decision['state'])}")
                 for event in decision["history"]:
-                    lines.append(f"  - {_literal(event['timestamp'])} · {_literal(event['from'])} → "
+                    lines.append(f"  - {_item(event['timestamp'])} · {_literal(event['from'])} → "
                                  f"{_literal(event['to'])} · {_literal(event['note'])}")
 
     details = [finding for finding in (findings if isinstance(findings, list) else []) if isinstance(finding, dict)
@@ -433,7 +439,7 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
     lines.extend(["", "## Limitações", "- Inspeção estática e parcial; registros importados não comprovam por si só comportamento ou risco."])
     limitations = report.get("limitations")
     if isinstance(limitations, list):
-        lines.extend(f"- {_literal(limit)}" for limit in limitations)
+        lines.extend(f"- {_item(limit)}" for limit in limitations)
         if not limitations:
             lines.append("- Nenhuma limitação adicional registrada.")
     else:

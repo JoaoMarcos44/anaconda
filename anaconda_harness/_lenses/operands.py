@@ -219,7 +219,7 @@ _CONSTRUCTORS = frozenset(
 _NEUTRAL = frozenset("new mut let const var final true false True False None null nil if else".split())  # M4b
 _NAME_OR_CALL = re.compile(
     r"(?<![\w$])(?P<p>[A-Za-z_$][\w$]*(?:\s*(?:\.|::)\s*[A-Za-z_$][\w$]*){0,10})"
-    r"(?P<c>\s*(?:<[^<>()\n]{0,60}>)?\s*!?\s*[(\[])?")
+    r"(?P<c>\s*+(?:<[^<>()\n]{0,60}>)?\s*+!?\s*+[(\[])?")
 
 
 def _data_names(text: str) -> list[str] | None:

@@ -10,11 +10,13 @@ import sqlite3
 import subprocess
 from threading import Event, Thread
 import time
+import unicodedata
 
 from review_ledger.models import LedgerError
 from review_ledger.storage import MIN_SQLITE_VERSION
 
 from .ledger import _store
+from .ledger_store import damaged_database
 from .snapshot import MAX_TREE_BYTES, MAX_TREE_ENTRIES, _environment, _git_executable, _scope
 
 
@@ -22,6 +24,16 @@ def _rules(value) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)):
         raise ValueError("scope rules must be a list of relative paths")
     return tuple(_scope(path) for path in value)
+
+
+def _comparable(path: str) -> str:
+    """One spelling for names that look alike: macOS may commit a decomposed accent, and Windows ignores case."""
+    return path if path.isascii() and path.islower() else unicodedata.normalize(
+        "NFC", unicodedata.normalize("NFC", path).casefold())
+
+
+def _covers(rule: str, path: str) -> bool:
+    return rule == "." or path == rule or path.startswith(rule + "/")
 
 
 @dataclass(frozen=True)
@@ -40,13 +52,14 @@ class ScopePolicy:
             raise ValueError("policy flags must be booleans")
 
     def includes(self, path: str) -> bool:
-        """Match one repository-relative path by complete path components."""
+        """Match complete path components. An allowed path is exact; a denied one also covers its other spellings."""
         path = _scope(path)
-
-        def matches(rule: str) -> bool:
-            return rule == "." or path == rule or path.startswith(rule + "/")
-
-        return any(map(matches, self.allow)) and not any(map(matches, self.deny))
+        if not any(_covers(rule, path) for rule in self.allow):
+            return False
+        if not self.deny:
+            return True
+        path = _comparable(path)
+        return not any(_covers(_comparable(rule), path) for rule in self.deny)
 
     def as_dict(self) -> dict:
         return {"allow": list(self.allow), "deny": list(self.deny),
@@ -187,7 +200,7 @@ def policy_for(data_dir: Path, repository: Path) -> ScopePolicy:
         raise LedgerError("unsupported_sqlite", "SQLite 3.35 or newer is required")
     store._preflight_journal()
     try:
-        with closing(sqlite3.connect(
+        with damaged_database(store.path), closing(sqlite3.connect(
             store.path.as_uri() + "?mode=ro", uri=True,
             timeout=store.busy_timeout_ms / 1000, isolation_level=None,
         )) as conn:

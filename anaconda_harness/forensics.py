@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -24,6 +25,9 @@ from .typescript_context import _parser_path
 MAX_REPORT_SPANS = 64
 MAX_REPORT_IMPORTS = 64
 _MAX_OUTPUT = 1024 * 1024
+_BATCH_SECONDS = 10
+_RETRY_SECONDS = 10  # Shared by every file of a failed batch.
+_FILE_SECONDS = 4
 _PARSER_LIMITS = ProcessLimits(memory_bytes=256 * 1024 * 1024, max_processes=2)
 
 
@@ -111,13 +115,6 @@ def _native(sources, repo):
     if not pending:
         return result
 
-    def read(stream):
-        raw = stream.read(_MAX_OUTPUT + 1)
-        items = json.loads(raw) if len(raw) <= _MAX_OUTPUT else None
-        if not isinstance(items, list) or len(items) != len(pending):
-            raise ValueError("Resposta inválida do analisador de código.")
-        return {path: _decoded_spans(rows, sources[path]) for path, rows in zip(pending, items, strict=True)}
-
     env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
     script = Path(__file__).resolve().with_name("typescript_context.py")
     # The Windows job already counts its launcher. Avoid a third process for the venv redirector.
@@ -125,14 +122,37 @@ def _native(sources, repo):
     if not executable or not Path(executable).is_absolute():
         return {**result, **{path: _text("parser_unavailable") for path in pending}}
     argv = [executable, "-I", "-S", "-B", str(script), "--outline", *sorted(set(filter(None, roots.values())))]
-    data = json.dumps(list(pending.values()), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     try:
-        with temporary_workdir(prefix="anaconda-outline-") as work:
-            result.update(capture(argv, work, data, read, time.monotonic() + 10, label="Tree-sitter", env=env,
-                                  resource_limits=_PARSER_LIMITS))
-    except (OSError, ProviderError, ValueError, RecursionError):
-        result.update({path: _text("parse_error") for path in pending})
+        result.update(_parse(argv, env, pending, sources, time.monotonic() + _BATCH_SECONDS))
+        return result
+    except _PARSER_ERRORS:
+        if len(pending) == 1:
+            return {**result, **{path: _text("parse_error") for path in pending}}
+    # One hostile file can exhaust the limits of the whole batch. Give the others a process each, smallest first.
+    limit = time.monotonic() + _RETRY_SECONDS
+    for path in sorted(pending, key=lambda path: (len(pending[path][1]), path)):
+        result[path] = _text("parse_error")
+        now = time.monotonic()
+        if now < limit:
+            with suppress(*_PARSER_ERRORS):
+                result.update(_parse(argv, env, {path: pending[path]}, sources, min(limit, now + _FILE_SECONDS)))
     return result
+
+
+_PARSER_ERRORS = (OSError, ProviderError, ValueError, RecursionError)
+
+
+def _parse(argv, env, pending, sources, deadline):
+    def read(stream):
+        raw = stream.read(_MAX_OUTPUT + 1)
+        items = json.loads(raw) if len(raw) <= _MAX_OUTPUT else None
+        if not isinstance(items, list) or len(items) != len(pending):
+            raise ValueError("Resposta inválida do analisador de código.")
+        return {path: _decoded_spans(rows, sources[path]) for path, rows in zip(pending, items, strict=True)}
+
+    data = json.dumps(list(pending.values()), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    with temporary_workdir(prefix="anaconda-outline-") as work:
+        return capture(argv, work, data, read, deadline, label="Tree-sitter", env=env, resource_limits=_PARSER_LIMITS)
 
 
 def outlines(sources: dict[str, str], repo: Path) -> dict:

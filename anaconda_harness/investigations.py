@@ -14,8 +14,9 @@ from uuid import uuid4
 
 from . import hypothesis, policy, session_state, snapshot
 from .inspection import OutsideAuthorizedDirectory, check_report_paths
-from .integrity import LOCAL_METHODS
+from .integrity import BROKEN_EVIDENCE, LOCAL_METHODS
 from .ledger import _has_table, _missing, _store, load, recent_attempts
+from .ledger_store import _object
 from .privacy import display_path, privacy_flags
 
 
@@ -87,6 +88,27 @@ def _tables(conn):
     )""")
 
 
+_BROKEN_CASE = "Falha de integridade no registro da investigação."
+_STATE_TEXT = ("id", "repository", "authorized_directory", "scope", "commit", "status", "next_action", "updated_at")
+# Lists that later code reads by key. An empty tuple marks a list of paths.
+_STATE_LISTS = {"targets": (), "configs": (), "sources": ("path",), "audits": ("audit_id",), "attempts": ("attempt_id", "commit")}
+
+
+def _state(raw):
+    """Check the shape that the commands rely on. This record has no seal, so an altered one is refused here."""
+    state = _object(raw, _BROKEN_CASE)
+    valid = (all(isinstance(state.get(name), str) for name in _STATE_TEXT)
+             and all(isinstance(state.get(name), dict) for name in ("policy", "budgets")))
+    for name, keys in _STATE_LISTS.items():
+        items = state.get(name)
+        valid = valid and isinstance(items, list) and all(
+            isinstance(item, dict) and all(isinstance(item.get(key), str) for key in keys) if keys
+            else isinstance(item, str) for item in items)
+    if not valid:
+        raise ValueError(_BROKEN_CASE)
+    return state
+
+
 def _row(conn, investigation_id):
     if not _has_table(conn, "anaconda_investigations"):
         raise ValueError("unknown investigation ID")
@@ -94,7 +116,10 @@ def _row(conn, investigation_id):
                        (investigation_id,)).fetchone()
     if row is None:
         raise ValueError("unknown investigation ID")
-    return json.loads(row[0])
+    state = _state(row[0])
+    if state["id"] != investigation_id:
+        raise ValueError(_BROKEN_CASE)
+    return state
 
 
 def _revisions(conn, investigation_id):
@@ -103,8 +128,8 @@ def _revisions(conn, investigation_id):
         (investigation_id, MAX_REVISIONS + 1)).fetchall()
     if len(rows) > MAX_REVISIONS:
         raise ValueError("investigation revision limit exceeded")
-    return [{"revision": row[0], "request_id": row[1], "event": json.loads(row[2]),
-             "recorded_at": row[3], **json.loads(row[4])} for row in rows]
+    return [{"revision": row[0], "request_id": row[1], "event": _object(row[2], _BROKEN_CASE),
+             "recorded_at": row[3], **_object(row[4], _BROKEN_CASE)} for row in rows]
 
 
 def _location(repo):
@@ -459,7 +484,7 @@ def list_for_repo(data_dir, repo, limit=50):
                                 (policy._repository(root),))
             result = []
             for row in rows:
-                state = json.loads(row[0])
+                state = _state(row[0])
                 try:
                     _access(state, location, root)
                 except ValueError:
@@ -479,7 +504,7 @@ def _pending_ids(conn, state):
     rows = conn.execute("SELECT audit_id, report_json FROM anaconda_audits WHERE instr(report_json, ?) > 0 ORDER BY rowid",
                         (state["id"],))
     return [audit_id for audit_id, raw in rows
-            if audit_id not in linked and json.loads(raw).get("investigation_id") == state["id"]]
+            if audit_id not in linked and _object(raw, BROKEN_EVIDENCE).get("investigation_id") == state["id"]]
 
 
 def resume(data_dir, repo, investigation_id):

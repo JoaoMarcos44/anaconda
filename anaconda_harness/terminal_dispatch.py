@@ -201,8 +201,8 @@ def _checkpoint(session: Session, command, arg):
 
 
 def _resume(session: Session):
-    session.reset_models()
     saved = resume(session.data_dir, session.repo)
+    session.reset_models()  # Only after the checkpoint loads: a failed /resume keeps the current effort.
     session.investigation_id = saved.get("investigation_id")
     session.scope, session.model, session.budget = saved["scope"], saved["model"], saved["budget_tokens"]
     session.audit_id = saved["audit_id"]

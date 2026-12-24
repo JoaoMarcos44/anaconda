@@ -10,10 +10,11 @@ import sys
 if __name__ != "__main__":  # Keep the supervisor independent of the checkout and site-packages.
     from contextlib import contextmanager
     from contextvars import ContextVar
-    from dataclasses import dataclass
+    from dataclasses import dataclass, replace
     import json
     from pathlib import Path
     import re
+    import secrets
     import shutil
     import tempfile
     from threading import Thread
@@ -26,6 +27,8 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
 
 
 SANDBOX_RAM_LIMIT = 2 * 2**30
+SANDBOX_FILE_LIMIT = 4 * 2**30  # Per file. A runaway write in the checkout uses the disk of the host.
+SANDBOX_EXTRA_TASKS = 512  # Processes and threads that a reviewed run may add on Linux.
 
 
 def _wait(process, timeout_s: float) -> int:
@@ -49,6 +52,31 @@ def _wait(process, timeout_s: float) -> int:
         os.close(fd)
 
 
+def _user_tasks() -> int:
+    """Count this user's processes and threads. Older kernels charge RLIMIT_NPROC for all of them."""
+    total, uid = 0, str(os.getuid())
+    for entry in os.scandir("/proc"):
+        if entry.name.isdigit():
+            try:
+                with open(f"/proc/{entry.name}/status", encoding="utf-8", errors="replace") as status:
+                    fields = dict(line.split(":", 1) for line in status if line.startswith(("Uid:", "Threads:")))
+                if fields["Uid"].split()[0] == uid:
+                    total += int(fields["Threads"])
+            except (OSError, KeyError, ValueError, IndexError):
+                continue  # The process exited during the scan.
+    return total
+
+
+def _limit_tasks_and_files() -> None:
+    """Stop a fork loop or an endless write before it reaches the host. The kernel exempts root from the task limit."""
+    import resource
+    for kind, value in ((resource.RLIMIT_NPROC, _user_tasks() + SANDBOX_EXTRA_TASKS),
+                        (resource.RLIMIT_FSIZE, SANDBOX_FILE_LIMIT)):
+        hard = resource.getrlimit(kind)[1]
+        cap = value if hard == resource.RLIM_INFINITY else min(value, hard)
+        resource.setrlimit(kind, (cap, cap))
+
+
 def _supervise_linux(timeout_s: float, argv: list[str]) -> int:
     """Run in a dedicated interpreter. Resource limits and child adoption must stay local."""
     import resource
@@ -59,6 +87,7 @@ def _supervise_linux(timeout_s: float, argv: list[str]) -> int:
     cap = min(n for n in limits if n != resource.RLIM_INFINITY)
     resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    _limit_tasks_and_files()
     with open("status.jsonl", "xb") as status:
         fd = status.fileno()
         with subprocess.Popen([argv[0], "--json-status-fd", str(fd), *argv[1:]], pass_fds=(fd,)) as process:
@@ -354,6 +383,7 @@ def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path
     """Build a new root from the runtime, a disposable checkout and explicit evaluation files."""
     args = [_BWRAP, "--unshare-all", "--unshare-user", "--new-session", "--die-with-parent",
             "--cap-drop", "ALL", "--clearenv", "--proc", "/proc", "--dev", "/dev",
+            "--size", str(512 * 2**20), "--tmpfs", "/dev/shm",
             "--size", str(512 * 2**20), "--tmpfs", "/tmp", "--dir", "/tmp/home"]
     path = os.pathsep.join((str(Path(sys.executable).parent), "/usr/bin", "/bin"))
     for key, value in minimal_environment({"PATH": path, "LANG": "C.UTF-8"}, "/tmp/home").items():
@@ -375,9 +405,70 @@ def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path
     return [*args, "--remount-ro", "/", "--", *cmd]
 
 
+# pytest reports codes 0 to 5. An offset drawn for each run separates a finished session from a process
+# that the reviewed code ended early, such as os._exit(0) in a module under test. The sandbox and signals
+# (128 to 192) stay outside this range. Candidate code shares the process, so this complements patch review.
+UNFINISHED_CODE = -2
+UNPROVEN_CODE = 6  # pytest succeeded, but a required test file has no passing test or skipped one
+_PYTEST_OFFSETS = range(200, 250)
+_PYTEST = """
+import json, os, sys
+if sys.path[:1] == [""]:
+    del sys.path[0]
+import pytest
+sys.path.insert(0, os.getcwd())
+offset, required = json.loads(sys.argv.pop(1))
+required = {os.path.realpath(path) for path in required}
+
+class Results:
+    def __init__(self):
+        self.files, self.passed, self.skipped = {}, set(), set()
+
+    def pytest_itemcollected(self, item):
+        self.files[item.nodeid] = os.path.realpath(item.path)
+
+    def pytest_runtest_logreport(self, report):
+        if report.skipped or hasattr(report, "wasxfail"):
+            self.skipped.add(report.nodeid)
+        elif report.passed and report.when == "call":
+            self.passed.add(report.nodeid)
+
+    def proven(self):
+        pending = [node for node, path in self.files.items() if path in required
+                   and (node in self.skipped or node not in self.passed)]
+        return not pending and required <= {self.files.get(node) for node in self.passed}
+
+results = Results()
+code = int(pytest.main(sys.argv[1:], plugins=[results]))
+raise SystemExit(offset + (code if code or results.proven() else %d))
+""" % UNPROVEN_CODE
+
+
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
-                     evaluation: tuple[Path, Path, Path] | None = None) -> Outcome:
-    """Run approved patch tests or the frozen evaluator. Never retry a failed sandbox on the host."""
+                     evaluation: tuple[Path, Path, Path] | None = None,
+                     must_pass: tuple[str, ...] = ()) -> Outcome:
+    """Run approved patch tests or the frozen evaluator. Require pytest to reach its own exit status.
+
+    Every test collected from the ``must_pass`` files has to pass. pytest alone also succeeds when they are skipped.
+    """
+    if cmd[1:3] != ["-m", "pytest"]:
+        if must_pass:
+            raise ValueError("must_pass requires a python -m pytest command.")
+        return _execute_isolated(cmd, cwd, timeout_s, evaluation)
+    offset = secrets.choice(_PYTEST_OFFSETS)
+    runner = [cmd[0], "-c", _PYTEST, json.dumps([offset, list(must_pass)])]
+    result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
+    if result.timed_out:
+        return result
+    if 0 <= result.code - offset <= UNPROVEN_CODE:
+        return replace(result, code=result.code - offset)
+    note = f"\n[o processo terminou com código {result.code} antes de o pytest concluir]"
+    return replace(result, code=UNFINISHED_CODE, output=result.output + note)
+
+
+def _execute_isolated(cmd: list[str], cwd: Path, timeout_s: float,
+                      evaluation: tuple[Path, Path, Path] | None) -> Outcome:
+    """Never retry a failed sandbox on the host."""
     if sys.platform != "linux":
         return execute([*cmd, *map(str, evaluation or ())], cwd, timeout_s)
     with temporary_workdir(prefix="anaconda-control-") as control:

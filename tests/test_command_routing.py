@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from anaconda_harness import cli, codex, terminal
+from anaconda_harness.commands import parse_command
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.locking import audit_lock
 
@@ -44,6 +45,42 @@ def test_explicit_questions_and_multiword_prose_reach_only_chat(monkeypatch, cap
         assert cli.main(args) == 0
         assert "Recebido" in capsys.readouterr().out
     assert texts == ["/ajuda", "Como funciona o cache?", "/sair"]
+
+
+SENTENCES = (
+    "testar a função soma com lista vazia", "testar soma?", "compactar o histórico ajuda no cache?",
+    "janela de contexto do modelo", "forense digital é diferente de revisão?", "esforco para refatorar o parser",
+    "esforço high vale a pena?", "histórico de vendas em src/app.py", "context-window size?",
+)
+
+
+@pytest.mark.parametrize("line", SENTENCES)
+def test_sentences_that_start_with_a_command_word_reach_the_chat(line, monkeypatch):
+    questions = []
+    monkeypatch.setattr(terminal.Session, "ask", lambda self, text, **kw: questions.append(text))
+    terminal.Session().execute(line)
+    assert questions == [line]
+    assert parse_command("/" + line) is not None  # The slash still makes the command explicit.
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("testar abcdef12", ("/testar", "abcdef12")), ("testar", ("/testar", "")),
+    ("compactar", ("/compact", "")), ("compactar keep 2", ("/compact", "keep 2")),
+    ("forense --linguagem=Rust src", ("/analisar", "--linguagem=Rust src")),
+    ('forense "meu projeto"', ("/analisar", '"meu projeto"')), ("esforco high", ("/esforco", "high")),
+    ("janela", ("/context-window", "")),
+])
+def test_bare_commands_with_their_own_arguments_stay_local(line, expected):
+    assert parse_command(line) == expected
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("/orçamento", ("/orcamento", "")), ("/orçamento prever total()", ("/orcamento", "prever total()")),
+    ("/HISTÓRICO", ("/historico", "")), ("/esforço high", ("/esforco", "high")), ("/política", ("/politica", "")),
+    ("histórico", ("/historico", "")), ("/crítico", ("/critico", "")), ("/evide\u0302ncias", ("/evidencias", "")),
+])
+def test_portuguese_commands_accept_their_accented_spelling(line, expected):
+    assert parse_command(line) == expected
 
 
 @pytest.mark.parametrize("subcommand", ["status", "ciclo"])
