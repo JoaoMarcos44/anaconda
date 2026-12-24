@@ -133,6 +133,40 @@ _SHORT_SYMBOL_REQUEST = re.compile(
 )
 
 
+# What only reading the code can answer. A list of files or lines would not.
+_ANALYSIS = re.compile(
+    r"\b(?:riscos?|risks?|riesgos?|problemas?|problems?|issues?|bugs?|erros?|errors?|falhas?|defeitos?|vulnerab\w*|vulnerabilit\w*|"
+    r"seguranca|security|seguridad|diferencas?|differences?|diferencias?|complexidade|complexity|exemplos?|examples?|"
+    r"melhori\w*|melhor|improvements?|better|faz|fazem|does|retorna\w*|returns?|devolv\w*|causa\w*|causes?|motivos?|reasons?|"
+    r"impactos?|impacts?|efeitos?|effects?|objetivo|purpose|papel|role|significa|means?|quebra\w*|breaks?|"
+    r"desempenho|performance|parametros?|parameters?|argumentos?|arguments?|excec\w*|exceptions?|validac\w*|lento|slow)\b"
+)
+
+
+_LIST_OF_FILES = re.compile(
+    r"\b(?:find|locate|look for|search for|busque|buscar|procure|procurar|encontre|localize|liste|listar|list|show|mostre)\s+"
+    r"(?:(?:me|all|todos?|todas?|the|os?|as?)\s+){0,2}(?:files?|arquivos?|tests?|testes?|definition|definicao|definicoes)\b"
+)
+# "Leia src/loja.py e explique" needs more than the text of the file.
+_READ_AND = re.compile(
+    r"\b(?:expli\w*|explain\w*|resum\w*|summar\w*|dig[ao]|diz|tell|avali\w*|revis\w*|review\w*|analis\w*|analy[sz]\w*|"
+    r"suger\w*|sugir\w*|suggest\w*|comente|critique|traduz\w*|translate)\b"
+)
+
+
+def _asks_about_code(text: str, normalized: str, also=None) -> bool:
+    """Whether the request asks for an explanation, uses, tests, a comparison or changes instead of a place."""
+    from .question_changes import asked_changes  # lazy: they load the source readers
+    from .question_usage import asked_usage, asks_about_tests, asks_comparison
+    if _LOCAL_ONLY.search(normalized):
+        return False
+    if (asks_comparison(text) or asked_changes(text) is not None or asked_usage(text) is not None
+            or asks_about_tests(text) and re.search(r"\w\(\)|`\w", text)):
+        return True
+    words = re.sub(r"\S*[./\\_(`]\S*", " ", normalized)  # errors.py is a file, not a question about errors
+    return bool(_ANALYSIS.search(words) and not _LIST_OF_FILES.search(words) or also and also.search(words))
+
+
 def _normalize(text: str) -> str:
     return "".join(char for char in unicodedata.normalize("NFKD", text.casefold())
                    if not unicodedata.combining(char))
@@ -205,7 +239,9 @@ def detect_intent(text: str) -> Intent | None:
     if read:
         path = (read.group("quoted_path") or read.group("path")).rstrip(".")
         if "." in path and "." + path.rsplit(".", 1)[1] in SOURCE_EXTENSIONS | {".md"}:
-            return Intent("read", repository)
+            if repository or not _asks_about_code(stripped, normalized, _READ_AND):
+                return Intent("read", repository)
+            return None
     if _short_symbol(stripped):
         return Intent("explore", repository)
     file_query = re.search(r"\b(?:arquivos?|files?|metodo|method|funcao|function|definition|definicao|testes?|tests?)\b",
@@ -213,7 +249,8 @@ def detect_intent(text: str) -> Intent | None:
     lookup = re.search(r"\b(?:onde|qual|quais|busque|buscar|procure|procurar|encontre|localize|liste|listar|mostre|"
                        r"find|search|look for|locate|where|which|show|list)\b", normalized)
     if (literal or file_query) and lookup:
-        return Intent("explore", repository)
+        # The model answers with the code, after the usual confirmation. Only a repository to look for stays local.
+        return Intent("explore", repository) if repository or not _asks_about_code(stripped, normalized) else None
     if lookup and re.search(r"\b(?:classe|class)\s+[A-Z_]\w*\b", stripped):
         return Intent("explore", repository)
     if lookup and repository and (named := _REPO_AFTER.search(stripped)):

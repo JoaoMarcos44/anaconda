@@ -10,7 +10,7 @@ from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    chat_context, chat_history, claude_code, codex, envelope, file_overview, java_context, privacy, question_focus,
+    changes_context, chat_context, chat_history, claude_code, codex, envelope, file_overview, java_context, privacy, question_focus,
     scope_lookup, snapshot as snapshots,
 )
 from .display import Cancelled, activity
@@ -42,6 +42,7 @@ from .context_files import (
 from .partial_sources import (
     _attach_citations, _oversized_context, _overview, _usage_context, _with_compared, _with_notes, _with_oversized,
 )
+from .question_changes import asked_changes
 from .question_target import (
     _AdjacentNames, _Frame, _InvalidTraceLine, _LANGUAGE_QUALIFIED_SUFFIXES, _NEW_JAVA_METHOD_PREFIX,
     _SOURCE_SUFFIXES, _TraceFrame, _frame_file as _frame_file, _frame_match as _frame_match,
@@ -278,6 +279,10 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if revision.line is not None:
         return _slice_context(revision, budget)
     filenames, functions = target
+    if (changes := asked_changes(question)) and not cited_paths:
+        context = changes_context.select(revision, budget, changes, filenames, functions, question)
+        if context is not None:
+            return context
     data_names = [name for name in filenames if _is_data(name)]
     if data_names:
         return _with_cited_data(revision, budget, target, data_names, scoped_java=scoped_java, question=question)
@@ -694,11 +699,12 @@ class Conversation:
             revision.line is None and (not any(target) or _single_symbol(symbols))
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
-        ) or revision.line is None and asked_usage(question) not in (None, asked_usage(last_question)):
+        ) or revision.line is None and any(asked(question) not in (None, asked(last_question))
+                                           for asked in (asked_usage, asked_changes)):
             remaining = source_budget(settings, typed)
             # Keep the usual half-budget ceiling for untargeted sources.
-            # A file chosen as the scope is a target.
-            chosen = any(target) or PurePosixPath(revision.scope).suffix.casefold() in SOURCE_EXTENSIONS
+            # A file chosen as the scope is a target, and so are the changes of a commit.
+            chosen = any(target) or asked_changes(question) is not None or PurePosixPath(revision.scope).suffix.casefold() in SOURCE_EXTENSIONS
             available = remaining if chosen else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             try:
                 reuse = not any(target) or (self.approved and not resolve_again)

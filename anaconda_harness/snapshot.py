@@ -40,6 +40,7 @@ _SCAN_CHUNK_BYTES = 4 * 1024 * 1024
 _CONTROL_BYTES = bytes({*range(32), 127} - {9, 10, 12, 13})
 
 SECRET_NAME_SKIP = "secret"
+_OTHER_MODES = {b"120000": "symlink", b"160000": "submodule"}
 _SECRET_NAMES = frozenset({
     "access_token", "api_key", "apikey", "client-secret", "client_secret",
     "credential", "credentials", "id_dsa", "id_ecdsa", "id_ed25519", "id_rsa",
@@ -419,6 +420,25 @@ def _cited_data_path(path: str, parts: list[str], scope: str) -> bool:
     return not labels & _SECRET_LABELS
 
 
+def exclusion(path: str, mode: bytes, permits: Callable[[str], bool] | None, *, config: bool = False) -> str:
+    """Why a file of a commit stays out of every reading, or "" when its content may be read."""
+    parts = path.split("/")
+    if (any(part in ("", ".", "..") for part in parts) or "\\" in path or ntpath.splitdrive(path)[0]
+            or len(path.encode("utf-8")) > _MAX_PATH_BYTES):  # One file that _scope refuses must not stop the review.
+        return "invalid_path"
+    if permits is not None and not permits(path):
+        return "policy"
+    if not config and any(part.startswith(".") for part in parts):
+        return "hidden"
+    if _secret(parts):
+        return SECRET_NAME_SKIP
+    if mode in _OTHER_MODES:
+        return _OTHER_MODES[mode]
+    if mode not in (b"100644", b"100755"):
+        return "other"
+    return "" if config or language_for(parts[-1]) is not None else "extension"
+
+
 def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float,
                 missing_ok: bool, permits: Callable[[str], bool] | None, include_config: bool,
                 cited_data: bool = False, explicit_document: bool = False):
@@ -451,23 +471,13 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
             parts = path.split("/")
             config = (include_config and _config_path(path, parts, scope)
                       or cited_data and _cited_data_path(path, parts, scope))
-            if (any(part in ("", ".", "..") for part in parts) or "\\" in path or ntpath.splitdrive(path)[0]
-                    or len(raw_path) > _MAX_PATH_BYTES):  # One file that _scope refuses must not stop the review.
-                skipped["invalid_path"] += 1
-            elif permits is not None and not permits(path):
-                skipped["policy"] += 1
-            elif not config and any(part.startswith(".") for part in parts):
-                skipped["hidden"] += 1
-            elif _secret(parts):
-                skipped[SECRET_NAME_SKIP] += 1
-            elif mode == b"120000":
-                skipped["symlink"] += 1
-            elif mode == b"160000" or kind == b"commit":
-                skipped["submodule"] += 1
-            elif kind != b"blob" or mode not in (b"100644", b"100755"):
-                skipped["other"] += 1
-            elif not config and not (explicit_document and path == scope) and language_for(parts[-1]) is None:
-                skipped["extension"] += 1
+            reason = exclusion(path, mode, permits, config=config)
+            if reason == "extension" and explicit_document and path == scope:
+                reason = ""  # The request names this document. Every other rule still holds.
+            if reason:
+                skipped[reason] += 1
+            elif kind != b"blob":
+                skipped["submodule" if kind == b"commit" else "other"] += 1
             else:
                 candidates.append((path, oid))
     if not found:
@@ -554,16 +564,20 @@ def scan(index: Inventory, entries: dict[str, Entry], deadline: float) -> Genera
     The capture limits decide which whole files a prompt may carry. A file found here still goes through
     `read_inventory`, and one above the limit can only supply the lines of a definition.
     """
+    yield from blobs(index.repo, entries, deadline)
+
+
+def blobs(repo: Path, entries: dict[str, Entry], deadline: float) -> Generator[tuple[str, bytes], None, None]:
     env = _environment()
     rows, used = [], 0
     for path, entry in entries.items():
         if rows and used + entry.size > _SCAN_CHUNK_BYTES:
-            yield from _blobs(index.repo, rows, env, deadline)
+            yield from _blobs(repo, rows, env, deadline)
             rows, used = [], 0
         rows.append((path, entry.oid.encode("ascii"), entry.size))
         used += entry.size
     if rows:
-        yield from _blobs(index.repo, rows, env, deadline)
+        yield from _blobs(repo, rows, env, deadline)
 
 
 def oversized_text(index: Inventory, path: str, limit: int) -> tuple[str | None, str]:

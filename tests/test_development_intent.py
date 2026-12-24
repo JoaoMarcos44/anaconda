@@ -288,3 +288,32 @@ def test_parsed_search_commands_and_bare_requests_remain_distinct(text, expected
     from anaconda_harness.development_intent import request_intent
 
     assert request_intent(text, parse_command(text)) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "quais testes cobrem total()?", "onde total() é usada?", "quais funções chamam total()?", "which functions call total()?",
+    "onde está o bug em total()?", "qual o risco de total()?", "qual é a complexidade de total()?", "procure bugs em src/loja.py",
+    "quais os riscos de segurança do arquivo src/loja.py?", "liste os problemas de src/loja.py", "find bugs in src/cart.py",
+    "qual a diferença entre total() e fechar()?", "mostre um exemplo de uso de total()", "mostre quem chama total()",
+    "quais arquivos mudaram no último commit?", "mostre as mudanças do último commit em src/loja.py",
+    "leia src/loja.py e explique", "read src/cart.py and tell me what is wrong", "qual arquivo tem o bug do login?",
+])
+def test_questions_that_need_the_code_reach_the_model(text):
+    """A list of matching files does not answer them. The model does, after the usual confirmation."""
+    from anaconda_harness.commands import parse_command
+    from anaconda_harness.development_intent import request_intent
+
+    assert detect_intent(text) is None
+    assert request_intent(text, parse_command(text)) is None
+
+
+@pytest.mark.parametrize(("text", "action"), [
+    ("onde fica total()?", "explore"), ("where is total() defined?", "explore"), ("qual arquivo define total()?", "explore"),
+    ("onde fica o arquivo errors.py?", "explore"), ("find security.py", "explore"), ("onde fica error_handler()?", "explore"),
+    ("find tests for performance", "explore"), ("liste os testes de erro", "explore"), ("quais arquivos tratam o login?", "explore"),
+    ("leia src/loja.py", "read"), ("mostre o conteúdo de docs/summary.md", "read"), ("leia docs/erros.md", "read"),
+    ("quais os riscos de src/loja.py? Não envie nada.", "explore"), ("leia src/loja.py, apenas localmente, e explique", "read"),
+    ("quais os problemas de src/loja.py no repositório shop?", "explore"),
+])
+def test_questions_about_a_place_stay_local(text, action):
+    assert detect_intent(text).action == action

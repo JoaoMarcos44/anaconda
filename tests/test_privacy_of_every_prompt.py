@@ -36,6 +36,10 @@ COMMANDS = [
     "/implementar --alvo=loja/b.py mudar cobrar", "/criar soma2 Somar dois números", "/escopo loja", "explique esta pasta", "/auditar",
     "/escopo loja/b.py", "explique este arquivo", "/fatiar 4", "o que faz esta linha?", "/fatiar off", "/escopo .",
     f"minha chave é {KEY}, está certa?", f"/implementar trocar {KEY} por outra", "e agora?", "/compactar keep 0", "continue",
+    "revise o último commit", "o que mudou em loja/b.py no último commit?", "o que mudou em cobrar() nos últimos 3 commits?",
+    "revise minhas mudanças", "revise minha branch", "o que mudou em cfg/app.yaml no último commit?",
+    "corrija cobrar() no arquivo loja/b.py", "melhore o arquivo loja/a.py", "onde fica cobrar()?", "leia loja/b.py e explique",
+    "quais os riscos do arquivo loja/b.py?", "leia loja/b.py", "refatore a função vender",
 ]
 
 
