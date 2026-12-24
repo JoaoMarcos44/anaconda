@@ -122,3 +122,15 @@ def test_preview_never_queries_login_or_catalog_and_generation_forwards_effort(t
     assert send.call_count == 1 and send.call_args.kwargs["effort"] == "persistent"
     assert send.call_args.kwargs["schema"] == implementation.PATCH_SCHEMA
     blocked.assert_not_called()
+
+
+def test_failed_resume_keeps_the_effort_and_the_model_list(listing, tmp_path):
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"a.py": "a = 1\n"}, "base")
+    state = terminal.Session(model=OTHER, repo=repo, data_dir=tmp_path / "perfil")
+    state.execute("/modelos")
+    state.execute("/modelo 1 persistent")
+    with pytest.raises(ValueError, match="checkpoint"):
+        state.execute("/retomar")
+    assert (state.model, state.effort) == (ASTRA, "persistent")
+    assert state.model_ids == (ASTRA, OTHER)
