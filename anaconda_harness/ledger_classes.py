@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import ledger_schema
 from .ledger_store import _has_table, _missing, _now, _store
 
 
@@ -10,16 +11,7 @@ _ORIGINS_CLASS = ("lente", "humano")
 
 
 def _create_class_table(conn) -> None:
-    conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_finding_classes (
-        finding_id TEXT NOT NULL REFERENCES anaconda_findings(finding_id),
-        scheme TEXT NOT NULL CHECK (scheme IN ('cwe','capec','vrt')),
-        class_id TEXT NOT NULL,
-        origin TEXT NOT NULL CHECK (origin IN ('lente','humano')),
-        criado_em TEXT NOT NULL,
-        PRIMARY KEY (finding_id, scheme, class_id)
-    )""")
-    conn.execute("""CREATE INDEX IF NOT EXISTS anaconda_finding_classes_by_class
-        ON anaconda_finding_classes(scheme, class_id)""")
+    ledger_schema.migrate(conn, "classes")
 
 
 def _finding_known(conn, finding_id: str) -> bool:

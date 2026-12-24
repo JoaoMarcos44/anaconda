@@ -12,7 +12,7 @@ import re
 import unicodedata
 from uuid import uuid4
 
-from . import hypothesis, policy, session_state, snapshot
+from . import hypothesis, ledger_schema, policy, session_state, snapshot
 from .inspection import OutsideAuthorizedDirectory, check_report_paths
 from .integrity import BROKEN_EVIDENCE, LOCAL_METHODS
 from .ledger import _has_table, _missing, _store, load, recent_attempts
@@ -75,17 +75,7 @@ def _budgets(value):
 
 
 def _tables(conn):
-    conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_investigations (
-        investigation_id TEXT PRIMARY KEY, repository TEXT NOT NULL, state_json TEXT NOT NULL
-    )""")
-    conn.execute("""CREATE INDEX IF NOT EXISTS anaconda_investigations_repo
-        ON anaconda_investigations(repository)""")
-    conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_investigation_revisions (
-        investigation_id TEXT NOT NULL REFERENCES anaconda_investigations(investigation_id),
-        revision INTEGER NOT NULL, request_id TEXT NOT NULL, event_json TEXT NOT NULL,
-        recorded_at TEXT NOT NULL, checkpoint_json TEXT NOT NULL, PRIMARY KEY(investigation_id, revision),
-        UNIQUE(investigation_id, request_id)
-    )""")
+    ledger_schema.migrate(conn, "investigations")
 
 
 _BROKEN_CASE = "Falha de integridade no registro da investigação."

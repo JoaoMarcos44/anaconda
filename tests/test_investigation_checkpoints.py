@@ -134,6 +134,7 @@ def test_legacy_checkpoint_without_reading_columns_migrates_on_save(reading_proj
         for column in ("read_path", "read_next_line"):
             if column in columns:
                 conn.execute(f"ALTER TABLE anaconda_session_state DROP COLUMN {column}")
+        conn.execute("DROP TABLE anaconda_schema_versions")  # Older releases did not write it.
     session = Session(repo=repo, data_dir=profile)
     restore_without_reading(session, monkeypatch, capsys)
     assert session.model == "fixture-model" and session.page is None
@@ -250,6 +251,7 @@ def test_legacy_checkpoint_without_case_column_migrates_on_save(project):
     old = checkpoint(profile, repo, "src", "fixture-model", 100)
     with _store(profile).connect() as conn:
         conn.execute("ALTER TABLE anaconda_session_state DROP COLUMN investigation_id")
+        conn.execute("DROP TABLE anaconda_schema_versions")  # Older releases did not write it.
     assert resume(profile, repo) == {**old, "current_commit": old["commit"], "stale": False}
     case = case_for(project)
     checkpoint(profile, repo, "src", "fixture-model", 100, investigation_id=case["id"])

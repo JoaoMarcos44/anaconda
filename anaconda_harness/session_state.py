@@ -11,7 +11,7 @@ import time
 from review_ledger.models import LedgerError
 from review_ledger.storage import MIN_SQLITE_VERSION, now
 
-from . import policy, snapshot
+from . import ledger_schema, policy, snapshot
 from .languages import language_for
 from .ledger import _store
 from .ledger_store import damaged_database
@@ -126,35 +126,7 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
             if case["scope"] != scope:
                 raise ValueError("investigation scope differs from checkpoint scope")
         page = _valid_page(data_dir, location, root, scope, page, commit)
-        conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_session_state (
-            repository TEXT PRIMARY KEY, commit_id TEXT NOT NULL, scope TEXT NOT NULL,
-            model TEXT NOT NULL, budget_tokens INTEGER NOT NULL, audit_id TEXT,
-            updated_at TEXT NOT NULL, blue INTEGER NOT NULL DEFAULT 0,
-            provider TEXT NOT NULL DEFAULT 'codex', skill TEXT, slice_line INTEGER,
-            use_sources INTEGER NOT NULL DEFAULT 1, include_config INTEGER NOT NULL DEFAULT 0,
-            investigation_id TEXT, read_path TEXT, read_next_line INTEGER, objective TEXT
-        )""")
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(anaconda_session_state)")}
-        if "blue" not in columns:
-            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN blue INTEGER NOT NULL DEFAULT 0")
-        if "provider" not in columns:
-            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN provider TEXT NOT NULL DEFAULT 'codex'")
-        if "skill" not in columns:
-            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN skill TEXT")
-        if "slice_line" not in columns:
-            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN slice_line INTEGER")
-        if "include_config" not in columns:
-            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN include_config INTEGER NOT NULL DEFAULT 0")
-        if "use_sources" not in columns:
-            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN use_sources INTEGER NOT NULL DEFAULT 1")
-        if "investigation_id" not in columns:
-            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN investigation_id TEXT")
-        if "read_path" not in columns:
-            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN read_path TEXT")
-        if "read_next_line" not in columns:
-            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN read_next_line INTEGER")
-        if "objective" not in columns:
-            conn.execute("ALTER TABLE anaconda_session_state ADD COLUMN objective TEXT")
+        ledger_schema.migrate(conn, "session")
         conn.execute("""INSERT INTO anaconda_session_state
             (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at,
              blue, provider, skill, slice_line, use_sources, include_config, investigation_id, read_path, read_next_line,

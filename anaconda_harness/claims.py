@@ -4,6 +4,7 @@ import ntpath
 import re
 from pathlib import Path
 
+from . import ledger_schema
 from .integrity import merkle, verify_seal
 from .ledger import _json, _store, load
 from .local_tools import _read_json
@@ -140,9 +141,7 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
         if pending:
-            conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_claim_records (
-                audit_id TEXT NOT NULL REFERENCES anaconda_audits(audit_id), record_key TEXT NOT NULL,
-                record_json TEXT NOT NULL, PRIMARY KEY(audit_id, record_key))""")
+            ledger_schema.migrate(conn, "claims")
         records = {}
         if _has_table(conn, "anaconda_claim_records"):
             for key, raw in conn.execute("SELECT record_key, record_json FROM anaconda_claim_records WHERE audit_id=?",
