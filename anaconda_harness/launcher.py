@@ -5,12 +5,8 @@ import sys
 
 
 def utf8_for_msys(*streams) -> None:
-    """Git Bash/mintty gives Python pipes, not a console: the legacy code page would garble accents.
-
-    Only under MSYS (``MSYSTEM`` set), only for streams that are not a TTY and never over an explicit
-    ``PYTHONIOENCODING``; elsewhere nothing changes.
-    """
-    if not os.environ.get("MSYSTEM") or os.environ.get("PYTHONIOENCODING"):
+    """Use UTF-8 for Windows and MSYS pipes, respecting TTYs and PYTHONIOENCODING."""
+    if (sys.platform != "win32" and not os.environ.get("MSYSTEM")) or os.environ.get("PYTHONIOENCODING"):
         return
     for stream in streams or (sys.stdout, sys.stderr):
         try:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import sys
 from collections import deque
@@ -27,16 +27,19 @@ import time
 
 from . import motion, theme
 from ._version import package_version
+from .development_intent import request_intent
 from .display import safe_text as _safe
 from .engineering_context import is_test_path, valid_test_target
 from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS,
                        PORTUGUESE_NAMES, SKILL_HINTS,
                        SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command, parse_command, portuguese_name,
-                       english_name,                       rsi_shell_action, search_selector, shown_description, shown_param)
+                       english_name, rsi_shell_action, search_selector, shown_description, shown_param)
+from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
+                            idle_toolbar, welcome_actions, welcome_path)
 from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage, word
-from .console_hints import bar, fit_fragments, idle_toolbar, welcome_actions
 from ._syntax.outline import supports_definitions, supports_imports
 from .languages import LANGUAGES, language_for
+from .model_ui import model_by_number
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -49,52 +52,6 @@ _DEVELOPMENT_OPTION = re.compile(
     r"""(?:--(?:previa|preview)|--(?:corrigir|repair)=(?:patch_[0-9a-f]{32}|[0-9a-f]{8})"""
     r"""|--(?:alvo|target|novo|new-file)=(?:"[^"]*"|'[^']*'|[^\s'"]+)|--(?:testes|tests)=\S+)\s+"""
 )
-
-
-def _fit_left(fragments: list[tuple[str, str]], width: int, *, ellipsis: str = "…") -> list[tuple[str, str]]:
-    """Fit one line of styled, already-safe fragments, cutting from the left behind ``…``."""
-    if get_cwidth("".join(text for _, text in fragments)) <= width:
-        return list(fragments)
-    result, used = [], 1
-    for style, text in reversed(fragments):
-        kept = ""
-        for char in reversed(text):
-            if used + get_cwidth(char) > width:
-                break
-            kept, used = char + kept, used + get_cwidth(char)
-        if kept:
-            result.insert(0, (style, kept))
-        if kept != text:
-            break
-    return [("class:muted", ellipsis), *result]
-
-
-def _cut_right(text: str, room: int, *, left: bool = False, ellipsis: str = "…") -> str:
-    """``text`` within ``room`` cells, cut at the end (or at the start with ``left``) behind ``…``."""
-    if get_cwidth(text) <= room:
-        return text
-    chars = reversed(text) if left else iter(text)
-    kept = ""
-    for char in chars:
-        if get_cwidth(kept + char) > room - 1:
-            break
-        kept = char + kept if left else kept + char
-    return ellipsis + kept if left else kept + ellipsis
-
-
-def _basename(path: str) -> str:
-    return re.split(r"[\\/]+", path.rstrip("\\/"))[-1] or path
-
-
-def _welcome_path(path, room: int, mode: theme.Mode) -> str:
-    """Keep the end of a long path, starting at a directory boundary when possible."""
-    value = _safe(display_path(str(path)))
-    mark = "…" if mode.unicode else "."
-    if get_cwidth(value) <= room:
-        return value
-    tail = _cut_right(value, max(1, room), left=True, ellipsis=mark)
-    boundary = re.search(r"[\\/]", tail)
-    return mark + tail[boundary.start():] if boundary else tail
 
 
 class _ConsoleCompleter(Completer):
@@ -208,10 +165,10 @@ class _ConsoleCompleter(Completer):
         if command == "modelo" and (model_option := re.fullmatch(r"(\S+)\s+(\S*)", argument)):
             model, prefix = model_option.groups()
             if model.isascii() and model.isdecimal():
-                number = model.lstrip("0") or "0"
-                if len(number) > len(str(len(self.model_ids))) or not 1 <= int(number) <= len(self.model_ids):
+                resolved_model = model_by_number(self.model_ids, model)
+                if resolved_model is None:
                     return
-                model = self.model_ids[int(number) - 1]
+                model = resolved_model
             for effort in self._model_effort_candidates(model):
                 if effort.startswith(prefix.casefold()):
                     yield Completion(effort, start_position=-len(prefix))
@@ -529,6 +486,8 @@ class _ConsoleUI:
         self._destination = "codex"
         self._sources = False
         self._context_indicator = ""
+        self._choosing_model = False
+        self._repository_choices: tuple[Path, ...] = ()
         self._failed = False
         self._intro_played = False
         self._animation: asyncio.Task[None] | None = None
@@ -614,20 +573,20 @@ class _ConsoleUI:
         scope, model = tr_field("Scope", "root")[1] if root_scope else _safe(scope), _safe(model)
         separator = ("class:muted", " " + theme.glyph("dot", mode) + " ")
         avail = max(1, width - 2)
-        name = _safe(_basename(str(repo)))  # before escaping: an escape's ``\`` is not a folder
+        name = _safe(basename(str(repo)))  # before escaping: an escape's ``\`` is not a folder
         room = avail - get_cwidth(name) - 3
         line = [("", name)]
         if room >= 2 and (not root_scope or room >= get_cwidth(scope) + 3 + get_cwidth(model)):
-            line += [separator, ("", _cut_right(scope, room, left=True, ellipsis=ellipsis))]
+            line += [separator, ("", cut_right(scope, room, left=True, ellipsis=ellipsis))]
             room -= get_cwidth(scope) + 3
         if room >= 2 or room >= get_cwidth(model):
-            line += [separator, ("class:muted", _cut_right(model, room, ellipsis=ellipsis))]
+            line += [separator, ("class:muted", cut_right(model, room, ellipsis=ellipsis))]
             if self._skill:
                 focus = tr(f"Focus {self._skill}")
                 if room >= get_cwidth(model) + 3 + get_cwidth(focus):
                     line += [separator, ("class:accent", focus)]
         mark = [("class:accent", theme.glyph("diamond", mode) + " ")]
-        return [*mark, *_fit_left(line, max(1, width - 2), ellipsis=ellipsis),
+        return [*mark, *fit_left(line, max(1, width - 2), ellipsis=ellipsis),
                 ("", "\n"), *self._prompt_fragments(mode)]
 
     def _placeholder(self):
@@ -639,6 +598,9 @@ class _ConsoleUI:
         available = max(0, self._width() - 4 - prompt_width)
         if self._ctrl_c.armed_at is not None:
             hints = (_CTRL_C_HINT, "Press Ctrl+D to exit", "Ctrl+D", "^D")
+        elif self._choosing_model or self._repository_choices:
+            kind = "repository" if self._repository_choices else "model"
+            hints = (f"Type a {kind} number and press Enter", "Number + Enter", "N+Enter")
         else:
             hints = (_PLACEHOLDER, _PLACEHOLDER_SHORT, "Ask")
         return [("class:muted", next((hint for hint in map(tr, hints) if get_cwidth(hint) <= available), ""))]
@@ -652,6 +614,9 @@ class _ConsoleUI:
         sep = ("class:bottom-toolbar.muted", " · ")
         state = "ativas" if self._sources else "desativadas"
         text = self._session.default_buffer.text.lstrip()
+        if (self._repository_choices or self._choosing_model) and (number := text.rstrip()).isdecimal():
+            if self._repository_choices or number.isascii():
+                return choice_toolbar(width, number, self._repository_choices, self._completer.model_ids)
         choose_provider = None
         if self._destination == "claude":
             # A retired checkpoint has no usable destination until the operator picks one.
@@ -663,6 +628,7 @@ class _ConsoleUI:
         name = command_name(words[0])
         alias = english_alias(words[0])
         codex_action = words[1].casefold() if name == "/codex" and len(words) > 1 else None
+        parsed = None
         if name in COMMANDS or name == "/anaconda":
             # The first word alone cannot distinguish "achados" from "achados importantes?".
             try:
@@ -674,6 +640,8 @@ class _ConsoleUI:
                     name = alias = None
                 else:
                     name = parsed[0]
+        if len(text) <= 4096 and not text.startswith(("/", "-")) and (intent := request_intent(text, parsed)):
+            return development_toolbar(width, intent.action, self._context_indicator)
         if choose_provider and name in {"/perguntar", "/implementar", "/plano", "/privacidade", "/auditar"}:
             return choose_provider
         if name in _PATH_COMMANDS and not self._completer.paths and " " in text:
@@ -819,8 +787,8 @@ class _ConsoleUI:
         label = "Repository" if mode.width >= 30 else "Folder"
         room = mode.width - max(6, get_cwidth(label)) - 4
         blocks = [
-            theme.Field(label, _welcome_path(repo, room, mode), indent="  "),
-            theme.Field("Scope", "root" if scope == "." else _welcome_path(scope, room, mode), indent="  "),
+            theme.Field(label, welcome_path(repo, room, mode), indent="  ", data=True),
+            theme.Field("Scope", "root" if scope == "." else welcome_path(scope, room, mode), indent="  ", data=scope != "."),
         ]
         model_label = f"{_safe(model)} {theme.glyph('dot', mode)} {_safe(provider)}"
         if get_cwidth(model_label) <= room:
@@ -867,7 +835,8 @@ class _ConsoleUI:
     def read(self, repo, scope, model, paths: Iterable[str] = (), *, provider: str = "codex",
              sources: bool = False, blue: bool = False, scope_root: str = ".", model_ids: Iterable[str] = (),
              model_efforts: dict[str, tuple[str, ...]] | None = None, effort: str | None = None,
-             context_indicator: str = "", skill: str | None = None) -> str:
+             context_indicator: str = "", skill: str | None = None, choosing_model: bool = False,
+             repository_choices: tuple[Path, ...] = ()) -> str:
         label = f"{model} · {effort}" if effort else model
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
@@ -876,6 +845,8 @@ class _ConsoleUI:
         self._skill = skill if skill in SKILLS else None
         self._completer.paths = tuple(paths)
         self._completer.model_ids = tuple(model_ids)
+        self._choosing_model = choosing_model and bool(self._completer.model_ids)
+        self._repository_choices = repository_choices
         self._completer.model_efforts = dict(model_efforts or {})
         self._completer.current_model = model
         self._completer.scope_root = scope_root

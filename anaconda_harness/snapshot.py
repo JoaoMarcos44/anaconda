@@ -16,6 +16,7 @@ import re
 import subprocess
 from threading import Event, Thread
 import time
+import unicodedata
 
 from .executables import select as select_executable
 from .languages import SOURCE_EXTENSIONS as SOURCE_EXTENSIONS, language_for, language_rounds
@@ -261,8 +262,9 @@ def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data
     return result.stdout
 
 
-def _tree_records(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float):
-    command = [_git_executable(repo), "--no-pager", "--literal-pathspecs", "-C", str(repo), "ls-tree", "-r", "-t", "-z", "--full-tree", commit]
+def _tree_records(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float, *, exact: bool = False):
+    traversal = [] if exact else ["-r", "-t"]
+    command = [_git_executable(repo), "--no-pager", "--literal-pathspecs", "-C", str(repo), "ls-tree", *traversal, "-z", "--full-tree", commit]
     if scope != ".":
         command.extend(["--", scope])
     try:
@@ -374,6 +376,26 @@ def secret_name(path: str) -> bool:
     return _secret(path.split("/"))
 
 
+def is_document_path(path: str) -> bool:
+    """Recognize safe, explicitly named documentation paths without inspecting files."""
+    if not isinstance(path, str):
+        return False
+    try:
+        if _scope(path) != path:
+            return False
+    except (ValueError, UnicodeError):
+        return False
+    parts = path.split("/")
+    if path != "README.md" and not (len(parts) > 1 and parts[0] == "docs" and parts[-1].endswith(".md")):
+        return False
+    if (any(part.startswith(".") or part.endswith((".", " ")) for part in parts)
+            or any(char in '<>:"|?*' or unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in path)
+            or any(re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", part) for part in parts)
+            or _secret(parts)):
+        return False
+    return True
+
+
 def _config_path(path: str, parts: list[str], scope: str) -> bool:
     """Allow an explicitly named config, or immediate workflow YAML in its named directory."""
     extension = Path(parts[-1]).suffix.casefold()
@@ -419,12 +441,14 @@ def exclusion(path: str, mode: bytes, permits: Callable[[str], bool] | None, *, 
 
 def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float,
                 missing_ok: bool, permits: Callable[[str], bool] | None, include_config: bool,
-                cited_data: bool = False):
+                cited_data: bool = False, explicit_document: bool = False):
     scope_bytes = scope.encode("utf-8")
     found = scope == "."
     skipped: Counter[str] = Counter()
     candidates: list[tuple[str, bytes]] = []
-    with closing(_tree_records(repo, commit, scope, env, deadline)) as records:
+    records = (_tree_records(repo, commit, scope, env, deadline, exact=True) if explicit_document
+               else _tree_records(repo, commit, scope, env, deadline))
+    with closing(records) as records:
         for record in records:
             try:
                 header, raw_path = record.split(b"\t", 1)
@@ -447,7 +471,10 @@ def _candidates(repo: Path, commit: str, scope: str, env: dict[str, str], deadli
             parts = path.split("/")
             config = (include_config and _config_path(path, parts, scope)
                       or cited_data and _cited_data_path(path, parts, scope))
-            if reason := exclusion(path, mode, permits, config=config):
+            reason = exclusion(path, mode, permits, config=config)
+            if reason == "extension" and explicit_document and path == scope:
+                reason = ""  # The request names this document. Every other rule still holds.
+            if reason:
                 skipped[reason] += 1
             elif kind != b"blob":
                 skipped["submodule" if kind == b"commit" else "other"] += 1
@@ -694,7 +721,8 @@ def head_kind(root: Path, scope: str) -> str | None:
 
 def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str], bool] | None,
                env: dict[str, str], deadline: float, include_config: bool = False,
-               exact_python: bool = False, exact_java: bool = False, cited_data: bool = False) -> Inventory:
+               exact_python: bool = False, exact_java: bool = False, cited_data: bool = False,
+               explicit_document: bool = False) -> Inventory:
     normalized = _scope(scope)
     if permits is not None and not callable(permits):
         raise TypeError("permits must be callable")
@@ -709,7 +737,7 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
     if direct is None:
         commit = _head(root, env, deadline)
     candidates, skipped = _candidates(root, commit, normalized, env, deadline, missing_ok, permits, include_config,
-                                      cited_data)
+                                      cited_data, explicit_document)
     exact = _exact_scope(normalized, exact_python, exact_java)
     entries, size_limits, oversized = _metadata(root, candidates, skipped, env, deadline, exact)
     return Inventory(root, commit, normalized, entries, dict(skipped), size_limits, oversized)
@@ -725,6 +753,14 @@ def inventory(repo: Path, scope: str, *, missing_ok: bool = False,
     """
     return _inventory(repo, scope, missing_ok, permits, _environment(), time.monotonic() + TIMEOUT_SECONDS,
                       include_config, exact_python, exact_java, cited_data)
+
+
+def inventory_document(repo: Path, path: str, *, permits: Callable[[str], bool] | None = None) -> Inventory:
+    """Index one explicit documentation path at HEAD, retaining all normal filters and budgets."""
+    if not is_document_path(path):
+        raise ValueError("Invalid or protected documentation path.")
+    return _inventory(repo, path, True, permits, _environment(), time.monotonic() + TIMEOUT_SECONDS,
+                      explicit_document=True)
 
 
 def _read_inventory(index: Inventory, paths: list[str], env: dict[str, str], deadline: float,

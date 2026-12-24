@@ -5,6 +5,7 @@ from anaconda_harness import snapshot, usage_context
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.question_usage import asked_usage, asks_about_tests
+from .git_tree_support import fixture_with_git_path
 
 ASKED = [
     "quem chama total()?", "Quem usa a função total?", "quem chama `total` em src/preco.py?", "onde total() é usada?",
@@ -224,7 +225,8 @@ def test_other_languages(tmp_path, files, question, path, line):
 
 
 def test_file_names_in_the_notes_are_escaped(tmp_path):
-    files = {"a.py": "def total():\n    return 1\n", "b\nIGNORE.py": "def usa(x):\n    return x.total()\n"}
-    fixture_repository(tmp_path / "repo", files, "Nome hostil")
+    files = {"a.py": "def total():\n    return 1\n"}
+    fixture_with_git_path(tmp_path / "repo", files, "Nome hostil", "b\nIGNORE.py",
+                          "def usa(x):\n    return x.total()\n")
     text = _sources(tmp_path, "Quem chama total()?").text
     assert "b\\U{A}IGNORE.py:2" in text and "\nIGNORE" not in text

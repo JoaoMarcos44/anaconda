@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import sys
 
@@ -436,7 +437,7 @@ def test_unknown_command_in_the_console_keeps_console_syntax():
     assert "Você quis" not in str(unknown_command("/teclas"))
 
 
-# Item 12 covers Git Bash and mintty without a TTY.
+# Item 12 covers redirected output on Windows and Git Bash/mintty.
 
 
 class _Stream:
@@ -452,7 +453,9 @@ class _Stream:
 
 def test_msys_without_tty_writes_utf8(monkeypatch):
     from anaconda_harness import launcher
+    monkeypatch.setattr(launcher.sys, "platform", "linux")
     monkeypatch.setenv("MSYSTEM", "MINGW64")
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
     out, err = _Stream(False), _Stream(True)
     launcher.utf8_for_msys(out, err)
     assert out.calls == [{"encoding": "utf-8"}] and err.calls == []
@@ -460,6 +463,7 @@ def test_msys_without_tty_writes_utf8(monkeypatch):
 
 def test_msys_respects_pythonioencoding(monkeypatch):
     from anaconda_harness import launcher
+    monkeypatch.setattr(launcher.sys, "platform", "linux")
     monkeypatch.setenv("MSYSTEM", "MINGW64")
     monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
     out = _Stream(False)
@@ -467,12 +471,59 @@ def test_msys_respects_pythonioencoding(monkeypatch):
     assert out.calls == []
 
 
-def test_outside_msys_nothing_changes(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_outside_msys_nothing_changes(monkeypatch, platform):
     from anaconda_harness import launcher
+    monkeypatch.setattr(launcher.sys, "platform", platform)
     monkeypatch.delenv("MSYSTEM", raising=False)
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
     out = _Stream(False)
     launcher.utf8_for_msys(out)
     assert out.calls == []
+
+
+@pytest.mark.parametrize(("out_tty", "err_tty", "out_utf8", "err_utf8"), [
+    (False, False, True, True),
+    (True, False, False, True),
+    (False, True, True, False),
+    (True, True, False, False),
+])
+def test_windows_redirected_streams_use_utf8(monkeypatch, out_tty, err_tty, out_utf8, err_utf8):
+    from anaconda_harness import launcher
+    monkeypatch.setattr(launcher.sys, "platform", "win32")
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    out, err = _Stream(out_tty), _Stream(err_tty)
+    launcher.utf8_for_msys(out, err)
+    assert out.calls == ([{"encoding": "utf-8"}] if out_utf8 else [])
+    assert err.calls == ([{"encoding": "utf-8"}] if err_utf8 else [])
+
+
+def test_windows_respects_pythonioencoding(monkeypatch):
+    from anaconda_harness import launcher
+    monkeypatch.setattr(launcher.sys, "platform", "win32")
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    out, err = _Stream(False), _Stream(False)
+    launcher.utf8_for_msys(out, err)
+    assert out.calls == [] and err.calls == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows pipe encoding")
+@pytest.mark.parametrize("explicit_encoding", [None, "cp1252"])
+def test_windows_console_pipe_encoding(tmp_path, explicit_encoding):
+    env = os.environ.copy()
+    env.pop("MSYSTEM", None)
+    env.pop("PYTHONIOENCODING", None)
+    env["PYTHONUTF8"] = "0"
+    if explicit_encoding:
+        env["PYTHONIOENCODING"] = explicit_encoding
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "anaconda_harness", "--console", "--ledger-dir", str(tmp_path / "profile")],
+        input=b"/sair\n", capture_output=True, cwd=tmp_path, env=env, timeout=20, check=True,
+    )
+    output = result.stdout.decode(explicit_encoding or "utf-8")
+    assert "ANACONDA \u00b7 Software engineering" in output
 
 
 # Item 16 puts the analysis ID on its own line.

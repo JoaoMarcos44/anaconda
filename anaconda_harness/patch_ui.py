@@ -92,9 +92,10 @@ def _request_options(arg: str) -> _Request:
 
 def _context_blocks(preparation) -> list[theme.Block]:
     blocks: list[theme.Block] = []
+    optional = tuple(path for path in preparation.suggested_tests if path not in preparation.tests)
     for label, paths in (("New modules", preparation.new_files),
                          ("Supporting signatures (read-only)", preparation.neighbors),
-                         ("Suggested tests (optional, use --tests)", preparation.suggested_tests)):
+                         ("Suggested tests (optional, use --tests)", optional)):
         if paths:
             blocks.append(Title(label, level=2))
             blocks.extend(Item(_safe(path)) for path in paths)
@@ -320,30 +321,38 @@ def _implement(session, options: _Request, authorized: bool, *,
                initial_project: tuple[str | None, str] | None = None) -> None:
     validate_settings(session.provider, session.model, session.blue, None)
     repair_options = {"repair_id": options.repair_id} if options.repair_id else {}
-    preparation = implementation.prepare(session.repo, session.scope, session.data_dir, options.request, options.tests,
+    location = session.lookup_repository(announce=False)
+    preparation = implementation.prepare(location, session.lookup_scope(location), session.data_dir,
+                                         options.request, options.tests,
                                          include_config=session.include_config, target_paths=options.target_paths,
                                          new_files=options.new_files, preview=options.preview, **repair_options)
     if initial_project is not None:
         if (preparation.commit, preparation.prompt) != initial_project:
             raise ValueError("The project changed during creation. Review with /implement --preview. Nothing was sent.")
         preparation = replace(preparation, new_project=True)
-    repair = preparation.repair if options.repair_id else None
-    if options.repair_id and repair is None:
+    if options.repair_id and preparation.repair is None:
         raise ValueError("Repair details are missing. Check the proposal with /patches. Nothing was sent.")
-    if options.preview:
+    offer_patch(session, preparation, authorized=authorized)
+
+
+def offer_patch(session, preparation: implementation.Preparation, *,
+                authorized: bool = False) -> implementation.Result | None:
+    """Show the exact prepared request and share the same consent gate for both entry points."""
+    if preparation.preview:
         emit(Title("Local implementation preview"))
     _summary(session, preparation)
+    repair = preparation.repair
     if repair is not None:
         emit(Field("Repair proposal", repair.patch_id),
              Field("Preserved tests", _safe(", ".join(repair.new_tests))),
              Note("The request includes the previous diff and tests. Pytest output remains in local history.", "info"))
     if session.effort:
         emit(*effort_blocks(session.effort))
-    if options.preview:
+    if preparation.preview:
         if not preparation.policy.allow_send:
             emit(Note("Repository policy blocks sending to the provider.", "warn"))
         emit(Note("Nothing was sent, executed or applied.", "info"))
-        return
+        return None
     if not authorized and not console_ui.agreed("Send this patch request? Type yes to send (Enter cancels): "):
         raise Cancelled("Cancelled. Nothing was sent.")
     with _working(f"Requesting patch from {DESTINATIONS[session.provider]}"):
@@ -351,8 +360,15 @@ def _implement(session, options: _Request, authorized: bool, *,
         result = implementation.implement(preparation, provider=session.provider, model=session.model,
                                            blue=session.blue, data_dir=session.data_dir, **extra)
     _show_result(result)
+    if result.state == "VALIDADO" and preparation.location != session.repo:
+        # Follow-up /test and /apply must review this checkout without enabling new chat sources.
+        use_sources = session.use_sources
+        session.select_repository(preparation.location, session.lookup_scope(preparation.location))
+        session.use_sources = use_sources
+        emit(Field("Selected repository", _safe(display_path(str(preparation.location)))))
     if result.state == "REJEITADO" and session.one_shot:
         raise ValueError(f"Patch {result.patch_id} REJECTED. See anaconda patches {result.patch_id}.")
+    return result
 
 
 def _confirm_application(session, patch_id: str, *, test_only: bool = False) -> None:

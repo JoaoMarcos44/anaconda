@@ -36,14 +36,70 @@ def command_options(project):
     return ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(profile)]
 
 
+@pytest.mark.parametrize(("verb", "repair"), [("implementar", "--corrigir"), ("implement", "--repair")])
+@pytest.mark.parametrize("retry", [False, True])
+def test_explicit_shell_implementation_with_authorization_keeps_its_command(tmp_path, monkeypatch, verb, repair, retry):
+    calls = []
+    monkeypatch.setattr(terminal, "session", lambda **kwargs: calls.append(kwargs) or 0)
+    options = [f"{repair}=12abcdef"] if retry else []
+    prefix = "--corrigir=12abcdef " if retry else ""
+    assert cli.main(["--repo", str(tmp_path), "--scope", "src", "--authorized", verb, *options,
+                     "Corrigir o bug no carrinho"]) == 0
+    assert calls[0]["command"] == ("/implementar", prefix + "Corrigir o bug no carrinho")
+    assert calls[0]["authorized"] is True
+
+
+@pytest.mark.parametrize("verb", ["buscar", "search"])
+def test_explicit_shell_search_keeps_language_and_batch(tmp_path, monkeypatch, verb):
+    calls = []
+    monkeypatch.setattr(terminal, "session", lambda **kwargs: calls.append(kwargs) or 0)
+    assert cli.main(["--repo", str(tmp_path), "--scope", "src", verb, "--language=Python", "--batch=2",
+                     "files related to cart"]) == 0
+    assert calls[0]["command"] == ("/buscar", "--linguagem=Python --lote=2 files related to cart")
+
+
+@pytest.mark.parametrize("text", ["implementar um recurso em src/cart.py", "buscar arquivos do carrinho",
+                                  "search files related to cart"])
+def test_single_argument_natural_request_remains_inferred(tmp_path, monkeypatch, text):
+    calls = []
+    monkeypatch.setattr(terminal, "session", lambda **kwargs: calls.append(kwargs) or 0)
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: False)
+    assert cli.main(["--repo", str(tmp_path), "--scope", "src", "--authorized", text]) == 0
+    assert calls[0]["command"] == ("_development", text)
+
+
+@pytest.mark.parametrize(("text", "action"), [
+    ("implementar um recurso em src/cart.py", "implement"),
+    ("buscar arquivos do carrinho", "explore"),
+    ("search files related to cart", "explore"),
+])
+def test_interactive_natural_request_remains_inferred(tmp_path, monkeypatch, text, action):
+    from anaconda_harness import development_flow
+
+    calls = []
+    monkeypatch.setattr(development_flow, "handle_request",
+                        lambda session, request, intent: calls.append((request, intent.action)))
+    terminal.Session(repo=tmp_path, data_dir=tmp_path / "profile").execute(text)
+    assert calls == [(text, action)]
+
+
+def test_authorized_inferred_implementation_stays_a_local_preview(project, monkeypatch, capsys):
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: False)
+    assert cli.main([*command_options(project), "--authorized", "implementar um recurso em src/cart.py"]) == 0
+    assert "Nothing was sent" in capsys.readouterr().out
+    assert not project[1].exists()
+
+
 @pytest.mark.parametrize("english", [False, True])
-def test_preview_binds_repeatable_options_without_changing_request(project, monkeypatch, capsys, english):
+@pytest.mark.parametrize("text", ['"zero" com  espaços e --testes=literal', "Corrigir o bug no carrinho"])
+def test_preview_binds_repeatable_options_without_changing_request(project, monkeypatch, capsys, english, text):
     repo, profile = project
     calls = []
 
     def prepare(location, scope, data_dir, request, tests, **options):
         calls.append((request, tests, options))
         return SimpleNamespace(root=repo, location=repo, commit="b" * 40, bytes=90, estimated_tokens=23,
+                               preview=options["preview"], repair=None,
                                targets=options["target_paths"], new_files=options["new_files"],
                                neighbors=("src/tax.py",), suggested_tests=("src/tests/test_cart.py",),
                                tests=tests, mapping=("src/cart.py", "src/tax.py"), policy=SimpleNamespace(allow_send=True))
@@ -51,10 +107,9 @@ def test_preview_binds_repeatable_options_without_changing_request(project, monk
     monkeypatch.setattr(implementation, "prepare", prepare)
     verb, preview, target, new = (("implement", "--preview", "--target", "--new-file") if english
                                   else ("implementar", "--previa", "--alvo", "--novo"))
-    request = '"zero" com  espaços e --testes=literal'
     assert cli.main([*command_options(project), verb, preview, target, "src/cart.py", new, "src/rate.py",
-                     target, "src/loja antiga.py", "--tests", "src/tests/test_cart.py", request]) == 0
-    assert calls == [(request, ("src/tests/test_cart.py",), {
+                     target, "src/loja antiga.py", "--tests", "src/tests/test_cart.py", text]) == 0
+    assert calls == [(text, ("src/tests/test_cart.py",), {
         "target_paths": ("src/cart.py", "src/loja antiga.py"), "new_files": ("src/rate.py",),
         "preview": True, "include_config": False})]
     output = capsys.readouterr().out
@@ -187,6 +242,7 @@ def test_patch_confirmation_rejects_incorrect_short_id_after_yes(monkeypatch):
 def test_send_confirmation_accepts_english_and_existing_affirmative(project, monkeypatch, answer):
     repo, profile = project
     preparation = SimpleNamespace(root=repo, location=repo, commit="b" * 40, bytes=90, estimated_tokens=23,
+                                  preview=False, repair=None,
                                   targets=("src/cart.py",), new_files=(), neighbors=(), suggested_tests=(),
                                   tests=(), mapping=("src/cart.py",), policy=SimpleNamespace(allow_send=True))
     result = SimpleNamespace(patch_id="patch_" + "a" * 32, state="VALIDADO", response=None,

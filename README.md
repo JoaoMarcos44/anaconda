@@ -1,6 +1,6 @@
 # ANACONDA
 
-ANACONDA is a terminal assistant for software engineering and defensive code review. Run `anaconda` in a Git repository and type **`/skill`** for the interactive tutorial. Use **`/help`** to browse all commands in English. The existing Portuguese commands remain available.
+ANACONDA is a terminal assistant for software engineering and defensive code review. Run `anaconda` in a Git checkout or start in your home directory and name the repository in your request. Type **`/skill`** for the interactive tutorial or **`/help`** to browse commands in English. The existing Portuguese commands remain available.
 
 To start from a checkout, use Python 3.12–3.14 and Git. In your virtual environment, run `python -m pip install .` or `python -m pip install ".[forensics]"` for optional language parsers. Run **`anaconda skill`** to read the tutorial from the shell, or **`anaconda --console --skill code-review`** to start with code review selected.
 
@@ -13,7 +13,7 @@ To start from a checkout, use Python 3.12–3.14 and Git. In your virtual enviro
 | **`/code-review`** | Activate code review for subsequent questions. Equivalent to `/skill code-review`. |
 | **`/skill off`** | Return to general assistance. Changing the focus starts a new chat. |
 | **`/provider`** | Check chat and formal review support. See `/help audit` for model identity requirements. |
-| **`/models`** | List models and reasoning levels from Codex for your ChatGPT login. |
+| **`/models`** | List Codex models and reasoning levels. Type a number and press Enter to select a model. |
 | **`/help effort`** | Check the requirements for `persistent` and how to restore the default. |
 | **`/context-window`** | Inspect the local byte budget, token estimate and any window sizes reported by `/models`. |
 | **`/compact preview`** | Measure potential savings without changing history. |
@@ -57,13 +57,17 @@ Use `/ask TEXT` or `anaconda --prompt "TEXT"` for a question that starts with a 
 
 ## Choose an OpenAI model
 
-Sign in to your own ChatGPT account through the official Codex CLI with **`/login sign-in`** or **`/login device`**. Use **`/models`** to list the models and reasoning levels reported by that client. To open the console with the list already displayed, run the following command after signing in.
+Sign in to your ChatGPT account through the official Codex CLI with **`/login sign-in`** or **`/login device`**. In ANACONDA, type **`models`** or **`/models`** to see the available models and reasoning levels. From an interactive shell, open the same list with this command.
 
 ```shell
-anaconda --console models
+anaconda models
 ```
 
-Use **`/model 1`** to select the first entry, or type **`/model `** and press Tab to complete an ID. Changing models starts a new chat. For scripts, `anaconda --models --format json` prints the same catalog and exits. The catalog may be cached. Listing models does not send your repository or verify access to each model.
+The **`*`** marks the selected model. **`(default)`** marks each model's default reasoning level. Type **`1`** and press **Enter** to select the first entry. Press **Enter** on an empty line to cancel. Use **`/model 1`** later in the session, or type **`/model `** and press Tab to complete an ID. Changing models starts a new chat and resets the level unless you specify one, for example **`/model 1 high`**.
+
+For scripts, `anaconda --models --format json` prints the catalog and exits. Redirecting `anaconda models` also prints the list and exits. Use `anaconda --console models` to keep the session open with redirected input. The catalog may be cached. Listing models does not send your repository or verify access to each model.
+
+On Windows and in Git Bash, ANACONDA writes redirected output and errors in UTF-8. Set `PYTHONIOENCODING` to override this default. Interactive terminals keep their own encoding.
 
 ANACONDA accepts the `persistent` reasoning level only for `gpt-6.3-astra` and checks the catalog before sending. If the catalog advertises this combination, use **`/model gpt-6.3-astra persistent`** or start a session with these options.
 
@@ -74,6 +78,25 @@ anaconda --console --model gpt-6.3-astra --effort persistent
 This level can consume more tokens. Use **`/effort`** to see your selection and **`/effort auto`** to restore the Codex default. The default model in ANACONDA is `gpt-6.2-astra`. [Model selection and limits](docs/skills.md#choose-a-codex-model)
 
 ## Develop software with tests
+
+### Work on an existing project
+
+Start in a checkout or in your home directory. You can name the project directly in English or Portuguese. For example, when ANACONDA is installed from a local checkout, try these lines in order.
+
+```text
+Find files related to model selection in the Anaconda repository
+Where is show_models defined?
+Read model_ui.py
+Improve the design and documentation of model selection in the Anaconda repository
+```
+
+The first three requests stay local. Watch the terminal for the repository, commit, search coverage, matched files and related tests. You can follow up with **`/index`**, **`/search`**, **`/scope PATH`** or **`/read PATH`**. Use **`/more`** to continue a long file. To choose a project by number, type **`List local repositories`**, enter the number beside the checkout and press **Enter**.
+
+The last request prepares a patch. Check the targets, read-only context, tests, model, effort and estimated input size before typing **`yes`**. Press Enter alone to cancel. A returned diff remains a proposal until you review it and run **`/apply PATCH_ID`**.
+
+For a local preview, type **`Preview a fix for src/cart.py`** in your project. Use **`/ask TEXT`** to ask a question without starting a patch. See [how discovery and review work](docs/skills.md#find-a-project-and-request-a-change).
+
+### Start a new Python project
 
 Choose a new directory name in an existing workspace. The first command previews a Python project. The second creates it with a local Git repository and an initial test. Neither contacts a model.
 

@@ -23,7 +23,7 @@ class AnacondaTests(unittest.TestCase):
             with self.subTest(entry=entry):
                 completed = subprocess.run(
                     [sys.executable, "-B", *entry], cwd=root, input="/sair\n",
-                    capture_output=True, text=True, timeout=10,
+                    capture_output=True, text=True, encoding="utf-8", timeout=10,
                 )
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 self.assertIn("ANACONDA", completed.stdout.upper())

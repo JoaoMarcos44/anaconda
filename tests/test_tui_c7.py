@@ -140,9 +140,10 @@ def test_apply_runs_the_reviewed_tests_under_the_crow_after_confirming(environme
     assert order[3] == "aplicar"
 
 
-def test_implement_asks_the_provider_under_the_crow(monkeypatch, crow, capsys):
-    preparation = SimpleNamespace(root="repo", commit="c" * 40, bytes=10, estimated_tokens=3, tests=(),
-                                  targets=("calc.py",), mapping=("calc.py",), location="repo",
+def test_implement_asks_the_provider_under_the_crow(tmp_path, monkeypatch, crow, capsys):
+    preparation = SimpleNamespace(root=tmp_path, commit="c" * 40, bytes=10, estimated_tokens=3, tests=(),
+                                  preview=False, repair=None,
+                                  targets=("calc.py",), mapping=("calc.py",), location=tmp_path,
                                   new_files=(), neighbors=(), suggested_tests=())
     monkeypatch.setattr(implementation, "prepare", lambda *a, **k: preparation)
     calls = []
@@ -152,8 +153,7 @@ def test_implement_asks_the_provider_under_the_crow(monkeypatch, crow, capsys):
         return SimpleNamespace(patch_id="patch_" + "a" * 32, state="VALIDADO", response=None, reasons=(), diff=DIFF,
                                tests=None)
     monkeypatch.setattr(implementation, "implement", implement)
-    session = SimpleNamespace(repo="repo", scope=".", data_dir="d", include_config=False, provider="codex",
-                              model="gpt-x", blue=False, effort=None)
+    session = terminal.Session(repo=tmp_path, data_dir=tmp_path / "profile", model="gpt-x")
     patch_ui.handle_patch(session, "/implementar", "corrigir", authorized=True)
     assert calls[0][-1][0] == "start" and calls[0][-1][1].startswith("Requesting patch from Codex CLI")
     short = implementation.short_id("patch_" + "a" * 32)

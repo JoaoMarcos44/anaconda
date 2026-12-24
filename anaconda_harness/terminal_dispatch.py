@@ -129,8 +129,9 @@ def _search(session: Session, arg):
     filters, arg = filter_argument(arg)
     if not arg:
         raise ValueError("Enter a search query after the language filter.")
+    location = session.lookup_repository()
     with _working("Searching the local commit"):
-        found = session.run_cli([f"--repo={session.repo}", f"--scope={session.scope}", "--authorized",
+        found = session.run_cli([f"--repo={location}", f"--scope={session.lookup_scope(location)}", "--authorized",
                                  *filters, f"--search={arg}"])
     if found is None:
         return
@@ -375,6 +376,12 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         show_window(session)
     elif command == "/limpar":
         session.chat = Conversation()
+        if session.local_checkout is not None:
+            session.clear_index()
+            session.local_checkout = None
+            session.local_scope = None
+        if session.page and "location" in session.page:
+            session.page = None
         session.identity_warned = False  # a new conversation: the full warning again
         session.ast_cache = AstCache()
         session.lookup_cache = LookupCache()
@@ -395,8 +402,12 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
             emit(Note(hint, "warn"))
         elif not _rich():  # Rich mode supplies its own hint after the command.
             emit(Line("  Use /analyze to inspect the code, /scope PATH to narrow the selection or ask a question.", "muted"))
-    elif command == "/escopo":
-        session.apply_scope(session.checked_scope(arg))
+    elif command == "/escopo" and arg is not None:
+        if session.local_checkout is not None:
+            from .development_flow import select_local_scope
+            select_local_scope(session, arg)
+        else:
+            session.apply_scope(session.checked_scope(arg))
     elif command == "/modelos":
         from .model_ui import show_models
         show_models(session)

@@ -2,7 +2,6 @@
 import io
 import sys
 import unicodedata
-from types import SimpleNamespace
 
 import pytest
 from prompt_toolkit.completion import CompleteEvent
@@ -195,13 +194,14 @@ def test_budget_unit_is_explicit_in_help_completion_toolbar_and_prompt_guide(cap
         choices = list(completer.get_completions(Document(prefix), CompleteEvent(completion_requested=True)))
         choice = next(item for item in choices if item.text.lstrip("/") == "orcamento")
         assert "bytes UTF-8" in choice.display_meta_text
-    ui = object.__new__(console_ui._ConsoleUI)
-    ui._session = SimpleNamespace(default_buffer=SimpleNamespace(text="/orcamento"))
-    ui._sources, ui._destination = False, "fixture"
-    for width in (80, 120):
-        ui._width = lambda: width
-        text = "".join(value for _, value in ui._toolbar())
-        assert "/orcamento [BYTES]" in text and "bytes UTF-8" in text
-        assert get_cwidth(text) <= width
+    with create_pipe_input() as pipe:
+        output = WidthOutput(80)
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        ui._session.default_buffer.reset(document=Document("/orcamento"))
+        for width in (80, 120):
+            output.width = width
+            text = "".join(value for _, value in ui._toolbar())
+            assert "/orcamento [BYTES]" in text and "bytes UTF-8" in text
+            assert get_cwidth(text) <= width
     row = next(line for line in conversation._GUIDE.splitlines() if line.startswith("/budget "))
     assert row == "/budget [BYTES]"
