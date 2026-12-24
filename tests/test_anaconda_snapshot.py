@@ -433,13 +433,25 @@ def test_one_unusable_path_is_skipped_without_stopping_the_review(repo):
     commit(repo)
     blob = git(repo, "rev-parse", "HEAD:normal.py").decode().strip()
     names = ["a:b.py", "c:/pasta/x.py", "/".join(["d" * 200] * 21) + "/x.py"]
-    entries = b"".join(f"100644 {blob}\t{name}\0".encode() for name in names)
-    try:
-        git(repo, "-c", "core.protectNTFS=false", "update-index", "-z", "--index-info", input_bytes=entries)
-        git(repo, "-c", "user.name=Synthetic Test", "-c", "user.email=synthetic@example.invalid",
-            "commit", "-qm", "nomes")
-    except subprocess.CalledProcessError:
-        pytest.skip("this Git refuses the names")
+    long_entry = f"100644 {blob}\t{names[2]}\0".encode()
+    git(repo, "update-index", "-z", "--index-info", input_bytes=long_entry)
+    staged_tree = git(repo, "write-tree").decode().strip()
+
+    # Windows Git may silently discard colon-containing names when updating the index.
+    def make_tree(entries: bytes) -> str:
+        return git(repo, "mktree", "-z", input_bytes=entries).decode().strip()
+
+    drive, folder, filename = names[1].split("/")
+    folder_tree = make_tree(f"100644 blob {blob}\t{filename}\0".encode())
+    drive_tree = make_tree(f"040000 tree {folder_tree}\t{folder}\0".encode())
+    entries = git(repo, "ls-tree", "-z", staged_tree) + (
+        f"100644 blob {blob}\t{names[0]}\0"
+        f"040000 tree {drive_tree}\t{drive}\0"
+    ).encode()
+    tree = make_tree(entries)
+    new_commit = git(repo, "-c", "user.name=Synthetic Test", "-c", "user.email=synthetic@example.invalid",
+                     "commit-tree", tree, "-p", "HEAD", "-m", "synthetic fixture").decode().strip()
+    git(repo, "update-ref", "HEAD", new_commit)
     for permits in (None, ScopePolicy().includes):
         index = snapshot.inventory(repo, ".", permits=permits)
         assert list(index.entries) == ["normal.py"]
