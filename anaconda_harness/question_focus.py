@@ -35,6 +35,14 @@ chamadas chamando devolve devolvem retorna retornam funcao metodo classe arquivo
 errado errada certo correto esperado esperada resultado explique explica explicar the and for with without
 why what when where how does did are was were this that these those its after before only always never same
 also into from returns function method class file code line
+los las una unos unas del con sin sobre entre hasta desde esta este esto estas estos eso muy mas tambien cual cuales
+cuando cuanto donde quien funcion clase archivo fichero lineas llama llaman llamar devuelve devuelven hace hacer debe
+quand quoi qui pourquoi comment dans pour avec sans sous des aux cette ces fonction methode fichier ligne lignes appelle
+renvoie retourne fait faire doit expliquer
+quando dove perche chi che della delle degli nella nelle sono questo questa questi queste funzione classe riga righe
+chiama restituisce spiega
+wann warum wieso wer welche welcher der das dem den ein eine einen ist sind und oder mit ohne fur bei nach vor wird werden
+funktion methode klasse datei zeile zeilen ruft gibt zuruck macht soll erklare
 """.split())
 _QUESTION_WORD = re.compile(r"\w+")
 _CODE_WORD = re.compile(r"(?:[^\W\d]|\$)[\w$]*")

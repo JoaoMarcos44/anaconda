@@ -28,7 +28,7 @@ Omit the reference line numbers from the diff.
 For new files, use an existing directory and headers `new file mode 100644`, `--- /dev/null`, `+++ b/PATH`.
 Never change the evaluator, benchmarks, CI configuration, packaging or existing tests.
 Do not add lint suppressions, skips or xfail marks.
-Write the rationale and risks in English. Keep the field names below unchanged.
+Write the rationale and risks in the language of the request. Keep the field names below unchanged.
 If the client enforces a JSON schema, return only that object with justificativa, arquivos_tocados,
 testes_novos, riscos and patch. Otherwise return one JSON object with justificativa (rationale string),
 arquivos_tocados (changed paths), testes_novos (new tests) and riscos (risks). The last three are string arrays.
