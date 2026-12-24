@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 
 
 _EXCLUDED_NAMES = frozenset({
@@ -58,22 +59,58 @@ def _local_filesystem(path: Path) -> bool:
         return False
 
 
-def _plain_directory(path: Path) -> bool:
+def _directory_identity(path: Path) -> tuple[int, int] | Path | None:
+    """Identify a plain directory even when two POSIX paths differ only in case."""
     if not _allowed_component(path):
-        return False
+        return None
     try:
         info = path.lstat()
     except OSError:
-        return False
+        return None
     attributes = getattr(info, "st_file_attributes", 0)
-    return stat.S_ISDIR(info.st_mode) and not attributes & (_HIDDEN_OR_SYSTEM | _REPARSE_POINT)
+    if not stat.S_ISDIR(info.st_mode) or attributes & (_HIDDEN_OR_SYSTEM | _REPARSE_POINT):
+        return None
+    return (info.st_dev, info.st_ino) if info.st_ino else path
+
+
+def _plain_directory(path: Path) -> bool:
+    return _directory_identity(path) is not None
+
+
+def _safe_identity(path: Path) -> tuple[int, int] | Path | None:
+    """Check ancestors first, before touching anything below a link or junction."""
+    if not _local_filesystem(path) or any(
+        not _plain_directory(part) for part in reversed(path.parents) if not _is_root(part)
+    ):
+        return None
+    return _directory_identity(path)
 
 
 def _safe_directory(path: Path) -> bool:
-    """Check ancestors first, before touching anything below a link or junction."""
-    return _local_filesystem(path) and all(
-        _plain_directory(part) for part in reversed((path, *path.parents)) if not _is_root(part)
-    )
+    return _safe_identity(path) is not None
+
+
+def _conventional_spelling(path: Path, components: tuple[str, ...]) -> Path:
+    """Recover the on-disk case on macOS without listing the user's home."""
+    if sys.platform != "darwin":
+        return path
+    try:
+        import fcntl
+
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            actual = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        finally:
+            os.close(fd)
+        parts = Path(os.fsdecode(actual.split(b"\0", 1)[0])).parts[-len(components):]
+        if len(parts) == len(components) and all(
+            actual_name.casefold() == requested.casefold()
+            for actual_name, requested in zip(parts, components)
+        ):
+            return path.parents[len(components) - 1].joinpath(*parts)
+    except (AttributeError, ImportError, OSError):
+        pass
+    return path
 
 
 def _plain_marker(path: Path, *, directory_allowed: bool = False) -> bool:
@@ -143,45 +180,55 @@ def discover_repositories(start: Path, name: str | None = None) -> tuple[Path, .
         return ()
 
     start = _absolute(start)
-    if _is_root(start) or not _safe_directory(start):
+    start_identity = _safe_identity(start)
+    if start_identity is None:
         return ()
     home = _absolute(Path.home())
+    home_identity = start_identity if start == home else _safe_identity(home)
     is_app_search = requested in {"anaconda", "anaconda-cli"}
     candidates: set[Path] = set()
     roots = {start}
 
-    if start != home:
-        for ancestor in (start, *start.parents):
-            if ancestor == home or _is_root(ancestor):
-                break
-            if is_repository(ancestor):
-                candidates.add(ancestor)
-                if not _is_root(ancestor.parent):
-                    roots.add(ancestor.parent)
-                break
+    for ancestor in (start, *start.parents):
+        if ancestor == home or _is_root(ancestor):
+            break
+        identity = start_identity if ancestor == start else _safe_identity(ancestor)
+        if identity is None or identity == home_identity:
+            break
+        if _plain_marker(ancestor / ".git", directory_allowed=True):
+            candidates.add(ancestor)
+            if not _is_root(ancestor.parent):
+                roots.add(ancestor.parent)
+            break
 
-    inspected_roots: set[Path] = set()
+    inspected_roots: set[tuple[int, int] | Path] = set()
+
+    def inspect(path: Path, components: tuple[str, ...] = ()) -> None:
+        identity = _safe_identity(path)
+        if identity is None or identity == home_identity or identity in inspected_roots:
+            return
+        inspected_roots.add(identity)
+        if components:
+            path = _conventional_spelling(path, components)
+        candidates.add(path)
+        candidates.update(_children(path))
+
     for root in roots:
-        if root != home:
-            candidates.add(root)
-            candidates.update(_children(root))
+        inspect(root)
         for components in _CONVENTIONAL_DIRS:
-            conventional = root.joinpath(*components)
-            if conventional in inspected_roots:
-                continue
-            inspected_roots.add(conventional)
-            if _safe_directory(conventional):
-                candidates.add(conventional)
-                candidates.update(_children(conventional))
+            inspect(root.joinpath(*components), components)
 
+    ordered_candidates = list(candidates)
     if is_app_search:
-        candidates.add(_absolute(Path(__file__)).parent.parent)
+        # Prefer a discovered path over a differently spelled installation alias.
+        ordered_candidates.append(_absolute(Path(__file__)).parent.parent)
 
-    found = []
-    for candidate in candidates:
-        if not is_repository(candidate):
+    found: dict[tuple[int, int] | Path, Path] = {}
+    for candidate in ordered_candidates:
+        identity = _safe_identity(candidate)
+        if identity is None or not _plain_marker(candidate / ".git", directory_allowed=True):
             continue
         if name is not None and not matches_repository(candidate, name):
             continue
-        found.append(candidate)
-    return tuple(sorted(found, key=lambda path: (str(path).casefold(), str(path))))
+        found.setdefault(identity, candidate)
+    return tuple(sorted(found.values(), key=lambda path: (str(path).casefold(), str(path))))

@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import socket
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -36,6 +37,19 @@ def ordered(*paths):
     return tuple(sorted(paths, key=lambda path: (str(path).casefold(), str(path))))
 
 
+def alias_directory_metadata(monkeypatch, alias, target):
+    original = Path.lstat
+
+    def lstat(path):
+        try:
+            path = target / path.relative_to(alias)
+        except ValueError:
+            pass
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+
 def test_home_uses_only_development_roots_and_one_level(home, monkeypatch):
     direct = repository(home / "Projects" / "alpha")
     second = repository(home / "source" / "repos" / "beta", git_file=True)
@@ -59,6 +73,105 @@ def test_home_uses_only_development_roots_and_one_level(home, monkeypatch):
     assert home / "Projects" / "nested" not in visited
     assert visited.count(home / "Projects") == 1
     assert visited.count(home / "source" / "repos") == 1
+
+
+@pytest.mark.parametrize("name", [None, "anaconda"])
+def test_same_physical_roots_are_enumerated_once(home, monkeypatch, name):
+    primary = home / "Projects"
+    alias = home / "Repos"
+    checkout = repository(primary / "anaconda-cli", app=True)
+    alias_checkout = repository(alias / "anaconda-cli", app=True)
+    monkeypatch.setattr(
+        discovery, "__file__", str(alias_checkout / "anaconda_harness" / "repository_discovery.py"),
+    )
+    monkeypatch.setattr(discovery, "_CONVENTIONAL_DIRS", (("Projects",), ("Repos",)))
+    alias_directory_metadata(monkeypatch, alias, primary)
+    original_iterdir = Path.iterdir
+    visited = []
+
+    def track(path):
+        if path in (primary, alias):
+            visited.append(path)
+        return original_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", track)
+
+    found = discovery.discover_repositories(home, name)
+
+    assert len(visited) == 1, visited
+    assert len(found) == 1
+    assert found[0] in (checkout, alias_checkout)
+
+
+def test_case_insensitive_posix_roots_are_enumerated_once(home, monkeypatch):
+    roots = (home / "projects", home / "Source" / "Repos")
+    aliases = (home / "Projects", home / "source" / "repos")
+    checkouts = tuple(repository(root / "example") for root in roots)
+    if os.name != "posix" or any(
+        not alias.exists() or not os.path.samefile(root, alias)
+        for root, alias in zip(roots, aliases)
+    ):
+        pytest.skip("requires a case-insensitive POSIX filesystem")
+    original = Path.iterdir
+    visited = []
+
+    def track(path):
+        for root in roots:
+            if os.path.samefile(path, root):
+                visited.append(root)
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", track)
+    found = discovery.discover_repositories(home)
+
+    assert all(visited.count(root) == 1 for root in roots)
+    if sys.platform == "darwin":
+        assert found == ordered(*checkouts)
+    else:
+        assert len(found) == len(checkouts)
+        assert all(any(os.path.samefile(path, checkout) for path in found) for checkout in checkouts)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_home_alias_is_not_enumerated(home, monkeypatch, nested):
+    actual_home = repository(home / "ActualHome")
+    alias = repository(home / "HomeAlias")
+    checkout = repository(actual_home / "Projects" / "example")
+    alias_checkout = repository(alias / "Projects" / "example")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: actual_home))
+    monkeypatch.setattr(discovery, "_CONVENTIONAL_DIRS", (("Projects",),))
+    alias_directory_metadata(monkeypatch, alias, actual_home)
+    original = Path.iterdir
+
+    def track(path):
+        assert path not in (alias, actual_home, home), "discovery must stop at the home boundary"
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", track)
+    found = discovery.discover_repositories(alias / "Projects" if nested else alias)
+
+    assert len(found) == 1
+    assert found[0] in (checkout, alias_checkout)
+
+
+def test_distinct_case_sensitive_roots_are_both_enumerated(home, monkeypatch):
+    upper = home / "Projects"
+    lower = home / "projects"
+    first = repository(upper / "first")
+    if os.name != "posix" or lower.exists():
+        pytest.skip("requires a case-sensitive POSIX filesystem")
+    second = repository(lower / "second")
+    original = Path.iterdir
+    visited = []
+
+    def track(path):
+        visited.append(path)
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", track)
+    assert discovery.discover_repositories(home) == ordered(first, second)
+    assert visited.count(upper) == 1
+    assert visited.count(lower) == 1
 
 
 def test_session_directory_ancestor_siblings_and_conventional_roots(home):
