@@ -1,4 +1,5 @@
 """List Codex models and resolve only selections made from this session's list."""
+from .commands import numbered_choice as model_by_number
 from .display import safe_text as _safe
 from .i18n import word
 from .review import validate_settings
@@ -13,9 +14,7 @@ def effort_blocks(effort):
 
 
 def show_models(session):
-    session.model_ids = ()
-    session.model_efforts.clear()
-    session.model_windows.clear()
+    session.clear_model_catalog()
     if session.provider != "codex":
         emit(Note("The catalog is available through Codex. Use /provider codex to switch "
                   "or select a model manually with /model ID.", "info"))
@@ -25,26 +24,37 @@ def show_models(session):
 
     models = catalog()["models"]
     blocks = [Title("OpenAI models", note="Codex · ChatGPT login"),
-              Field("Selected model", _safe(session.model))]
+              Field("Selected model", _safe(session.model), data=True)]
     if session.effort:
         blocks.extend(effort_blocks(session.effort))
     rows = []
+    listed = False
     for number, model in enumerate(models, 1):
         default = model["default_reasoning_effort"]
         efforts = ", ".join(_safe(level) + (f" ({word('default')})" if level == default else "")
                             for level in model["reasoning_efforts"])
-        rows.append((f"{number}. {_safe(model['id'])}", efforts or "No levels reported"))
+        selected = model["id"] == session.model
+        listed |= selected
+        marker = "* " if selected else "  "
+        rows.append((f"{marker}{number}. {_safe(model['id'])}", efforts or "No levels reported"))
+    choosing = bool(rows) and not session.one_shot
     if rows:
-        blocks.extend((Title("Reasoning levels", level=2), Commands(tuple(rows), column=23, stack=True),
-                       Line("Use /model N or /model ID in this session. In the shell, use --model ID.", "muted"),
-                       Line("Set a level with /effort LEVEL or /model N LEVEL. Reset it with /effort auto.", "muted"),
-                       Line("Use /context-window for model limits or /help effort for examples.", "muted"),
-                       Line("To open the console with this list, run anaconda --console models.", "muted")))
+        if not listed:
+            blocks.append(Note("The selected ID is not in this catalog. Choose a listed model or use /model ID.", "info"))
+        blocks.extend((Title("Models and reasoning levels", note="* selected" if listed else "", level=2),
+                       Commands(tuple(rows), column=23, stack=True, data=True)))
+        if choosing:
+            blocks.append(Line("Use /model N LEVEL to set effort or /context-window to check limits.", "muted"))
+        else:
+            blocks.append(Line("Run anaconda --console models to choose a number or use --model ID.", "muted"))
     else:
-        blocks.append(Note("No models were listed by Codex.", "info"))
+        blocks.append(Note("No models were listed by Codex. Check /login or select a known model with /model ID.", "info"))
     blocks.append(Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
+    if choosing:
+        blocks.append(Line("Type a model number and press Enter. Press Enter alone to cancel.", "brand"))
     emit(*blocks)
     session.model_ids = tuple(model["id"] for model in models)
+    session.choosing_model = choosing
     session.model_efforts = {model["id"]: tuple(model["reasoning_efforts"]) for model in models}
     session.model_windows = {
         model["id"]: (model.get("context_window"), model.get("max_context_window"))
@@ -53,14 +63,12 @@ def show_models(session):
 
 
 def resolve_model(session, value):
-    if value.isascii() and value.isdecimal():
-        number = value.lstrip("0") or "0"
-        if len(number) <= len(str(len(session.model_ids))):
-            index = int(number) - 1
-            if 0 <= index < len(session.model_ids):
-                return session.model_ids[index]
-        raise ValueError("That number is outside this session's list. Run /models and choose a listed number.")
-    return value
+    if not (value.isascii() and value.isdecimal()):
+        return value
+    model = model_by_number(session.model_ids, value)
+    if model is None:
+        raise ValueError("That number is outside this session's list. Try a listed number or refresh with /models.")
+    return model
 
 
 def configure_model(session, command, arg):
@@ -91,7 +99,8 @@ def configure_model(session, command, arg):
             raise ValueError("This reasoning level is missing from the model's catalog entry. Check /models.")
     session.model, session.effort = model, effort
     if command == "/modelo":
-        emit(Note(f"Selected model: {_safe(model)}", "ok"))
+        session.choosing_model = False
+        emit(Field("Selected model", _safe(model), tone="ok", data=True))
     if command == "/esforco" or effort:
         emit(*effort_blocks(effort))
     if command == "/esforco" and not arg:

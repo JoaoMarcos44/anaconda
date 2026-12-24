@@ -132,8 +132,11 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
         raise _unavailable()
 
     commit, oid = _literal_blob(root, normalized_path, expected_commit)
-    index = snapshot.inventory(repo, normalized_path, include_config=include_config,
-                               permits=lambda candidate: candidate == normalized_path and policy.includes(candidate))
+    if snapshot.is_document_path(normalized_path):
+        index = snapshot.inventory_document(repo, normalized_path, permits=policy.includes)
+    else:
+        index = snapshot.inventory(repo, normalized_path, include_config=include_config,
+                                   permits=lambda candidate: candidate == normalized_path and policy.includes(candidate))
     if index.repo != root or index.commit != commit:
         raise RevisionChanged("HEAD mudou. Tente novamente.")
     large = normalized_path in index.oversized

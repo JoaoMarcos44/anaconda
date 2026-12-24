@@ -77,7 +77,11 @@ Switch clients with **`/provider codex`** or **`/provider claude-code`**. Changi
 
 Use **`/login sign-in`** to sign in to ChatGPT through Codex. In a remote terminal, use **`/login device`**. Run **`/models`** to list models and reasoning levels for that login. This list can be cached. Seeing an entry does not guarantee access to the model.
 
-Use **`/model 1`** to select the first entry or **`/model ID`** to select an identifier. Changing the model starts a new chat. **`/effort`** shows the current reasoning level. Changing only the level preserves the chat.
+The **`*`** in the first column marks your selection. Each **`(default)`** label describes that model's default level. If your configured ID is missing, the console keeps it and tells you it is absent from the catalog. An empty list has no numeric choices. Check **`/login`**, reload **`/models`** or use **`/model ID`** with a known identifier.
+
+Right after **`models`** or **`/models`**, type a number such as **`1`** and press **Enter**. The interactive toolbar previews the model before you confirm. If the number is outside the list, try another one. Press **Enter** on an empty line to cancel. Once you choose, cancel, or enter another command or question, numbers are chat messages again.
+
+Use **`/model 1`** later in the session to select the first entry from the latest list, or **`/model ID`** to select an identifier. Changing the model starts a new chat. **`/effort`** shows the current reasoning level. Changing only the level preserves the chat.
 
 **`/model gpt-6.3-astra persistent`** requests the `persistent` reasoning level. ANACONDA accepts it only for that exact model and checks the Codex catalog before sending. It can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel. Use **`/effort auto`** to restore the Codex default. **`/help effort`** explains the options without checking your account.
 
@@ -96,6 +100,42 @@ The tutorial also offers these actions for authorized source code.
 - **`/test PATCH_ID`** runs a reviewed patch in a disposable copy. Replace `PATCH_ID` with its identifier.
 
 Use **`/help forensics`** for Java and Rust examples. Static inspection reads committed source files without running the project. It excludes compiled binaries. Language support varies between text inspection and structured parsing. Install the optional parsers with `python -m pip install ".[forensics]"` from the ANACONDA checkout in your virtual environment.
+
+### Find a project and request a change
+
+You can describe an edit directly in English or Portuguese. Use a project you are authorized to inspect. Each line below is a separate example for the console.
+
+| What to type | What happens |
+| --- | --- |
+| **`List local repositories`** | List nearby Git checkouts. Type a number and press Enter to select one, or press Enter alone to cancel. |
+| **`Find files related to cart in the shop repository`** | Look for matching files and tests locally. |
+| **`Where is total defined?`** | Look for the declaration and show its file and line. |
+| **`Find count_items`** | Look for an identifier in the code. Use backticks for a plain name, as in **`` Find `total` ``**. |
+| **`Find files containing checkout`** | Search committed text for the word `checkout`. |
+| **`Read src/cart.py`** | Display a page of committed source. Use **`/more`** to continue or **`/read src/cart.py:42`** to jump to line 42. |
+| **`Preview a fix for src/cart.py`** | Show the proposed request and token estimate locally in the selected project. |
+| **`Fix the total in src/cart.py`** | Prepare the focused request and ask before contacting the model. |
+| **`/ask How does cart.py calculate the total?`** | Use ordinary chat with the current chat context settings. |
+
+When you start at home, discovery checks common development folders such as `Projects`, `repos`, `src` and `source/repos`. It checks one level of children using Git markers. An ANACONDA request also checks the package files and the checkout containing the running installation. A similarly named folder alone is insufficient. For a project elsewhere, use **`/repo PATH`**.
+
+The console shows up to 50 choices at once. Numbers refer to the list you just saw. Choosing a different project by number leaves chat sources off.
+
+If you start outside Git, a successful search, read or local preview remembers the checkout for follow-up requests, **`/index`**, **`/search`**, **`/read`**, **`/more`** and **`/implement`**. Try **`/scope src`** to focus on one directory or **`/scope .`** to return to the root when permitted. This temporary scope also limits patch requests and previews. It leaves your chat history and chat sources unchanged.
+
+Use **`/clear`** to forget a temporary checkout and its scope. Use **`/repo PATH`** to select a checkout for all repository commands and **`/context`** to check chat sources. When a patch passes validation, ANACONDA selects its checkout so **`/test`** and **`/apply`** refer to the right project.
+
+ANACONDA uses the selected scope and repository policy. It reads the committed version at `HEAD`, ignoring uncommitted edits. Explicit paths take priority. Otherwise it compares filenames and can search for declarations or text. A numbered prompt lets you resolve ambiguous matches. Quote paths that contain spaces, as in **`Read "src/line items.py"`**.
+
+For a definition or a single word in file contents, the search tries likely modules first and continues in batches until it finds a match or reaches a limit. Each batch fits 32 files and 96 KiB. The search starts at most 32 batches and stops starting new ones after 30 seconds. The terminal reports how many files it searched and whether privacy checks withheld files. Partial results can omit other matches. Use **`/scope PATH`** in a selected project to narrow the search, or use **`/implement --preview --target=PATH TEXT`** to specify a target.
+
+For example, **`Improve the design and documentation of model selection in the Anaconda repository`** can select `anaconda_harness/model_ui.py`, `docs/skills.md` and the existing `tests/test_model_selection.py` test plan. You can also target a tracked `README.md` or a Markdown file under `docs/` explicitly. Documentation stays outside the default source inventory.
+
+Before sending, check the files listed as targets, any read-only signatures, the planned tests and the requested model and effort. The request contains the task and selected source context. It leaves out the chat history. Type **`yes`** to request a diff or press Enter to cancel. A validated diff has passed local checks on its format and scope. Its code has not run. Review the diff before **`/test PATCH_ID`** or **`/apply PATCH_ID`**. Both commands require their own review confirmation.
+
+In a noninteractive shell, a plain edit request such as `anaconda "Fix src/cart.py"` produces a local preview, even with `--authorized`. Use the explicit `anaconda implement` command for scripted submissions. Use `anaconda --prompt "TEXT"` to force a question.
+
+RSI measures changes to context selection in a separate evaluation. Mentioning RSI alongside a concrete software change prepares that change for review. It does not start a cycle. See [Preview a change to ANACONDA](#preview-a-change-to-anaconda) for the dedicated command.
 
 ### Inspect a source repository
 

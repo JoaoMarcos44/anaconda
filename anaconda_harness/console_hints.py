@@ -1,11 +1,15 @@
 """Width-aware hints and shortcuts for the interactive console."""
 from __future__ import annotations
 
+import re
+
 from prompt_toolkit.utils import get_cwidth
 
 from . import theme
-from .commands import first_steps
-from .i18n import tr, usage as shown_usage
+from .commands import first_steps, numbered_choice
+from .display import safe_text
+from .i18n import tr, usage as shown_usage, word
+from .privacy import display_path
 
 
 def _fit(text: str, width: int, *, ellipsis: str = "…") -> str:
@@ -41,6 +45,53 @@ def fit_fragments(fragments: list[tuple[str, str]], width: int, *, ellipsis: str
         result.append((style, _fit(text + ellipsis, width - used, ellipsis=ellipsis)))
         break
     return result
+
+
+def fit_left(fragments: list[tuple[str, str]], width: int, *, ellipsis: str = "…") -> list[tuple[str, str]]:
+    """Fit one line of styled, already-safe fragments, cutting from the left behind ``…``."""
+    if get_cwidth("".join(text for _, text in fragments)) <= width:
+        return list(fragments)
+    result: list[tuple[str, str]] = []
+    used = 1
+    for style, text in reversed(fragments):
+        kept = ""
+        for char in reversed(text):
+            if used + get_cwidth(char) > width:
+                break
+            kept, used = char + kept, used + get_cwidth(char)
+        if kept:
+            result.insert(0, (style, kept))
+        if kept != text:
+            break
+    return [("class:muted", ellipsis), *result]
+
+
+def cut_right(text: str, room: int, *, left: bool = False, ellipsis: str = "…") -> str:
+    """``text`` within ``room`` cells, cut at the end (or at the start with ``left``) behind ``…``."""
+    if get_cwidth(text) <= room:
+        return text
+    chars = reversed(text) if left else iter(text)
+    kept = ""
+    for char in chars:
+        if get_cwidth(kept + char) > room - 1:
+            break
+        kept = char + kept if left else kept + char
+    return ellipsis + kept if left else kept + ellipsis
+
+
+def basename(path: str) -> str:
+    return re.split(r"[\\/]+", path.rstrip("\\/"))[-1] or path
+
+
+def welcome_path(path, room: int, mode: theme.Mode) -> str:
+    """Keep the end of a long path, starting at a directory boundary when possible."""
+    value = safe_text(display_path(str(path)))
+    mark = "…" if mode.unicode else "."
+    if get_cwidth(value) <= room:
+        return value
+    tail = cut_right(value, max(1, room), left=True, ellipsis=mark)
+    boundary = re.search(r"[\\/]", tail)
+    return mark + tail[boundary.start():] if boundary else tail
 
 
 def welcome_actions(provider: str, width: int):
@@ -82,6 +133,39 @@ def bar(segments: list[tuple[int, list[tuple[str, str]]]], width: int) -> list[t
         lowest = min(priority for priority, _ in segments)
         segments.pop(next(i for i, (priority, _) in enumerate(segments) if priority == lowest))
     return fit_fragments(join(segments), width)
+
+
+def choice_toolbar(width: int, number: str, repositories, models) -> list[tuple[str, str]]:
+    """Preview the exact numbered entry without accessing the filesystem."""
+    choice = numbered_choice(repositories or models, number)
+    if choice is None:
+        hint = tr("Invalid repository number" if repositories else "Invalid model number")
+        return bar([(1, [("", hint if get_cwidth(hint) + 2 <= width else tr("Invalid number"))])], width)
+    label = safe_text(display_path(choice.name) if repositories else choice)
+    connector = f" {word('selects')} "
+    if get_cwidth(f" Enter{connector}{label} ") > width:
+        connector = ": "
+    return bar([(1, [("class:bottom-toolbar.key", "Enter"), ("", connector),
+                     ("class:bottom-toolbar.value", label)])], width)
+
+
+def development_toolbar(width: int, action: str, indicator: str) -> list[tuple[str, str]]:
+    """Keep the pending action visible even when the secondary hints do not fit."""
+    full, short = {
+        "implement": ("Prepare patch", "Patch"),
+        "preview": ("Local preview", "Preview"),
+        "explore": ("Search files locally", "Files"),
+        "read": ("Read file locally", "Read"),
+        "repositories": ("Find repositories", "Repos"),
+        "rsi": ("Show RSI guidance", "RSI help"),
+    }[action]
+    full = tr(full)
+    hint = full if get_cwidth(full) + 8 <= width else word(short)
+    detail = tr("Confirm before sending" if action == "implement" else "Local only")
+    segments = [(3, [("class:bottom-toolbar.key", "Enter"), ("", " " + hint)]), (2, [("", detail)])]
+    if indicator:
+        segments.append((1, [("class:bottom-toolbar.value", indicator)]))
+    return bar(segments, width)
 
 
 def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) -> list[tuple[str, str]]:

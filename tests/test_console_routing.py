@@ -82,6 +82,38 @@ def test_path_hints_for_both_languages_explain_how_to_enable_completions(console
         assert expected in _status(console, line).split()
 
 
+def test_toolbar_previews_the_local_action_before_enter(console, monkeypatch):
+    from anaconda_harness import repository_discovery, snapshot
+
+    def no_io(*args, **kwargs):
+        pytest.fail("typing must not start discovery")
+
+    monkeypatch.setattr(repository_discovery, "discover_repositories", no_io)
+    monkeypatch.setattr(snapshot, "inventory", no_io)
+    for line, expected in (
+        ("Find files related to cart", "Search files locally"),
+        ("List local repositories", "Find repositories"),
+        ("Preview a fix for cart.py", "Local preview"),
+        ("Fix src/cart.py", "Prepare patch"),
+        ("Update src/cart.py", "Prepare patch"),
+    ):
+        hint = _status(console, line)
+        assert expected in hint and "Enter" in hint and "cart.py" not in hint
+    assert "Prepare patch" not in _status(console, "/ask Fix src/cart.py")
+
+
+@pytest.mark.parametrize("width", [20, 24, 36, 48, 80])
+def test_development_toolbar_keeps_the_action_on_narrow_screens(console, monkeypatch, width):
+    from prompt_toolkit.utils import get_cwidth
+
+    monkeypatch.setattr(console, "_width", lambda: width)
+    console._context_indicator = "Local 11% | ~950 tokens"
+    for text, action in (("Fix cart.py", "patch"), ("Find files related to cart", "files"),
+                         ("List repositories", "repo"), ("Preview a fix in cart.py", "preview")):
+        hint = _status(console, text)
+        assert action in hint.casefold() and "Enter" in hint and get_cwidth(hint) <= width
+
+
 def test_toolbar_uses_the_same_language_as_the_matching_completions(console):
     for prefix in ("/MOD", "/compa", "/for"):
         hint = _status(console, prefix)

@@ -286,6 +286,7 @@ class Commands:
     indent: str = "  "
     stack: bool = False  # plain: a usage that fills the column no longer glues to its description
     fixed: bool = False  # rich: column 1 is exactly ``column`` (align several tables)
+    data: bool = False  # numbered model IDs in the first column are not command syntax
 
 
 @dataclass(frozen=True)
@@ -650,7 +651,8 @@ def _localized(block: Block) -> Block:
     if isinstance(block, (Item, Note)) or isinstance(block, Line) and not block.hard:
         return replace(block, text=tr(block.text))
     if isinstance(block, Commands):
-        return replace(block, rows=tuple((tr_usage(tr(usage)), tr(text)) for usage, text in block.rows))
+        return replace(block, rows=tuple((usage if block.data else tr_usage(tr(usage)), tr(text))
+                                         for usage, text in block.rows))
     if isinstance(block, Meter):
         return replace(block, label=tr(block.label))
     if isinstance(block, Spans) and not block.data:

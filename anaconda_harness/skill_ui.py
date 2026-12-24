@@ -56,10 +56,15 @@ def show_tutorial(active: str | None = None) -> None:
         Title("Choose a Codex model", level=2),
         _entry("/provider", "Check the current client's chat and formal review support."),
         _entry("/login sign-in", "Sign in to ChatGPT with the Codex CLI."),
-        _entry("/models", "List models and reasoning levels for your ChatGPT login."),
+        _entry("/models", "List models, then type a number and press Enter to select one."),
         _entry("/model 1", "Select the first listed model. Changing models starts a new chat."),
         _entry("/help effort", "Learn when to use persistent and how to reset it."),
         Title("Work with a repository", level=2),
+        _entry("List local repositories", "Type a project number and press Enter."),
+        _entry("/repo PATH", "Select a Git checkout by path."),
+        _entry("Find files related to cart", "Search committed files locally."),
+        _entry("Read src/cart.py", "Read the committed file. Use /more to continue."),
+        _entry("Fix src/cart.py", "Prepare a patch request. Review it before sending."),
         _entry("/analyze", "Inspect committed source files locally."),
         _entry("/forensics --language=Rust", "Limit local source analysis to Rust."),
         _entry("/search defs:total", "Find declarations named total in the current scope."),
@@ -175,13 +180,34 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  Line("Claude Code supports formal reviews when the response confirms the requested model."),
                  Line("Switching providers starts a new chat and resets model and effort settings.", "muted"))
         if key in {"/model", "/models"}:
-            emit(_entry("/model 1", "Select a model by its number in the latest list. Changing models starts a new chat."),
+            emit(Line("After /models, type a number and press Enter. Press Enter alone to cancel."),
+                 _entry("/model 1", "Select the first model from the latest list. Changing models starts a new chat."),
                  _entry("/context-window", "See the selected model's window when the catalog reports it."),
                  Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
         if key == "/effort":
             emit(_entry("/model gpt-6.3-astra persistent", "Use persistent only if the Codex catalog lists it for this model."),
                  _entry("/effort auto", "Return to the Codex default without starting a new chat."),
                  Line("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "muted"))
+        if key == "/repo":
+            emit(_entry("List local repositories", "Look in nearby development folders."),
+                 Line("Type a number and press Enter to select a project. Press Enter alone to cancel."),
+                 Line("A numbered selection does not turn on chat sources. Use /context to check.", "muted"),
+                 Line("After a search from home, /index, /search and /read reuse the checkout."),
+                 Line("Use /clear to forget a temporary checkout.", "muted"))
+        if key == "/scope":
+            emit(_entry("/scope src", "Limit the next lookup to a directory or file at HEAD."),
+                 _entry("/scope .", "Return to the repository root when allowed."),
+                 Line("A temporary checkout keeps its own scope without changing chat sources.", "muted"))
+        if key == "/search":
+            emit(_entry("Find files related to cart", "Look for matching modules and tests."),
+                 _entry("Where is total defined?", "Search for a declaration and show its line."),
+                 _entry("Find count_items", "Look for a code identifier across local batches."),
+                 _entry("Find files containing checkout", "Look for the word in committed text."),
+                 _entry("/scope PATH", "Narrow the search when results are partial."))
+        if key == "/read":
+            emit(_entry("Read src/cart.py", "Read a page of local source at HEAD."),
+                 _entry("/read src/cart.py:42", "Jump to a specific line."),
+                 _entry("/more", "Read the next page of the same commit."))
         if key == "/forensics":
             emit(_entry("/forensics --language=Java", "Inspect committed Java sources."),
                  _entry("/forensics --language=Rust", "Inspect committed Rust sources."),
@@ -200,7 +226,10 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                         "Check the first change locally."),
                  Line("Choose a new folder name. Existing projects cannot be overwritten.", "muted"))
         if key == "/implement":
-            emit(_entry("/implement --preview Handle empty orders", "Check the patch request locally before sending it."),
+            emit(_entry("Fix src/cart.py", "Find matching files and tests, then confirm before sending."),
+                 _entry("/ask TEXT", "Ask a question even if it sounds like an edit."),
+                 _entry("/implement --preview Handle empty orders", "Check the patch request locally before sending it."),
+                 _entry("/implement --target=README.md TEXT", "Edit a tracked README.md or a Markdown file under docs/."),
                  _entry("/patches PATCH_ID", "Read the proposed diff and review the tests."),
                  _entry("/test PATCH_ID", "Run reviewed tests in a disposable copy. Only run code you trust."),
                  _entry("/apply PATCH_ID", "Repeat the tests and apply the changes if they pass."),

@@ -86,7 +86,8 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-15]
         python: ["3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && matrix.os == 'windows-latest' && 90 || 45 }}
+    # The packaged suite has taken nearly 89 minutes on hosted Windows runners.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 45 }}
     steps:
       - uses: actions/checkout@v7
         with:

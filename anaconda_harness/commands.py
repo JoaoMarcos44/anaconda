@@ -302,7 +302,7 @@ ENGLISH_COMMANDS = {
     "/architecture": ("/arquitetura", "", "Map directories and local Python imports."),
     "/coverage": ("/cobertura", "", "Show files sent and changes since the last submission."),
     "/provider": ("/provedor", "[codex|claude-code]", "Show or select the provider."),
-    "/models": ("/modelos", "", "List Codex models for the ChatGPT login."),
+    "/models": ("/modelos", "", "List Codex models and choose one by number."),
     "/model": ("/modelo", "[ID|N [LEVEL]]", "Select a model by ID or number and an optional effort level."),
     "/effort": ("/esforco", "[LEVEL|auto]", "Show or set the Codex reasoning effort for this model."),
     "/plan": ("/plano", "", "Plan a review locally."),
@@ -478,6 +478,15 @@ def rsi_shell_action(name: str, value: str) -> str | None:
     if words and words[0] in {"status", "ciclo", "cycle"}:
         return words[0]
     return None
+
+
+def numbered_choice[T](items: tuple[T, ...], number: str) -> T | None:
+    """Resolve a displayed one-based choice without parsing unbounded pasted numbers."""
+    digits = number.lstrip("0")
+    if not digits.isascii() or not digits.isdecimal() or len(digits) > len(str(len(items))):
+        return None
+    index = int(digits) - 1
+    return items[index] if index < len(items) else None
 
 
 def parse_command(line: str) -> tuple[str, str] | None:
