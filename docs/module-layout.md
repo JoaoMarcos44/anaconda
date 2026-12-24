@@ -87,6 +87,7 @@ Use `ledger.py` to save or load a report. It also exports the existing names for
 | Task | Starting point |
 | --- | --- |
 | Open a profile, check the base schema or serialize one value | `ledger_store.py` |
+| Create a table or change one that is already in use | `ledger_schema.py`. Append a numbered step and never edit a published one |
 | Record an audit attempt, a conversation receipt or an interrupted operation | `ledger_attempts.py` |
 | Read patch history or check a state transition | `ledger_patches.py` |
 | Look up a label by finding or a finding by label | `ledger_classes.py` |
@@ -116,6 +117,8 @@ The reader test checks the size of each shipped Python module, including subpack
 `retrieval.py` ranks search hits and reports coverage. `python_calls.py` resolves Python calls for both search and prompt selection. It follows direct imports, a single explicit reexport and simple assignments to one or more names.
 
 `python_flow.py` walks one lexical scope. It orders assignments, calls and loop targets and keeps iteration variables separate from the enclosing function. The walk reports changes to `_CallScope` in `python_calls.py`, which resolves names at their point of use and keeps the module index. Both consumers share these steps.
+
+`python_callers.py` answers `callers:` for a whole scope. It scans every Python blob for the name, parses only the files that write it and lists each body that can call something: functions, methods, nested functions, lambdas, declaration headers and the module or class body. `Resolver` applies `_CallScope` to one body and adds two rules of its own, the names of the enclosing functions and the imports inside a branch. Prompt selection does not use these two rules. The scan keeps nothing on disk. Reading 20 MB of blobs takes about 0.1 s, less than validating a saved index would justify. When the scan cannot finish, `retrieval.py` answers from one capture.
 
 For a single Python function name, hybrid search processes that function before spending the relation limit on partial matches. Whole lexical hits keep priority. Destinations reached from the named function follow, with those origins first within each destination. Check both the bounded JSON output in `retrieval.py` and the two origins shown in the console by `terminal_reports.py` and `terminal_dispatch.py`.
 

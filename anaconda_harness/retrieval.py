@@ -5,10 +5,10 @@ import ast
 import re
 import unicodedata
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import NotRequired, TypedDict
 
-from . import forensics, scope_lookup, snapshot
+from . import forensics, python_callers, scope_lookup, snapshot
 from ._syntax.outline import supports_definitions, supports_imports
 from .architecture import _aliases, _module
 from .commands import MAX_QUERY_CHARS, search_selector
@@ -305,6 +305,51 @@ def _source_locations(index, files, query, prefix, requested_path, cache, *, pyt
     return locations, gaps
 
 
+def _whole_scope_callers(index, paths, query, prefix, requested_path):
+    """The callers in every Python file of the scope, or None to answer from one bounded capture."""
+    large = []
+    if index.source_batch is None:
+        large = [path for path, entry in index.oversized.items() if path in index.size_limits
+                 and entry.size <= scope_lookup.MAX_EXCERPT_FILE_BYTES and len(path) <= MAX_PATH_CHARS and _safe_path(path)]
+    return python_callers.find(index, paths, large, query, prefix=prefix, path=requested_path)
+
+
+_UNRELATED = 0
+
+
+def _caller_bodies(calls):
+    """(path, priority, links) for each body that writes the name. A link is (call, target, target line)."""
+    definitions = calls.sources.definitions
+
+    def links(resolver, spelled):
+        for call, target in resolver.calls():
+            if target in calls.matched:
+                yield call, target, definitions[target].lineno
+            else:
+                yield call, None, None if target is None and calls.writes(call, spelled) else _UNRELATED
+
+    for path, spelled, resolver in calls.bodies():
+        yield path, False, links(resolver, spelled)
+
+
+def _function_bodies(ordered, named, definitions, bindings, imports):
+    """The same for module functions chosen by name, inside one capture."""
+    def links(source, lineno, name):
+        node = definitions.get((source, name))
+        if node is None or node.lineno != lineno:
+            return
+        scope = _CallScope(bindings[source], source, node, imports)
+        for call, local in _function_calls(node, scope):
+            target = scope.function_target(call, local)
+            if target and bindings[target[0]].names.get(target[1]) != ("definition", *target):
+                target = None
+            definition = definitions.get(target) if target else None
+            yield call, target, None if definition is None else definition.lineno
+
+    for row in ordered:
+        yield row[0], row in named, links(*row)
+
+
 class _SearchCandidate(TypedDict):
     lexical: int
     relations: set[tuple[str, int, str, int]]
@@ -351,95 +396,102 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         rounds = language_rounds(paths)
         paths.sort(key=lambda path: (path != requested_path, direction == "imports" and not supports_imports(path),
                                      rounds[path]))
-    if scope_lookup.exceeds_capture(index, paths):
-        # One capture cannot hold the scope: read the files that write the query first, declarations ahead of uses.
-        about = scope_lookup.ranked(index, paths, query, _query_names(query), relevant=0).files
-        position = {path: n for n, path in enumerate(about)}
-        paths.sort(key=lambda path: (path != requested_path, position.get(path, len(position))))
+    incoming = direction == "callers"
+    calls = whole = None
+    exceeded = scope_lookup.exceeds_capture(index, paths)
+    if incoming and exceeded:
+        calls = whole = _whole_scope_callers(index, paths, query, prefix, requested_path)
+    if whole is None:
+        if exceeded:
+            # One capture cannot hold the scope: read the files that write the query first, declarations ahead of uses.
+            about = scope_lookup.ranked(index, paths, query, _query_names(query), relevant=0).files
+            position = {path: n for n, path in enumerate(about)}
+            paths.sort(key=lambda path: (path != requested_path, position.get(path, len(position))))
+        batch = snapshot.read_inventory(index, paths, cache=cache.blobs if cache is not None else None)
+        files = {}
+        withheld = 0
+        for path in paths:
+            if path not in batch.files:
+                continue
+            text = batch.files[path]
+            if privacy_flags({path: text}):
+                withheld += 1
+            else:
+                files[path] = text
+            if cache is not None:
+                cache.keep(index, path, files.get(path))
+        large = _large_files(index, query, requested_path)
+        for path, text in large.items():
+            if privacy_flags({path: text}):
+                withheld += 1
+            else:
+                files[path] = text
+    else:
+        files, large, withheld = whole.sources.texts, whole.sources.large, len(whole.sources.withheld)
+        matched, parse_counts = whole.matched, whole.sources.counts
     privacy_path = len(sized_paths) - len(paths)
-    batch = snapshot.read_inventory(index, paths, cache=cache.blobs if cache is not None else None)
-    files = {}
-    withheld = 0
-    for path in paths:
-        if path not in batch.files:
-            continue
-        text = batch.files[path]
-        if privacy_flags({path: text}):
-            withheld += 1
-        else:
-            files[path] = text
-        if cache is not None:
-            cache.keep(index, path, files.get(path))
-    large = _large_files(index, query, requested_path)
-    for path, text in large.items():
-        if privacy_flags({path: text}):
-            withheld += 1
-        else:
-            files[path] = text
 
     lines_by_path = {path: physical_lines(text) for path, text in files.items()}
-    incoming = direction == "callers"
-    candidates: dict[tuple[str, int], _SearchCandidate]
-    seeded: set[tuple[str, int, str]]
-    if direction == "imports":
+    candidates: dict[tuple[str, int], _SearchCandidate] = {}
+    seeded: set[tuple[str, int, str]] = set()
+    if whole is not None:
+        pass
+    elif direction == "imports":
         python_refs, parse_counts = _search_python(index, files, cache, _python_references)
         locations, gaps = _source_locations(index, files, query, prefix, requested_path, cache,
                                             python_refs=python_refs)
         candidates = {key: {"lexical": 0, "relations": set()} for key in locations}
-        seeded = set()
     else:
         functions, definitions, bindings, imports, parse_counts, trees = _search_python(index, files, cache, _parsed_python)
-    if direction in {"defs", "calls", "callers"}:
+    if whole is None and direction in {"defs", "calls", "callers"}:
         # The opposite end of a relation need not spell the query, especially for aliases.
         stable = {(p, n) for p, n in definitions if bindings[p].names.get(n) == ("definition", p, n)}
         matched = {(p, n) for p, n in stable
                    if (requested_path is None or p == requested_path)
                    and (n.startswith(query) if prefix else n == query)}
         if direction == "defs":
-            seeded = set()
             locations, gaps = _source_locations(index, files, query, prefix, requested_path, cache, trees=trees)
             for p, n in matched:
                 locations[p, definitions[p, n].lineno].append("function")
             candidates = {key: {"lexical": 0, "relations": set()} for key in locations}
+        elif incoming:
+            view = python_callers.Files(files, trees, definitions, bindings, imports)
+            calls = python_callers.Callers.among(view, matched, query, prefix=prefix)
         else:
-            sources = stable if incoming and matched else matched
-            seeded = {(p, definitions[p, n].lineno, n) for p, n in sources}
-            candidates = {}
+            seeded = {(p, definitions[p, n].lineno, n) for p, n in matched}
     elif not direction:
         candidates, seeded = _text_candidates(lines_by_path, functions, terms)
 
-    named = _named_callers(query, seeded, bindings) if not direction else set()
+    if calls is not None:
+        bodies = _caller_bodies(calls)
+    elif direction == "imports":
+        bodies = iter(())
+    else:
+        named = _named_callers(query, seeded, bindings) if not direction else set()
+        bodies = _function_bodies(_ordered(seeded, named), named, definitions, bindings, imports)
     unresolved = unrelated = 0
     examined_calls = 0
     relation_count = 0
     relations_limited = False
-    unexamined_functions = 0
-    for source, lineno, name in _ordered(seeded, named):
+    functions_found = unexamined_functions = 0
+    for source, priority, links in bodies:
+        functions_found += 1
         if relation_count >= MAX_RELATIONS:
             unexamined_functions += 1
             relations_limited = True
             continue
-        node = definitions.get((source, name))
-        if node is None or node.lineno != lineno:
-            continue
-        priority = (source, lineno, name) in named
-        scope = _CallScope(bindings[source], source, node, imports)
-        for item, local in _function_calls(node, scope):
+        for item, target, target_line in links:
             if relation_count >= MAX_RELATIONS:
                 relations_limited = True
                 break
             examined_calls += 1
-            target = scope.function_target(item, local)
-            if target and bindings[target[0]].names.get(target[1]) != ("definition", *target):
-                target = None
-            definition = definitions.get(target) if target else None
-            if definition is None:
+            if target_line is None:
                 unresolved += 1
                 continue
-            if incoming and target not in matched:
+            if target_line == _UNRELATED:
                 unrelated += 1
                 continue
-            dest = (target[0], definition.lineno)
+            dest = (target[0], target_line)
             key = (source, item.lineno) if incoming else dest
             row = candidates.setdefault(key, {"lexical": 0, "relations": set()})
             if incoming and "span" not in row:
@@ -453,13 +505,13 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
                 relation_count += 1
 
     words = _IDENTIFIER.findall(query)
-    whole = words[0].casefold() if len(words) == 1 else None
+    word = words[0].casefold() if len(words) == 1 else None
     ranked = []
     for (path, line), value in candidates.items():
         exact = None
-        if value["lexical"] and whole:
+        if value["lexical"] and word:
             matches = _IDENTIFIER.finditer(lines_by_path[path][line - 1])
-            exact = next((m.span() for m in matches if m.group().casefold() == whole), None)
+            exact = next((m.span() for m in matches if m.group().casefold() == word), None)
         score = value["lexical"] + (2 if value["relations"] else 0)
         # Whole lexical hits still lead. A direct call from the requested function
         # is stronger evidence than a partial name such as checkout_preview.
@@ -491,19 +543,29 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
                            "target_path": dest, "target_line": dest_line}
                           for src, src_line, dest, dest_line in relations],
         })
-    skipped = dict(batch.skipped)
+    if whole is None:
+        skipped = dict(batch.skipped)
+        # A caller search reads Python only, and every file of it.
+        eligible, read = len(index.entries) + len(large), len(batch.files) + len(large)
+        unread = len(index.entries) - path_limit - privacy_path - len(batch.files)
+    else:
+        skipped = Counter(index.skipped) + Counter(whole.sources.skipped.values())
+        path_limit, privacy_path = (sum(p.casefold().endswith(".py") for p in group) for group in (
+            index.entries.keys() - sized_paths, set(sized_paths) - set(paths)))
+        eligible = len(whole.sources.entries) + len(large) + path_limit + privacy_path
+        read = len(whole.sources.entries) + len(large) - len(whole.sources.skipped)
+        unread = 0
     if large:
         skipped["file_size"] -= len(large)
         if not skipped["file_size"]:
             del skipped["file_size"]
     coverage = {
-        "eligible_files": len(index.entries) + len(large), "read_files": len(batch.files) + len(large),
-        "searchable_files": len(files), "withheld_files": withheld,
-        "privacy_path": privacy_path, "path_limit": path_limit,
-        "unread_files": len(index.entries) - path_limit - privacy_path - len(batch.files),
-        "searchable_python": sum(path.casefold().endswith(".py") for path in files),
+        "eligible_files": eligible, "read_files": read,
+        "searchable_files": len(files) if whole is None else read - withheld, "withheld_files": withheld,
+        "privacy_path": privacy_path, "path_limit": path_limit, "unread_files": unread,
+        "searchable_python": sum(path.casefold().endswith(".py") for path in files) if whole is None else read - withheld,
         "searchable_other": sum(not path.casefold().endswith(".py") for path in files),
-        **parse_counts, "seeded_functions": len(seeded), "examined_calls": examined_calls,
+        **parse_counts, "seeded_functions": functions_found, "examined_calls": examined_calls,
         "unresolved_calls": unresolved, "relations": relation_count,
         "relations_limit_reached": relations_limited, "unexamined_functions": unexamined_functions,
         "omitted_relations": omitted_relations, "candidate_results": len(ranked),

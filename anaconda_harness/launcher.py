@@ -27,7 +27,8 @@ def main() -> int:
         sys.stdout.write(formatter.format_help())
         return 0
 
-    if len(sys.argv) == 2 and sys.argv[1].casefold() in {"update", "/update"}:
+    words = [word.casefold() for word in sys.argv[1:]]
+    if words in (["update"], ["/update"], ["update", "main"], ["/update", "main"]):
         # An incomplete installation may not be able to import the full console yet.
         from .display import safe_text
         from .i18n import tr
@@ -35,7 +36,7 @@ def main() -> int:
 
         utf8_for_msys()
         try:
-            return update_package()
+            return update_package(*words[1:])
         except (ValueError, OSError, RuntimeError) as exc:
             print(f"ANACONDA: {tr(safe_text(exc))}", file=sys.stderr)
             return 1

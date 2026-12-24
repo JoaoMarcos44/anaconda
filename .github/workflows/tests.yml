@@ -1,6 +1,12 @@
 name: Testes
 
-on: workflow_dispatch  # only when someone starts it by hand
+on:
+  workflow_dispatch:  # only when someone starts it by hand
+    inputs:
+      promote_stable:
+        description: Move the stable branch to this revision of main when every job passes
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -214,8 +220,10 @@ jobs:
                   before = json.loads(subprocess.check_output([python, "-I", "-c", read], cwd=root))
                   if before["archive_info"]["hashes"]["sha256"] != hashlib.sha256(package.read_bytes()).hexdigest():
                       raise SystemExit(f"The installed {kind} differs from the local package")
-                  expected = subprocess.check_output(["git", "ls-remote", "--exit-code", "--refs", repo,
-                                                      "refs/heads/main"], cwd=root, text=True).split()[0]
+                  rows = subprocess.check_output(["git", "ls-remote", "--exit-code", "--refs", repo,
+                                                  "refs/heads/main", "refs/heads/stable"], cwd=root, text=True).split()
+                  heads = dict(zip(rows[1::2], rows[::2]))
+                  expected = heads.get("refs/heads/stable", heads["refs/heads/main"])
                   for turn, mode in enumerate(modes):
                       stamp = exe.stat().st_mtime_ns
                       cmd, line = (["update"], None) if mode == "terminal" else (["--console"], "anaconda update\n")
@@ -224,7 +232,7 @@ jobs:
                           raise SystemExit(f"Unexpected revision or redundant installation for {kind} via {mode}")
                       origin = json.loads(subprocess.check_output([python, "-I", "-c", read], cwd=root))
                       if origin["url"].rstrip("/").casefold() != repo.casefold() or origin["vcs_info"]["commit_id"] != expected:
-                          raise SystemExit(f"Installed origin differs from main for {kind} via {mode}")
+                          raise SystemExit(f"Installed origin differs from the update channel for {kind} via {mode}")
                       print(f"Verified Windows update {kind} {mode} {turn + 1} {expected}", flush=True)
                   subprocess.run([*pip, "check"], cwd=root, check=True)
                   subprocess.run([exe, "--version"], cwd=root, check=True)
@@ -290,6 +298,29 @@ jobs:
               skipped = sum(case.find("skipped") is not None for case in cases)
               if not cases or skipped:
                   raise SystemExit(f"Testes TypeScript, Go e Rust coletados: {len(cases)}. Pulados: {skipped}.")
+
+  promover:
+    name: Move stable to the tested revision
+    needs: [wheel, testes]
+    if: inputs.promote_stable && github.repository == 'JoaoMarcos44/anaconda' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REFS: repos/${{ github.repository }}/git/refs
+    steps:
+      # Without force, GitHub refuses a revision that does not descend from the current stable.
+      - name: Create or advance the branch
+        shell: bash
+        run: |
+          if gh api "$REFS/heads/stable" --silent 2>/dev/null; then
+            gh api -X PATCH "$REFS/heads/stable" -f sha="$GITHUB_SHA" -F force=false --silent
+          else
+            gh api -X POST "$REFS" -f ref=refs/heads/stable -f sha="$GITHUB_SHA" --silent
+          fi
+          echo "stable -> $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
   guardar:
     if: github.event_name != 'workflow_dispatch'

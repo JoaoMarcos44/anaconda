@@ -140,6 +140,7 @@ def test_legacy_checkpoint_resumes_and_migrates_on_next_save(git_state):
     with _store(profile).connect() as conn:
         for column in ("blue", "provider", "skill", "slice_line", "use_sources"):
             conn.execute(f"ALTER TABLE anaconda_session_state DROP COLUMN {column}")
+        conn.execute("DROP TABLE anaconda_schema_versions")  # Older releases did not write it.
     assert resume(profile, repo) == {**saved, "blue": False, "use_sources": True, "current_commit": "a" * 40,
                                      "stale": False}
     checkpoint(profile, repo, "src", "another-model", 100, provider="claude-code", skill="evidence-review",

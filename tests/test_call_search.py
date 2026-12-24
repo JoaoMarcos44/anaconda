@@ -50,11 +50,12 @@ def _hits(report):
 def test_incoming_shows_the_actual_sites_even_when_the_name_is_renamed(project, query):
     report = retrieval.search_index(project, query)
     assert report["direction"] == "callers"
-    assert _hits(report) == [("src/store.py", 3), ("src/store.py", 12)]
-    assert [r["snippet"].strip() for r in report["results"]] == ["return add() + delay()", "return p.total()"]
+    assert _hits(report) == [("src/store.py", 3), ("src/store.py", 8), ("src/store.py", 12)]
+    assert [r["snippet"].strip() for r in report["results"]] == [
+        "return add() + delay()", "def inner(): return add()", "return p.total()"]
     assert report["coverage"]["matched_functions"] == 1
     assert report["coverage"]["unrelated_calls"] == 3
-    assert report["coverage"]["relations"] == 2 and report["coverage"]["unresolved_calls"] == 1
+    assert report["coverage"]["relations"] == 3 and report["coverage"]["unresolved_calls"] == 1
     for hit in report["results"]:
         assert hit["oid"] == project.entries["src/store.py"].oid
         assert hit["signals"] == {"lexical": 0, "structural": 1}
@@ -187,7 +188,7 @@ def test_command_help_json_and_console_stay_local(project, tmp_path, capsys):
     args = ["--repo", str(project.repo), "--scope", project.scope, "--ledger-dir", str(tmp_path / "profile")]
     assert cli.main([*args, "--authorized", "--search", "callers:total"]) == 0
     report = json.loads(capsys.readouterr().out)
-    assert _hits(report) == [("src/store.py", 3), ("src/store.py", 12)]
+    assert _hits(report) == [("src/store.py", 3), ("src/store.py", 8), ("src/store.py", 12)]
     assert cli.main(["search", "calls:checkout", *args]) == 0
     out = capsys.readouterr().out
     assert "src/price.py:1" in out and "call src/store.py:3" in out

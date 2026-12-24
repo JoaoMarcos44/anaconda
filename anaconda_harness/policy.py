@@ -15,6 +15,7 @@ import unicodedata
 from review_ledger.models import LedgerError
 from review_ledger.storage import MIN_SQLITE_VERSION
 
+from . import ledger_schema
 from .ledger import _store
 from .ledger_store import damaged_database
 from .snapshot import MAX_TREE_BYTES, MAX_TREE_ENTRIES, _environment, _git_executable, _scope
@@ -241,12 +242,7 @@ def set_policy(
     _ensure_untracked(store, root)
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
-        conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_scope_policy (
-            repository TEXT PRIMARY KEY,
-            allow_json TEXT NOT NULL,
-            deny_json TEXT NOT NULL,
-            allow_send INTEGER NOT NULL CHECK (allow_send IN (0, 1))
-        )""")
+        ledger_schema.migrate(conn, "policy")
         conn.execute("""INSERT INTO anaconda_scope_policy VALUES (?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET allow_json = excluded.allow_json,
                 deny_json = excluded.deny_json, allow_send = excluded.allow_send""",
