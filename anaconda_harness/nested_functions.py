@@ -45,7 +45,7 @@ def inside(files, names):
 
 
 def holder(index, name: str, path: str | None = None):
-    """(definition, its source, the others) of the few functions that declare the name inside, or None."""
+    """(definition, its source, the others, 0) of the few functions that declare the name inside, or None."""
     if not name.replace("$", "_").isidentifier():
         return None
     paths = [p for p in inventory_order(index.entries, {}) if p.casefold().endswith(_INFERENCE_SUFFIXES)
@@ -58,4 +58,4 @@ def holder(index, name: str, path: str | None = None):
         return None
     blocked = {d.path for d in chosen if privacy_flags({d.path: files[d.path]})}
     target, *others = sorted(chosen, key=lambda d: d.path in blocked)
-    return target, files[target.path], _as_companions(others, files)
+    return target, files[target.path], _as_companions(others, files), 0

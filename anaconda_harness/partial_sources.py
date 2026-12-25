@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 from . import envelope, file_overview, question_focus, scope_lookup, snapshot as snapshots, usage_context
 from .chat_context import _refuse_secrets
 from .context_callers import (
-    _INFERENCE_SUFFIXES, _MAX_HOMONYMS, _companions_named, _definition_alone, _definition_rows, _files_naming, _named,
+    _INFERENCE_SUFFIXES, _MAX_OVERLOADS, _companions_named, _definition_alone, _definition_rows, _files_naming, _named, _with_called,
     _oversized_definitions, _oversized_note, _read_all, _same_name_note, _with_companions,
 )
 from .context_files import _cited_path
@@ -90,8 +90,9 @@ def _oversized_context(index, revision, budget, path, names):
             context = _excerpt_context({path: source}, revision, (path,), suffix, target.name, budget, None)
         except (SyntaxError, ValueError, RecursionError, OverflowError, MemoryError):
             context = None  # Without a proven excerpt the definition goes alone.
-    context = context or _definition_alone(revision, target, source, budget)
-    return context and _with_companions(context, others, budget)
+    proven, context = context is not None, context or _definition_alone(revision, target, source, budget)
+    context = context and _with_companions(context, others, budget)
+    return context if proven or context is None else _with_called(context, [target, *(d for d, *_ in others)], source, budget)
 
 
 def _named_in_file(revision, files, name, budget, full=None):
@@ -103,8 +104,8 @@ def _named_in_file(revision, files, name, budget, full=None):
     context = _definition_alone(revision, found[0], source, budget) if found else None
     if context is None:
         return None
-    others = [(other, _definition_rows(source, other), source) for other in found[1:_MAX_HOMONYMS]]
-    context = _with_companions(context, others, budget)
+    others = [(other, _definition_rows(source, other), source) for other in found[1:_MAX_OVERLOADS]]
+    context = _with_called(_with_companions(context, others, budget), found[:_MAX_OVERLOADS], source, budget)
     return full.context if full is not None and full.context.size_bytes <= context.size_bytes else context
 
 
@@ -136,7 +137,7 @@ def _with_notes(context, index, names, definitions, budget):
         outside = _oversized_note(index, names, sent=context.paths)
     except ValueError:
         outside = ""  # The context already has a definition.
-    repeated = _same_name_note(leaf for path, leaf in definitions if path in context.paths)
+    repeated = _same_name_note(found for found in definitions if found[0] in context.paths)
     note = "\n".join(filter(None, (repeated, outside)))
     noted = _attach_citations(context, note, "", ()) if note else context
     return noted if noted.size_bytes <= budget else context

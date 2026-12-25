@@ -279,7 +279,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         if args.format is None:
             args.format = "text" if question is not None else "json"
         if args.format == "text" and question is None:
-            raise ValueError("O formato text exige uma pergunta.")
+            raise ValueError("O formato text vale para perguntas. Com --search, use --format compact. Nas outras operações, use json.")
         if repo_action and args.repo is None:
             raise ValueError("A operação solicitada exige --repo.")
         if args.expect_selection is not None and (args.repo is None or repo_action or args.slice is not None or question is not None

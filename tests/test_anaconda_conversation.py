@@ -869,14 +869,23 @@ def test_failed_target_does_not_poison_the_next_general_question(continuity_scop
     assert (chat.builds, chat.hits, chat.approved) == (1, 0, False)
 
 
-@pytest.mark.parametrize("question", ["Explique naoexiste().", "Explique calcular()."])
-def test_absent_or_ambiguous_name_sends_what_a_general_question_sends(continuity_scope, declined_context, question):
-    # R8 fail-soft: an absent or ambiguous name no longer fails; the confirmation lists the general selection.
+def test_absent_name_sends_what_a_general_question_sends(continuity_scope, declined_context):
+    # R8 fail-soft: an absent name no longer fails; the confirmation lists the general selection.
     scope, expected = continuity_scope
     settings = replace(ChatSettings(), budget=len(ChatSettings().instructions.encode("utf-8")) + 2000)
     with pytest.raises(ValueError, match="(?i)cancelado"):
-        Conversation().ask(question, settings, scope, confirm=declined_context)
+        Conversation().ask("Explique naoexiste().", settings, scope, confirm=declined_context)
     assert set(declined_context.call_args.args[0].paths) == expected
+
+
+def test_ambiguous_name_sends_each_definition(continuity_scope, declined_context):
+    scope, _ = continuity_scope
+    settings = replace(ChatSettings(), budget=len(ChatSettings().instructions.encode("utf-8")) + 2000)
+    with pytest.raises(ValueError, match="(?i)cancelado"):
+        Conversation().ask("Explique calcular().", settings, scope, confirm=declined_context)
+    sent = declined_context.call_args.args[0]
+    assert set(sent.paths) == {"src/leste/total.py", "src/oeste/total.py"}
+    assert "definições com o mesmo nome" in sent.notes[0]
 
 
 @pytest.mark.parametrize("previously_approved", [False, True])
