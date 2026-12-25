@@ -296,8 +296,9 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             return _with_oversized(
                 context, index, (definition.name, *asked), [(definition.path, definition.leaf)], budget)
     if previous is not None and previous.paths and not any(target):
-        # An unproven follow-up must not widen the selection to the entire scope.
-        return previous
+        # An unproven follow-up must not widen the selection to the entire scope. A name with a definition is proven.
+        asked = () if filenames or cited_paths else question_focus.named_words(question, _SOURCE_SUFFIXES)
+        return asked and _homonyms_context(index, revision, budget, asked, question) or previous
     cited = target
     target = _without_frames(target, index.resolution_paths)
     if any(target):
@@ -694,7 +695,7 @@ class Conversation:
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ) or revision.line is None and any(asked(question) not in (None, asked(last_question))
-                                           for asked in (asked_usage, asked_changes)) or (
+                                           for asked in (asked_usage, asked_changes, type_context.asked_types)) or (
                 new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, last_question)):
             remaining = source_budget(settings, typed)
             # Keep the usual half-budget ceiling for untargeted sources.
