@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import PurePosixPath
 
 from . import lenses, name_definitions, snapshot
-from .engineering_context import is_test_path
+from .review_order import is_test
 from .scope_lookup import MAX_EXCERPT_FILE_BYTES
 
 _SECONDS = 20.0
@@ -59,7 +59,7 @@ def _kind(path):
 def _groups(entries):
     """Batches with the size of one capture, the files of a directory together: a wrapper is often beside its callers."""
     group, used = {}, 0
-    for path in sorted(entries, key=lambda path: (is_test_path(path), str(PurePosixPath(path).parent), path)):
+    for path in sorted(entries, key=lambda path: (is_test(path), str(PurePosixPath(path).parent), path)):
         size = entries[path].size
         if group and (len(group) >= snapshot.MAX_FILES or used + size > snapshot.MAX_TOTAL_BYTES):
             yield group

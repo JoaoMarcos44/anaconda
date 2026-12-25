@@ -17,7 +17,7 @@ from itertools import chain
 from typing import NamedTuple
 
 from . import scope_lookup, snapshot
-from .architecture import _aliases, _module
+from .architecture import _aliases, _imports, _module
 from .privacy import privacy_flags
 from .python_calls import _CallScope, _ImportIndex
 from .python_flow import _FUNCTION, _IterationScope, _function_body_nodes, _function_calls, _function_locals
@@ -286,8 +286,9 @@ class ScopeSources:
     def load(self, path):
         """Read one file that does not write the name."""
         self.definitions.known.add(path)
-        if path in self.entries and path not in self.withheld and path not in self.skipped:
-            for _, contents in snapshot.scan(self.index, {path: self.entries[path]}, self.deadline):
+        entry = self.entries.get(path) or self.large.get(path)
+        if entry and path not in self.withheld and path not in self.skipped:
+            for _, contents in snapshot.scan(self.index, {path: entry}, self.deadline):
                 self._keep(path, contents)
 
     def scan(self, names, *, prefix=False):
@@ -300,9 +301,24 @@ class ScopeSources:
             if written.search(contents) or not contents.isascii() and written.search(
                     _normalized(contents.decode("utf-8", "replace")).encode("utf-8")):
                 self._keep(path, contents)
+        self._bind()
+
+    def _bind(self):
         # A file read in this round can supply a definition or a forwarded name to the earlier ones.
         self.imports = _ImportIndex(self.imports.modules, self.definitions, self.trees.get)
         self.bindings = {path: self.imports.bindings(path, tree) for path, tree in list(self.trees.items())}
+
+    def load_imports(self, paths):
+        """Read the modules that these files import, and what a package file forwards from its own modules."""
+        pending, seen = list(paths), set(paths)
+        for _ in range(_MAX_ROUNDS):
+            targets = {target for path in pending if path in self.trees
+                       for _, target in _imports(path, _module(path), self.trees[path], self.imports.modules)[0]} - seen
+            for path in sorted(targets - self.definitions.known):
+                self.load(path)
+            seen |= targets
+            pending = [path for path in targets if path.endswith("__init__.py")]
+        self._bind()
 
     def matched(self, name, *, prefix=False, path=None):
         return {(p, n) for p, n in self.definitions if path in (None, p)
@@ -383,3 +399,18 @@ def find(index: snapshot.Inventory, paths: list[str], large: list[str], name: st
     except ValueError:
         return None  # The bounded capture still answers.
     return Callers(sources, matched, names, prefix)
+
+
+def outgoing(index: snapshot.Inventory, paths: list[str], large: list[str], name: str, *, prefix: bool = False,
+             path: str | None = None) -> Callers | None:
+    """The functions with a name and the modules that their files import, wherever they are in the scope."""
+    if not scope_lookup._scannable({p: index.entries[p] for p in paths}):
+        return None
+    sources = ScopeSources(index, paths, large)
+    try:
+        sources.scan({name}, prefix=prefix)
+        matched = sources.matched(name, prefix=prefix, path=path)
+        sources.load_imports(sorted({p for p, _ in matched}))
+    except ValueError:
+        return None
+    return Callers(sources, matched, {name}, prefix)

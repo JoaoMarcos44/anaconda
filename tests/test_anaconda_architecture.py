@@ -270,6 +270,17 @@ def test_a_small_graph_lists_everything(monkeypatch):
     assert "a.py" in text and "nenhuma" in text.split("Dependências circulares")[1] and "ligações" not in text
 
 
+def test_a_project_without_python_says_so_and_skips_empty_levels(monkeypatch):
+    from anaconda_harness import architecture_view
+    monkeypatch.setenv("ANACONDA_LANG", "en")
+    graph = architecture.analyze_imports(["a/b/C.java"], {}, ".") | {
+        "scope": ".", "commit": "a" * 40, "directories": architecture._directories(["a/b/C.java"]),
+        "topology": {"dependency_order": []}, "import_cycles": {"loading": [], "deferred": 0}}
+    text = _text(architecture_view.blocks(graph))
+    assert "a/b  (1 direct file)" in text and "(0 " not in text and "This scope has no Python files" in text and "Circular" not in text
+    assert "(0 direct files)" in _text(architecture_view.blocks(graph, full=True))
+
+
 def test_a_package_that_imports_its_modules_is_no_cycle(repo, tmp_path):
     write(repo, "src/pkg/__init__.py", "from . import a, json\nfrom pkg import typing\n")
     write(repo, "src/pkg/a.py", "from .b import x\n")

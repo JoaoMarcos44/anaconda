@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 
 from . import name_definitions, snapshot
-from .engineering_context import is_test_path
+from .review_order import is_test
 from .slicing import parse_source
 from .static_rules import BY_ID, RULES, dispatch, inspect_tree
 
@@ -26,7 +26,7 @@ def scan(index, rule_ids=(), *, skip=frozenset()) -> dict:
     by_node = dispatch([BY_ID[ident] for ident in rule_ids] if rule_ids else RULES)
     entries = {path: entry for path, entry in name_definitions.readable(index).items()
                if path.casefold().endswith(".py") and path not in skip}
-    order = sorted(entries, key=lambda path: (is_test_path(path), path))
+    order = sorted(entries, key=lambda path: (is_test(path), path))
     findings, read, unread, omitted, complete = [], 0, 0, 0, True
     try:
         for path, contents in snapshot.scan(index, {path: entries[path] for path in order}, deadline) if order else ():
@@ -48,7 +48,7 @@ def scan(index, rule_ids=(), *, skip=frozenset()) -> dict:
     except (ValueError, OSError):
         complete = False
     rank = {name: position for position, name in enumerate(_SEVERITY)}
-    findings.sort(key=lambda item: (is_test_path(item["path"]), rank.get(item["severity"], len(rank)), item["path"], item["line"]))
+    findings.sort(key=lambda item: (is_test(item["path"]), rank.get(item["severity"], len(rank)), item["path"], item["line"]))
     return {"files": {"total": len(entries), "read": read, "unparsed": unread}, "findings": findings[:_MAX_FINDINGS],
             "total": len(findings) + omitted, "files_with_findings": len({item["path"] for item in findings}), "complete": complete}
 

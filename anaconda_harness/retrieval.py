@@ -13,12 +13,12 @@ from . import forensics, name_definitions, name_imports, python_callers, scope_l
 from ._syntax.outline import supports_definitions, supports_imports
 from .architecture import _aliases, _module
 from .commands import MAX_QUERY_CHARS, search_selector
-from .engineering_context import is_test_path
 from .languages import SCRIPT_SUFFIXES, language_rounds
 from .privacy import display_path, privacy_flags
 from .python_calls import _CallScope, _ImportIndex
 from .python_flow import _FUNCTION, _SCOPE, _function_body_nodes, _function_calls
 from .reader import LookupCache, _safe_line
+from .review_order import is_test
 from .slicing import parse_source, physical_lines
 
 MAX_QUERY_TERMS = 32
@@ -368,13 +368,14 @@ def _whole_scope_text(index, captured, terms, candidates, lines_by_path):
     return found
 
 
-def _whole_scope_callers(index, paths, query, prefix, requested_path):
-    """The callers in every Python file of the scope, or None to answer from one bounded capture."""
+def _whole_scope_callers(index, paths, query, prefix, requested_path, *, outgoing=False):
+    """The callers, or the calls of a function, in every Python file of the scope, or None to use one bounded capture."""
     large = []
     if index.source_batch is None:
         large = [path for path, entry in index.oversized.items() if path in index.size_limits
                  and entry.size <= scope_lookup.MAX_EXCERPT_FILE_BYTES and len(path) <= MAX_PATH_CHARS and _safe_path(path)]
-    return python_callers.find(index, paths, large, query, prefix=prefix, path=requested_path)
+    search = python_callers.outgoing if outgoing else python_callers.find
+    return search(index, paths, large, query, prefix=prefix, path=requested_path)
 
 
 _UNRELATED = 0
@@ -439,8 +440,8 @@ def _method_callers(index, owner, name):
             "limitations": ["Os usos de um método são achados pelo nome, sem prova do tipo do objeto."]}
 
 
-def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | None = None) -> dict:
-    """Search an already-authorized HEAD inventory without executing source code.
+def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | None = None, page: int = 1) -> dict:
+    """Search an already-authorized HEAD inventory without executing source code. Each page has `MAX_RESULTS` results.
 
     The caller is responsible for authorization and policy filtering when creating
     the inventory. Files with sensitive paths or privacy flags are withheld.
@@ -486,6 +487,8 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     exceeded = scope_lookup.exceeds_capture(index, paths)
     if incoming and exceeded:
         calls = whole = _whole_scope_callers(index, paths, query, prefix, requested_path)
+    elif direction == "calls" and exceeded:
+        whole = _whole_scope_callers(index, paths, query, prefix, requested_path, outgoing=True)
     if whole is None:
         if exceeded:
             # One capture cannot hold the scope: read the files that write the query first, declarations ahead of uses.
@@ -520,7 +523,9 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     candidates: dict[tuple[str, int], _SearchCandidate] = {}
     seeded: set[tuple[str, int, str]] = set()
     if whole is not None:
-        pass
+        view = whole.sources
+        definitions, bindings, imports = view.definitions, view.bindings, view.imports
+        seeded = set() if incoming else {(p, definitions[p, n].lineno, n) for p, n in matched}
     elif direction == "imports":
         python_refs, parse_counts = _search_python(index, files, cache, _python_references)
         locations, gaps = _source_locations(index, files, query, prefix, requested_path, cache,
@@ -619,14 +624,19 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
             m.group().casefold() in compound for m in _IDENTIFIER.finditer(lines_by_path[path][line - 1]))
         tier = 0 if exact or (direction in {"defs", "imports"} and not prefix) else 1 if names_it or value.get("named") else 2
         # In a scope larger than one capture, the code comes before its tests, and the files about the query first.
-        later = (is_test_path(path), position.get(path, len(position))) if position and not direction else (False, 0)
+        later = (is_test(path), position.get(path, len(position))) if position and not direction else (False, 0)
         ranked.append((tier, later[0], -score, later[1], path, line, exact))
 
     # Path and line uniquely identify a candidate. Materialize only the visible snippets.
     ranked.sort()
     returned = []
     omitted_relations = relation_count
-    shown = text_search.spread(ranked, MAX_RESULTS, _PATH_OF) if position and not direction else ranked[:MAX_RESULTS]
+    first = text_search.spread(ranked, MAX_RESULTS, _PATH_OF) if position and not direction else ranked[:MAX_RESULTS]
+    if page > 1:
+        taken = {item[4:6] for item in first}
+        ranked = first + [item for item in ranked if item[4:6] not in taken]
+    before = (page - 1) * MAX_RESULTS
+    shown = ranked[before:before + MAX_RESULTS] if page > 1 else first
     for tier, _, negative_score, _, path, line, exact in shown:
         value = candidates[path, line]
         relations = _ordered(value["relations"], value.get("named"))[:MAX_RELATIONS_PER_RESULT]
@@ -691,7 +701,8 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         "unresolved_calls": unresolved, "relations": relation_count,
         "relations_limit_reached": relations_limited, "unexamined_functions": unexamined_functions,
         "omitted_relations": omitted_relations, "candidate_results": len(ranked),
-        "returned_results": len(returned), "omitted_results": max(0, len(ranked) - MAX_RESULTS),
+        "returned_results": len(returned), "omitted_results": max(0, len(ranked) - len(returned)),
+        **({"results_before": min(before, len(ranked))} if page > 1 else {}),
         "skipped": dict(sorted(skipped.items())),
     }
     if direction == "imports":
@@ -715,8 +726,8 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         from . import name_uses  # lazy: it reads the definitions of every language
         uses = name_uses.find(index, query)
     more = {}
-    if not direction and len(shown) < len(ranked):
-        files_left, others = text_search.elsewhere(ranked, shown, _PATH_OF)
+    if not direction and before + len(shown) < len(ranked):
+        files_left, others = text_search.elsewhere(ranked[before:], shown, _PATH_OF)
         more = {"more_results": {"files": files_left, "other_files": others}}
     return {
         "mode": "offline_hybrid_search", "commit": index.commit, **more,

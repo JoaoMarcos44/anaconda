@@ -345,6 +345,13 @@ def _hard_wrap(text: str, width: int) -> list[str]:
     return lines
 
 
+def _split_word(word: str, width: int) -> tuple[str, str]:
+    """Break a word that no line can hold, after a `/` when the line stays at least half full."""
+    head, rest = _split_cells(word, width)
+    slash = head.rfind("/") + 1
+    return (word[:slash], word[slash:]) if rest and cells(head[:slash]) * 2 >= width else (head, rest)
+
+
 def _word_wrap(text: str, width: int) -> list[str]:
     lines: list[str] = []
     for para in text.split("\n"):
@@ -356,9 +363,13 @@ def _word_wrap(text: str, width: int) -> list[str]:
                 current = candidate
                 continue
             if current is not None and current.strip():
+                if cells(word) > width and cells(current.strip()) == 1 and width - cells(current) > 8:
+                    # A bullet keeps the beginning of a word that no line can hold.
+                    head, word = _split_word(word, width - cells(current) - 1)
+                    current = f"{current} {head}"
                 lines.append(current.rstrip())
             while cells(word) > width:
-                head, word = _split_cells(word, width)
+                head, word = _split_word(word, width)
                 lines.append(head)
             current = word
         if current is not None and (current.strip() or len(lines) == start):

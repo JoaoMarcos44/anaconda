@@ -417,6 +417,10 @@ class LineAndCommandTests(unittest.TestCase):
         self.assertEqual(theme.wrap("faça a pergunta", 8), ["faça a", "pergunta"])
         self.assertEqual(theme.wrap("abcdef", 4, hard=True), ["abcd", "ef"])
         self.assertEqual(theme.wrap("a\n\nb", 4), ["a", "", "b"])
+        # A path longer than the line breaks after a folder and stays beside its bullet.
+        self.assertEqual(theme.wrap("• src/main/java/loja/Pedido.java linha 3", 24), ["• src/main/java/loja/", "Pedido.java linha 3"])
+        self.assertEqual(theme.wrap("veja src/main/java/loja/Pedido.java", 24), ["veja", "src/main/java/loja/", "Pedido.java"])
+        self.assertEqual(theme.wrap("a/" + "b" * 12, 8), ["a/bbbbbb", "bbbbbb"])
 
 
 FUZZ = (

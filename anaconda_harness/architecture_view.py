@@ -19,11 +19,15 @@ def blocks(graph: dict, *, full: bool = False) -> list:
     limit = 10 ** 9 if full else _LISTED
     arrow = "→" if theme.mode().unicode else "->"
     result = [Title("Arquitetura", note=f"{_path_label(graph['scope'])} · {graph['commit'][:12]}"), Title("Diretórios", level=2)]
-    folders = graph["directories"]
+    folders = [item for item in graph["directories"] if full or item["direct_files"]]  # an empty level only repeats a prefix
     result += [Item(f"{_path_label(item['path'])}  ({_count(item['direct_files'], 'arquivo direto', 'arquivos diretos')})")
                for item in folders[:limit]] or [_none()]
     if len(folders) > limit:
         result.append(_more(len(folders) - limit))
+    if not full and not any(item.get("subtree_python", 1) for item in graph["directories"]):
+        return [*result, Title("Dependências Python", level=2),
+                Line("Este escopo não tem arquivos Python, e o mapa de dependências ainda cobre só essa linguagem. "
+                     "Use /buscar imports:NOME para seguir os imports das outras.", "muted")]
     return [*result, *_dependencies(graph["edges"], limit, arrow), *_cycles(graph, arrow, full), *_order(graph, limit)]
 
 

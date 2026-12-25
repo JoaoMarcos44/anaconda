@@ -95,6 +95,7 @@ class Session:
     choosing_model: bool = field(default=False, init=False, repr=False, compare=False)
     repository_choices: tuple[Path, ...] = field(default=(), init=False, repr=False, compare=False)
     local_checkout: Path | None = field(default=None, init=False, repr=False, compare=False)
+    search_page: tuple | None = field(default=None, init=False, repr=False, compare=False)  # (search, next page, commit)
     local_scope: str | None = field(default=None, init=False, repr=False, compare=False)
     model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
     model_windows: dict[str, tuple[int | None, int | None]] = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -244,7 +245,7 @@ class Session:
         self.local_checkout = None
         self.local_scope = None
         self.clear_index()
-        self.page = None
+        self.page = self.search_page = None
         self.slice_line = None
         self.ast_cache = AstCache()
         self.lookup_cache = LookupCache()
@@ -311,6 +312,7 @@ class Session:
             theme.emit_fragments(_numbered_fragments(enumerate(result["lines"], start), mark=requested_line))
         else:
             emit(*(_numbered(line, content) for line, content in enumerate(result["lines"], start)))
+        self.search_page = None  # /mais follows the last command
         # Advance only after a successful read and display. Ctrl+C or a Git timeout can be retried.
         if result["next_line"] is None:
             self.page = None

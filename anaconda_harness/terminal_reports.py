@@ -48,6 +48,7 @@ _SKIP_WHY = {
     "scope_absent": "a file or directory missing from the commit",
 }
 _LISTED = 5
+_BRIEF_FILES = 6
 
 
 def _skip_label(reason) -> str:
@@ -208,6 +209,8 @@ def _show_plan(result: dict) -> None:
         eligible = [Field("Arquivos elegíveis", result["eligible_count"]), Field("Arquivos lidos", result["read_count"])]
     selected = result["selected"]
     files = [Item(_path_label(path)) for path in selected]
+    if result.get("review_order") == "sensitive_code_first":
+        files.append(Line("Ordem: arquivos novos ou alterados, depois código com operações sensíveis. Testes e arquivos quase vazios ficam por último.", "muted"))
     planning = result["planning"]
     reserve, budget = planning["prompt_reserve_bytes"], planning["budget_tokens"]
     reserve_field = Field("Reserva do prompt", f"{reserve} de {budget} bytes UTF-8")
@@ -341,17 +344,20 @@ def _batch_lines(coverage: dict) -> list:
     return [Line(message, "muted")]
 
 
-def _forensic_blocks(result: dict) -> list:
+def _forensic_blocks(result: dict, *, brief: bool = False, one_shot: bool = False) -> list:
+    """The committed files with their structure. A `brief` screen names the first ones and points to the report."""
     evidence = result.get("forensics")
     if not evidence or not evidence["files"]:
         return []
     blocks = [Title("Committed sources", level=2), Field("Languages", _language_summary(evidence["languages"]))]
     if structure := evidence.get("structure"):
         blocks.append(Field("Structure", f"{structure['parsed_files']} parsed · {structure['text_files']} text only"))
-    for item in evidence["files"]:
+    files = evidence["files"][:_BRIEF_FILES] if brief else evidence["files"]
+    for item in files:
         path = _path_label(item["path"])
-        blocks.append(Item(f"{path} · {_safe(item['language'])} · {source_mode(item)} · "
-                           f"{_count(item['lines'], 'line', 'lines')} · SHA-256 {_safe(item['sha256'][:12])}…"))
+        size = tr(_count(item["lines"], "line", "lines"))
+        blocks.append(Item(f"{path} · {_safe(item['language'])} · {size}" if brief else
+                           f"{path} · {_safe(item['language'])} · {source_mode(item)} · {size} · SHA-256 {_safe(item['sha256'][:12])}…"))
         if item["spans"]:
             samples = [f"{_safe(symbol_label(span))} {span['line']}–{span['end_line']}"
                        for span in item["spans"][:4]]
@@ -361,6 +367,10 @@ def _forensic_blocks(result: dict) -> list:
             samples = [f"{_safe(ref['module'])} ({ref['line']})" for ref in imports[:3]]
             others = len(imports) - len(samples) + item.get("omitted_imports", 0)
             blocks.append(Line("    Imports · " + ", ".join(samples) + (tr(f" and {others} more") if others else ""), "muted"))
+    if rest := len(evidence["files"]) - len(files):
+        more = _count(rest, "more file", "more files")
+        blocks.append(Line(f"… and {more}. Use anaconda report {_safe(result['audit_id'])} to see all of them." if one_shot
+                           else f"… and {more}. Use /report to see all of them.", "muted"))
     return blocks
 
 
@@ -373,12 +383,18 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
     rows = [("Achados", report_ui.count_spans(findings))]
     if isinstance(coverage.get("scanned"), list):
         rows.append(("Arquivos", (("", tr(_count(len(coverage["scanned"]), "arquivo analisado", "arquivos analisados"))),)))
+    sent, eligible = coverage.get("submitted"), result.get("eligible_count")
+    partial = bool(sent) and isinstance(sent, list) and type(eligible) is int and len(sent) < eligible
+    if partial:
+        rows.append(("Arquivos", (("", tr(f"{len(sent)} enviados de {eligible} do escopo")),)))
     rows += [("Repositório", (("", _path_label(result.get("repository"))),)),
              ("Commit", (("", _safe(str(result.get("commit"))[:12])),)),
              ("Escopo", (("", tr_field("Escopo", _path_label(result.get("scope")))[1]),)),
              ("Método", (("", tr(_method(result))),))]
     blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows, fit=("Repositório",))]
     blocks += _batch_lines(coverage)
+    if partial:
+        blocks.append(Line("A revisão leu só uma parte do escopo. Repita a auditoria para ler o próximo lote: o que já foi enviado fica para o fim.", "muted"))
     blocks += _forensic_blocks(result)
     if not findings:
         return blocks + [Line(""), Note("Nenhuma observação registrada. A ausência de observações não comprova "
@@ -537,7 +553,7 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
     elif isinstance(spent, int) and isinstance(budget, int):
         blocks.append(Meter(spent, budget))
     if mixed:
-        blocks += _forensic_blocks(result)
+        blocks += _forensic_blocks(result, brief=True, one_shot=one_shot)
     metrics = result["cyclomatic_complexity"]
     if metrics["functions"]:
         peak = metrics["functions"][0]
@@ -584,16 +600,24 @@ _TABS = re.compile(r"^(?:\\u0009)+")
 
 
 def _more_results(found: dict, one_shot: bool) -> list:
-    shown = found["coverage"]["returned_results"]
+    shown, before = found["coverage"]["returned_results"], found["coverage"].get("results_before", 0)
     if not found["coverage"].get("omitted_results"):
         return []
+    if not one_shot:
+        total = _count(found["coverage"]["candidate_results"], "result", "results")
+        if before + shown >= found["coverage"]["candidate_results"]:
+            return [Note(f"Showing {before + 1} to {before + shown} of {total}.", "info")]
+        text = f"Showing {before + 1} to {before + shown} of {total}. Use /more to continue or /scope PATH to focus on one directory."
+        if more := found.get("more_results"):
+            files = ", ".join(f"{_path_label(path)} ({count})" for path, count in more["files"].items())
+            others = tr(f" and {_count(more['other_files'], 'other file', 'other files')}") if more["other_files"] else ""
+            return [Note(text, "info"), Line(f"The rest is in {files}{others}.", "muted")]
+        return [Note(text, "info")]
     if more := found.get("more_results"):
         files = ", ".join(f"{_path_label(path)} ({count})" for path, count in more["files"].items())
         others = tr(f" and {_count(more['other_files'], 'other file', 'other files')}") if more["other_files"] else ""
-        action = "anaconda search with --scope PATH" if one_shot else "/scope PATH and repeat /search"
-        return [Note(f"Showing the first {shown}. The rest is in {files}{others}. Use {action} to see one of them.", "info")]
-    return [Note(f"Showing the first {shown}. Use --scope PATH to focus on one directory." if one_shot
-                 else f"Showing the first {shown}. Use /scope PATH to focus on one directory.", "info")]
+        return [Note(f"Showing the first {shown}. The rest is in {files}{others}. Use anaconda search with --scope PATH to see one of them.", "info")]
+    return [Note(f"Showing the first {shown}. Use --scope PATH to focus on one directory.", "info")]
 
 
 def _search_hint(one_shot: bool) -> Line:

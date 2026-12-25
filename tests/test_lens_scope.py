@@ -16,26 +16,26 @@ def run(tmp_path, action="plan", files=None, **values):
 
 
 def large(tmp_path, **more):
-    """More files than a capture holds. The review starts with the small ones, and the sink is the first in the alphabet."""
-    return {f"m/f{n:02}.py": PLAIN for n in range(50)} | {"a/grande.py": SINK + "# nota\n" * 500} | more
+    """More files than a capture holds. The review starts with the code, and the sink is in a test."""
+    return {f"m/f{n:02}.py": PLAIN * 4 for n in range(50)} | {"a/tests/grande.py": SINK + "# nota\n" * 500} | more
 
 
 def test_the_review_gets_the_lenses_of_its_own_files(tmp_path):
     plan = run(tmp_path, files=large(tmp_path), auto_lenses=True)
-    assert "a/grande.py" not in plan["selected"] and plan["lens_selection"]["lentes"] == [] and "lenses" not in plan
+    assert "a/tests/grande.py" not in plan["selected"] and plan["lens_selection"]["lentes"] == [] and "lenses" not in plan
     assert plan["lens_selection"]["arquivos"] == len(plan["selected"]) == 32
-    (tmp_path / "b").mkdir()  # the session files go first in a review, whatever their place in the alphabet
-    fixture_repository(tmp_path / "b" / "repo", large(tmp_path) | {"z/session.py": SINK}, "Lentes")
+    (tmp_path / "b").mkdir()  # code with a sensitive call goes first, whatever its place in the alphabet
+    fixture_repository(tmp_path / "b" / "repo", large(tmp_path) | {"z/ultimo.py": SINK}, "Lentes")
     plan = run(tmp_path / "b", auto_lenses=True)
-    assert "z/session.py" in plan["selected"] and plan["lenses"] == ["injecao"]
-    assert all(signal.startswith("z/session.py:") for signal in plan["lens_selection"]["lentes"][0]["sinais"])
+    assert "z/ultimo.py" in plan["selected"] and plan["lenses"] == ["injecao"]
+    assert all(signal.startswith("z/ultimo.py:") for signal in plan["lens_selection"]["lentes"][0]["sinais"])
 
 
 def test_the_scope_scan_reads_every_file(tmp_path):
     found = run(tmp_path, "lenses", large(tmp_path) | {"docs/a.xyz": "a\n", "docs/b.xyz": "b\n"})
     assert found["arquivos"] == {"total": 51, "lidos": 51} and found["completo"] and found["mode"] == "offline_lenses"
     assert [item["lente"] for item in found["lentes"]] == ["injecao"]
-    assert "a/grande.py:5 (sink)" in found["lentes"][0]["sinais"]
+    assert "a/tests/grande.py:5 (sink)" in found["lentes"][0]["sinais"]
 
 
 def test_code_comes_before_its_tests_and_time_runs_out_honestly(tmp_path, monkeypatch):
@@ -97,7 +97,7 @@ def console(tmp_path, capsys, monkeypatch, language, *commands):
 def test_the_console_separates_the_scope_from_the_next_review(tmp_path, capsys, monkeypatch, language, words):
     fixture_repository(tmp_path / "repo", large(tmp_path), "Lentes")
     session, out = console(tmp_path, capsys, monkeypatch, language, "/lentes auto")
-    assert session.lenses == () and "a/grande.py:5" in out and all(text in out for text in words)
+    assert session.lenses == () and "a/tests/grande.py:5" in out and all(text in out for text in words)
     session, out = console(tmp_path, capsys, monkeypatch, language, "/escopo a", "/lentes auto")
     assert session.lenses == ("injecao",) and words[1][:12] not in out
 

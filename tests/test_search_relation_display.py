@@ -64,7 +64,7 @@ def test_relation_accounting_includes_both_result_and_per_result_cuts(
     assert [relation["source_line"] for relation in relations] == [4 + 3 * number for number in range(returned)]
 
 
-@pytest.mark.parametrize("count, shown, lines", [(1, 1, 5), (4, 2, 9), (24, 0, 23)])
+@pytest.mark.parametrize("count, shown, lines", [(1, 1, 5), (4, 2, 9), (24, 0, 24)])  # the last one says where the rest is
 def test_public_search_shows_bounded_call_origins_and_honest_totals(tmp_path, capsys, count, shown, lines):
     repo = project(tmp_path, count)
     session = Session(repo=repo, scope="src", data_dir=tmp_path / "profile")

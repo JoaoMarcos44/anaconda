@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from . import providers
+from . import providers, review_order, scope_lookup
 from .ledger import audit_attempt, load, save
 from .languages import language_for
 from .locking import audit_lock
@@ -58,6 +58,7 @@ class RepositoryRequest:
     expected_selection: str | None = None
     # Local operations
     query: str | None = None
+    page: int = 1
     locations_only: bool = False
     review_bytes: int | None = None
     rules: tuple[str, ...] = ()
@@ -105,7 +106,7 @@ def run(request: RepositoryRequest, *, ast_cache=None, lookup_cache=None) -> dic
             if lookup_cache is not None:
                 lookup_cache.bind(context.index, context.location, context.index.scope, request.profile, policy,
                                   request.include_config)
-            result = search_index(context.index, request.query, cache=lookup_cache)
+            result = search_index(context.index, request.query, cache=lookup_cache, page=request.page)
             return search_locations(result) if request.locations_only else result
         _stamp(request, context)
         if request.action == "analyze":
@@ -245,12 +246,14 @@ def _review(request, context):
     lens_ids, lens_selection, use_index = _lens_ids(request.lenses), None, False
     case_focus = {key: case[key] for key in ("hypothesis", "contract")} if case is not None else None
 
+    scores = {}  # what the order of a large scope read, shared by both selections
+
     def selected_with(lens_ids, use_index):
         prompt_focus = _prompt_focus(case_focus, lens_ids, use_index)
         options = {"skill": request.skill, **({"case_focus": prompt_focus} if prompt_focus is not None else {})}
         render = partial(provider.audit_prompt, **options)
         return prompt_focus, options, render, _select_review(context.location, request.profile, index, context.targets,
-                                                             context.configs, context.budget, render)
+                                                             context.configs, context.budget, render, scores)
 
     if request.auto_lenses:
         # The lenses are for the files that go to the review, so a first selection without them finds these files.
@@ -353,7 +356,7 @@ def _exhausted(case, source_bytes, selection):
             and (state["remaining"] is None or state["remaining"] < planned.get(metric, 1))]
 
 
-def _select_review(repo, data_dir, index, targets, configs, budget, render):
+def _select_review(repo, data_dir, index, targets, configs, budget, render, scores):
     if targets or configs:
         from .hypothesis import selection_context
         selected, context = selection_context(repo, index, targets, configs, data_dir, budget, render)
@@ -366,15 +369,26 @@ def _select_review(repo, data_dir, index, targets, configs, budget, render):
     history = prior_git_blobs(data_dir, str(index.repo), index.entries)
     available = budget - len(render({}).encode("utf-8"))
     order = [path for path in inventory_order(index.entries, history) if index.entries[path].size <= available]
-    snap = read_inventory(index, order)
+    rank, withheld = None, 0
+    large = scope_lookup.exceeds_capture(index, order)
+    if large or sum(index.entries[path].size for path in order) > available:  # a part of the scope goes: the best one first
+        if best := review_order.ordered(index, order, history, scores):
+            order, rank = best, {path: position for position, path in enumerate(best)}
+    if rank is not None and large:
+        snap, withheld = review_order.without_secrets(index, order, read_inventory)
+    else:
+        snap = read_inventory(index, order)
     previous = prior_coverage(data_dir, str(index.repo), paths=list(snap.files))
-    selected, planning = plan(snap.files, budget, previous, render, scope=index.scope)
+    selected, planning = plan(snap.files, budget, previous, render, scope=index.scope, rank=rank)
     digests = planning.pop("digests")
     skipped = dict(snap.skipped)
+    if withheld:
+        skipped["privacy"] = withheld
     budget_skips = len(index.entries) - len(order) + len(snap.files) - len(selected)
     if budget_skips:
         skipped["prompt_budget"] = budget_skips
-    base = {"eligible_count": len(index.entries), "read_count": len(snap.files), "planning": planning}
+    base = {"eligible_count": len(index.entries), "read_count": len(snap.files), "planning": planning,
+            **({"review_order": "sensitive_code_first"} if rank is not None else {})}
     return selected, base, skipped, digests, {p: index.entries[p].oid for p in selected}
 
 
