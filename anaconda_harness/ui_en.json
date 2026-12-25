@@ -735,6 +735,7 @@
  "Omissões registradas:": "Recorded omissions:",
  "Omitidos": "Skipped",
  "Omitidos do contexto": "Left out of the context",
+ "Ordem: arquivos novos ou alterados, depois código com operações sensíveis. Testes e arquivos quase vazios ficam por último.": "Order: new or changed files, then code with sensitive operations. Tests and nearly empty files come last.",
  "Origem": "Origin",
  "Orçamento acumulado indisponível ou esgotado: {}": "The cumulative budget is unavailable or used up: {0}",
  "Orçamento de análise inválido.": "Invalid analysis budget.",

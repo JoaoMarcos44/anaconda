@@ -208,6 +208,8 @@ def _show_plan(result: dict) -> None:
         eligible = [Field("Arquivos elegíveis", result["eligible_count"]), Field("Arquivos lidos", result["read_count"])]
     selected = result["selected"]
     files = [Item(_path_label(path)) for path in selected]
+    if result.get("review_order") == "sensitive_code_first":
+        files.append(Line("Ordem: arquivos novos ou alterados, depois código com operações sensíveis. Testes e arquivos quase vazios ficam por último.", "muted"))
     planning = result["planning"]
     reserve, budget = planning["prompt_reserve_bytes"], planning["budget_tokens"]
     reserve_field = Field("Reserva do prompt", f"{reserve} de {budget} bytes UTF-8")

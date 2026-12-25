@@ -9,22 +9,23 @@ from .architecture import analyze_imports
 from .slicing import physical_lines
 
 
-_CRITICAL = ("auth", "crypto", "security", "password", "permission", "token",
+CRITICAL_WORDS = ("auth", "crypto", "security", "password", "permission", "token",
              "secret", "payment", "session", "database")
+
+
+def history_rank(path: str, entry, history: dict[str, str | None]) -> int:
+    """0 for a file that is new or changed since it was submitted, 2 for one already submitted as it is."""
+    if path not in history or (history[path] is not None and history[path] != entry.oid):
+        return 0
+    return 1 if history[path] is None else 2  # A legacy submission has no trustworthy Git object id.
 
 
 def inventory_order(entries, history: dict[str, str | None]) -> list[str]:
     """Give new and changed objects a turn before rereading submitted files."""
     def priority(path):
         entry = entries[path]
-        if path not in history or (history[path] is not None and history[path] != entry.oid):
-            rank = 0
-        elif history[path] is None:
-            rank = 1  # Legacy submission has no trustworthy Git object id.
-        else:
-            rank = 2
-        critical = any(marker in path.casefold() for marker in _CRITICAL)
-        return rank, not critical, entry.size, path
+        critical = any(marker in path.casefold() for marker in CRITICAL_WORDS)
+        return history_rank(path, entry, history), not critical, entry.size, path
 
     return sorted(entries, key=priority)
 
@@ -85,7 +86,7 @@ def plan(files: dict[str, str], budget_tokens: int, previous: dict[str, str],
         source_bytes = sum(len(files[path].encode("utf-8")) for path in paths)
         line_count = sum(len(physical_lines(files[path])) for path in paths)
         criticality = 1.0 if any(marker in path.casefold() for path in paths
-                                 for marker in _CRITICAL) else 0.25
+                                 for marker in CRITICAL_WORDS) else 0.25
         complexity = min(line_count / 200, 1.0)
         coverage = sum(previous.get(path) == digests[path] for path in paths) / len(paths)
         cost = min(source_bytes / 16000, 1.0)
