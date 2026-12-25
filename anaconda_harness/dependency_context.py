@@ -201,6 +201,12 @@ def _target(known, name):
     return found[0] if len(found) == 1 else None
 
 
+def file_called(known, name):
+    """Whether a name without a path is the one of a single file, as `auth` of `auth.py`, and not of the folder of its package."""
+    found = [path for path in _candidates(known, name) if _family(path)] if not name.endswith(("/", "\\")) else ()
+    return len(found) == 1 and not found[0].endswith("/") and PurePosixPath(found[0]).stem == name
+
+
 def _candidates(known, name):
     folder, name = name.endswith("/"), name.strip("/").removeprefix("./")
     exact = [path for path in known if path == name] or [path for path in known if f"/{path}".endswith("/" + name)] or (

@@ -103,10 +103,11 @@ def cycles(index, permits) -> tuple[list[dict], int, dict, int]:
 
 def folder_links(repo: Path, scope: str, data_dir: Path, name: str) -> dict | None:
     """What links a folder to the rest of the scope, or None when the name is not of one folder."""
-    from .folder_context import named  # this module also serves the questions that `folder_context` answers
+    from .dependency_context import file_called  # these modules use this one
+    from .folder_context import named
     root = snapshot.repository_root(repo)
     index = snapshot.inventory(repo, scope, permits=policy_for(data_dir, root).includes)
-    if not (folder := named(readable(index), name)):
+    if not (folder := named(readable(index), name)) or file_called(readable(index), name):
         return None
     graph = module_graph(repo, scope, data_dir)
     inside = lambda path: f"{path.rstrip('/')}/".startswith(f"{folder}/")  # an import of Go names a folder

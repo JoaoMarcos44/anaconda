@@ -146,7 +146,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em bytes UTF-8. |
 | `/orcamento prever TEXTO` | Medir o prompt e conferir as fontes que caberiam na próxima pergunta, sem envio. |
 | `/indexar [--linguagem=NOME] [--lote=N]` | Listar os arquivos elegíveis e atualizar os caminhos sugeridos pelo Tab. |
-| `/arquitetura [CAMINHO]` | Mapear diretórios e dependências entre os arquivos por análise estática. Com um arquivo, mostrar quem o importa e o que ele importa. Com uma pasta, mostrar o que a usa, o que ela usa de fora e os arquivos dela mais importados. |
+| `/arquitetura [CAMINHO]` | Mapear diretórios e dependências entre os arquivos por análise estática. Com um arquivo, mostrar quem o importa e o que ele importa. Com uma pasta, mostrar o que a usa, o que ela usa de fora e os arquivos dela mais importados. Se `auth` é um arquivo e também uma pasta, `auth/` escolhe a pasta. |
 | `/buscar CONSULTA` | Buscar texto ou localizar declarações com `defs:NOME`. Use `/buscar --linguagem=Rust defs:calcular` para focar em uma linguagem. |
 | `/search defs:NAME` · `/search calls:NAME` · `/search callers:NAME` | Find named declarations across languages or follow Python module calls. Use `*` for a prefix and `@src/price.py` to pick a file. |
 | `/ler CAMINHO`, `/ler CAMINHO:LINHA`, `/ler CAMINHO:10-20` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica, ver só um intervalo ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
