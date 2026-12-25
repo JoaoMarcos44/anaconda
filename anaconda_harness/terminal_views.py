@@ -103,8 +103,11 @@ _SESSION_HINT = re.compile(r"/(lenses auto|audit|analyze|report|lentes auto|audi
 
 
 def _cli(text: str, one_shot: bool) -> str:
-    """A hint for where it is read: session commands in the console, ``anaconda ...`` in a one-shot command."""
-    return _SESSION_HINT.sub(r"anaconda \1", text) if one_shot else text
+    """A hint for where it is read: session commands in the console, ``anaconda ...`` in a one-shot command.
+
+    The catalogue only knows the text with the session command, so the translation comes first.
+    """
+    return _SESSION_HINT.sub(r"anaconda \1", tr(text)) if one_shot else text
 
 
 _HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe, /ajuda investigação para comandos de casos e "

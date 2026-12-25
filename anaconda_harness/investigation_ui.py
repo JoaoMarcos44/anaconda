@@ -177,7 +177,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             if rich and number:
                 emit(Line(""))
             show({"ID": row["id"], "Pasta ou arquivo em foco": row["scope"], "Situação": status_label(row["status"]),
-                  "Próxima ação": row.get("next_action") or _NOT_RECORDED})
+                  "Próxima ação": row.get("next_action") or tr(_NOT_RECORDED)})
         return
 
     if command == "/caso":
@@ -250,7 +250,7 @@ def handle_case(session, command, arg, *, authorized, show, path_label):
             emit(*([Note("Caso retomado.", "ok")] if resumed else []), *_summary(state, session.provider))
             return
         show({"Caso": state["id"], "Status": state["status"], "Hipótese": state["hypothesis"],
-              "Próxima ação": state["next_action"] or "Não registrada."})
+              "Próxima ação": state["next_action"] or tr("Não registrada.")})
         emit(Line("Detalhes do caso: /caso", "muted"))
     elif command == "/caso-vincular":
         _preserve_pending_capacity(state, "link-" + arg, audit_id=arg)
