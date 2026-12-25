@@ -11,6 +11,8 @@ import pytest
 
 from anaconda_harness import java_context
 
+START = 1 + len(java_context._JVM)  # where the options of the machine end
+
 
 @pytest.mark.parametrize(("bundle_state", "strict", "launcher"), [
     ("valid", True, "jar"),
@@ -63,18 +65,18 @@ def test_java_bundle_launch_policy(tmp_path, monkeypatch, bundle_state, strict, 
 
     def capture(argv, work, payload, read, _deadline, **options):
         calls.append(argv)
-        assert argv[:4] == ["trusted-java", "-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2"]
-        assert argv[7:] == ["+", "c2FtcGxl"]
+        assert argv[:START] == ["trusted-java", *java_context._JVM]
+        assert argv[START + 3:] == ["+", "c2FtcGxl"]
         assert payload == b"Y2xhc3MgUHJvYmUge30=\n"
         assert options["label"] == "Java"
         assert "JAVA_TOOL_OPTIONS" not in options["env"]
         if launcher == "jar":
-            snapshot = Path(argv[5])
-            assert argv[4:7] == ["-cp", str(snapshot), "JavaScope"]
+            snapshot = Path(argv[START + 1])
+            assert argv[START:START + 3] == ["-cp", str(snapshot), "JavaScope"]
             assert snapshot.parent == Path(work) and snapshot != jar
             assert snapshot.read_bytes() == jar.read_bytes()
         else:
-            assert argv[4:7] == ["--source", "17", str(parser)]
+            assert argv[START:START + 3] == ["--source", "17", str(parser)]
         return read(BytesIO(b"0\tsample\t1\t1\n"))
 
     monkeypatch.setattr(java_context, "capture", capture)
@@ -123,7 +125,7 @@ def test_java_runtime_without_historical_symbols_compiles_the_packaged_parser(tm
 
     def capture(argv, work, payload, read, _deadline, **options):
         assert argv[0] == str(java)
-        calls.append(argv[4:])
+        calls.append(argv[START:])
         return read(BytesIO(b""))
 
     monkeypatch.setattr(java_context, "capture", capture)
@@ -140,3 +142,80 @@ def test_java_runtime_without_historical_symbols_compiles_the_packaged_parser(tm
     (library / "ct.sym").touch()
     java_context.find_methods(sources, {"sum"}, repo)
     assert calls[2][:3] == ["--source", "17", str(java_context._PARSER)]
+
+
+SOURCE = "package demo;\nclass Exemplo {\n    int a() { return b(); }\n    int b() { return 1; }\n}\n"
+needs_jdk = pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="JDK indisponível")
+
+
+@pytest.fixture
+def fresh(monkeypatch):
+    """An installation from the source: no packaged bundle and nothing compiled yet in this process."""
+    monkeypatch.setattr(java_context, "_verified_bundle", lambda: None)
+    monkeypatch.setattr(java_context, "_COMPILED", {})
+
+
+@needs_jdk
+def test_the_parser_is_compiled_once_per_process(tmp_path, monkeypatch, fresh):
+    calls, original = [], java_context.capture
+
+    def capture(argv, work, *args, **options):
+        calls.append((Path(argv[0]).name, argv[START:START + 1], Path(work)))
+        return original(argv, work, *args, **options)
+
+    monkeypatch.setattr(java_context, "capture", capture)
+    for _ in range(2):
+        assert java_context.find_methods({"Exemplo.java": SOURCE}, ("a",), tmp_path)["Exemplo.java"]["a"] == [(3, 3)]
+        assert set(java_context.find_closures([(SOURCE, "a")], tmp_path)[0].rows) >= {3, 4}
+    assert [name for name, *_ in calls] == ["javac", "java", "java", "java", "java"]
+    assert all(options == ["-cp"] for name, options, _ in calls if name == "java")
+    assert not any(work.exists() for *_, work in calls)  # the classes only stay in memory
+
+
+@needs_jdk
+def test_the_compiled_parser_answers_like_the_source(tmp_path, monkeypatch, fresh):
+    def answers():
+        return (java_context.find_methods({"Exemplo.java": SOURCE}, (), tmp_path, all_methods=True),
+                java_context.find_closures([(SOURCE, "a"), (SOURCE, "falta")], tmp_path))
+
+    compiled = answers()
+    monkeypatch.setattr(java_context, "_compiled_bundle", lambda _: None)
+    assert compiled == answers()
+
+
+@needs_jdk
+def test_a_reviewed_repository_cannot_provide_the_classes(tmp_path, monkeypatch, fresh):
+    repo = tmp_path / "reviewed"
+    repo.mkdir()
+    (repo / "JavaScope.java").write_text("class JavaScope { broken", encoding="utf-8")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("CLASSPATH", str(repo))
+    monkeypatch.setenv("JDK_JAVAC_OPTIONS", "-d /nonexistent")
+    assert java_context.find_methods({"Exemplo.java": SOURCE}, ("b",), repo)["Exemplo.java"]["b"] == [(4, 4)]
+    assert all(java_context._COMPILED.values())
+
+
+@pytest.mark.parametrize("missing", ["javac", "ct.sym", "failure", "foreign class"])
+def test_without_a_compiler_the_source_still_runs(tmp_path, monkeypatch, fresh, missing):
+    runtime = tmp_path / "jdk"
+    for path in ("bin/java", "bin/javac", "lib/ct.sym", "lib/modules"):
+        if not path.endswith("/" + missing):
+            (runtime / path).parent.mkdir(parents=True, exist_ok=True)
+            (runtime / path).touch()
+    monkeypatch.setattr(java_context, "select", lambda *_args, **_kwargs: str(runtime / "bin" / "java"))
+    calls = []
+
+    def capture(argv, work, payload, read, _deadline, **options):
+        calls.append(Path(argv[0]).name)
+        if argv[0].endswith("javac"):
+            if missing == "failure":
+                raise java_context.ProviderError("provider_error", "x")
+            (Path(argv[argv.index("-d") + 1]) / "Outra.class").write_bytes(b"x")
+            return None
+        assert argv[-3 if "+" in argv else -2] == str(java_context._PARSER)
+        return read(BytesIO(b""))
+
+    monkeypatch.setattr(java_context, "capture", capture)
+    for _ in range(2):
+        java_context.find_methods({"Exemplo.java": SOURCE}, ("a",), tmp_path)
+    assert calls == (["java", "java"] if missing in {"javac", "ct.sym"} else ["javac", "java", "java"])  # one attempt per process
