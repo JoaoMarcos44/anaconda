@@ -11,7 +11,7 @@ from bisect import bisect_right
 from dataclasses import replace
 from typing import NamedTuple
 
-from . import chat_context, envelope, file_overview, question_focus, snapshot, word_ranking
+from . import chat_context, envelope, file_overview, project_context, question_focus, snapshot, word_ranking
 from .chat_context import SourceContext
 from .context_callers import _without_secrets
 from .name_definitions import readable
@@ -50,21 +50,22 @@ def select(index, revision, budget, question):
     return _compose(revision, budget, question, files, ranked, note)
 
 
-def stands_alone(question, text):
-    """Whether a follow-up asks about something else than the sources of the conversation, which have none of its words.
+def changes_subject(question, last_question, text):
+    """Whether a follow-up asks about something else than `text`, the sources of the conversation.
 
-    `e se a entrada for vazia?` goes on with the subject. `onde a senha é validada?` after the cache is another one.
+    `e se a entrada for vazia?` goes on with the subject. `onde a senha é validada?` after the cache is another one, when
+    those sources have none of its words. After a question about the whole project, any subject is another one. The code
+    that a question named stays: only sources found by words give way.
     """
-    if not _QUESTION.match(question) or _FOLLOWS.search(question):
+    if _FOLLOWS.search(question) or not (matcher := word_ranking.Matcher(question)):
         return False
-    matcher = word_ranking.Matcher(question)
-    return bool(matcher) and not matcher.count(text.encode("utf-8"))
+    if project_context.kind(last_question):
+        return project_context.kind(question) is None
+    return f"({_ROLE})" in text and _QUESTION.match(question) is not None and not matcher.count(text.encode("utf-8"))
 
 
-def another_subject(index, revision, budget, question, previous):
-    """The sources of a follow-up that stands alone, when a file of the project has most words of it."""
-    if not stands_alone(question, previous.text):
-        return None
+def another_subject(index, revision, budget, question):
+    """The sources of a follow-up that changes the subject, when a file of the project has most words of it."""
     ranked = word_ranking.ranked(index, readable(index), question)
     if ranked is None or not ranked.files or 2 * len(ranked.words[ranked.files[0][0]]) < len(ranked.matcher.names):
         return None
@@ -107,7 +108,7 @@ def _parts(outline, ranked, share):
 
 def _compose(revision, budget, question, files, ranked, note):
     terms = question_focus.focus_terms(question)
-    outlines = [file_overview._outline(path, text, revision.root, terms) for path, (text, _) in files.items()]
+    outlines = file_overview.outlined({path: text for path, (text, _) in files.items()}, revision.root, terms)
     parts = sorted((part for outline in outlines for part in _parts(outline, ranked, files[outline.path][1])),
                    key=lambda part: (-part.score, part.path, part.lines))
     parts = [part for part in parts if part.score >= _RELEVANT_PART * parts[0].score]

@@ -57,23 +57,29 @@ def _without_docstrings(lines, numbers):
     return kept
 
 
-def _spans(path, source, repo):
-    """[(name, first, end of the signature, last)] of the functions, or of the declarations the grammar finds."""
-    if found := question_focus.definitions(path, source):
-        return [(d.name, d.start, d.signature_end, d.last) for d in found]
-    try:
-        spans = outlines({path: source}, repo)[path]["spans"]
-    except Exception:  # noqa: BLE001 - the parser is optional, and the file may be beyond its limits
-        return []
-    rows = []
-    for span in spans:
-        if not rows or span["line"] > rows[-1][3]:  # the outermost declaration of each region
-            rows.append((str(span.get("name") or ""), span["line"], span["line"], span["end_line"]))
-    return rows
+def _spans(files, repo):
+    """{path: [(name, first, end of the signature, last)]} of the functions, or of the declarations the grammar finds."""
+    found = {path: [(d.name, d.start, d.signature_end, d.last) for d in question_focus.definitions(path, source)] for path, source in files.items()}
+    if rest := {path: files[path] for path, rows in found.items() if not rows}:
+        try:
+            parsed = outlines(rest, repo)  # one process for all of them
+        except Exception:  # noqa: BLE001 - the parser is optional, and the files may be beyond its limits
+            return found
+        for path in rest:
+            for span in parsed[path].get("spans", ()):
+                if not found[path] or span["line"] > found[path][-1][3]:  # the outermost declaration of each region
+                    found[path].append((str(span.get("name") or ""), span["line"], span["line"], span["end_line"]))
+    return found
 
 
-def _outline(path, source, repo, terms):
-    lines, spans = physical_lines(source), _spans(path, source, repo)
+def outlined(files, repo, terms):
+    """The outline of each file."""
+    spans = _spans(files, repo)
+    return [_outline(path, source, spans[path], terms) for path, source in files.items()]
+
+
+def _outline(path, source, spans, terms):
+    lines = physical_lines(source)
     inside = {n for _, first, _, last in spans for n in range(first, last + 1)}
     outside = [n for n in range(1, len(lines) + 1) if n not in inside and lines[n - 1].strip()]
     if path.casefold().endswith(".py"):
@@ -114,7 +120,7 @@ def select(revision, files, budget, question):
     if budget < _MIN_BUDGET or not files:
         return None
     terms = question_focus.focus_terms(question, excluded=tuple(files))
-    found = [_outline(path, source, revision.root, terms) for path, source in files.items()]
+    found = outlined(files, revision.root, terms)
     bodies = sorted((body for outline in found for body in outline.bodies), key=lambda body: body.rank)
 
     def context(whole, base=None):

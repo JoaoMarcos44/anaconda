@@ -58,7 +58,16 @@ def test_a_follow_up_with_another_subject_changes_the_sources(tmp_path):
     for question in ("e se a senha for vazia?", "isso é seguro?", "onde o zebralino fica?", "explique melhor", "por que isso usa password?"):
         assert asked(tmp_path, first, question).paths[0] == "loja/expire.py", question
     # A function that the question names stays the subject.
-    assert asked(tmp_path, "explique `expire_key`", second).paths == ("loja/expire.py",)
+    for named in ("explique `expire_key`", "o que faz expire_key()?"):
+        assert asked(tmp_path, named, second).paths == ("loja/expire.py",)
+
+
+def test_a_subject_after_a_question_about_the_project_finds_its_files(tmp_path):
+    general = "o que este projeto faz?"
+    overview = asked(tmp_path, general)
+    assert asked(tmp_path, general, "explique como as chaves expiram").paths[0] == "loja/expire.py"
+    for question in ("e como ele funciona?", "explique melhor", "como o zebralino funciona?"):
+        assert asked(tmp_path, general, question).text == overview.text, question
 
 
 @pytest.mark.parametrize("budget", [3_000, 5_000, 9_000, 20_000, 64_000])
@@ -114,7 +123,7 @@ def test_long_questions_are_read_fast(piece):
     started = time.monotonic()
     question = piece * (32_000 // len(piece))
     word_ranking.groups(question)
-    word_context.stands_alone("como " + question, question)
+    word_context.changes_subject("como " + question, "como o cache funciona?", "(trechos sobre a pergunta)" + question)
     assert time.monotonic() - started < 3
 
 

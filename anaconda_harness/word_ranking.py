@@ -6,11 +6,13 @@ name in English, because most code is written in it. Everything is read locally,
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 import time
 from collections import Counter
-from pathlib import PurePosixPath
+from functools import cache
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from . import question_focus, review_order, snapshot
@@ -28,45 +30,18 @@ _ENGLISH_ENDINGS = "ations ation itions ition ions ion ings ing ed ments ment it
 _LATIN_ENDINGS, _ENDINGS = (tuple(sorted(found, key=len, reverse=True)) for found in (_LATIN, _ENGLISH_ENDINGS))
 _LATIN_WORDS = re.compile(r"(?i)\b(?:como|onde|quando|qual|quais|quem|que|por|para|de|do|da|dos|das|os|as|um|uma|el|los|las|una|del|donde|cuando|cual|quien|se|na|no|em|en)\b|[ãõçáéíóúâêô]")
 _CONTENT = frozenset({"loop", "import", "package", "async", "match", "type", "union", "module", "yield"})  # keywords that a question can be about
-_NOISE = frozenset("""work works working worked happen happens happening make makes made done use used uses using handle handled handles take takes taken goes
-    gets get got find finds found keep kept keeps give given gives need needs way part thing things there here some any each other than then more less
-    funciona funcionam funcionar feito feita feitos feitas faz fazem fazer fica ficam ficar usa usado usada usam usar entra entram sai saem serve servem
-    existe existem tratado tratada tratados trata tratam tratar lugar parte forma jeito maneira vai vao vem veem tem ter sido seja sejam trabalha sirve
-    funcionan hecho hecha usan bug bugs buggy problema problemas problem problems issue issues risco riscos risk risks riesgo riesgos vulnerabilidade
-    vulnerabilidades vulnerability vulnerabilities vulneravel vulnerable analise analisa analisar analyze analyse review reviews revise revisa revisar revisao
-    audit melhorar melhore melhoria melhorias improve improvement improvements refatorar refatore refactor corrija corrigir corrige fix fixes fixed implemente
-    implementar implement adicione adicionar mude mudar altere alterar change project projeto""".split())
-# The root of a word in Portuguese or Spanish: the beginnings of names in English that say the same.
-_ENGLISH = {foreign: tuple(names.split(",")) for foreign, _, names in (pair.partition(":") for pair in """
-    chave:key senha:password,passwd,pwd contrasena:password,passwd usuari:user cliente:client,customer servidor:server requisic:request solicitac:request pedid:order,request
-    resposta:response,reply respuest:response,reply mensag:message,msg mensaj:message,msg arquiv:file archiv:file pasta:folder,dir,directory carpet:folder,dir caminh:path rota:route rotas:route ruta:route
-    permiss:permission,perm permis:permission,perm seguranc:security,secur segurid:security segred:secret secret:secret autentic:auth autoriz:authoriz,auth credenci:credential
-    atualiz:update,upgrade,refresh actualiz:update,upgrade histor:history histori:history conversa:conversation,chat politic:policy repositor:repo banco:database,db dado:data dados:data datos:data
-    tabela:table tabla:table coluna:column linha:line,row consult:query busca:search,find,lookup buscar:search,find procur:search,find ordena:sort,order ordenar:sort,order filtr:filter
-    memori:memory,mem fila:queue pilha:stack lista:list lote:batch bloco:block bloque:block fluxo:stream,flow evento:event tarefa:task tare:task agend:schedul,cron trav:lock bloquei:lock,block bloquea:lock,block
-    cria:create,new criar:create,new criad:create,new crear:create,new apag:delete,remove remov:remove,delete borr:delete,remove exclu:delete,remove,exclu elimin:remove,delete,evict insere:insert inser:insert
-    grava:write,save,persist gravar:write,save,persist gravad:write,save,persist salv:save,store,persist guard:save,store,keep escrev:write escrit:write leitur:read ler:read lido:read lida:read lidos:read leid:read leer:read lee:read
-    envi:send receb:receive,recv recib:receive carreg:load carga:load cargar:load descarreg:download,unload baix:download abr:open fech:close inici:start,init extrai:extract extraid:extract parametr:param parametro:param imagen:image,img database:database,db container:container
-    execut:exec,run ejecut:exec,run rodar:run calcul:calc,comput conta:count contar:count soma:sum,total convert:convert transform:transform,convert traduz:translat traduzid:translat traduc:translat
-    valid:valid verific:check,verif chec:check comprob:check conferi:check test:test compar:compar analis:pars,analy analiz:pars,analy interpret:pars,eval escolh:choose,select,pick eleg:choose,select selecion:select seleccion:select
-    corta:trim,cut,truncat cortad:trim,cut,truncat limp:clean,clear,purge limpi:clean,clear quebr:break,split divid:split,divid junt:join,merge mescl:merge combin:combin,merge aplic:apply,appl instal:install configur:config,setting,option
-    ajust:setting,adjust opc:option cor:color cores:color tema:theme tela:screen,view janel:window botao:button formular:form imag:image,img pagin:page,pagin fonte:source font:source idiom:locale,lang lingu:lang
-    registr:record,log,regist regist:record,log,regist relator:report inform:report error:error erro:error err:error falh:fail,error fall:fail aviso:warn,notic notific:notif limite:limit limit:limit tamanh:size taman:size tempo:time tiemp:time
-    expir:expir venc:expir,due valid:valid data:date,data fecha:close,date horari:time hora:hour,time prazo:deadline,due preco:price precio:price pagament:payment,pay pago:pay compr:purchase,buy vend:sale,sell produt:product estoque:stock,inventor
-    carrinh:cart carrit:cart imposto:tax desconto:discount frete:shipping,freight entreg:deliver enderec:address direcc:address nome:name nombre:name numer:number idade:age sess:session cooki:cookie
-    codific:encod decodific:decod criptograf:encrypt,crypt,cipher cifr:encrypt,cipher assin:sign firm:sign compact:compress,compact comprim:compress repar:repair recuper:recover,restor restaur:restor duplic:duplicat repetid:duplicat,repeat
-    rede:network,net red:network conex:connection,conn conect:connect porta:port puerto:port thread:thread process:process modul:module complement:plugin,addon extens:extension,plugin rotacion:rotat,roll gir:rotat sincroniz:sync
-    paralel:parallel,concurren percorr:walk,travers,iterat rapid:fast,quick lent:slow espera:wait,await tenta:retry,attempt tentativ:retry,attempt repet:repeat,retry reenvi:resend,retry
-    mostra:show,display,render exib:show,display,render renderiz:render desenh:draw,render monta:build,assembl,mount montad:build,assembl constr:build,construct gera:generat,creat gerad:generat,creat
-    permit:allow,permit proib:forbid,deny negad:deny,denied,forbid compil:compil imprim:print,write reaproveit:reuse,pool,recycl reutiliz:reuse,pool,recycl aloc:alloc decid:decid,choos
-    amostr:sampl visit:visit usad:usage saida:output,out salid:output entrad:input,entry interno:internal grupo:group nivel:level cabecalh:header encabez:header corpo:body cuerpo:body descobert:detect,discover,resolv descobr:detect,discover detect:detect
-    """.split()) if foreign}
-_SHORT = {"authentic": ("auth",), "authentication": ("auth",), "database": ("db",), "configur": ("config", "conf"), "config": ("config", "conf"), "message": ("msg",), "messag": ("msg",),
-          "directory": ("dir",), "connection": ("conn",), "transaction": ("txn", "tx"), "memory": ("mem",), "directories": ("dir",), "statistics": ("stats",), "parameter": ("param",),
-          "paramet": ("param",), "argument": ("arg",), "environment": ("env",), "initializ": ("init",), "initial": ("init",), "synchroniz": ("sync",), "asynchronous": ("async",),
-          "document": ("doc",), "command": ("cmd",), "buffer": ("buf",), "temporary": ("tmp", "temp"), "administrator": ("admin",), "password": ("passwd", "pwd"), "image": ("img",),
-          "position": ("pos",), "sequence": ("seq",), "generat": ("gen",), "gener": ("gen",), "library": ("lib",), "reference": ("ref",), "referenc": ("ref",), "previous": ("prev",), "built": ("build",), "chosen": ("choos", "select"), "writt": ("writ",), "written": ("writ",), "sent": ("send",),
-          "lost": ("lose",), "held": ("hold",), "caught": ("catch",), "thrown": ("throw",), "drawn": ("draw",), "stored": ("stor",), "language": ("lang", "locale")}
+
+
+class _Words(NamedTuple):
+    english: dict[str, list[str]]  # the root of a word in Portuguese or Spanish: the beginnings of names in English that say the same
+    short: dict[str, list[str]]  # a word in English: the short forms that names use, such as `cfg`
+    noise: frozenset[str]  # words that say nothing about the subject
+
+
+@cache
+def _words():
+    data = json.loads(Path(__file__).with_name("question_words.json").read_text(encoding="utf-8"))
+    return _Words(data["english"], data["short"], frozenset(data["noise"]))
 
 
 def _root(word, latin=False):
@@ -85,15 +60,15 @@ def _root(word, latin=False):
 
 def groups(question):
     """The words of a question that say what it is about, each with the beginnings of names that match it."""
-    found, latin = {}, len(_LATIN_WORDS.findall(question)) > 1
+    found, words, latin = {}, _words(), len(_LATIN_WORDS.findall(question)) > 1
     keywords = _CONTENT.intersection(re.findall(r"\w+", question.casefold()))
-    for term in sorted(question_focus.focus_terms(question) - _NOISE | keywords):
+    for term in sorted(question_focus.focus_terms(question) - words.noise | keywords):
         if not term.isascii() or len(term) < 3:
             continue
         root = _root(term, latin)
-        names = {root, *_SHORT.get(root.removesuffix("+"), ()), *_SHORT.get(term, ())}
+        names = {root, *words.short.get(root.removesuffix("+"), ()), *words.short.get(term, ())}
         for size in range(len(term), 2, -1):
-            if english := _ENGLISH.get(term[:size]):
+            if english := words.english.get(term[:size]):
                 # A short entry only matches a word of nearly its size: `cor` is not `corrigir`.
                 if len(term) - size <= 2 * size - 4:
                     names.update(english)
