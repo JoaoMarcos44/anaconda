@@ -1071,6 +1071,7 @@
  "select a source batch for --forensic, --search, or --index, starting at 1": "escolher um lote de fontes para --forensic, --search ou --index, a partir de 1",
  "select lenses using signals from the authorized inventory": "escolher lentes pelos sinais do inventário autorizado",
  "selected scope": "escopo selecionado",
+ "selection: partial": "seleção: parcial",
  "selection: {}": "seleção: {0}",
  "send a question and print the answer": "enviar uma pergunta e mostrar a resposta",
  "send only the batch and destination identified by the --privacy preview": "enviar só o lote e o destino identificados pela prévia de --privacy",
