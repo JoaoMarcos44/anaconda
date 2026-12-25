@@ -604,6 +604,8 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
 
     words = _IDENTIFIER.findall(query)
     word = words[0].casefold() if len(words) == 1 else None
+    # `fix test_get_version`: the line with this name comes before the lines with `get` and `version`, also in a test.
+    compound = {name.casefold() for name in words if len(_tokens(name)) > 1} if position and not direction and not word else set()
     ranked = []
     for (path, line), value in candidates.items():
         exact = None
@@ -613,7 +615,9 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         score = value["lexical"] + (2 if value["relations"] else 0)
         # Whole lexical hits still lead. A direct call from the requested function
         # is stronger evidence than a partial name such as checkout_preview.
-        tier = 0 if exact or (direction in {"defs", "imports"} and not prefix) else 1 if value.get("named") else 2
+        names_it = compound and value["lexical"] and any(
+            m.group().casefold() in compound for m in _IDENTIFIER.finditer(lines_by_path[path][line - 1]))
+        tier = 0 if exact or (direction in {"defs", "imports"} and not prefix) else 1 if names_it or value.get("named") else 2
         # In a scope larger than one capture, the code comes before its tests, and the files about the query first.
         later = (is_test_path(path), position.get(path, len(position))) if position and not direction else (False, 0)
         ranked.append((tier, later[0], -score, later[1], path, line, exact))
