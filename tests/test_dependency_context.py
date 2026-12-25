@@ -125,6 +125,19 @@ def test_the_links_of_a_folder(tmp_path):
     assert text == ["loja/", "Usada por", "app.py  (importa 2 arquivos)", "Usa de fora", "util/texto.py  (importado por 1 arquivo)", "Mais importados dentro dela", "loja/base.py  (importado por 1 arquivo)"]
 
 
+def test_a_name_of_a_file_is_not_of_a_folder_with_other_things(tmp_path, monkeypatch, capsys):
+    from anaconda_harness.terminal import Session
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    files = {"app/__init__.py": "from app.auth import entrar\n", "app/auth.py": "def entrar(): pass\n", "app/templates/auth/login.html": "<p>\n", "app/pedidos/__init__.py": "import app.auth\n",
+             "web/user.ts": "export const a = 1;\n", "web/user/form.ts": "import { a } from '../user';\n"}
+    fixture_repository(tmp_path / "repo", files, "Projeto")
+    session = Session(repo=tmp_path / "repo", data_dir=tmp_path / "p")
+    for name, title in (("auth", "app/auth.py\n"), ("auth.py", "app/auth.py\n"), ("user", "web/user.ts\n"), ("auth/", "app/templates/auth/ "), ("auth\\", "app/templates/auth/ "),
+                        ("templates/auth", "app/templates/auth/ "), ("pedidos", "app/pedidos/ "), ("app", "app/ "), ("web/user", "web/user/ ")):
+        session.execute(f"/arquitetura {name}")
+        assert title in capsys.readouterr().out, name
+
+
 @pytest.mark.parametrize("piece", ["a", "aB", "_", "1", "`", "a.", "é", "quem importa "])
 def test_a_long_pasted_text_is_read_fast(piece):
     import time
