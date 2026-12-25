@@ -1,6 +1,7 @@
 """Handle patch requests, two-step confirmation, dismissal and listing in the console."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, replace
 import os
 import re
@@ -16,7 +17,7 @@ from .patch_prompt import build_request
 from .privacy import display_path
 from .review import DESTINATIONS, validate_settings
 from .snapshot import repository_root
-from .terminal_views import _when
+from .terminal_views import _count, _when
 from .theme import Field, Item, Line, Note, Spans, Title, emit
 
 
@@ -100,7 +101,28 @@ def _context_blocks(preparation) -> list[theme.Block]:
         if paths:
             blocks.append(Title(label, level=2))
             blocks.extend(Item(_safe(path)) for path in paths)
+    if preparation.withheld:
+        blocks.append(Note(f"Fora do pedido por possível segredo: {_few(preparation.withheld)}", "warn"))
     return blocks
+
+
+_MOST_MAPPED, _MOST_FOLDERS = 20, 10
+
+
+def _few(paths, most: int = 5) -> str:
+    return _safe(", ".join(paths[:most])) + (f" (+{len(paths) - most})" if len(paths) > most else "")
+
+
+def _map_items(paths) -> list[theme.Block]:
+    """The names that go in the map. A long list would hide the rest of the request, so it becomes a count of each folder."""
+    if len(paths) <= _MOST_MAPPED:
+        return [Item(_safe(path)) for path in paths]
+    folders = Counter(path.rpartition("/")[0] or "." for path in paths).most_common()
+    items = [Item(f"{_safe(folder)}/  ({_count(number, 'arquivo', 'arquivos')})") for folder, number in folders[:_MOST_FOLDERS]]
+    left = folders[_MOST_FOLDERS:]
+    if left:
+        items.append(Line(f"… e mais {_count(sum(number for _, number in left), 'arquivo', 'arquivos')} em {_count(len(left), 'pasta', 'pastas')}", "muted"))
+    return items
 
 
 def _rich_summary(session, preparation) -> None:
@@ -120,8 +142,7 @@ def _rich_summary(session, preparation) -> None:
     blocks += _context_blocks(preparation)
     mapped = [path for path in preparation.mapping if path not in preparation.targets and path not in preparation.neighbors]
     if mapped:
-        blocks += [Title("Map to send (names only)", note=str(len(mapped)), level=2)]
-        blocks += [Item(_safe(path)) for path in mapped]
+        blocks += [Title("Map to send (names only)", note=str(len(mapped)), level=2), *_map_items(mapped)]
     emit(*blocks)
 
 
@@ -140,8 +161,7 @@ def _summary(session, preparation) -> None:
     blocks += _context_blocks(preparation)
     mapped = [path for path in preparation.mapping if path not in preparation.targets and path not in preparation.neighbors]
     if mapped:
-        blocks += [Line(f"Map to send (names only, {len(mapped)}):")]
-        blocks += [Item(_safe(path)) for path in mapped]
+        blocks += [Line(f"Map to send (names only, {len(mapped)}):"), *_map_items(mapped)]
     tests = ", ".join(preparation.tests) or "only new tests from the patch"
     blocks += [Field("Prompt", f"{preparation.bytes} bytes UTF-8 · estimated cost ≈ {preparation.estimated_tokens} "
                                "input tokens"),

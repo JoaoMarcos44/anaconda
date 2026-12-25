@@ -21,6 +21,7 @@ _NAMED = re.compile(r"(?:(?P<path>.*[^:]):(?!:))?(?P<name>[^\W\d][\w$]*(?:(?:\.|
 _MOST_NAMES, _SECONDS = 20_000, 0.5
 _CLOSE = 0.75
 _LISTED = 4
+_OUTSIDE = re.compile("(?:[A-Za-z]:)?/")
 
 
 def _leaf(path: str) -> str:
@@ -48,8 +49,8 @@ def _similar(paths, text: str) -> list[str]:
         if abs(len(other) - len(stem)) > 3 or time.monotonic() > deadline:
             continue
         matcher.set_seq1(other)
-        # Four letters or fewer: one of them can differ. Longer names: a quarter of them.
-        cutoff = _CLOSE if longest > 4 else (longest - 1) / longest if other[:1] == stem[:1] else 1.0
+        # Three or four letters: one of them can differ. Longer names: a quarter of them.
+        cutoff = _CLOSE if longest > 4 else (longest - 1) / longest if longest > 2 and other[:1] == stem[:1] else 1.0
         if matcher.real_quick_ratio() >= cutoff and matcher.quick_ratio() >= cutoff and (ratio := matcher.ratio()) >= cutoff:
             found[name] = ratio, name.endswith(leaf[len(stem):])
     best = {name for name, score in found.items() if score == max(found.values())}
@@ -128,6 +129,8 @@ def definition(session, text: str) -> tuple[str, int] | None:
 def to_read(session, location: Path, text: str, line: int | None, last: int | None) -> str:
     """What `/ler` opens instead of a file that does not exist, or a ValueError that names the candidates."""
     typed = text.replace("\\", "/").removeprefix("./")
+    if _OUTSIDE.match(typed):  # the absolute paths of this repository are already relative here
+        raise ValueError("scope must be a relative POSIX path")
     if location == session.lookup_repository(announce=False) and (paths := load(session)) and typed not in paths:
         similar = _similar(paths, text)
         if len(similar) == 1 and similar[0].casefold().endswith("/" + typed.casefold()):  # only the first folders are missing

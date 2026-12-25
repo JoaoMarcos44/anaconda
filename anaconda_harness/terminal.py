@@ -8,13 +8,14 @@ import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import lru_cache, partial
 from pathlib import Path
 
 from review_ledger.models import LedgerError
 
 from . import (
     git_cache, motion, nearby, path_completion, providers, repository_actions, source_offer, stray_input, terminal_chat, terminal_dispatch,
-    terminal_history, theme,
+    terminal_history, terminal_slice, theme,
 )
 from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
@@ -24,14 +25,13 @@ from .i18n import say, tr, usage as tr_usage
 from .inspection import repository_report
 from .languages import filter_argument, language_for
 from .local_tools import doctor
-from .path_spelling import typed_scope
+from .path_spelling import from_root, typed_scope
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
 from .reader import LookupCache, RevisionChanged, read_source
 from .review import (
     DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, validate_settings,
 )
-from .slicing import committed_slice
 from .snapshot import head_kind, inventory, read_inventory, repository_context, repository_root, repository_state
 from .theme import Field, Line, Meter as Meter, Note, Spans, Title, emit
 from .triage import AstCache, _capture_order
@@ -50,6 +50,10 @@ from .terminal_views import (
     _help as _help, _numbered, _path_label, _read_reference,
     _rich, _size, _usage as _usage, _when as _when, _working, completion_commands, restart_chat,
 )
+
+
+# Their paths are places of the computer, and not files of the commit.
+_OWN_PATHS = frozenset({"/repo", "/exportar", "/caso-exportar", "/caso-criar", "/benchmark", "/criar", "/update"})
 
 
 def interactive_console(commands):
@@ -89,6 +93,7 @@ class Session:
     data_dir: Path = field(default_factory=lambda: Path.cwd() / ".anaconda")
     paths: tuple[str, ...] = ()
     tab_paths: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
+    told_again: bool = field(default=False, init=False, repr=False, compare=False)
     tab_state: tuple | None = field(default=None, init=False, repr=False, compare=False)
     indexed_directory: str = field(default=".", init=False)
     page: dict | None = None
@@ -495,43 +500,7 @@ class Session:
 
     def local_analysis(self, command, arg):
         if command == "/fatiar":
-            if arg.casefold() == "off":
-                self.slice_line = None
-                restart_chat(self.chat, english=True)
-                emit(Note("Source slicing is off.", "ok"))
-                return
-            usage = "Use /fatiar LINHA, /fatiar CAMINHO:LINHA ou /fatiar off em um arquivo de código-fonte."
-            path, colon, line = (arg := nearby.with_line(self, arg)).rpartition(":")
-            scope = self.scope
-            if colon and path:  # /fatiar CAMINHO:LINHA = /escopo CAMINHO + /fatiar LINHA, only if the slice works
-                if not language_for(path):
-                    raise ValueError(usage)
-                arg = line
-            if not arg.isascii() or not arg.isdecimal() or len(arg) > 12:
-                raise ValueError(usage)
-            if colon and path:
-                scope = self.checked_scope(path)
-            result = committed_slice(GitScope(self.repo, scope, self.data_dir).revision(), int(arg))
-            if colon and path and (scope != self.scope or not self.use_sources):  # the slice worked: now switch
-                self.apply_scope(scope)
-            if result is not None:
-                self.slice_line, self.use_sources = int(arg), True
-                restart_chat(self.chat, english=True)
-                if result.get("mode") == "text":
-                    emit(Note("Showing the text around this line. Dependencies were not analyzed.", "info"))
-                elif result.get("mode") in {"tree_sitter", "python_ast"}:
-                    emit(Note("Showing the enclosing declaration. Dependencies were not analyzed.", "info"))
-                if _rich():
-                    numbers = [row["line"] for row in result["lines"]]
-                    span = f" · lines {min(numbers)}–{max(numbers)}" if numbers else ""
-                    emit(Title(f"Slice at line {int(arg)}{span}",
-                               note=f"{_path_label(result['path'])} · {result['commit'][:12]}"))
-                    theme.emit_fragments(_numbered_fragments(((row["line"], row["text"]) for row in result["lines"]),
-                                                             mark=int(arg)))
-                else:
-                    emit(Spans((("accent", _path_label(result["path"])), ("muted", f" · {result['commit'][:12]}"))),
-                         *(_numbered(row["line"], row["text"]) for row in result["lines"]))
-            return
+            return terminal_slice.show(self, arg)
         values, arg = filter_argument(arg)
         scope = self.scope
         if arg is not None and arg.isascii() and arg.isdecimal():
@@ -677,6 +646,7 @@ class Session:
         else:
             self.choosing_model = False
             parsed = parse_command(line)
+        line = from_root(line, self.repo, question=True) if parsed is None else line
         if line and (parsed is None or parsed[0] != "/sair"):
             self.commands_run += 1
         action = parsed[0] if parsed else "/perguntar"
@@ -703,6 +673,8 @@ class Session:
             return None
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
+        if command not in _OWN_PATHS:
+            value = from_root(value, self.repo)
         return terminal_dispatch.execute_command(self, command, value, authorized=authorized)
 
     def _unlink_case(self, why: str, back: str) -> None:
@@ -852,7 +824,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                                      scope_root=state.indexed_directory, model_ids=state.model_ids,
                                      model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
                                      skill=state.skill, choosing_model=state.choosing_model,
-                                     repository_choices=state.repository_choices, load_paths=lambda: path_completion.load(state))
+                                     repository_choices=state.repository_choices, load_paths=lambda: path_completion.load(state),
+                                     load_names=lru_cache(maxsize=8)(partial(path_completion.function_names, state)))
                         if console else input(f"\n{tr(meter)}{focus} | {tr_usage('/context-window')} | /skill\nanaconda> "))
                 try:
                     if state.execute(line) is False:
@@ -863,6 +836,9 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                     emit(*_error_blocks(exc, state.repo))
                     if console:
                         console.mark_error(not isinstance(exc, Cancelled))
+                        if console.bring_back(line) and _rich() and (isinstance(exc, Cancelled) or not state.told_again):
+                            state.told_again = True
+                            emit(Line("Press the up arrow to bring this text back.", "muted"))
         except EOFError:
             emit(Line("\nSession closed.", "muted"))
             return 0

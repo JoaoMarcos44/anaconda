@@ -579,7 +579,7 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
 
 def _by_path(hits) -> list:
     """Show whole names and their callees before fragments, retaining natural order in each group."""
-    return sorted(hits, key=lambda hit: (not hit.get("exact_match"), not hit.get("called_by_match"),
+    return sorted(hits, key=lambda hit: (not hit.get("declares"), not hit.get("exact_match"), not hit.get("called_by_match"),
                                          report_ui.natural(hit["path"]),
                                          hit["start_line"] if isinstance(hit.get("start_line"), int) else 0))
 
@@ -592,11 +592,12 @@ def _search_location(hit: dict) -> str:
 
 
 def _snippet(hit: dict) -> str:
-    """The line of a result. The record escapes control characters, and a tab of indentation is only a blank here."""
-    return _TABS.sub(lambda match: "    " * (len(match[0]) // 6), str(hit["snippet"]))
+    """The line of a result. The record escapes control characters, and a tab is only a blank here. After a quote, `\\u0009` can be the code itself."""
+    code = _BEFORE_TEXT.match(text := str(hit["snippet"])).end()
+    return text[:code].replace(r"\u0009", "    ") + text[code:]
 
 
-_TABS = re.compile(r"^(?:\\u0009)+")
+_BEFORE_TEXT = re.compile(r"""[^"'`\[]*""")
 
 
 def _more_results(found: dict, one_shot: bool) -> list:

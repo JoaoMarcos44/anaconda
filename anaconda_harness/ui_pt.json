@@ -487,6 +487,7 @@
  "Preserved tests": "Testes preservados",
  "Press Ctrl+C again or Ctrl+D to exit.": "Ctrl+C de novo ou Ctrl+D para sair.",
  "Press Ctrl+D to exit": "Ctrl+D para sair",
+ "Press the up arrow to bring this text back.": "Seta para cima traz este texto de volta.",
  "Preview a Python project without writing files.": "Planejar um projeto Python sem gravar arquivos.",
  "Preview a patch request for your task locally.": "Conferir localmente o pedido de patch da sua tarefa.",
  "Preview a repair when a new test failed on both the base and the proposed change.": "Planejar uma correção quando um teste novo falhou na base e na proposta.",

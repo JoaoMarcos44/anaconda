@@ -157,3 +157,34 @@ def test_the_map_is_in_the_language_of_the_person(session, monkeypatch, capsys):
     session.execute("/architecture web/form.js")
     out = capsys.readouterr().out
     assert "none" in out and "nenhum" not in out
+
+
+@pytest.mark.parametrize("typed, expected", [
+    ("/ler web/form.js:", ["enviar", "limpar"]), ("/ler web/form.js:li", ["limpar"]), ("/ler web\\form.js:EN", ["enviar"]), ("/ler src/loja/pedido.py:", ["Pedido", "Pedido.total", "Pedido.salvar", "novo"]),
+    ("/ler src/loja/pedido.py:sal", ["Pedido.salvar"]), ("/ler src/loja/pedido.py:Pedido.", ["Pedido.total", "Pedido.salvar"]), ('/ler "src/loja/pedido.py":no', ["novo"]), ("/fatiar web/form.js:li", ["limpar"]),
+    ("/fatiar src/loja/pedido.py:no", []), ("/ler web/nada.js:", []), ("/ler web/form.js:3", []), ("/ler src/enorme.js:", ["longe"]), ("/escopo web/form.js:", []),
+])
+def test_tab_completes_the_functions_of_a_file(session, typed, expected):
+    from functools import partial
+
+    from prompt_toolkit.completion import CompleteEvent
+    from prompt_toolkit.document import Document
+
+    from anaconda_harness import console_ui
+    completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+    completer.load_paths, completer.load_names = lambda: path_completion.load(session), partial(path_completion.function_names, session)
+    found = [(item.text, item.start_position) for item in completer.get_completions(Document(typed), CompleteEvent(completion_requested=True))]
+    assert [text for text, _ in found if ":" not in text] == expected
+    for text, start in found:
+        if expected and ":" not in text:
+            assert (typed[:len(typed) + start] + text).endswith(f":{text}")
+
+
+def test_a_quoted_path_takes_a_function(session, capsys):
+    session.execute('/ler "src/loja/pedido.py":novo')
+    assert "def novo" in capsys.readouterr().out
+
+
+def test_slice_says_how_to_use_a_range(session):
+    with pytest.raises(ValueError, match=r"/ler web/form.js:2-6\. Para perguntar sobre ele, escreva: explique web/form.js:2-6"):
+        session.execute("/fatiar web/form.js:2-6")

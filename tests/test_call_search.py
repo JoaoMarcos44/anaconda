@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 
 from anaconda_harness import providers
-from anaconda_harness import cli, console_ui, conversation, retrieval, snapshot, terminal
+from anaconda_harness import cli, console_history, conversation, retrieval, snapshot, terminal
 from anaconda_harness.experiment_data import fixture_repository
 
 
@@ -198,7 +198,7 @@ def test_command_help_json_and_console_stay_local(project, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "add()" in out and "Unresolved calls in the batch" in out
     assert "outside.py" not in out and "text_only" not in out
-    assert console_ui._history_line("/search callers:total") is None
+    assert console_history.history_line("/search callers:total") is None
     session.execute("/help search")
     help_text = capsys.readouterr().out
     assert "callers:" in help_text and "calls:" in help_text

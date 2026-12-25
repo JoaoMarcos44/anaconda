@@ -294,7 +294,8 @@ _SENTENCE_DOT = re.compile(r"`[A-Za-z_$][\w$]*\.\s+[A-Za-z_$][\w$]*(?:\(\))?`|(?
 _NAMESPACE = r"(?:(?:[A-Za-z_]\w*\\)+(?=[A-Za-z_]\w*::)|(?:[A-Za-z_$][\w$]*::)*)"
 _QUALIFIED_MENTION = re.compile(rf"(?<![\w$.:/\\]){_NAMESPACE}" r"([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)(?![\w$])"
                                 r"(?!\s*(?:\.|::)\s*[A-Za-z_$])(?![/\\])")
-_PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]{2,})`?(?![\w$.:/\\])")
+# A colon before a space ends a phrase, as in `total_geral ou soma_geral: qual usar?`.
+_PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]{2,})`?(?![\w$./\\]|:(?!\s|$))")
 # Ruby names a predicate `empty?` and a method that changes its object `save!`.
 _PREDICATE_MENTION = re.compile(r"(?<![\w$.:/\\])(?:`(?:([A-Za-z_]\w*)(?:\.|#|::))?([A-Za-z_]\w*[?!])(?:\(\))?`|(?:([A-Za-z_]\w*)(?:\.|#|::))?([A-Za-z_]\w*[?!])\(\))")
 _CAMEL_TRANSITION = re.compile(r"[a-z][A-Z]")

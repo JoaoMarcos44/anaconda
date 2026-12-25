@@ -82,13 +82,17 @@ Use Tab para completar comandos e caminhos disponíveis no índice. Por exemplo,
 digitar `acha` e pressionar Tab completa `/achados`. Acrescente o ID para consultar
 a análise local. As setas percorrem até 64 comandos recentes de uma linha com até
 120 caracteres. Alguns comandos, como `/ler` e `/escopo`, mantêm os argumentos.
-Perguntas, buscas e justificativas de decisões ficam fora desse histórico.
+Perguntas, buscas e justificativas de decisões ficam fora desse histórico. A exceção é
+a pergunta cancelada ou que falhou: logo depois dela, a seta para cima traz o texto de volta uma vez.
 
 Se abrir o console em uma subpasta Git, o escopo inicial é essa subpasta e as fontes
 da conversa continuam desativadas. Escreva os caminhos a partir da raiz Git.
 Tab sugere arquivos e pastas do commit, também em `/escopo`, `/fatiar` e dentro de uma pergunta. O primeiro
 Tab lê os caminhos, sem enviar nada. Basta o começo do nome: `/ler Logg` encontra `src/loja/Logger.py`.
 No Windows, Tab também aceita `src\loja\Log` e completa depois de `--alvo ` com espaço.
+Depois de `/ler src/a.py:` ou `/fatiar src/a.py:`, Tab mostra as funções do arquivo.
+Um caminho copiado do Explorer ou do editor também serve: `C:\loja\src\a.py`, `/c/loja/src/a.py` e
+`file:///C:/loja/src/a.py` viram `src/a.py`, sem enviar o nome das suas pastas.
 `/ler Logger.py` abre o arquivo mesmo sem a pasta, quando só um tem esse nome. `/ler Pedido.salvar` e `/ler src/a.py:salvar`
 vão direto à função. Um nome com erro de digitação recebe a sugestão do arquivo mais parecido.
 Em um repositório grande, `/indexar` mostra as pastas e quantos arquivos cada uma tem.
@@ -150,7 +154,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/orcamento prever TEXTO` | Medir o prompt e conferir as fontes que caberiam na próxima pergunta, sem envio. |
 | `/indexar [--linguagem=NOME] [--lote=N]` | Listar os arquivos elegíveis e atualizar os caminhos sugeridos pelo Tab. |
 | `/arquitetura [CAMINHO]` | Mapear diretórios e dependências entre os arquivos por análise estática. Com um arquivo, mostrar quem o importa e o que ele importa. Com uma pasta, mostrar o que a usa, o que ela usa de fora e os arquivos dela mais importados. O mapa cobre o escopo atual e avisa quando ele não é o projeto inteiro. Se `auth` é um arquivo e também uma pasta, `auth/` escolhe a pasta. |
-| `/buscar CONSULTA` | Buscar texto ou localizar declarações com `defs:NOME`. Use `/buscar --linguagem=Rust defs:calcular` para focar em uma linguagem. |
+| `/buscar CONSULTA` | Buscar texto ou localizar declarações com `defs:NOME`. Um nome mostra a declaração antes dos usos. Use `/buscar --linguagem=Rust defs:calcular` para focar em uma linguagem. |
 | `/search defs:NAME` · `/search calls:NAME` · `/search callers:NAME` | Find named declarations across languages or follow Python module calls. Use `*` for a prefix and `@src/price.py` to pick a file. |
 | `/ler CAMINHO`, `/ler CAMINHO:LINHA`, `/ler CAMINHO:10-20`, `/ler FUNÇÃO` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica, ver só um intervalo, abrir uma função pelo nome ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
@@ -252,14 +256,17 @@ Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura
 - A pergunta seguinte continua com as mesmas fontes. Quando ela é outra pergunta completa e outro arquivo trata bem mais do assunto, a seleção muda e a confirmação volta a aparecer. Uma função que você citou pelo nome continua sendo o assunto até você citar outra ou usar `/limpar`.
 - Perguntas sobre as ligações, como `quem importa src/loja.py?`, `o que src/loja.py importa?` e `existe dependência circular?`, levam só as linhas dos imports e a contagem do escopo inteiro. Para ver o mesmo sem enviar nada, use `/arquitetura src/loja.py`.
 - O nome de uma função não precisa de parênteses nem de crases quando o projeto declara a função: `o que faz Default?`, `parse pode falhar?`, `qual a complexidade de route?`, `alguém usa New?` e `posso apagar Default?` levam a definição ou os usos dela. Se a palavra não for o nome de uma função, a pergunta segue como antes.
+- Uma comparação, como `compare abrir e fechar` ou `abrir ou fechar: qual usar?`, leva as duas funções.
+- Uma pergunta sobre linhas, como `o que fazem as linhas 20 a 60 de src/a.py?` ou `explique src/a.py:20-60`, leva as linhas citadas. Se elas ficam dentro de uma função, vai a função inteira.
 - Na conversa, `e o que faz New?` ou `agora explique parse` troca as fontes para a função citada, com uma nova confirmação. `por que erro é nil?` e `explique melhor` continuam com as fontes que já estão lá.
+- Uma pergunta curta continua o assunto: depois de `o que faz New?`, `quem chama?`, `tem testes?`, `quando ela mudou?`, `compare com Default` e `mostre um exemplo de uso` buscam as fontes de `New`. A confirmação diz qual é o assunto.
 - Com um escopo menor que o projeto, a resposta sobre quem usa ou importa algo recebe o aviso de que o resto não foi lido. Use `/escopo .` para incluir tudo.
 - Perguntas que citam uma pasta, como `o que faz a pasta src/web?`, só veem os arquivos dela: a lista, com o esqueleto dos principais, ou as funções de que a pergunta trata.
 - Perguntas de uso, como `como eu rodo os testes?`, `quais variáveis de ambiente existem?` e `quais são as dependências?`, levam as partes do README sobre isso, os arquivos de build e as linhas do código que respondem. Um arquivo de dados, como `package.json`, só vai quando a pergunta cita o nome dele, e um aviso diz quais existem.
 - Uma pergunta que cita o `README.md` ou um `.md` da pasta `docs` leva o documento. Se ele não couber, vão as partes sobre o assunto e o começo.
 - Quando nenhuma palavra da pergunta aparece no escopo, vão o README e o esqueleto do projeto, com um aviso.
 - Se nenhum arquivo do escopo escreve o nome, só esse aviso segue para o modelo.
-- Um pedido de `/implementar` sem `--alvo` usa a mesma ordem para escolher os arquivos.
+- Um pedido de `/implementar` sem `--alvo` usa a mesma ordem e envia só os arquivos de que o pedido trata.
 
 Um arquivo maior que o limite de leitura ou que o orçamento também pode responder:
 
@@ -362,7 +369,7 @@ anaconda implementar --previa --repo . --scope . --alvo src/loja.py --novo src/d
 
 No console, separe a opção do caminho com `=` ou espaço e coloque as opções antes do texto do pedido. No Windows, o patch segue os fins de linha de cada arquivo: quem está em CRLF continua em CRLF, no commit ou só na pasta. Pressione Tab em `/implementar --alvo=src/` ou `/implementar --testes=tests/` para completar caminhos. Use aspas em um alvo com espaços, como `--alvo="src/loja antiga.py"`. Os alvos adicionais de pytest aceitam caminhos relativos em ASCII sem espaços e seletores como `tests/test_loja.py::test_total`.
 
-As dependências de leitura são limitadas a oito arquivos e a 8 KiB de assinaturas, sem corpos nem valores de parâmetros. A sugestão de até oito testes usa os nomes dos módulos no inventário do escopo. Ela não seleciona testes automaticamente. Sem `--alvo` ou `--novo`, o ANACONDA usa a seleção habitual do escopo.
+As dependências de leitura são limitadas a oito arquivos e a 8 KiB de assinaturas, sem corpos nem valores de parâmetros. A sugestão de até oito testes usa os nomes dos módulos no inventário do escopo. Ela não seleciona testes automaticamente. Sem `--alvo` ou `--novo`, o ANACONDA escolhe os arquivos de que o pedido trata e, se nada no pedido indicar um arquivo, usa a seleção habitual do escopo. Um arquivo com possível segredo fica fora, e a prévia diz qual. Se o pedido trata de um arquivo com mais de 48 KiB, o console diz o nome dele em vez de enviar outros.
 
 Para gerar a proposta, retire `--previa` e confirme o envio no console. No shell, inclua `--repo`, `--scope` e `--authorized` para autorizar a geração. Se você pediu módulos novos, o patch deve criar todos eles e pelo menos um arquivo novo de teste Python. O validador recusa módulos não solicitados, edições em testes existentes e mudanças fora dos alvos. O resultado `VALIDADO` indica que o diff passou pelas verificações estáticas.
 
@@ -455,6 +462,8 @@ Uma pergunta sobre mudanças envia só as linhas mudadas, com as removidas e o t
 | `o que mudou hoje?`, `nesta semana` ou `nos últimos 3 dias` | Tudo desde o começo do dia, pelo relógio deste computador |
 | `o último commit quebra algo?` | As mudanças e os lugares fora delas que usam as funções alteradas ou removidas |
 | `o que mudou em src/loja.py no último commit?` | Só as mudanças do arquivo, da pasta ou do nome citado |
+| `quando total mudou?` ou `histórico de src/loja.py` | Até seis commits que mudaram a função, a classe ou o arquivo, e as linhas do mais novo deles |
+| `quem mudou total?` | O mesmo, com o nome do autor de cada commit |
 
 Nas fontes, `+12|` marca a linha 12 nova, `-|` uma linha removida e `12|` uma linha sem mudança. Uma mesclagem é comparada com o primeiro pai. A confirmação mostra a mensagem do commit, que também é enviada, e diz o que ficou fora por tamanho, política ou tipo de arquivo. De arquivos removidos, movidos sem mudança ou sem texto vai só o nome.
 

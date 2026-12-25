@@ -322,7 +322,7 @@ def test_quoted_read_references_keep_existing_forms_and_reject_invalid_lines(rep
     invalid = [('"":61', "Use /read PATH"), ("'':61", "Use /read PATH"),
                (f'"{path}":0', "Paginação inválida"), (f'"{path}":131', "fim do arquivo"),
                (f'"{path}":' + "9" * 100, "linha inválido"),
-               (f'"{path}":abc', "Feche as aspas"), (f'"{path}:61', "Feche as aspas"),
+               (f'"{path}":abc', "Nenhuma função com o nome “abc”"), (f'"{path}:61', "Feche as aspas"),
                (f'"{path}\':61', "Feche as aspas")]
     for reference, error in invalid:
         with pytest.raises(ValueError, match=error):

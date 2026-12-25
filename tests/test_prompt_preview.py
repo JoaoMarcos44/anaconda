@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import cli, console_ui, conversation, terminal
+from anaconda_harness import cli, console_history, conversation, terminal
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.terminal import Session
@@ -42,7 +42,7 @@ def test_cli_preview_uses_neither_client_nor_receipt(project, capsys, provider):
     assert project.revision().commit in captured.out
     assert "return 17" not in captured.out and "maçã" not in captured.out
     assert not project.profile.exists()
-    assert console_ui._history_line(f"/orcamento prever {question}") is None
+    assert console_history.history_line(f"/orcamento prever {question}") is None
 
 
 def test_help_keeps_the_byte_limit_and_shows_the_local_preview(capsys):
@@ -200,7 +200,7 @@ def test_local_token_preview_respects_the_budget_and_does_not_print_the_question
     count.assert_called_once()
     wire, = count.call_args.args
     assert question in wire and "return 17" in wire and str(len(wire.encode())) in output
-    assert not project.profile.exists() and console_ui._history_line(f"/{command} tokens {question}") is None
+    assert not project.profile.exists() and console_history.history_line(f"/{command} tokens {question}") is None
 
 
 def test_token_preview_never_counts_a_rejected_prompt(monkeypatch):

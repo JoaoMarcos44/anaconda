@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import lazy_re as re
 from . import (
-    dependency_context, document_context, folder_context, howto_context, name_definitions, project_context, repository_discovery, scope_lookup,
+    dependency_context, document_context, folder_context, howto_context, name_definitions, name_history, project_context, repository_discovery, scope_lookup,
     snapshot, type_context, word_ranking,
 )
 from .conversation import GitScope
@@ -101,7 +101,8 @@ def about_the_code(source: GitScope, question: str) -> bool:
             _THE_PROJECT.search(_folded(question)) or _about_the_project(question) or howto_context.asked_firmly(question))
         links, folders = dependency_context.asked(question, next(iter(paths), "")), folder_context.asked(question)
         documents = document_context.asked(question)
-        bare = () if whole or paths or names else type_context.bare_names(question)  # `o que faz parse?`
+        history = name_history.asked(question)
+        bare = () if whole or paths or names else (*type_context.bare_names(question), *((history.name,) if history and history.name else ()))
         if not (bare or whole or paths or names or links or folders or documents or _ASKS.match(_folded(question))):
             return False
         revision = source.revision()

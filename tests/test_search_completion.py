@@ -8,7 +8,7 @@ from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 from prompt_toolkit.keys import Keys
 
-from anaconda_harness import console_ui
+from anaconda_harness import console_history, console_ui
 from anaconda_harness.commands import parse_command
 
 
@@ -113,6 +113,6 @@ def test_search_completion_does_not_persist_search_arguments(completer):
     line = "/search callers:total()@src/al"
     result, = choices(completer, line)
     completed = applied(line, result)
-    history = console_ui._CommandHistory()
+    history = console_history.CommandHistory()
     history.store_string(completed)
     assert history.get_strings() == []

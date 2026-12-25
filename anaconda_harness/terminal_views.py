@@ -26,6 +26,7 @@ def _path_label(path) -> str:
 
 
 _LINES = re.compile(r"([0-9]+)(?:-([0-9]+))?")
+_FUNCTION = re.compile(r"[^\W\d][\w$]*(?:(?:\.|::)[^\W\d][\w$]*)*")  # `/ler "src/a b.py":total`
 
 
 def _read_reference(value: str) -> tuple[str, int | None, int | None]:
@@ -51,7 +52,7 @@ def _argument(value: str, *, with_line: bool = False, preserve_spaces: bool = Fa
         suffix = ""
         if with_line:
             path, colon, line = value.rpartition(":")
-            if colon and path.endswith(value[0]) and _LINES.fullmatch(line):
+            if colon and path.endswith(value[0]) and (_LINES.fullmatch(line) or _FUNCTION.fullmatch(line)):
                 value, suffix = path, colon + line
         if len(value) < 2 or value[-1] != value[0]:
             raise ValueError("Feche as aspas do argumento e tente novamente.")

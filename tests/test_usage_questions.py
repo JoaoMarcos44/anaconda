@@ -16,11 +16,12 @@ ASKED = [
     "what breaks if I change total()?", "¿quién llama a total()?", "¿dónde se usa total()?", "¿qué funciones llaman a total()?",
     "qui appelle total() ?", "où est appelée total() ?", "où est utilisé `total` ?", "wer ruft total() auf?",
     "wo wird total() aufgerufen?", "chi chiama total()?", "dove viene usata total()?",
+    "como usar total()?", "como chamar total()?", "mostre um exemplo de uso de total()",
 ]
 NOT_ASKED = [
     "o que faz total()?", "o que total() chama?", "quais funções total() usa?", "which functions does total() call?",
-    "what does total() call?", "o que a função total usa?", "por que total() falha quando usa lista vazia?", "como usar total()?",
-    "como chamar total()?", "corrija total()", "total() usa cache?", "onde fica total()?", "where is total() defined?",
+    "what does total() call?", "o que a função total usa?", "por que total() falha quando usa lista vazia?",
+    "corrija total()", "total() usa cache?", "onde fica total()?", "where is total() defined?",
     "quem é você?", "quem escreveu total()?", "o que acontece se total() receber None?", "", "????", "quem chama?",
 ]
 

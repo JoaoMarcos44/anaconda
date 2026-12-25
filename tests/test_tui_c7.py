@@ -144,7 +144,7 @@ def test_implement_asks_the_provider_under_the_crow(tmp_path, monkeypatch, crow,
     preparation = SimpleNamespace(root=tmp_path, commit="c" * 40, bytes=10, estimated_tokens=3, tests=(),
                                   preview=False, repair=None,
                                   targets=("calc.py",), mapping=("calc.py",), location=tmp_path,
-                                  new_files=(), neighbors=(), suggested_tests=())
+                                  new_files=(), neighbors=(), suggested_tests=(), withheld=())
     monkeypatch.setattr(implementation, "prepare", lambda *a, **k: preparation)
     calls = []
 

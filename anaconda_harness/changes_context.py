@@ -478,7 +478,7 @@ def _about(files, names):
     found = []
     for item in files:
         inside = [piece for piece in item.pieces
-                  if (home := enclosing(item.found, min(piece.at, len(item.lines)))) and home.leaf in leaves
+                  if (home := enclosing(item.found, min(piece.at, len(item.lines)))) and (home.leaf in leaves or home.owner in leaves)
                   or any(re.search(rf"(?<![\w$]){re.escape(leaf)}(?![\w$])", line) for leaf in leaves
                          for line in (*piece.removed, *item.lines[piece.at - 1:piece.at - 1 + piece.added]))]
         if inside:
