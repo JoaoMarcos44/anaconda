@@ -181,6 +181,8 @@ Depois de `/analisar src/total.py`, use `/comparar` para conferir as citações 
 arquivo no commit atual. A comparação respeita o escopo da sessão e independe das
 lentes selecionadas para a próxima revisão.
 
+`/lentes auto` procura os sinais das lentes em todos os arquivos do escopo e mostra o arquivo e a linha de cada um. Só ficam ativas as lentes com sinal nos arquivos que a próxima revisão lê. Quando um sinal está fora desse lote, o console avisa: use `/escopo CAMINHO` para revisar a pasta. A busca lê primeiro o código e depois os testes, para em cerca de 20 segundos e informa quantos arquivos leu. Um sinal é uma pista para conferir, e não um defeito confirmado.
+
 `/investigar` e `--lente` aceitam o nome comum da falha, em português ou inglês, como `/investigar sql injection`,
 `/investigar injeção` ou `--lente ssrf`. Também valem `CWE-89`, `89`, `CAPEC-66` e as famílias do catálogo.
 

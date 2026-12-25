@@ -226,7 +226,7 @@ class CatalogCliTests(unittest.TestCase):
                                        "/lentes off", "/lentes", "/lentes cobertura", "/sair"])
         self.assertEqual(code, 0, err)
         self.assertIn("src/app.py:5", out)
-        self.assertIn("src/estilo.css", out)
+        self.assertIn(".css (1)", out)
         self.assertIn("Lentes ativas: injecao", out)
         self.assertIn("Lentes ativas: nenhuma", out)
         self.assertEqual(self.sends, [])

@@ -559,7 +559,7 @@ class Session:
             paths_by_reason = self._skipped_paths(result, scope)
             if _rich():
                 emit(*_analysis_blocks(result, paths_by_reason, self.one_shot))
-                return
+                return result, scope, values
             findings, scanned = len(result["findings"]), len(result["coverage"]["scanned"])
             summary = (f"{_count(findings, 'local rule finding', 'local rule findings')} in "
                        f"{_count(scanned, 'Python file', 'Python files')}.")
@@ -589,6 +589,7 @@ class Session:
                        for finding in result["findings"]]
             blocks += _closing(result, self.one_shot)
             emit(*blocks)
+            return result, scope, values
 
     def checked_scope(self, arg: str) -> str:
         """The scope /escopo would select, validated without changing the session."""

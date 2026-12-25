@@ -466,7 +466,9 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     elif command in {"/plano", "/auditar", "/comparar"}:
         session.audit(command, arg, authorized=authorized)
     elif command in {"/analisar", "/fatiar"}:
-        session.local_analysis(command, arg)
+        if analysis := session.local_analysis(command, arg):
+            from .rule_scope import show
+            show(session, *analysis)
     elif command in {"/regras", "/ochiai", "/minimizar"}:
         if command == "/regras":
             emit(*cli_views.rules_blocks(catalog()))

@@ -225,14 +225,17 @@ class _LensSession:
         return {}
 
     def repository_action(self, action, **values):
+        if action == "lenses":  # the signals of the whole scope
+            return {"lentes": self.selection["lentes"], "arquivos": {"total": 3, "lidos": 3}, "completo": True,
+                    "sem_lente": self.selection["sem_lente"]}
         assert (action, values) == ("plan", {"lenses": (), "auto_lenses": True})
-        return {"lens_selection": self.selection}
+        return {"lens_selection": {"arquivos": 2, **self.selection}}
 
 
 def test_lenses_auto_rich_groups_signals_by_file(rich_tty, capsys):
     selection = {"lentes": [{"lente": "injecao", "sinais": [
         "app/db.py:4 (sink)", "app/db.py:5 (wrapper)", "app/db.py:13 (sink)", "app/x.py:2 (sink)"]}],
-        "omitidas": [f"docs/f{n}.bin" for n in range(12)], "indice": False}
+        "sem_lente": {f".b{n}": 12 - n for n in range(12)}, "indice": False}
     lens_ui._auto(_LensSession(selection))
     out = capsys.readouterr().out
     assert "Injeção em comandos" in out and "chamada perigosa" in out and "função envolvente" in out and "(sink)" not in out
@@ -518,7 +521,7 @@ def test_search_summary_is_singular_for_one(rich_tty):
 
 
 def test_active_lenses_show_the_display_name(rich_tty, capsys):
-    session = _LensSession({"lentes": [{"lente": "injecao", "sinais": ["app/db.py:4 (sink)"]}], "omitidas": [],
+    session = _LensSession({"lentes": [{"lente": "injecao", "sinais": ["app/db.py:4 (sink)"]}], "sem_lente": {},
                             "indice": False})
     lens_ui._auto(session)
     out = capsys.readouterr().out
@@ -592,7 +595,7 @@ def test_crow_shows_the_cancel_hint_once():
 def test_lenses_auto_sorts_lines_and_files_naturally(rich_tty, capsys):
     selection = {"lentes": [{"lente": "injecao", "sinais": [
         "app/m10.py:3 (sink)", "app/m1.py:160 (sink)", "app/m1.py:55 (sink)", "app/m1.py:119 (sink)",
-        "app/m2.py:7 (sink)"]}], "omitidas": [], "indice": False}
+        "app/m2.py:7 (sink)"]}], "sem_lente": {}, "indice": False}
     lens_ui._auto(_LensSession(selection))
     out = capsys.readouterr().out
     assert out.index("app/m1.py") < out.index("app/m2.py") < out.index("app/m10.py")

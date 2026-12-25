@@ -65,6 +65,11 @@ def lens(id_or_cwe: str | int) -> Lens:
     raise KeyError(f"Lente desconhecida: {id_or_cwe!r}")
 
 
+def supports(path: str) -> bool:
+    """Whether the lenses know the language of a file."""
+    return _language(path) is not None
+
+
 # Bound the selection by work first. The clock is a last resort.
 WORK_BUDGET = 1_000_000
 

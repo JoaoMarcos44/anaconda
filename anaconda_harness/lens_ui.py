@@ -5,6 +5,7 @@ import re
 
 from . import classes, console_ui, investigations, lenses, report_ui, theme
 from .display import Cancelled, safe_text as _safe
+from .engineering_context import is_test_path
 from .i18n import language, tr, word
 from .inspection import require_finding_directory
 from .ledger import classify_finding
@@ -114,7 +115,8 @@ def _coverage() -> None:
 _ROLES = {"sink": "chamada perigosa", "wrapper": "função envolvente", "guard": "proteção", "source": "origem de dados"}
 _SIGNAL = re.compile(r"(?P<caminho>.+):(?P<linha>\d+) \((?P<papel>[^()]*)\)")
 _FILES = 8  # files per lens in the rich view
-_OMITTED = 5  # unsupported files named before "e mais N"
+_LINES = 12  # lines per file in the rich view
+_OMITTED = 5  # kinds of unsupported file named before "e mais N"
 
 
 def _role(name: str) -> str:
@@ -153,48 +155,78 @@ def _lens_title(ident: str) -> str:
         return ident
 
 
-def _omitted(paths) -> str:
-    names = ", ".join(_safe(p) for p in paths[:_OMITTED])
-    return names + (f" … e mais {len(paths) - _OMITTED}" if len(paths) > _OMITTED else "")
+def _omitted(kinds: dict) -> str:
+    """The kinds of file without a lens, the most common first: ``.c (401), .h (210) … e mais 3``."""
+    names = ", ".join(f"{_safe(kind)} ({number})" for kind, number in list(kinds.items())[:_OMITTED])
+    return names + (tr(f" … e mais {len(kinds) - _OMITTED}") if len(kinds) > _OMITTED else "")
 
 
 def _auto(session) -> None:
+    """Show the signals of the whole scope, and activate the lenses of the files that the next review reads."""
     settings = session.review_settings() | {"lenses": ()}
     from .terminal import _working
     with _working("Procurando sinais das lentes"):
-        result = session.repository_action("plan", **settings, auto_lenses=True)
-    selection = result["lens_selection"]
+        batch = session.repository_action("plan", **settings, auto_lenses=True)["lens_selection"]
+        found = session.repository_action("lenses")
     if _rich():
-        _rich_auto(selection)
+        _rich_auto(found)
     else:
-        for item in selection["lentes"]:
+        for item in found["lentes"]:
             print(f"  {item['lente']}")
-            for signal in item["sinais"][:20]:
+            for signal in sorted(item["sinais"], key=lambda text: not text.endswith("(sink)"))[:20]:
                 print(f"    {_signal(signal)}")
             if len(item["sinais"]) > 20:
-                print(f"    … e mais {len(item['sinais']) - 20} sinais")
-    if selection["indice"]:
-        emit(Note("Nenhum sinal específico; a revisão usará o índice compacto das lentes.", "info"))
-    if selection["omitidas"]:
-        emit(Note("Arquivos sem linguagem suportada: " + _omitted(selection["omitidas"]), "warn"))
-    session.lenses = tuple(item["lente"] for item in selection["lentes"])
-    if _rich():
-        emit(Line(""), Field("Lentes ativas", _displayed_active(session)))
-    else:
-        emit(Field("Lentes ativas", _active(session)))
+                print(tr(f"    … e mais {len(item['sinais']) - 20} sinais"))
+    session.lenses = tuple(item["lente"] for item in batch["lentes"])
+    one_shot = getattr(session, "one_shot", False)
+    emit(*_coverage_notes(found, one_shot), *_next_review(session, found, batch, one_shot))
 
 
-def _rich_auto(selection: dict) -> None:
+def _coverage_notes(found: dict, one_shot: bool = False) -> list:
+    """How much of the scope was looked into. "No signal" in a part of it proves nothing about the rest."""
+    read, total = found["arquivos"]["lidos"], found["arquivos"]["total"]
+    files, notes = f"{total} {'arquivo' if total == 1 else 'arquivos'}", []
+    if read < total or not found["completo"]:
+        notes.append(Note(f"Busca parcial: {read} de {total} arquivos lidos. Repita com --scope PASTA para ver o resto." if one_shot else
+                          f"Busca parcial: {read} de {total} arquivos lidos. Use /escopo PASTA e repita /lentes auto para ver o resto.", "warn"))
+    elif not found["lentes"] and total:
+        notes.append(Note(f"Nenhum sinal das lentes em {files}.", "info"))
+    elif total:
+        notes.append(Line(f"Sinais procurados em {files}. Um sinal é uma pista para conferir, e não um defeito confirmado.", "muted"))
+    if found["sem_lente"]:
+        notes.append(Note("Arquivos sem linguagem suportada: " + _omitted(found["sem_lente"]), "warn"))
+    return notes
+
+
+def _next_review(session, found: dict, batch: dict, one_shot: bool = False) -> list:
+    """The lenses of the next batch, and the ones whose files stay out of it."""
+    blocks = [Line("")] if _rich() else []
+    if batch["indice"]:
+        blocks.append(Note("Nenhum sinal específico nos arquivos da próxima revisão, que usará o índice compacto das lentes.", "info"))
+    blocks.append(Field("Lentes ativas", _displayed_active(session) if _rich() else _active(session)))
+    others = [item["lente"] for item in found["lentes"] if item["lente"] not in session.lenses]
+    if others:
+        names = ", ".join(tr(_safe(_lens_title(ident))) if _rich() else ident for ident in others)
+        size = f"{batch['arquivos']} {'arquivo' if batch['arquivos'] == 1 else 'arquivos'}"
+        blocks.append(Note(f"A próxima revisão lê {size}, sem sinal de: {names}. Para revisar um dos arquivos acima, use --scope CAMINHO."
+                           if one_shot else
+                           f"A próxima revisão lê {size}, sem sinal de: {names}. Para revisar um dos arquivos acima, "
+                           "use /escopo CAMINHO e repita /lentes auto.", "info"))
+    return blocks
+
+
+def _rich_auto(found: dict) -> None:
     """One subtitle per lens (its Portuguese title), its signals grouped by file: ``• caminho  linhas 4, 5``."""
-    blocks = [Title("Lentes sugeridas pelo escopo", note=str(len(selection["lentes"])))]
-    for item in selection["lentes"]:
+    blocks = [Title("Sinais das lentes no escopo", note=str(len(found["lentes"])))]
+    for item in found["lentes"]:
         signals = item["sinais"]
         note = f"{_safe(item['lente'])} · {len(signals)} {'sinal' if len(signals) == 1 else 'sinais'}"
         blocks.append(Title(_safe(_lens_title(item["lente"])), note=note, level=2))
         groups = sorted(((path, (sorted(lines), roles)) for path, (lines, roles) in _by_file(signals).items()),
-                        key=lambda group: report_ui.natural(group[0]))
+                        key=lambda group: (is_test_path(group[0]), report_ui.natural(group[0])))
         for path, (lines, roles) in groups[:_FILES]:
-            where = tr(f"linha {lines[0]}" if len(lines) == 1 else "linhas " + ", ".join(map(str, lines))) if lines else ""
+            rest = f" … +{len(lines) - _LINES}" if len(lines) > _LINES else ""
+            where = tr(f"linha {lines[0]}" if len(lines) == 1 else "linhas " + ", ".join(map(str, lines[:_LINES]))) + rest if lines else ""
             blocks.append(Spans((("", "  "), ("muted", theme.glyph("bullet", theme.mode()) + " "),
                                  ("accent", _safe(path)), ("", f"  {where}" if where else ""),
                                  ("muted", f"  ({', '.join(roles)})" if roles else "")), hang=4))
