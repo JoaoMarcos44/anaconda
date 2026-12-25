@@ -607,6 +607,8 @@ class Conversation:
                     context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
                                              previous=self.context if reuse and not new_subject else None, plan_limit=remaining,
                                              other_subject=other_subject)
+                if about and self.context is not None and follow_up.adds_nothing(context, self.context):
+                    context = self.context
                 if about and context is not self.context:  # the history may not go with the new sources, and the question has no name
                     context = _attach_citations(context, follow_up.note(about), "", ())
             except (Exception, KeyboardInterrupt):
