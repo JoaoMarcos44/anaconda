@@ -312,9 +312,10 @@ def handle_investigate(session, arg: str, *, authorized: bool = False) -> None:
         _record(resolution.entry)
     emit(Note(f"{_safe(resolution.target)}: sem lente nesta versão.", "warn"))
     if resolution.human:
-        emit(Note("Esta classe depende de execução ou de contexto externo: vira hipótese para verificação humana. "
-                  "Use /investigar " + _safe(resolution.target) + " criar para registrar um caso local.", "info"))
-        if option:
+        if not option:
+            emit(Note("Esta classe depende de execução ou de contexto externo: vira hipótese para verificação humana. "
+                      "Use /investigar " + _safe(resolution.target) + " criar para registrar um caso local.", "info"))
+        else:
             _create_hypothesis(session, resolution.entry, authorized=authorized)
     elif option:
         raise ValueError("Somente classes dinâmicas ou não aplicáveis viram caso de hipótese. "

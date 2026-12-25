@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 
 from .java_context import is_java_identifier_part, is_java_identifier_start
 from .languages import SCRIPT_SUFFIXES
+from .other_definitions import ALONE_SUFFIXES
 from .snapshot import CITED_DATA_EXTENSIONS, MAX_FILES, SOURCE_EXTENSIONS
 
 _QUOTED_REFERENCE = re.compile(r"""`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'""")
@@ -35,7 +36,7 @@ _NEW_JAVA_FILE_OR_CLASS = re.compile(
     re.IGNORECASE,
 )
 _EXPLICIT_FREE_FUNCTION_SUFFIXES = {".go", ".rs"}
-_LANGUAGE_QUALIFIED_SUFFIXES = {".go", ".py", ".rs", *SCRIPT_SUFFIXES}
+_LANGUAGE_QUALIFIED_SUFFIXES = {".go", ".py", ".rs", *SCRIPT_SUFFIXES, *ALONE_SUFFIXES}
 _ADJACENT_BEFORE = re.compile(
     r"\s*(?:[,:—–-]\s*)?(?:(?:em|de|do|da|no|na|in|of|from|en|del|dans|du|nel|nella|di|della|im|aus|von|w|z|в|из|на)\s+)?"
     rf"(?:(?:(?:o|the|el|le|il|der|dem|das)\s+)?(?:{_FILE_LABEL}|m[óo]dulo|module|modul)\s+)?\(?\s*", re.IGNORECASE)

@@ -32,7 +32,7 @@ from .chat_context import (
     _sized,
 )
 from .context_callers import (
-    _definition_alone, _files_naming, _homonyms, _inferred_target, _name_note, _oversized_note, _with_companions,
+    _called, _definition_alone, _files_naming, _homonyms, _inferred_target, _name_note, _oversized_note, _with_called, _with_companions,
     _with_named_callers, _without_secrets,
 )
 from .context_files import (
@@ -352,6 +352,9 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             for asked in dict.fromkeys(lookups):
                 if (context := _homonyms_context(index, revision, budget, asked, question)) is not None:
                     return context
+            if lookups and (context := _homonyms_context(index, revision, budget, functions, question, lookup=partial(
+                    _called, question=question, required=java))) is not None:
+                return context
             if lookups and (context := _nested_context(index, revision, budget, functions, question)) is not None:
                 return context
             # Java and new-method proposals keep their hard errors: a missing name there may be a new method
@@ -449,18 +452,24 @@ def _homonyms_context(index, revision, budget, names, question, *, lookup=_homon
         return None
     if found is None:
         return None
-    target, source, others = found
+    target, source, others, total = found
     # The first one is a file without a possible secret when there is any. Otherwise every definition is blocked.
     _refuse_secrets({target.path: source})
     try:
         context, _ = _targeted_context(index, revision, budget, ((target.path,), (target.name,)), question=question)
     except Exception:  # noqa: BLE001 - its dependencies are not proven and the whole file does not fit
         context = _definition_alone(revision, target, source, budget)
+        context = context and _with_called(context, [target], source, budget)
     if context is None:
         # Found, but not even its signature fits. Other files would not answer.
         raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
+    context = _with_companions(context, others, budget)
+    if total:
+        note = f"nome com {total} definições, aqui só as primeiras e a assinatura de outras (cite o arquivo): {target.leaf}"
+        noted = _attach_citations(context, note, "", ())
+        return noted if noted.size_bytes <= budget else context
     definitions = [(d.path, d.leaf) for d in (target, *(d for d, *_ in others))]
-    return _with_notes(_with_companions(context, others, budget), index, names, definitions, budget)
+    return _with_notes(context, index, names, definitions, budget)
 
 
 def _unnamed_context(revision, budget, frames, question, cited_paths=(), names=()):

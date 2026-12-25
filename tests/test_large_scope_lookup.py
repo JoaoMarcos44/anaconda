@@ -259,7 +259,7 @@ def test_very_common_name_tells_the_model_that_the_sources_are_partial(tmp_path)
     files = {f"pacote/k{n}.py": f"def executar():\n    return {n}\n" for n in range(snapshot.MAX_FILES + 5)}
     fixture_repository(tmp_path / "repo", files, "Nome comum")
     text = _sources(tmp_path, "O que faz executar()?").text
-    assert f"nome definido em {snapshot.MAX_FILES + 5} arquivos do escopo" in text and "executar" in text
+    assert f"nome com {snapshot.MAX_FILES + 5} definições, aqui só as primeiras" in text and "executar" in text
 
 
 def test_absent_name_is_told_to_the_model(large):

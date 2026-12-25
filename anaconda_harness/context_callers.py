@@ -4,16 +4,17 @@ from __future__ import annotations
 import re
 import time
 from bisect import bisect_right
-from collections import Counter
 from dataclasses import replace
 from functools import cache
 from itertools import chain
+from pathlib import PurePosixPath
 
 from . import chat_context, cross_file, envelope, privacy, question_focus, scope_lookup, snapshot as snapshots
 from .languages import SCRIPT_SUFFIXES
 from .other_definitions import ALONE_SUFFIXES
 from .planning import inventory_order
 from .slicing import physical_lines
+from .source_layout import _masked
 from .snapshot import MAX_FILES, MAX_TOTAL_BYTES
 
 from .chat_context import SourceContext, _merged_block
@@ -25,6 +26,9 @@ _INFERENCE_MAX_FILES = 128
 _INFERENCE_MAX_BYTES = 4 * MAX_TOTAL_BYTES
 _COMPANION_LINES = 40
 _MAX_HOMONYMS = 6
+_MAX_OVERLOADS = 24
+_MAX_SIGNATURES = 30
+_TINY_SCOPE = 4_096
 _HOMONYM_LINES = 120
 
 
@@ -59,7 +63,7 @@ def _files_naming(index, paths, functions):
 
 
 def _homonyms(index, names):
-    """The few definitions with the asked names, when one capture cannot show them: (first, its source, the others).
+    """The definitions with the asked names, when one capture cannot show them: (first, its source, the others, total).
 
     That is a scope larger than one capture or a file above its limit. A name alone does not say which definition the
     question means. Each answers with its own path, so none is guessed.
@@ -72,17 +76,61 @@ def _homonyms(index, names):
         files = _read_all(index, paths) or {} if large else None
     if files is None:
         return None
-    chosen, files = [], {**files, **large}
-    found = _definitions(files)
+    files = {**files, **large}
+    return _chosen(_definitions(files), files, names)
+
+
+def _called(index, functions, question, *, required):
+    """What `_homonyms` answers, for a scope that fits one capture. Java stays out: the JDK already looked for the name.
+
+    When the answer is not `required`, a tiny scope and a name that is not a function keep the whole files.
+    """
+    paths = [p for p in inventory_order(index.entries, {}) if p.casefold().endswith(_INFERENCE_SUFFIXES) and not p.casefold().endswith(".java")]
+    if not question or scope_lookup.exceeds_capture(index, paths) or not (files := _read_all(index, paths)):
+        return None
+    found, names = _definitions(files), question_focus.named_words(question)
+    known = bool(names) and all(_named(found, name) for name in names)
+    if not required and (not known or sum(map(len, files.values())) <= _TINY_SCOPE):
+        return None
+    for asked in (names if known else (), question_focus.as_written(question, functions), functions):
+        if asked and (chosen := _chosen(found, files, asked)):
+            return chosen
+    return None
+
+
+def _chosen(found, files, names):
+    chosen = []
     for name in names:
         same = [d for d in _named(found, name) if d not in chosen]
-        if len(chosen) + len(same) <= _MAX_HOMONYMS:
+        if not _too_many([*chosen, *same]):
             chosen += same
     if not chosen:
-        return None
+        return _crowd(found, files, names)
     blocked = {d.path for d in chosen if privacy.privacy_flags({d.path: files[d.path]})}
     target, *others = sorted(chosen, key=lambda d: d.path in blocked)
-    return target, files[target.path], _as_companions(others, files)
+    return target, files[target.path], _as_companions(others, files), 0
+
+
+def _crowd(found, files, names):
+    """A name with many definitions: the first ones, outside the tests, and only the signature of the next ones.
+
+    A Java method keeps its error, which asks for the file.
+    """
+    from .usage_context import _is_test
+    same = list(dict.fromkeys(d for name in names for d in _named(found, name)))
+    if not same or any(d.path.casefold().endswith(".java") for d in same):
+        return None
+    blocked = {path for path in {d.path for d in same} if privacy.privacy_flags({path: files[path]})}
+    target, *others = sorted(same, key=lambda d: (d.path in blocked, _is_test(d.path), d.path.count("/"), d.path, d.first))
+    others = [d for d in others if d.path not in blocked]
+    whole = [(d, _definition_rows(files[d.path], d), files[d.path]) for d in others[:_MAX_HOMONYMS - 1]]
+    signatures = [(d, _definition_rows(files[d.path], d, 0), files[d.path]) for d in others[_MAX_HOMONYMS - 1:_MAX_SIGNATURES]]
+    return target, files[target.path], [*whole, *signatures], len(same)
+
+
+def _too_many(definitions):
+    """Whether these homonyms do not tell which one is asked. The overloads of a method are one answer."""
+    return len({(d.path, d.name) for d in definitions}) > _MAX_HOMONYMS or len(definitions) > _MAX_OVERLOADS
 
 
 def _definitions(files):
@@ -109,7 +157,7 @@ def _companions_named(files, names):
     """The definitions of the names in these files, unless there are too many to tell apart."""
     defined = _definitions(files)
     found = list(dict.fromkeys(d for name in names for d in _named(defined, name, exact=True)))
-    return _as_companions(found, files) if len(found) <= _MAX_HOMONYMS else []
+    return [] if _too_many(found) else _as_companions(found, files)
 
 
 def _oversized_definitions(index, path, names):
@@ -120,12 +168,45 @@ def _oversized_definitions(index, path, names):
         same = _named(found, name)
         if not name.rpartition(".")[0] and any(not d.owner for d in same):
             same = [d for d in same if not d.owner]
-        if not same or len(chosen) + len(same) > _MAX_HOMONYMS:
+        if not same or _too_many([*chosen, *same]):
             return None
         chosen += [d for d in same if d not in chosen]
     if not chosen:
         return None
     return chosen[0], files[path], _as_companions(chosen[1:], files)
+
+
+_CALL = re.compile(r"(?:(?P<owner>[\w$]+)[ \t]*(?:\?\.|\.|->|::)[ \t]*)?(?P<name>[A-Za-z_$][\w$]*[?!]?)(?=[ \t]*(?:<[^<>()]*>[ \t]*)?\()")
+_BARE = re.compile(r"(?:(?P<owner>[\w$]+)[ \t]*(?:&?\.|::)[ \t]*)?(?P<name>[a-z_]\w*[?!]?)")  # Ruby needs no parenthesis.
+_SELF = frozenset({"this", "$this", "self", "Self", "super", "static", "cls"})
+_MAX_CALLED = 8
+_CALLED_LINES = 40
+_CALLED_BYTES = 6_000
+
+
+def _with_called(context, chosen, source, budget):
+    """Add the short functions of the same file that the chosen definitions call, found by the name.
+
+    It is for a definition without a dependency analysis: the helper next to it usually explains what it does.
+    """
+    path = chosen[0].path
+    suffix = PurePosixPath(path).suffix.casefold()
+    rows = _masked(suffix, source)
+    if not rows or context is None or context.notes:  # A definition cut by the budget has no room for its helpers.
+        return context
+    called, by_name = {}, {}
+    for item in question_focus.definitions(path, source):
+        by_name.setdefault(item.leaf, []).append(item)
+    for target in chosen:
+        for match in (match for row in rows[target.first - 1:target.last] if len(row) <= 2_000
+                      for match in (_BARE if suffix == ".rb" else _CALL).finditer(row)):
+            owner = match["owner"] or ""
+            for item in by_name.get(match["name"], ()):
+                owners = ("", target.owner) if not owner else (target.owner,) if owner in _SELF else (owner,)
+                if item.owner in owners and item not in chosen:
+                    called.setdefault(item)
+    companions = [(item, _definition_rows(source, item, _CALLED_LINES), source) for item in list(called)[:_MAX_CALLED]]
+    return _with_companions(context, companions, min(budget, context.size_bytes + _CALLED_BYTES)) if companions else context
 
 
 _TYPE_WORDS = "class|struct|union|interface|enum|trait|object|record|module|extension|protocol|actor"
@@ -183,9 +264,12 @@ def _oversized_note(index, names, *, sent=(), required=False):
                      f"{scope_lookup.MAX_EXCERPT_FILE_BYTES // 1024} KiB. Pergunte por uma função ou um método dele.")
 
 
-def _same_name_note(leaves):
+def _same_name_note(definitions):
     """The sources carry every definition of a repeated name. The question can cite a file to choose one."""
-    repeated = [(leaf, n) for leaf, n in Counter(leaves).items() if n > 1]
+    paths = {}
+    for path, leaf in definitions:
+        paths.setdefault(leaf, []).append(path)
+    repeated = [(leaf, len(found)) for leaf, found in paths.items() if len(set(found)) > 1]
     return "\n".join(f"{n} definições com o mesmo nome (cite o arquivo para escolher uma): {leaf}" for leaf, n in repeated)
 
 

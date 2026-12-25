@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+from threading import Lock
 import time
 from unicodedata import category
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
@@ -19,6 +20,7 @@ from .review import ProviderError
 
 _PARSER = Path(__file__).resolve().with_name("JavaScope.java")
 _JAVA_BUNDLE_LIMIT = 256 * 1024
+_CLASS_NAME = r"JavaScope(?:\$[A-Za-z0-9_$]+)?\.class"
 _JAVA_BUNDLE_MANIFEST = "META-INF/anaconda-java.json"
 _IDENTIFIER_START = {"Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Sc", "Pc"}
 _IDENTIFIER_PART = _IDENTIFIER_START | {"Nd", "Mc", "Mn"}
@@ -62,7 +64,7 @@ def _verified_bundle():
                 if entry.compress_type != ZIP_STORED or entry.flag_bits:
                     return None
                 if entry.filename != _JAVA_BUNDLE_MANIFEST:
-                    if not re.fullmatch(r"JavaScope(?:\$[A-Za-z0-9_$]+)?\.class", entry.filename):
+                    if not re.fullmatch(_CLASS_NAME, entry.filename):
                         return None
                     bytecode = archive.read(entry)
                     if bytecode[:8] != b"\xca\xfe\xba\xbe\x00\x00\x00\x3d":
@@ -116,8 +118,7 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
         original_names.setdefault(declaration_name, []).append(name)
     # Keep names outside the native Windows code page intact in the child process arguments.
     encoded_names, include_helpers = _method_arguments(paths, original_names, all_methods)
-    platform_names = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR"}
-    env = {key: os.environ[key] for key in os.environ if key.upper() in platform_names}
+    env = _java_env()
     compact_imports = not all_methods and len(paths) == len(original_names) == 1
     if compact_imports:
         env["ANACONDA_JAVA_IMPORTS"] = "1"
@@ -164,16 +165,68 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
             launcher = _java_launcher(work, require_bundle, java)
             if launcher is None:
                 return None
-            argv = [java, "-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2", *launcher, *encoded_names]
+            argv = [java, *_JVM, *launcher, *encoded_names]
             return capture(argv, work, payload, read, time.monotonic() + 20, label="Java", env=env)
     except (OSError, ProviderError, ValueError):
         return None
 
 
+# The process lives for less than a second: the quick compiler and the simple collector save half of that time.
+_JVM = ("-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:TieredStopAtLevel=1",
+        "-XX:+UseSerialGC")
+_COMPILED: dict[tuple[str, str], bytes | None] = {}
+_COMPILING = Lock()
+
+
+def _compiled_bundle(java):
+    """The parser compiled once in this process by the JDK of `java`, or None when that JDK cannot do it.
+
+    An installation from the source has no bundle, and `java JavaScope.java` compiles the parser again on every call. The
+    classes stay in memory: nothing is kept on disk that another program could change.
+    """
+    executable = Path(java)
+    compiler = executable.with_name("javac" + executable.suffix)
+    if not executable.is_absolute() or not compiler.is_file() or not (executable.parent.parent / "lib" / "ct.sym").is_file():
+        return None
+    source = _PARSER.read_bytes()
+    key = java, sha256(source).hexdigest()
+    with _COMPILING:
+        if key not in _COMPILED:
+            _COMPILED[key] = _compile(compiler, source)
+        return _COMPILED[key]
+
+
+def _compile(compiler, source):
+    try:
+        with temporary_workdir(prefix="anaconda-javac-") as work:
+            parser, classes = Path(work) / "JavaScope.java", Path(work) / "classes"
+            parser.write_bytes(source)
+            classes.mkdir()
+            argv = [str(compiler), *("-J" + flag for flag in _JVM), "--release", "17", "-encoding", "UTF-8", "-proc:none",
+                    "-implicit:none", "-classpath", str(classes), "-d", str(classes), str(parser)]
+            capture(argv, work, b"", lambda stream: stream.read(4096) and None, time.monotonic() + 15, label="Java", env=_java_env())
+            data = BytesIO()
+            with ZipFile(data, "w", ZIP_STORED) as archive:
+                for path in sorted(classes.iterdir()):
+                    if not re.fullmatch(_CLASS_NAME, path.name):
+                        return None
+                    archive.writestr(path.name, path.read_bytes())
+        return data.getvalue() if len(data.getvalue()) <= _JAVA_BUNDLE_LIMIT else None
+    except (OSError, ProviderError, ValueError):
+        return None
+
+
+def _java_env():
+    platform_names = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR"}
+    return {key: os.environ[key] for key in os.environ if key.upper() in platform_names}
+
+
 def _java_launcher(work, require_bundle, java):
     snapshot = Path(work) / "JavaScope.jar"
     # Java splits classpaths on the platform separator even inside a single argument.
-    bundle = _verified_bundle() if os.pathsep not in str(snapshot) else None
+    bundle = None
+    if os.pathsep not in str(snapshot):
+        bundle = _verified_bundle() or (None if require_bundle else _compiled_bundle(java))
     if bundle is not None:
         snapshot.write_bytes(bundle)
         return ["-cp", str(snapshot), "JavaScope"]
@@ -248,14 +301,13 @@ def find_closures(entries, repo=None, *, require_bundle=False):
     payload = b"".join(
         b64encode(source.removeprefix("\ufeff").encode("utf-8")) + b"\t" + b64encode(name.encode("utf-8")) + b"\n"
         for source, name in entries)
-    platform_names = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR"}
-    env = {key: os.environ[key] for key in os.environ if key.upper() in platform_names}
+    env = _java_env()
     try:
         with temporary_workdir(prefix="anaconda-java-") as work:
             launcher = _java_launcher(work, require_bundle, java)
             if launcher is None:
                 return empty
-            argv = [java, "-Xms16m", "-Xmx160m", "-XX:ActiveProcessorCount=2", *launcher, "--closure-deps"]
+            argv = [java, *_JVM, *launcher, "--closure-deps"]
             return capture(argv, work, payload, _closure_reader(entries), time.monotonic() + 20,
                            label="Java", env=env)
     except (OSError, ProviderError, ValueError, UnicodeDecodeError, Base64Error):
