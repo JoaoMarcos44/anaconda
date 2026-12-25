@@ -668,8 +668,8 @@ class Session:
                     if continue_request(self, line):
                         return None
                     action = "/perguntar"
-                if request_intent(line, parsed) is None:
-                    line = patch_follow_up.with_marked_names(self, line)
+                if request_intent(line, parsed) is None and request_intent(marked := patch_follow_up.with_marked_names(self, line), parsed):
+                    line = marked  # a question goes to the model as it was typed
             if intent := request_intent(line, parsed):
                 from .development_flow import handle_request
                 action = "/implementar" if intent.action in {"implement", "preview"} else "/buscar"

@@ -40,6 +40,19 @@ _PLAIN_EXTRA, _SOME_EXTRA = re.compile(_EXTRA + r"\W*(?:(?:para|for|in|em)\s+(?:
 # "escreva um email para ela" is no work on the code.
 _WRITES = re.compile(r"(?:faca|faz|fazer|cri[ea]r?|escrev[ae]r?|ger[ea]r?|make|do|create|write|generate)\b")
 _NOTHING = re.compile(r"^\W*(?:(?:por\s+favor|please|entao|agora|ai|para\s+mim|pra\s+mim|now|then|for\s+me)\W*)?$")
+# "corrigir isso é difícil?" asks something. Only "pode corrigir isso?" is an order with a question mark.
+_MODAL = re.compile(r"\b(?:pode|poderia|consegue|conseguiria|quero|preciso|vamos|let's|need|want|(?:can|could|would|will)\s+you|please|por\s+favor)\b")
+_SAYS = re.compile(r"^\s+(?:isso|isto|ela|ele|it|this|that)\s+(?:eh|nao|is|are|vale|quebra\w*|afeta\w*|demora\w*|custa|ajuda\w*|causa\w*|faz|muda|worth|breaks?|would|will|does)\b")
+_IS = re.compile(r"\b(?:isso|isto|ela|ele)\s+é\b", re.IGNORECASE)  # without its accent it is the "e" of "corrija isso e adicione testes"
+# The language, the form or the reader of the answer: "escreva isso em inglês", "documente isso em um parágrafo", "reescreva isso em Go".
+_THE_ANSWER = re.compile(r"\b(?:em|in)\s+(?:(?:portugues|ingles|espanhol|frances|alemao|italiano|portuguese|english|spanish|french|german|italian|topicos|bullets?|bullet\s+points|"
+                         r"python|javascript|typescript|java|kotlin|swift|rust|go|golang|ruby|php|c|perl|lua|haskell|elixir|scala|bash|sql|pseudocodigo|pseudocode)(?![\w+#.])|"
+                         r"(?:(?:um|uma|one|an?|dois|duas|two|tres|three|poucas?|poucos?|few|\d{1,3})\s+)?(?:paragrafos?|paragraphs?|frases?|sentences?|palavras?|words?)\b)|"
+                         r"\b(?:com|with)\s+(?:(?:um|mais|an?|more)\s+)?(?:exemplos?|examples?|analogias?|analogy)\b|\b(?:para|for)\s+(?:(?:um|uma|an?)\s+)?(?:n\s*=|leig[oa]s?|iniciantes?|criancas?|beginners?|laym[ae]n|kids?)\b|"
+                         r"\b(?:shorter|mais\s+(?:curt[oa]|resumid[oa]|facil\s+de\s+entender)|(?:de|em)\s+(?:forma|modo|jeito|maneira)\s+mais|passo\s+a\s+passo|step\s+by\s+step|by\s+hand|"
+                         r"como\s+(?:se|uma?)|as\s+an?|to\s+compare|(?:simpler|easier)\s+to\s+(?:understand|read))\b")
+# "comente isso" and "comment on this" ask for an opinion, and "aplica isso ao meu caso" for an explanation.
+_OPINION, _APPLIED = re.compile(r"coment|comment"), re.compile(rf"^\s+(?:isso|isto|it|this|that)\s+(?:to|ao|aos|as|a|on|no|na|em|in)\s+(?!(?:{_THE})?{_GENERIC}\b)")
 _FILE_IN_ANSWER = re.compile(r"(?<![\w/\\.-])[\w@+\-./\\]*\w\.[A-Za-z]\w{0,9}(?![\w/\\])")
 
 
@@ -59,7 +72,13 @@ def asks(text: str) -> bool:
     folded = _folded(text)
     if (order := _ORDER.match(folded)) is None:
         return False
-    rest = order["rest"]
+    rest, verb = order["rest"], order["verb"]
+    if folded.rstrip(" .!)\"'").endswith("?") and not _MODAL.search(folded[:order.start("verb")]) or _SAYS.match(rest) or _IS.search(text) or _THE_ANSWER.search(rest):
+        return False
+    if _WRITES.match(verb) and re.search(r"\b(?:de\s+novo|outra\s+vez|again)\b", rest):
+        return False  # "faça de novo" is about the answer, and "corrija de novo" about the code
+    if _OPINION.match(verb) and not re.search(r"\b(?:codigo|code)\b", rest) or verb.startswith(("apli", "apply")) and _APPLIED.match(rest):
+        return False
     if _NOTHING.match(rest) or _PLAIN_EXTRA.match(rest) or _IS_PRONOUN.match(rest):
         return True
     if question_focus.named_words(text) or _FILE_IN_ANSWER.search(text):

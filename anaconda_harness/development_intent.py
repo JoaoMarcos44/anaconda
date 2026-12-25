@@ -98,6 +98,15 @@ _EXPLAIN = re.compile(
     r"(?:(?:segue\s+a|a|here is (?:a|the))\s+)?(?:transcricao|transcript|transcription))\b"
 )
 _DISCUSSION = re.compile(r"^\s*(?:como|por que|porque|o que|what|why|how|should|is it|voce acha)\b")
+# "alterar total() quebra algo?" asks something, and "pode alterar total()?" is a request.
+_ASKED = re.compile(r"^\W*(?:(?:e|mas|and)\s+)?(?:implementar|corrigir|consertar|arrumar|editar|alterar|modificar|ajustar|refatorar|melhorar|adicionar|criar|fazer|mudar|remover)\b[^\n]*\?\W*$")
+# What the chat writes about a function, and not a change in the code: "faça uma tabela de total()".
+_WRITTEN = re.compile(
+    r"\b(?:crie|criar|faca|fazer|make|create)\s+(?:(?:me|nos)\s+)?(?:(?:um|uma|uns|umas|o|a|an|the|some|outr[oa]|mais|breve|pequen[oa]|short|small|simple)\s+){0,3}"
+    r"(?:resumo|tabela|diagrama|fluxograma|desenho|exemplo|comparacao|revisao|analise|lista|pergunta|explicacao|summary|table|diagram|flowchart|drawing|example|comparison|review|analysis|list|question|"
+    r"explanation|sense)s?\b[^.;\n]{0,60}?(?:`[a-z_][\w.]*`|\b\w+\(\)|\b(?:d|n)?ess[ae]\s+(?:funcao|metodo|classe)\b|\bthis\s+(?:function|method|class)\b)|"
+    r"^\W*(?:melhore|melhorar|improve|corrija|corrigir|ajuste|ajustar)\s+(?:a|sua|the|your)\s+(?:explicacao|resposta|explanation|answer)\b"
+)
 _NEGATION = re.compile(r"\b(?:nao|nunca|jamais|never|dont|don't|do not)\b")
 _LOCAL_ONLY = re.compile(
     r"(?:^|\s)--(?:preview|previa)\b|\b(?:(?:do not|dont|don't|never|without) send(?:ing)?|"
@@ -256,7 +265,8 @@ def detect_intent(text: str) -> Intent | None:
         return None
 
     rsi = bool(_RSI_REQUEST.search(normalized) or normalized == "rsi")
-    for match in _IMPLEMENT.finditer(normalized):
+    cited = any(suffix in _SUFFIXES for suffix in re.findall(r"\.\w+", normalized))
+    for match in () if not rsi and (_ASKED.search(normalized) or not cited and _WRITTEN.search(normalized)) else _IMPLEMENT.finditer(normalized):
         target = match.group("target").strip()
         if target and (rsi or technical) and target not in {"ele", "ela", "isso", "isto", "it", "this", "that"}:
             if _LOCAL_ONLY.search(normalized):
