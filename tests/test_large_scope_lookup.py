@@ -1,6 +1,7 @@
 """A scope larger than one capture: questions and searches reach the files they are about."""
 import random
 import shutil
+import time
 
 import pytest
 
@@ -452,3 +453,36 @@ def test_names_are_literal_and_patterns_stay_fast():
         names.may_be_declared_in("a.ts", text)
     noise = bytes(hostile.randrange(32, 127) for _ in range(48_000))
     assert names.may_be_declared_in("a.ts", noise) in {True, False}
+
+
+C_SOURCE = "static int espera(int msec) {\n    return msec;\n}\n\nstatic struct caixa *\nabrirCaixa(int msec) {\n    return espera(msec);\n}\n" + "/* preenchimento */\n" * 1_500  # too large for what the others leave
+
+
+@pytest.mark.parametrize("request_text, wanted", [
+    ("valide a entrada de `abrirCaixa` antes de validar a entrada", "z/rede.c"),
+    ("corrija o erro de entrada em z/rede.c", "z/rede.c"), ("corrija o erro de entrada em rede.c.", "z/rede.c"),
+    ("corrija a entrada em `z\\rede.c`", "z/rede.c"), ("valide a entrada em z/ação nova.py", "z/ação nova.py"),
+])
+def test_a_request_that_writes_a_name_or_a_file_carries_it(tmp_path, request_text, wanted):
+    noise = "def validar_entrada(entrada):\n    return entrada\n" + "# valida a entrada\n" * 200
+    files = {f"a/entrada_{n:02}.py": noise for n in range(60)} | {"z/rede.c": C_SOURCE, "z/ação nova.py": "def soma(a):\n    return a\n" + "# x\n" * 7_500}
+    fixture_repository(tmp_path / "repo", files, "Pedido")
+    assert wanted in prepare(tmp_path / "repo", ".", tmp_path / "p", request_text).targets
+
+
+def test_a_file_whose_name_ends_like_the_cited_one_is_not_cited(tmp_path):
+    from anaconda_harness import implementation
+    files = {f"a/m{n:02}.py": f"X = {n}\n" + "# x\n" * 900 for n in range(40)} | {"b.py": "Y = 1\n", "lib/ab.py": "Z = 1\n", "lib/b.py": "W = 1\n"}
+    fixture_repository(tmp_path / "repo", files, "Pedido")
+    index = snapshot.inventory(tmp_path / "repo", ".")
+    assert implementation._about(index, sorted(index.entries), "mude lib/ab.py")[:1] == ["lib/ab.py"]
+    assert "b.py" not in implementation._about(index, sorted(index.entries), "mude lib/ab.py")
+    assert implementation._about(index, sorted(index.entries), "mude b.py")[:2] == ["b.py", "lib/b.py"]
+
+
+@pytest.mark.parametrize("piece", ["a", "a.", "a/", "./", "\\", "a.py ", "`a` "])
+def test_long_requests_are_read_fast(tmp_path, piece):
+    from anaconda_harness import implementation
+    started = time.monotonic()
+    implementation._WRITTEN_FILE.findall(piece * (60_000 // len(piece)))
+    assert time.monotonic() - started < 2
