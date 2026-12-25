@@ -12,6 +12,7 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
     from contextvars import ContextVar
     from dataclasses import dataclass, replace
     import json
+    import locale
     from pathlib import Path
     import re
     import secrets
@@ -342,6 +343,19 @@ def _read_bounded(stream, parts: list[bytes]) -> None:
         parts.append(_TRUNCATION_MARKER.encode())
 
 
+def _output_text(raw: bytes, *, windows: bool) -> str:
+    """The output of the tests. On Windows a program writes accents to a pipe in the code page of the system, unless it chose UTF-8."""
+    if not windows:
+        return raw.decode("utf-8", errors="replace")
+    lines = []
+    for line in raw.split(b"\n"):
+        try:
+            lines.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            lines.append(line.decode(locale.getencoding(), errors="replace"))
+    return "\n".join(lines)
+
+
 def execute(cmd: list[str], cwd: Path, timeout_s: float, *, cap_ram: int = SANDBOX_RAM_LIMIT,
              max_processes: int = MAX_SANDBOX_PROCESSES) -> Outcome:
     start = time.monotonic()
@@ -373,7 +387,7 @@ def execute(cmd: list[str], cwd: Path, timeout_s: float, *, cap_ram: int = SANDB
         reader.join(timeout=5)
     if not captured:
         raise SandboxError("Não foi possível concluir a leitura da saída do processo.")
-    return Outcome(code, captured[0].decode("utf-8", errors="replace"), time.monotonic() - start, exceeded)
+    return Outcome(code, _output_text(captured[0], windows=os.name == "nt"), time.monotonic() - start, exceeded)
 
 
 class SandboxError(ValueError):

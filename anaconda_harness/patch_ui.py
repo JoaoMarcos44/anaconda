@@ -28,9 +28,10 @@ def _interactive() -> bool:
     return sys.stdin is not None and sys.stdin.isatty()
 
 
-_TEST_OPTION = re.compile(r"\s*--(?:testes|tests)=(\S*)\s?")
+# A shell accepts `--target PATH` as well as `--target=PATH`, and so does the console.
+_TEST_OPTION = re.compile(r"\s*--(?:testes|tests)(?:=|[ \t]+(?=\S))(\S*)\s?")
 _PATCH_OPTION = re.compile(
-    r"""\s*--(?:(previa|preview)|(alvo|target|novo|new-file|corrigir|repair)=("[^"]*"|'[^']*'|[^\s'"]+))(?=\s|$)\s?"""
+    r"""\s*--(?:(previa|preview)|(alvo|target|novo|new-file|corrigir|repair)(?:=|[ \t]+)("[^"]*"|'[^']*'|[^\s'"]+))(?=\s|$)\s?"""
 )
 
 

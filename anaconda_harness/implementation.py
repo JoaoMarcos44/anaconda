@@ -7,12 +7,12 @@ import hashlib
 import keyword
 from pathlib import Path
 import posixpath
-import re
 import sys
 import time
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 import unicodedata
 
+from . import lazy_re as re
 from . import engineering_context, providers, question_focus, scope_lookup, snapshot, word_ranking
 from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
 from .ledger_patches import record_verification
@@ -472,11 +472,49 @@ def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str],
     return [], extras
 
 
+_RANGE = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def with_crlf(diff: str, is_crlf) -> str:
+    """The diff with CRLF in the lines of the files that the commit keeps with CRLF, as `is_crlf(path)` tells.
+
+    A model reads and writes plain lines, and Git refuses a patch whose lines end in another way. It is common on Windows.
+    """
+    lines, crlf, old, new = diff.split("\n"), False, 0, 0
+    for position, line in enumerate(lines):
+        if not (old or new):
+            if line.startswith("diff --git "):
+                crlf = is_crlf(_git_path(line))
+            elif match := _RANGE.match(line):
+                old, new = (int(count) if count else 1 for count in match.groups())
+            continue
+        if line.startswith("\\"):
+            continue
+        old, new = max(0, old - (line[:1] != "+")), max(0, new - (line[:1] != "-"))
+        # The last line of a file without a line break has none of the two characters.
+        unfinished = position + 1 < len(lines) and lines[position + 1].startswith("\\")
+        if crlf and not unfinished and not line.endswith("\r"):
+            lines[position] = line + "\r"
+    return "\n".join(lines)
+
+
+def _commits_crlf(preparation: Preparation, path: str) -> bool:
+    if path not in preparation.inventory:
+        return False
+    try:
+        contents = snapshot._run(preparation.root, ["cat-file", "blob", f"{preparation.commit}:{path}"], snapshot._environment(),
+                                 time.monotonic() + snapshot.TIMEOUT_SECONDS)
+    except ValueError:
+        return False
+    return b"\r\n" in contents and contents.count(b"\n") == contents.count(b"\r\n")
+
+
 def _evaluate(preparation: Preparation, text: str) -> tuple[list[str], str, PatchResponse | None, dict]:
     try:
         response = extract_response(text)
     except ValueError as exc:
         return [str(exc)], "", None, {}
+    response = replace(response, patch=with_crlf(response.patch, lambda path: _commits_crlf(preparation, path)))
     if repair := preparation.repair:
         # The model replaces production code only. Reattach the exact test blocks reviewed on the first attempt.
         proposed = validate_patch(response.patch, preparation.inventory, preparation.policy, Limits())
@@ -613,27 +651,44 @@ def _existing_in_head(root: Path, files: list[str]) -> list[str]:
     return [c for c in result.output.split("\0") if c]
 
 
-def _eol_mode(root: Path, existing: list[str]) -> list[str]:
-    """A CRLF worktree with an LF index needs explicit autocrlf when system Git settings are ignored."""
-    if not existing:
-        return []
-    result = _git(root, ["ls-files", "--eol", "-z", "--", *existing])
-    if result.code != 0 or result.timed_out:
-        raise ValueError("Não foi possível ler os fins de linha dos arquivos tocados. Nada foi aplicado.")
-    eols = [entry.split("\t", 1)[0].split()[:2] for entry in result.output.split("\0") if entry]
-    crlf = [w == "w/crlf" for _, w in eols]
-    if not any(crlf):
-        return []
-    if not all(crlf):
-        raise ValueError("Arquivos tocados misturam CRLF e LF na árvore; nada foi aplicado.")
-    return ["-c", "core.autocrlf=true"] if all(i == "i/lf" for i, _ in eols) else []
+class _Part(NamedTuple):
+    options: list[str]  # of Git
+    existing: list[str]
+    diff: str
+
+
+def _parts(root: Path, files: list[str], existing: list[str], diff: str) -> list[_Part]:
+    """The diff in at most two parts: the files that need explicit autocrlf, because system Git settings are ignored, and the others.
+
+    With CRLF in the folder and LF in the index, Git has to convert. A file that an editor wrote with LF keeps it.
+    """
+    converted = []
+    if existing:
+        result = _git(root, ["ls-files", "--eol", "-z", "--", *existing])
+        if result.code != 0 or result.timed_out:
+            raise ValueError("Não foi possível ler os fins de linha dos arquivos tocados. Nada foi aplicado.")
+        for entry in filter(None, result.output.split("\0")):
+            attributes, _, path = entry.partition("\t")
+            if attributes.split()[:2] == ["i/lf", "w/crlf"]:
+                converted.append(path)
+    if not converted:
+        return [_Part([], existing, diff)]
+    options, others = ["-c", "core.autocrlf=true"], [path for path in existing if path not in converted]
+    if not others:
+        return [_Part(options, existing, diff)]
+    new = [path for path in files if path not in existing]
+    return [_Part(options, converted, _blocks_of(diff, [*converted, *new])), _Part([], others, _blocks_of(diff, others))]
 
 
 # Without the option, apply.whitespace in the repository could change or refuse content that was already reviewed.
 _APPLY = ("apply", "--whitespace=nowarn")
 
 
-def _check_tree(root: Path, extra: list[str], files: list[str], existing: list[str]) -> None:
+def _undone(root: Path, parts: list[_Part]) -> bool:
+    return all([_git(root, [*part.options, *_APPLY, "-R", "-"], part.diff.encode("utf-8")).code == 0 for part in parts])
+
+
+def _check_tree(root: Path, extra: list[str], existing: list[str]) -> None:
     if existing:
         # Git reports no change in a file with these flags, so its local edits would mix with the patch.
         flags = _git(root, ["ls-files", "-v", "-z", "--", *existing])
@@ -649,9 +704,6 @@ def _check_tree(root: Path, extra: list[str], files: list[str], existing: list[s
                              "Nada foi aplicado.")
         if clean.code != 0 or clean.timed_out:
             raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
-    if any((root / c).exists() for c in files if c not in existing):
-        raise ValueError("Arquivos novos do patch já existem na árvore; mova-os ou remova-os antes. "
-                         "Nada foi aplicado.")
 
 
 def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | None = None) -> dict:
@@ -663,23 +715,29 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
             raise ValueError("O HEAD mudou desde a validação. Revalide com /implementar antes de aplicar.")
         files = list(record["arquivos"])
         existing = _existing_in_head(root, files)
-        extra = _eol_mode(root, existing)
-        _check_tree(root, extra, files, existing)
-        data = diff.encode("utf-8")
-        for args in ([*_APPLY, "--check", "-"], [*_APPLY, "-"]):
-            done = _git(root, [*extra, *args], data)
-            if done.code != 0 or done.timed_out:
-                raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
+        parts = _parts(root, files, existing, diff)
+        for part in parts:
+            _check_tree(root, part.options, part.existing)
+        if any((root / c).exists() for c in files if c not in existing):
+            raise ValueError("Arquivos novos do patch já existem na árvore; mova-os ou remova-os antes. "
+                             "Nada foi aplicado.")
+        for check in (["--check"], []):
+            for number, part in enumerate(parts):
+                done = _git(root, [*part.options, *_APPLY, *check, "-"], part.diff.encode("utf-8"))
+                if done.code != 0 or done.timed_out:
+                    if not check and not _undone(root, parts[:number]):
+                        raise ValueError("git apply parou no meio e desfazer a primeira parte falhou; revise com git diff.")
+                    raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
         try:
             fields = ({"outcomes": {**(record["desfechos"] or {}), **verification}}
                       if verification else {})
             record = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
         except BaseException as exc:
-            if _git(root, [*extra, *_APPLY, "-R", "-"], data).code != 0:
+            if not _undone(root, parts):
                 exc.add_note("A aplicação não pôde ser desfeita automaticamente; revise com git diff.")
             raise
         if record is None:
-            if _git(root, [*extra, *_APPLY, "-R", "-"], data).code != 0:
+            if not _undone(root, parts):
                 raise ValueError("O estado do patch mudou durante a aplicação e desfazê-la falhou; revise com git diff.")
             raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
         return record

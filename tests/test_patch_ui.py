@@ -153,3 +153,17 @@ def test_recorded_times_are_local_and_the_result_of_each_side_is_named(monkeypat
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+@pytest.mark.parametrize("typed, same", [
+    ("--alvo src/a.py corrija", "--alvo=src/a.py corrija"), ('--target "a b.py" --preview fix it', '--target="a b.py" --preview fix it'), ("--testes tests/t.py,tests/u.py corrija", "--testes=tests/t.py,tests/u.py corrija"),
+    ("--novo  src/n.py --previa crie", "--novo=src/n.py --previa crie"), ("--corrigir abc12345 refaça", "--corrigir=abc12345 refaça"),
+])
+def test_an_option_accepts_a_space_before_its_value(typed, same):
+    assert patch_ui._request_options(typed) == patch_ui._request_options(same)
+
+
+@pytest.mark.parametrize("typed", ["--alvo", "--outra x", "--testes= corrija", "--alvo= corrija"])
+def test_an_option_without_a_value_is_refused(typed):
+    with pytest.raises(ValueError):
+        patch_ui._request_options(typed)
