@@ -19,6 +19,26 @@ OTHERS = ["o que faz ela?", "corrija o login", "corrija total()", "refatore New"
           "escreva um email sobre isso", "escreva um email para ela", "corrija meu português", "adicione um exemplo", "make a list", "make sense?", "edite o texto acima", "faça um diagrama dela", "", "/implementar isso", "corrija isso " * 40]
 
 
+# Each one asks something, or says how the answer has to be.
+QUESTIONS = ["corrigir isso é difícil?", "corrigir isso é difícil", "mudar isso quebra algo?", "remover isso quebra algo", "refatorar ela vale a pena?", "remover ela é seguro?", "faz isso sentido?", "trocar isso por um set ajuda?",
+             "fix it or leave it?", "do these functions share state?", "melhore o nome dela?", "resolve isso pra mim: por que ela é lenta?", "aplicar isso em produção é seguro?"]
+ANSWERS = ["faça isso em português", "escreva isso em inglês", "melhore isso com um exemplo", "make this simpler to understand", "do that again but shorter", "faça isso de novo", "simplifique isso para um leigo", "documente isso em um parágrafo",
+           "document it in one paragraph", "comente isso", "comente essa função", "comment on this", "aplica isso ao meu caso", "apply this to my case: we use queues", "reescreva isso em go", "escreva isso em Rust", "resolva isso passo a passo",
+           "write it as a poem", "faça isso para n=5", "escreva isso de forma mais simples"]
+MORE_ORDERS = ["corrija isso e adicione testes", "poderia refatorar essa função?", "could you add error handling?", "corrija isso de novo", "fix it again", "quero que você corrija isso?", "remova o código duplicado dela", "mude o retorno dela para None",
+               "comente o código dela", "aplique isso no código", "refatore isso sem mudar o comportamento"]
+
+
+@pytest.mark.parametrize("text", QUESTIONS + ANSWERS)
+def test_a_question_and_the_form_of_the_answer_stay_in_the_chat(text):
+    assert not patch_follow_up.asks(text)
+
+
+@pytest.mark.parametrize("text", MORE_ORDERS)
+def test_an_order_with_more_words(text):
+    assert patch_follow_up.asks(text)
+
+
 @pytest.mark.parametrize("text", ORDERS)
 def test_an_order_about_the_subject(text):
     assert patch_follow_up.asks(text)
@@ -88,6 +108,17 @@ def test_tests_and_refactorings_say_what_the_tests_prove(tmp_path, monkeypatch, 
     assert "new tests, which must pass on the current code" in capsys.readouterr().out and "The request asks only for tests" in console.sent[1][0]
     console.session.execute("refatore ela")
     assert "which must pass before and after the patch" in capsys.readouterr().out and "The request keeps the current behavior" in console.sent[2][0]
+
+
+def test_a_question_about_the_subject_is_answered_and_goes_as_it_was_typed(tmp_path, monkeypatch):
+    questions = ["remover isso quebra algo?", "faça isso em português", "remover desconto quebra algo?", "faça uma tabela de desconto"]
+    console = Console(tmp_path, monkeypatch, FILES, [BUG, *["Certo."] * len(questions)])
+    console.session.execute("o que faz desconto()?")
+    for question in questions:
+        console.session.execute(question)
+        prompt, patch = console.sent[-1]
+        assert not patch and json.loads(prompt.splitlines()[-1])["content"] == question
+    assert len(console.sent) == 1 + len(questions) and not ledger.patches(tmp_path / "p")
 
 
 def test_enter_sends_nothing(tmp_path, monkeypatch):

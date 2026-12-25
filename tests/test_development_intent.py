@@ -262,6 +262,22 @@ def test_repository_names_are_not_inferred_from_prepositions_or_descriptions(tex
     assert detect_intent(text) == Intent("implement")
 
 
+@pytest.mark.parametrize("text", [
+    "alterar total() quebra algo?", "corrigir `total` é difícil?", "refatorar total() vale a pena?", "e mudar total() afeta quem?", "faça uma tabela de `total`", "crie um diagrama de total()", "crie um exemplo de uso dessa função",
+    "make a list of the bugs in `total`", "faça uma análise de total()", "make sense of total()", "melhore a explicação de total()",
+])
+def test_a_question_and_a_text_about_a_function_are_for_the_chat(text):
+    assert detect_intent(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "altere total()", "você pode alterar total()?", "alterar total() para aceitar listas", "crie uma tabela de usuários na página", "crie uma lista de pedidos na tela", "adicione um exemplo de total() no README.md",
+    "faça uma análise de total() em src/a.py", "crie uma função", "melhore `total`", "corrija o erro em total()",
+])
+def test_a_change_in_the_code_is_still_a_request(text):
+    assert detect_intent(text) == Intent("implement")
+
+
 def test_intent_is_an_immutable_value_object():
     intent = Intent("implement")
     assert intent.repository is None
