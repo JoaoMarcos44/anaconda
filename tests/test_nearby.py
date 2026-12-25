@@ -93,6 +93,34 @@ def test_tab_offers_the_large_files_too(session):
     assert "src/enorme.js" not in session.paths and "src/enorme.js" in path_completion.load(session)  # the index is what a review reads
 
 
+def test_a_filter_of_the_index_limits_tab(session, capsys):
+    whole = path_completion.load(session)
+    session.execute("/indexar --linguagem=Python")
+    assert set(path_completion.kept(session)) == {"src/loja/pedido.py", "src/loja/cliente.py"} and session.indexed_directory == "."
+    capsys.readouterr()
+    session.execute("/ler form.js")  # the filter is only for Tab
+    assert "web/form.js" in capsys.readouterr().out and len(path_completion.kept(session)) == 2
+    session.execute("/indexar --linguagem=JavaScript --lote=1")
+    assert set(path_completion.kept(session)) == {"web/form.js", "web/tela.js", "api/tela.js"}
+    for command in ("/indexar --linguagem=Rust", "/indexar"):  # nothing to offer or no filter: the whole list
+        session.execute(command)
+        assert (path_completion.kept(session) or path_completion.load(session)) == whole
+    session.execute("/indexar --linguagem=Python")
+    session.execute("/escopo web")
+    assert not path_completion.kept(session) and set(path_completion.load(session)) == {"web/form.js", "web/tela.js"}
+
+
+def test_a_filter_of_the_index_ends_with_a_new_commit(session, monkeypatch):
+    import subprocess
+
+    from anaconda_harness import git_cache
+    monkeypatch.setattr(git_cache, "_SETTLED_NS", 0)
+    session.execute("/indexar --linguagem=Python")
+    assert len(path_completion.kept(session)) == 2 and len(path_completion.load(session)) > 2 and len(path_completion.kept(session)) == 2
+    subprocess.run(["git", "-C", str(session.repo), "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "novo", "--allow-empty"], check=True)
+    assert path_completion.kept(session) == () and "web/form.js" in path_completion.load(session)
+
+
 def test_the_map_of_a_smaller_scope_says_so(session, capsys):
     warning = "O mapa cobre só o escopo web. As ligações com o resto do projeto não aparecem. Use /escopo . para incluí-las."
     session.execute("/arquitetura web/form.js")
