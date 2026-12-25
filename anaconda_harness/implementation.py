@@ -13,7 +13,7 @@ import time
 from typing import TypedDict
 import unicodedata
 
-from . import engineering_context, providers, scope_lookup, snapshot, word_ranking
+from . import engineering_context, providers, question_focus, scope_lookup, snapshot, word_ranking
 from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
 from .ledger_patches import record_verification
 from .locking import audit_lock
@@ -33,6 +33,7 @@ BYTES_PER_TOKEN = 4  # Rough cost estimate before submission.
 RECORD_OUTPUT_LIMIT = 4000
 _ID = re.compile(r"patch_[0-9a-f]{32}\Z")
 _SHORT = re.compile(r"[0-9a-f]{8}\Z")
+_WRITTEN_FILE = re.compile(r"(?<![\w./\\-])[\w./\\@+-]*\w\.[A-Za-z]\w{0,9}(?![\w/\\])")
 
 
 class _SendOptions(TypedDict, total=False):
@@ -274,6 +275,18 @@ def _repair_plan(data_dir: Path, reference: str, index: snapshot.Inventory, over
             index, overall)
 
 
+def _about(index, paths: list[str], request: str) -> list[str]:
+    """The files that a request is about: the ones it writes, then the ones with its names or, when it names no code, its words."""
+    written = [name.replace("\\", "/") for name in _WRITTEN_FILE.findall(request)]
+    cited = [path for path in paths if any(f"/{path}".endswith(f"/{name}") for name in written)
+             or path in request and re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", request)]  # one with spaces or accents
+    about = scope_lookup.ranked(index, paths, request)
+    # A name counts even in a language whose definitions this search does not know.
+    named = about.homes or question_focus.named_words(request) and not about.absent
+    words = None if cited or named else word_ranking.ranked(index, index.entries, request)
+    return [*cited, *([path for path, _ in words.files] if words else about.files)]
+
+
 def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
              include_config: bool = False, target_paths=(), new_files=(), preview: bool = False,
              repair_id: str | None = None) -> Preparation:
@@ -314,9 +327,7 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
         paths = sorted(index.entries)
         if scope_lookup.exceeds_capture(index, paths):
             # One capture cannot hold the scope: the files the request is about take their place first.
-            about = scope_lookup.ranked(index, paths, request)
-            words = None if about.homes else word_ranking.ranked(index, index.entries, request)
-            paths = list(dict.fromkeys([*([path for path, _ in words.files] if words else about.files), *paths]))
+            paths = list(dict.fromkeys([*_about(index, paths, request), *paths]))
         targets = read_inventory(index, paths).files
         if not targets:
             raise ValueError("Nenhum arquivo legível no escopo autorizado.")

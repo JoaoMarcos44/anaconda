@@ -26,6 +26,7 @@ _LONG_PART = 1_500
 _SAME_SUBJECT = 0.5  # of the score of the best file for the new question
 _FEW = 6_000  # characters: short files leave room for less likely ones
 _OUTLINE = 0.3  # of the budget
+_MOST_DOC = 15  # lines of the comment above a function, from its beginning
 _AROUND = 6  # lines shown around a word, in a function that does not fit whole
 _ROLE = "trechos sobre a pergunta"
 _NOWHERE = "nenhuma palavra da pergunta aparece nos arquivos do escopo"
@@ -40,6 +41,7 @@ class _Part(NamedTuple):
     lines: tuple[int, ...]
     score: float
     marks: tuple[int, ...]  # the lines with words of the question
+    doc: tuple[int, ...]  # the comment right above a function, which says what it does as a docstring does
 
 
 def select(index, revision, budget, question, names=()):
@@ -67,7 +69,7 @@ def select(index, revision, budget, question, names=()):
     return _compose(revision, budget, question, files, ranked, "\n".join(filter(None, (said, note))))
 
 
-def changes_subject(question, last_question, text):
+def changes_subject(question, _last_question, text):
     """Whether a follow-up asks about something else than `text`, the sources of the conversation.
 
     `e se a entrada for vazia?` goes on with the subject. `onde a senha é validada?` after the cache may be another one:
@@ -76,7 +78,7 @@ def changes_subject(question, last_question, text):
     """
     if _FOLLOWS.search(question) or not word_ranking.Matcher(question):
         return False
-    if project_context.kind(last_question):
+    if project_context.subject(text):
         return project_context.kind(question) is None
     return any(f"({role})" in text for role in (_ROLE, *dependency_context.ROLES)) and _QUESTION.match(question) is not None
 
@@ -119,13 +121,14 @@ def _parts(outline, ranked, share):
     """The functions and the other blocks of a file, each with how much it is about the question."""
     found = []
     for body in outline.bodies:
-        text = "\n".join(outline.lines[n - 1] for n in body.lines)
+        doc = file_overview.comment_above(outline.lines, body.lines[0])[:_MOST_DOC] if body.function else ()
+        text = "\n".join(outline.lines[n - 1] for n in (*doc, *body.lines))
         score = word_ranking.relevance(ranked.matcher.count(text.encode("utf-8")), ranked.weight, len(text), _LONG_PART)
         if body.function:
             score += word_ranking.named(ranked.matcher, ranked.weight, body.name)
         if score:
-            marks = tuple(n for n in body.lines if ranked.matcher.count(outline.lines[n - 1].encode("utf-8")))
-            found.append(_Part(outline.path, body.lines, score * share ** 0.5, marks))
+            marks = tuple(n for n in (*doc, *body.lines) if ranked.matcher.count(outline.lines[n - 1].encode("utf-8")))
+            found.append(_Part(outline.path, body.lines, score * share ** 0.5, marks, tuple(doc)))
     return found
 
 
@@ -153,8 +156,10 @@ def _compose(revision, budget, question, files, ranked, note):
             rows[outline.path].add(n)
             share, spare, room = share - price, spare - price, room - price
     for part in parts:
-        if (price := cost(part.path, part.lines)) <= room:
-            rows[part.path].update(part.lines)
+        whole = next((numbers for numbers in ((*part.doc, *part.lines), part.lines) if cost(part.path, numbers) <= room), None)
+        if whole:
+            price = cost(part.path, whole)
+            rows[part.path].update(whole)
         else:
             near = _around(part, room // 2, lambda numbers: cost(part.path, numbers))
             price = cost(part.path, near)

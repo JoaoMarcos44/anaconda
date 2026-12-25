@@ -61,6 +61,9 @@ _FILLERS = frozenset("""este esta estes estas deste desta destes destas desse de
     any anything every some possivel posso poderia pode faz faca fazer make opiniao acha acho bom boa ruim ler lendo primeira primeiro vez agora dizer diz diga lugar coisa coisas certo there here your you has have can
     could would should please opinion think good bad read reading first time now say thing things right its our want need like more give bien aqui alla usted puede
     quiero algo favor mejor cest quoi questo cosa ist das was eigentlich""".split())
+_FOLDERS_NOTE = "pastas do escopo com os arquivos de código de cada uma: "
+_REVIEW_NOTE = "arquivos do escopo cabe nas fontes, com o código de operações sensíveis primeiro"
+_WHOLE_SOURCES = re.compile(rf"(?m)^(?:({_FOLDERS_NOTE})|só uma parte dos \d+ {_REVIEW_NOTE}$)")  # a line of code has its number before it
 _NOT_MODULES = frozenset(b"from import use using mod require require_relative include export static public const class type pub crate self super".split())
 _ENTRY = re.compile(r"(?i)^(?:__main__|main|app|application|index|cli|server|program|startup|console|lib|mod|core|api|run|manage|urls|routes?|router)$")
 _IMPORT = re.compile(rb"(?m)^[ \t]*(?:pub[ \t]+)?(?:from|import|use|using|mod|require\w*|include\w*|autoload|#[ \t]*include|export)\b[^\n]{0,200}|\brequire\([^\n)]{0,120}\)")
@@ -82,12 +85,21 @@ def kind(question):
     return None if terms & _TOPICS else "review"
 
 
-def changes_subject(question, last_question):
+def subject(text):
+    """`overview` or `review` when the sources of a conversation are about the project as a whole, or None.
+
+    The last question does not tell: `por quê?` and `explique melhor` name nothing, and go on with a function as well.
+    """
+    found = _WHOLE_SOURCES.search(text)
+    return found and ("overview" if found[1] else "review")
+
+
+def changes_subject(question, text):
     """Whether a follow-up leaves the sources of the conversation for the project as a whole, or for the other kind of answer.
 
     `tem algum bug?` after a function is about that function. After `o que este projeto faz?` it is about the project.
     """
-    asked, last = kind(question), kind(last_question) if last_question else None
+    asked, last = kind(question), subject(text)
     terms = question_focus.focus_terms(question) - _FILLERS
     return bool(terms) and asked not in {None, last} and (last is not None or bool(terms & _PROJECT))
 
@@ -161,7 +173,7 @@ def _folders(paths):
     largest = sorted(held, key=lambda name: (-sum(held[name].values()), name))[:_FOLDERS]
     rows = [f"{envelope.escape(name)} ({', '.join(f'{number} {language}' for language, number in held[name].most_common(2))})" for name in sorted(largest)]
     more = f" e mais {len(held) - len(largest)} pastas" if len(held) > len(largest) else ""
-    return f"pastas do escopo com os arquivos de código de cada uma: {', '.join(rows)}{more}"
+    return f"{_FOLDERS_NOTE}{', '.join(rows)}{more}"
 
 
 def _readme(revision, limit):
@@ -191,7 +203,7 @@ def _readme(revision, limit):
 def review_files(index, paths):
     """(the files that a review of the project reads first, a note that they are a part of it)."""
     found = (review_order.ordered(index, paths, {}, {}) or [])[:4 * snapshot.MAX_FILES]
-    return found, f"só uma parte dos {len(index.entries)} arquivos do escopo cabe nas fontes, com o código de operações sensíveis primeiro" if found else ""
+    return found, f"só uma parte dos {len(index.entries)} {_REVIEW_NOTE}" if found else ""
 
 
 def small(index, budget):

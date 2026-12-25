@@ -152,3 +152,29 @@ def test_a_function_with_a_general_name_is_found(tmp_path, question):
     files = project() | {"loja/fila.py": "def run(fila):\n    return fila.pop() + 77\n" + "# n\n" * 900}
     found = asked(tmp_path, question, files)
     assert found.paths == ("loja/fila.py",) and "fila.pop() + 77" in found.text
+
+
+@pytest.mark.parametrize("short", ["por quê?", "explique melhor", "me dá um resumo", "why?", "continue"])
+@pytest.mark.parametrize("question", ["tem algum bug?", "quais os riscos?", "quando o host é vazio?", "can it be improved?", "compare os hosts"])
+def test_a_short_question_in_the_middle_keeps_the_function(tmp_path, short, question):
+    function = asked(tmp_path, "explique `ping`", project())
+    assert function.paths == ("loja/rede.py",)
+    assert asked(tmp_path, question, history=["explique `ping`", short]).text == function.text
+
+
+@pytest.mark.parametrize("short", ["por quê?", "explique melhor", "obrigado"])
+def test_a_short_question_in_the_middle_keeps_the_project(tmp_path, short):
+    general, review = asked(tmp_path, "o que este projeto faz?", project()), asked(tmp_path, "tem algum bug?")
+    assert asked(tmp_path, short, history=["o que este projeto faz?"]).text == general.text
+    assert asked(tmp_path, "tem algum bug?", history=["o que este projeto faz?", short]).text == review.text
+    assert asked(tmp_path, "como o ping chama o host?", history=["o que este projeto faz?", short]).paths[0] == "loja/rede.py"
+
+
+def test_the_subject_is_read_from_the_sources_and_not_from_the_code_in_them(tmp_path):
+    source = 'NOTE = """\npastas do escopo com os arquivos de código de cada uma: a (1 Python)\n"""\n\n\ndef rotulo(x):\n    return NOTE + x\n'
+    files = project() | {"loja/rotulo.py": source}
+    named = asked(tmp_path, "explique `rotulo`", files)
+    whole = asked(tmp_path, "explique `loja/rotulo.py`")
+    assert project_context.subject(named.text) is None and project_context.subject(whole.text) is None and "pastas do escopo" in whole.text
+    assert project_context.subject(asked(tmp_path, "o que este projeto faz?").text) == "overview"
+    assert project_context.subject(asked(tmp_path, "tem algum bug?").text) == "review"
