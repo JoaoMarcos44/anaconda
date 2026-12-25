@@ -74,9 +74,21 @@ def implied(question):
 
 
 def implied_function(index, _names, question):
-    """The function that a question names without parentheses, as in `o que faz fechar?`, when the scope has it."""
+    """The function that a question names without parentheses, as in `o que faz fechar?`, when the scope has it.
+
+    `como funciona o config?` is less clear. A name that only the tests declare, or that many places declare, is there an
+    ordinary word, and the files about it answer better.
+    """
     words = implied(question)
-    return words and (_homonyms(index, words) or _called(index, words, " ".join(f"`{word}`" for word in words), required=False)) or None
+    found = words and (_homonyms(index, words) or _called(index, words, " ".join(f"`{word}`" for word in words), required=False)) or None
+    if found is None or not _after_article(question):
+        return found
+    target, _source, others, crowd = found
+    return None if crowd or all(is_test_path(item.path) for item in (target, *(item for item, *_ in others))) else found
+
+
+def _after_article(question):
+    return any(re.search(r"(?i:\b(?:os?|as?|uma?|el|las?|una?))[ \t]+\w+$", match[0]) for match in _IMPLIED.finditer(question))
 
 
 def types(path, source, name, *, associated=False):
