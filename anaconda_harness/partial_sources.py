@@ -11,7 +11,7 @@ from .context_callers import (
     _oversized_definitions, _oversized_note, _read_all, _same_name_note, _with_companions,
 )
 from .context_files import _cited_path
-from .other_definitions import SUFFIXES as OTHER_SUFFIXES
+from .other_definitions import ALONE_SUFFIXES
 from .question_target import _Frame
 from .question_focus import named_words
 from .question_usage import asked_usage, asks_about_tests, asks_comparison
@@ -97,7 +97,7 @@ def _oversized_context(index, revision, budget, path, names):
 def _named_in_file(revision, files, name, budget, full=None):
     """The definitions with this name in the one cited file, when no parser of the language proves an excerpt."""
     (path, source), = files.items()
-    if PurePosixPath(path).suffix.casefold() not in OTHER_SUFFIXES:
+    if PurePosixPath(path).suffix.casefold() not in ALONE_SUFFIXES:
         return None
     found = _named(question_focus.definitions(path, source), name, exact=True)
     context = _definition_alone(revision, found[0], source, budget) if found else None

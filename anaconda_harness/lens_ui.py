@@ -5,7 +5,7 @@ import re
 
 from . import classes, console_ui, investigations, lenses, report_ui, theme
 from .display import Cancelled, safe_text as _safe
-from .i18n import tr, word
+from .i18n import language, tr, word
 from .inspection import require_finding_directory
 from .ledger import classify_finding
 from .snapshot import repository_root
@@ -45,10 +45,10 @@ def _rich_list(session) -> None:
         if push:
             indent = 4
             blocks += [Spans((marker, ("accent", item.id))),
-                       Spans((("", "    "), ("title", _safe(item.title))), hang=4)]
+                       Spans((("", "    "), ("title", tr(_safe(item.title)))), hang=4)]
         else:
             blocks.append(Spans((marker, ("accent", item.id + " " * (column - theme.cells(item.id) + 2)),
-                                 ("title", _safe(item.title))), hang=indent))
+                                 ("title", tr(_safe(item.title)))), hang=indent))
         blocks += [Spans((("", " " * indent), ("muted", cwes)), hang=indent),
                    Spans((("", " " * indent), ("", tr(_safe(item.summary)))), hang=indent)]
     emit(*blocks, Line(""), Field("Lentes ativas", _active(session)))
@@ -61,7 +61,7 @@ def _list(session) -> None:
     blocks = []
     for item in lenses.load():
         cwes = ", ".join(f"CWE-{c}" for c in item.cwes)
-        blocks.append(Spans((("", "  "), ("accent", item.id), ("muted", " · "), ("title", _safe(item.title)),
+        blocks.append(Spans((("", "  "), ("accent", item.id), ("muted", " · "), ("title", tr(_safe(item.title))),
                              ("muted", f" · {cwes}")), hang=6))
         blocks.append(Spans((("", "      "), ("", tr(_safe(item.summary)))), hang=6))
     emit(*blocks, Field("Lentes ativas", _active(session)))
@@ -216,7 +216,11 @@ def handle_lenses(session, arg: str | None) -> None:
         session.lenses = ()
         emit(Field("Lentes ativas", _active(session)))
     else:
-        raise ValueError("Use /lentes, /lentes auto, /lentes off ou /lentes --cobertura.")
+        try:
+            classes.resolver(mode)
+        except ValueError:
+            raise ValueError("Use /lentes, /lentes auto, /lentes off ou /lentes --cobertura.") from None
+        raise ValueError(f"Para aplicar a lente de uma classe, use /investigar {_safe(mode)}.")
 
 
 # Catalog values on screen (the catalog and the JSON keep their keys).
@@ -228,8 +232,13 @@ _FAMILIES = {"concorrencia": "concorrência", "injecao": "injeção", "desserial
              "recursos_dos": "recursos e DoS", "config_deps": "configuração e dependências"}
 
 
+def _class_title(entry: dict) -> str:
+    """The catalog has the official English name of each class and a Portuguese title for most of them."""
+    return entry["nome"] if language() == "en" else entry.get("titulo_pt") or entry["nome"]
+
+
 def _record(entry: dict) -> None:
-    title = entry.get("titulo_pt") or entry["nome"]
+    title = _class_title(entry)
     if _rich():
         family = entry["familia"]
         emit(Title(_safe(entry["id"]), note=_safe(title), lead=False),
@@ -246,9 +255,9 @@ def _summary(session, resolution) -> None:
     """The lens in one human sentence; the text sent to the model stays behind ``detalhes``."""
     lens, entry = resolution.lens, resolution.entry
     target = _safe(entry["id"] if entry else resolution.target)
-    title = _safe((entry.get("titulo_pt") or entry["nome"]) if entry else lens.title)
+    title = _safe(_class_title(entry) if entry else tr(lens.title))
     emit(Spans((("accent", target), ("muted", " · "), ("title", title))),
-         Line(f"Lente {lens.id}: {_safe(lens.summary)}"),
+         Line(f"Lente {lens.id}: {tr(_safe(lens.summary))}"),
          Note(f"Lente {lens.id} ativada. Ativas agora: {_active(session)}. /plano e /auditar vão usá-las.", "ok"),
          Line(f"Para ver o texto completo da lente, use /investigar {target} detalhes.", "muted"))
 
@@ -271,13 +280,19 @@ def handle_investigate(session, arg: str, *, authorized: bool = False) -> None:
         session.lenses = ()
         emit(Field("Lentes ativas", _active(session)))
         return
-    if not parts or len(parts) > 2 or (len(parts) == 2 and parts[1].casefold() not in {"criar", "detalhes"}):
+    option = parts.pop().casefold() if len(parts) > 1 and parts[-1].casefold() in {"criar", "detalhes"} else ""
+    if not parts:
         raise ValueError("Use /investigar CWE-n|CAPEC-n|VRT|FAMÍLIA [criar|detalhes] ou /investigar off.")
-    details = len(parts) == 2 and parts[1].casefold() == "detalhes"
-    resolution = classes.resolver(parts[0])
+    details, asked = option == "detalhes", " ".join(parts)  # A name may have more words, such as `sql injection`.
+    try:
+        resolution = classes.resolver(asked)
+    except ValueError:
+        raise ValueError(f"Classe fora do catálogo: {_safe(asked)[:80]}. Use CWE-n, CAPEC-n, um nome comum, como sql injection, ou uma família: "
+                         f"{', '.join(sorted(classes._families()))}.") from None
     if resolution.lens is not None:
-        if len(parts) == 2 and not details:
-            raise ValueError("Esta classe tem lente; use /investigar CLASSE sem criar para ativá-la.")
+        if option and not details:
+            raise ValueError(f"Esta classe tem lente. Para ativá-la, use /investigar {_safe(asked)}. "
+                             "Para registrar um caso, use /caso-criar ARQUIVO_JSON.")
         if details:  # reading the text never changes what /plano and /auditar send
             if resolution.entry is not None:
                 _record(resolution.entry)
@@ -286,7 +301,7 @@ def handle_investigate(session, arg: str, *, authorized: bool = False) -> None:
             if lens in session.lenses:
                 emit(Note(f"Lente {lens} já está ativa.", "info"))
             else:
-                emit(Note(f"Lente {lens} não foi ativada. Para ativá-la: /investigar {_safe(parts[0])}.", "info"))
+                emit(Note(f"Lente {lens} não foi ativada. Para ativá-la: /investigar {_safe(asked)}.", "info"))
             return
         session.lenses = tuple(dict.fromkeys([*session.lenses, resolution.lens.id]))
         _summary(session, resolution)
@@ -299,10 +314,11 @@ def handle_investigate(session, arg: str, *, authorized: bool = False) -> None:
     if resolution.human:
         emit(Note("Esta classe depende de execução ou de contexto externo: vira hipótese para verificação humana. "
                   "Use /investigar " + _safe(resolution.target) + " criar para registrar um caso local.", "info"))
-        if len(parts) == 2:
+        if option:
             _create_hypothesis(session, resolution.entry, authorized=authorized)
-    elif len(parts) == 2:
-        raise ValueError("Somente classes dinâmicas ou não aplicáveis viram caso de hipótese.")
+    elif option:
+        raise ValueError("Somente classes dinâmicas ou não aplicáveis viram caso de hipótese. "
+                         "Para registrar outro caso, use /caso-criar ARQUIVO_JSON.")
     else:
         line = next((l for l in classes.coverage() if l["familia"] == resolution.family), None)
         if line is not None:
@@ -312,11 +328,10 @@ def handle_investigate(session, arg: str, *, authorized: bool = False) -> None:
 
 
 def handle_classify(session, arg: str) -> None:
-    parts = arg.split()
-    if len(parts) != 2:
+    finding_id, _, class_name = arg.strip().partition(" ")
+    if not class_name.strip():
         raise ValueError("Use /classificar ID_DO_ACHADO CLASSE.")
-    finding_id, class_name = parts
-    schema, ident = classes.normalize(class_name)
+    schema, ident = classes.normalize(classes.written(class_name))
     root = repository_root(session.repo)
     finding_id = resolve_finding_id(session.data_dir, finding_id, repository=root)  # screens show the short ID
     require_finding_directory(session.data_dir, root, finding_id, directory=session.repo)

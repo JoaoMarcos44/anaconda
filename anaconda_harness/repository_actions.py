@@ -369,11 +369,23 @@ def _select_review(repo, data_dir, index, targets, configs, budget, render):
 def _lens_ids(values) -> list[str]:
     if not values:
         return []
-    from . import lenses  # lazy: the lens catalog is large and most commands never read it
-    try:
-        return list(dict.fromkeys(lenses.lens(value).id for value in values))
-    except KeyError as exc:
-        raise ValueError(exc.args[0]) from None
+    from . import classes, lenses  # lazy: the lens catalog is large and most commands never read it
+
+    def chosen(value):
+        try:
+            return lenses.lens(value).id
+        except KeyError:
+            pass
+        try:
+            found = classes.resolver(value).lens
+        except ValueError:
+            found = None
+        if found is None:
+            raise ValueError(f"Lente desconhecida: {display_path(value)[:80]}. Use CWE-n, um nome comum, como sql injection, "
+                             f"ou uma destas: {', '.join(item.id for item in lenses.load())}.")
+        return found.id
+
+    return list(dict.fromkeys(chosen(value) for value in values))
 
 
 def _lens_selection(index) -> tuple[list[str], dict, bool]:

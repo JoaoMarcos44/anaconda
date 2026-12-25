@@ -126,6 +126,8 @@ _EXTENSION_LANGUAGES = {
 }
 
 # JavaScript is read with the TypeScript rules: the syntax is the same without the types, plus require().
+# Languages whose functions are found in the text, without a parser that follows what they use.
+C_SUFFIXES = (".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx")
 SCRIPT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 
 _FILENAME_LANGUAGES = {
