@@ -18,6 +18,9 @@ _MAX_STATEMENT = 400  # lines
 _NAME = r"[^\W\d]\w*"
 _MARK, _TYPE_MARK, _STATEMENT_MARK = (re.compile(text) for text in (r"[(\[{;}=)\]]", r"[(\[{;}]", r"[(\[{;})\]]"))
 
+# `[Authorize]` in C#, `#[inline]` in Rust and PHP. The other languages write `@Transactional`.
+_BRACKETED = {".cs": "", ".php": "#", ".rs": "#"}
+_ANNOTATION_NAME = re.compile(r"@(?!file:)(?:\w+:)?[\w.$]+$")
 _CS_TYPE = re.compile(rf"[ \t]*(?:(?:{_NAME})[ \t]+)*?(?:class|struct|interface|enum|record(?:[ \t]+(?:class|struct))?)[ \t]+(?P<name>{_NAME})")
 _CS_ATTRIBUTES = re.compile(r"[ \t]*\[[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]")
 _CS_CALL = re.compile(rf"(?P<name>{_NAME})[ \t]*(?:<[^()<>]*(?:<[^()<>]*(?:<[^()<>]*>[^()<>]*)*>[^()<>]*)*>)?[ \t]*\(")
@@ -196,10 +199,47 @@ def _declared(suffix, masked, pairs, number, text, owner):
     return (name["name"] or name["quoted"], span) if span else None
 
 
+def _annotation_line(suffix, masked, opens, line):
+    """The first line of the attributes or annotations that alone fill `line` up to its end, or None."""
+    text = masked[line - 1].rstrip()
+    while text:
+        if text[-1] in ")]" and (place := opens.get((line, len(text) - 1))):
+            bracket, line = text[-1], place[0]
+            inside, text = masked[line - 1][place[1] + 1:].lstrip(), masked[line - 1][:place[1]].rstrip()
+        else:
+            bracket = ""
+        if (mark := _BRACKETED.get(suffix)) is not None:
+            if bracket != "]" or inside.startswith(("assembly:", "module:")) or not text.endswith(mark):
+                return None
+            text = text.removesuffix(mark).rstrip()
+        elif bracket == "]" or (named := _ANNOTATION_NAME.search(text)) is None:
+            return None
+        else:
+            text = text[:named.start()].rstrip()
+    return line
+
+
+def first_line(suffix, masked, opens, number):
+    """Where the attributes above a declaration start, or its own line. They can decide who may call it.
+
+    `[Authorize]` and `@Throws` apply to the next declaration even across comments and blank lines. `opens` maps each
+    closing bracket to the one that it closes.
+    """
+    first = line = number
+    while line > max(1, number - _MAX_SIGNATURE):
+        line -= 1
+        if masked[line - 1].strip():
+            if (start := _annotation_line(suffix, masked, opens, line)) is None:
+                break
+            first = line = start
+    return first
+
+
 def find(suffix, masked):
-    """[(owner, name, first line, line of the body, last line, columns of the body)] in source order."""
+    """[(owner, name, line, line of the body, last line, columns of the body, first line of its attributes)] in source order."""
     masked = [text.replace("\xa0", " ").replace("\ufeff", " ") for text in masked]
     pairs, found, containers, number = bracket_pairs(masked), [], [], 1
+    opens = {close: opened for opened, close in pairs.items()}
     while number <= len(masked):
         while containers and containers[-1][1] < number:
             containers.pop()
@@ -219,7 +259,8 @@ def find(suffix, masked):
             containers.append(opened)
         elif declared := _declared(suffix, masked, pairs, number, text, containers[-1][0] if containers else None):
             name, ((line, left), (last, right)) = declared
-            found.append((containers[-1][0] if containers else "", name, number, line, last, (left, right)))
+            start = first_line(suffix, masked, opens, number)
+            found.append((containers[-1][0] if containers else "", name, number, line, last, (left, right), start))
             number = last
         number += 1
     return found

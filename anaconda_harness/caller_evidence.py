@@ -437,7 +437,7 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
     owner, _, callee_leaf = callee.replace("::", ".").rpartition(".")
     source = _normalized(source)
     lines = source.split("\n")
-    wanted = set(range(caller.first, caller.signature_end + 1))
+    wanted = set(range(caller.start, caller.signature_end + 1))
     exports = {}
     function = None
     if caller.path.casefold().endswith(".py"):

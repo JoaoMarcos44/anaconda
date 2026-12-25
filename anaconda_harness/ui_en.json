@@ -246,6 +246,8 @@
  "Configurada": "Configured",
  "Configuração indisponível no commit permitido.": "The configuration is not available in the allowed commit.",
  "Configurações explícitas": "Explicit configuration files",
+ "Configurações explícitas: ativas.": "Explicit configuration files: on.",
+ "Configurações explícitas: desativadas.": "Explicit configuration files: off.",
  "Configurações explícitas: {}": "Explicit configuration files: {0}",
  "Configure {} com o checksum do binário da distribuição ou do manifesto oficial verificado.": "Set {0} to the checksum of the binary in the distribution or in the verified official manifest.",
  "Confira a raiz externa em uma consulta separada da inclusão de evidência.": "Check the external root in a separate query, not while adding evidence.",

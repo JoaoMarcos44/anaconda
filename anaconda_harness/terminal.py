@@ -20,7 +20,7 @@ from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .development_intent import keep_local, request_intent
 from .display import Cancelled, activity, print_answer, repository_hint, safe_text as _safe
-from .i18n import tr, usage as tr_usage
+from .i18n import say, tr, usage as tr_usage
 from .inspection import repository_report
 from .languages import filter_argument, language_for
 from .local_tools import doctor
@@ -360,8 +360,8 @@ class Session:
                      Field("Sem envio registrado", len(self.paths) - len(old)),
                      Field("Sem versão do arquivo", legacy))
             else:
-                print(f"Elegíveis: {len(self.paths)}   Mesmo conteúdo: {same}   Alterados: {changed}")
-                print(f"Sem envio registrado: {len(self.paths) - len(old)}   Sem versão do arquivo: {legacy}")
+                say(f"Elegíveis: {len(self.paths)}   Mesmo conteúdo: {same}   Alterados: {changed}")
+                say(f"Sem envio registrado: {len(self.paths) - len(old)}   Sem versão do arquivo: {legacy}")
         else:
             {"/indexar": _show_index, "/politica": _show_policy,
              "/privacidade": _show_privacy}[command](result)

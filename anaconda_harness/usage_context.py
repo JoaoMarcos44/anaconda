@@ -136,7 +136,7 @@ def _sites(index, files, found, name, targets, deadline):
                 source, definition, target.name, target_path=target.path, targets=links))), None)
             proven = rows is not None or linked
             if rows is None:
-                rows = {**_definition_rows(source, definition, 0), **_window(lines, uses, definition.first, definition.last)}
+                rows = {**_definition_rows(source, definition, 0), **_window(lines, uses, definition.start, definition.last)}
             sites.append(_Site(definition, rows, source, frozenset(uses), proven))
     return sorted(sites, key=lambda site: (_is_test(site.definition.path), not site.proven)), complete
 

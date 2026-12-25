@@ -354,3 +354,18 @@ def test_hostile_text_does_not_slow_the_catalogue(portuguese):
             i18n.usage(text)
     assert time.perf_counter() - started < 5
     assert i18n.tr("Answer" + "x" * 5000) == "Answer" + "x" * 5000
+
+
+@pytest.mark.parametrize("rich", [False, True], ids=["plain", "rich"])
+def test_the_state_of_the_configuration_files_is_in_english(english, request, capsys, rich):
+    """The state is one word put into the message. It stayed in Portuguese: `Explicit configuration files: ativas.`"""
+    from anaconda_harness.terminal import Session
+
+    if rich:
+        request.getfixturevalue("rich_tty")
+    session = Session()
+    for value in ("on", "off"):
+        session.execute(f"/config {value}")
+        shown = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
+        assert re.search(rf"Explicit configuration files:? +{value}\.", shown), shown
+        assert "ativas" not in shown
