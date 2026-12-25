@@ -1,6 +1,7 @@
 """Offline, source-only investigations against synthetic commits."""
 import hashlib
 import json
+from pathlib import PurePosixPath
 
 import pytest
 
@@ -115,6 +116,22 @@ def test_language_fairness_precedes_the_file_cap(tmp_path, capsys):
     assert len(report["coverage"]["scanned"]) == snapshot.MAX_FILES
     assert report["coverage"]["skipped"]["file_limit"] == 5
     assert report["forensics"]["eligible_languages"] == {"Python": snapshot.MAX_FILES + 4, "Rust": 1}
+
+
+def test_build_and_style_files_do_not_push_out_the_code_that_rules_check(tmp_path, capsys):
+    """The package has the finding. Its files are larger than the makefiles and pages around it."""
+    files = {f"certs/{n:02}/Makefile": "all:\n\ttrue\n" for n in range(16)}
+    files |= {f"docs/{n:02}/page.html": "<p>text</p>\n" for n in range(8)}
+    files |= {f"docs/{n:02}/style.css": "p { margin: 0 }\n" for n in range(8)}
+    files |= {f"shop/part{n:02}.py": f"def part{n:02}(value):\n    return value + {n}\n" for n in range(24)}
+    files["shop/orders.py"] = "def order(total):\n    assert total > 0\n    return total\n" + "# note\n" * 40
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    fixture_repository(repo, files, "build files")
+    report = _run(capsys, repo, profile, ["--analyze"], scope=".")
+    assert [(item["rule_id"], item["path"], item["line"]) for item in report["findings"]] == [("ANA104", "shop/orders.py", 2)]
+    scanned = report["coverage"]["scanned"]
+    assert len(scanned) == snapshot.MAX_FILES and sum(path.endswith(".py") for path in scanned) == 25
+    assert {PurePosixPath(path).suffix for path in scanned} == {"", ".html", ".css", ".py"}
 
 
 def test_explicit_python_rule_remains_scoped_to_python(mixed, capsys):
