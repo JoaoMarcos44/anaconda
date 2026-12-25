@@ -169,3 +169,20 @@ def test_a_project_without_any_help_shows_what_it_is(tmp_path):
     source = GitScope(tmp_path / "repo", ".", tmp_path / "p")
     assert asked(source, "how to install it?").notes[0].startswith("pastas do escopo")
     assert asked(source, "quais são as dependências?").notes[0] == "nenhum pacote de fora do projeto importado nos 40 arquivos lidos"
+
+
+@pytest.mark.parametrize("question, topics", [
+    ("como o servidor inicia?", None), ("how does the server start?", None), ("como o módulo principal inicia?", None), ("how is the worker launched?", None),
+    ("tem erro na configuração?", None), ("there are problems in the setup?", None), ("a instalação tem algum risco?", None), ("quais os bugs do build?", None),
+    ("como eu inicio o servidor?", ("run",)), ("como iniciar o servidor?", ("run",)), ("how do I start the server?", ("run",)), ("como o projeto roda?", ("run",)), ("how does the app start?", ("run",)),
+    ("em qual porta o servidor roda?", ("config",)), ("where is it configured?", ("config",)),
+])
+def test_what_the_code_does_by_itself_is_not_how_to_use_it(question, topics):
+    assert howto_context.asked(question) == topics
+
+
+def test_how_the_server_starts_sends_its_code(project, tmp_path):
+    files = FILES | {"loja/servidor.py": "class Servidor:\n    def iniciar(self, porta):\n        self.socket = abrir(porta)\n        return self\n" + "# x\n" * 900}
+    fixture_repository(tmp_path / "repo", files, "Projeto")
+    found = asked(GitScope(tmp_path / "repo", ".", tmp_path / "p"), "como o servidor inicia?")
+    assert found.paths[0] == "loja/servidor.py" and "abrir(porta)" in found.text

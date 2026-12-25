@@ -56,6 +56,9 @@ _OTHERS = frozenset("""comando comandos command commands local localmente locall
     which where what how mostre mostra show explique explica explain diga tell cade donde cual cuales pra lista listar listed liste list correto correta certa jeito maneira forma way ways seria would docker compose container definir definidas definidos set sets setar passar pass defaults default padrao""".split())
 _FIRM = re.compile(r"\b(?:os|the|all|todos os|estos|los|seus|its|those|meus)\s+(?:\w+\s+)?(?:testes|tests|pruebas)\b|\b(?:o|the|este|esse|this|deste|do|el|meu|my|no|a|esta|essa)\s+(?:projeto|project|proyecto|servidor|server|"
                    r"aplicacao|aplicativo|app|application|sistema|system|programa|program|build|site|api)\b")
+# `como o servidor inicia?` asks what the code does. `como eu inicio o servidor?` and `como o projeto roda?` ask how to use it.
+_BY_ITSELF = re.compile(r"\bcomo (?:o|a|os|as|el|la|los|las) ((?:\w+ ){1,3}?)(?:inicia|rod[ae]|execut[ae]|sobe|arranca|ejecuta)m?\b|"
+                        r"\bhow (?:does|do|is|are) (?:the|an?) ((?:\w+ ){1,3}?)(?:start|run|launch|serve)(?:s|ed)?\b")
 _FENCE = re.compile(r" {0,3}(```+|~~~+)")
 _HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(\S.*)")
 _NAMED_FILES = {
@@ -102,7 +105,11 @@ def _parsed(question):
     folded = _folded(question)
     if not _ASKS.match(folded) or _MEANING.search(folded) or project_context._PART.search(question):
         return None
+    if set(re.findall(r"\w+", folded)) & project_context._REVIEW:
+        return None  # `tem erro na configuração?` needs the code
     found = [name for name, words in _TOPICS.items() if words.search(folded)]
+    if found == ["run"] and (alone := _BY_ITSELF.search(folded)) and not {*(alone[1] or alone[2]).split()} & {*project_context._PROJECT, "app"}:
+        return None
     if "env" in found:
         found = ["env"]
     elif len(found) > 1 and "run" in found and found != ["install", "run"]:

@@ -17,9 +17,10 @@ from .partial_sources import _attach_citations
 from .privacy import display_path, privacy_flags
 from .question_focus import named_words
 from .question_target import _SOURCE_SUFFIXES
-from .review_order import is_test
+from .review_order import _ASIDE, _TESTS, is_test
 
 NOTE = "arquivos de código da pasta "  # `word_context.changes_subject` looks for it
+_NOT_THE_PROJECT = _ASIDE | _TESTS
 _MOST_FOLDERS = 3
 _MOST_TRIED = 16
 _MOST_NAMES = 60
@@ -31,6 +32,12 @@ _AND = re.compile(rf"(?i)(?:[ \t]*,[ \t]*|[ \t]+(?:e|and|y|ou|or)[ \t]+)(?:{_NOU
 _BEFORE = re.compile(rf"(?i)(?<![\w/@.+-])(?!(?:os?|as?|the|n[ao]s?|d[ao]s?|uma?|this|that|each|every|est[ae]|ess[ae]|n?est[ae]|el|la|una?|cada|qual|which|que)\b){_PATH}[ \t]+{_NOUN}\b")
 _SLASHED = re.compile(r"(?<![\w/.:@+-])[`\"']?((?:\./)?[\w@.+-]+(?:/[\w@.+-]+)+)/?[`\"']?(?![\w/])")
 _TRAILING = re.compile(r"(?<![\w/.:@+-])[`\"']?([\w@.+-]+)/[`\"']?(?![\w/])")
+
+
+def _by_the_way(question):
+    """The bare words before `folder` or `module`, which can also be what kind of folder it is: `the static folder`, `the main module`."""
+    said = {match[1] for pattern in (_AFTER, _SLASHED, _TRAILING) for match in pattern.finditer(question)}
+    return {match[1] for match in _BEFORE.finditer(question) if match[0][0] not in "`\"'"} - said
 
 
 def asked(question):
@@ -49,7 +56,7 @@ def folders(paths, question):
     """([the folders that a question names], the question without them). A name that none or many folders have does not count."""
     names = asked(question) or ()
     known = {"/".join(parts[:end]) for path in paths if (parts := path.split("/")[:-1]) for end in range(1, len(parts) + 1)} if names else ()
-    result, rest = [], question
+    result, rest, loose = [], question, _by_the_way(question)
     for name in names:
         found = [name] if name in known else ([path for path in known if f"/{path}".endswith(f"/{name}")]
                                               or [path for path in known if f"/{path}".casefold().endswith(f"/{name.casefold()}")])
@@ -59,6 +66,8 @@ def folders(paths, question):
         found = [path for path in found if not any(path.startswith(other + "/") for other in found)]
         if len(found) != 1 or any(f"/{path}".casefold().endswith(f"/{name.casefold()}") for path in paths):
             continue
+        if name in loose and set(found[0].casefold().split("/")[:-1]) & _NOT_THE_PROJECT:
+            continue  # `examples/tutorial/static` is not the static folder of the project
         if found[0] not in result:
             result.append(found[0])
         rest = re.sub(rf"(?i)(?:\b{_NOUN}[ \t]+)?[`\"']?(?<![\w/])(?:\./)?{re.escape(name)}/?(?!\w)[`\"']?(?:[ \t]+{_NOUN}\b)?", " ", rest)
