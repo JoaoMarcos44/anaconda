@@ -72,6 +72,14 @@ def _spans(files, repo):
     return found
 
 
+def comment_above(lines, first):
+    """The numbers of the lines of the comment that ends right above a line."""
+    start = first
+    while start > 1 and _COMMENT.match(lines[start - 2]):
+        start -= 1
+    return range(start, first)
+
+
 def outlined(files, repo, terms):
     """The outline of each file."""
     spans = _spans(files, repo)

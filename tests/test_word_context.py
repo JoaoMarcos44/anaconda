@@ -133,3 +133,42 @@ def test_a_change_request_reads_the_files_it_is_about(tmp_path):
     index = snapshot.inventory(tmp_path / "repo", ".")
     order = [path for path, _ in word_ranking.ranked(index, index.entries, "melhore a validação da senha").files]
     assert order[0] == "loja/auth.py" and scope_lookup.exceeds_capture(index, list(index.entries))
+
+
+NOISE = "".join(f"\nTYPE passo{n}(int itens) {{\n" + f"    itens = itens + {n};\n" * 12 + "}\n" for n in range(60))
+
+
+@pytest.mark.parametrize("suffix, comment, head", [
+    (".go", "// Quiesce drops every expired key.\n// It is safe to call twice.\n", "func quiesce(int db) {"),
+    (".rs", "/// Drops every expired key.\n#[inline]\n", "pub fn quiesce(db: u8) -> u8 {"),
+    (".java", "/**\n * Drops every expired key.\n *\n * @param db the store\n */\n@Final\n", "int quiesce(int db) {"),
+    (".kt", "/**\n * Drops every expired key.\n */\n", "fun quiesce(db: Int): Int {"),
+    (".js", "/* Drops every expired key. */\n", "function quiesce(db) {"),
+    (".c", "/* Drops every\n * expired key. */\n", "int quiesce(int db) {"),
+    (".php", "/** Drops every expired key. */\n", "function quiesce($db) {"),
+])
+def test_the_comment_above_a_function_says_what_it_does(tmp_path, suffix, comment, head):
+    kinds = {".go": "func", ".rs": "fn", ".kt": "fun", ".js": "function", ".php": "function"}
+    noise = NOISE.replace("TYPE", kinds.get(suffix, "int")).replace("int itens", {".rs": "itens: u8", ".kt": "itens: Int", ".js": "itens", ".php": "$itens"}.get(suffix, "int itens"))
+    source = ("<?php\n" if suffix == ".php" else "") + noise + "\n" + comment + head + "\n    db = db - 77;\n    return db;\n}\n" + noise.replace("passo", "outro")
+    files = {f"z/loja{suffix}": source} | {f"a/m{n}.py": f"def outra_{n}():\n    return {n}\n" * 90 for n in range(40)}
+    found = asked(tmp_path, "how are expired keys dropped?", files=files)
+    assert found.paths[0] == f"z/loja{suffix}" and "db = db - 77;" in found.text and "expired key" in found.text
+    first = source.split("\n").index(head) + 1
+    assert set(range(first - comment.count("\n"), first + 3)) <= set(lines(found, f"z/loja{suffix}"))
+
+
+def test_a_long_comment_goes_from_its_beginning(tmp_path):
+    comment = "// Quiesce drops every expired key.\n" + "// more about it\n" * 60
+    files = {"z/loja.go": "package a\n" + NOISE.replace("TYPE", "func") + "\n// apart, of another thing\n\n" + comment + "func quiesce(int db) {\n    db = db - 77;\n}\n"}
+    found = asked(tmp_path, "how are expired keys dropped?", files=files | {f"a/m{n}.py": f"def outra_{n}():\n    return {n}\n" * 90 for n in range(40)})
+    assert "drops every expired key" in found.text and "db = db - 77;" in found.text and found.text.count("more about it") == 14 and "apart, of" not in found.text
+
+
+@pytest.mark.parametrize("piece", ["// a\n", " * a\n", "#\n", "/*\n"])
+def test_a_file_of_comments_is_outlined_fast(piece):
+    from anaconda_harness import file_overview
+    rows = (piece * (200_000 // len(piece))).split("\n")
+    started = time.monotonic()
+    assert len(file_overview.comment_above(rows, len(rows))) == len(rows) - 1
+    assert time.monotonic() - started < 1
