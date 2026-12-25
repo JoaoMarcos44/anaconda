@@ -83,7 +83,7 @@ def test_console_sends_quoted_phrases_to_the_patch_preview_unchanged(tmp_path, r
          "--ledger-dir", str(profile)], cwd=repo, input=f"/implementar {request_text}\n\n/sair\n",
         text=True, encoding="utf-8", capture_output=True, timeout=40, check=True,
     )
-    assert f"Prompt: {expected.bytes} bytes UTF-8" in result.stdout
+    assert f"Prompt: {expected.bytes:,} bytes UTF-8" in result.stdout
     assert "Cancelled. Nothing was sent." in result.stdout
     assert not profile.exists()
 

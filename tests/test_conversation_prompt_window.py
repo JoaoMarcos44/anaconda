@@ -190,7 +190,7 @@ def test_guide_preserves_header_and_complete_command_rows_in_order():
     opaque = conversation._OPAQUE_ARGUMENT
     commands = [(name, usage) for name, (usage, _) in ENGLISH_HELP.items() if name not in {"/window", "/skills", "/forensics"}]
     expected = [f"{name} {usage}".rstrip() for name, usage in commands if not opaque.search(usage)]
-    expected.append("With local ID/JSON: " + " ".join(name for name, usage in commands if opaque.search(usage)))
+    expected.append("With ID/JSON: " + " ".join(name for name, usage in commands if opaque.search(usage)))
     # Commands taking local record IDs, including /patches, appear by name only.
     assert len(rows) == len(expected) == 43
     assert "/patches" in rows[-1].split() and "PATCH_ID" not in conversation._GUIDE

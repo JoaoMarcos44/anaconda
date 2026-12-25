@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from anaconda_harness import theme
-from anaconda_harness.answer_ui import answer_blocks, citation
+from anaconda_harness import answer_ui, theme
+from anaconda_harness.answer_ui import answer_blocks, citation, codes
 
 COLOUR = theme.Mode(rich=True, color=True, width=60)
 PLAIN = theme.Mode(rich=True, color=False, width=60)
@@ -70,9 +70,60 @@ def test_tables_align_and_keep_escaped_bars_and_missing_cells():
     assert [line.rstrip() for line in lines] == ["  Caso   Valor", "  ─────  ─────", "  a | b  x", "  só um", "  fim"]
 
 
-def test_a_table_wider_than_the_terminal_stays_as_typed():
-    answer = f"| {'a' * 40} | {'b' * 40} |\n|---|---|\n| 1 | 2 |"
-    assert re.sub(r"\s+", "", shown(answer)) == re.sub(r"\s+", "", answer)
+def test_a_table_wider_than_the_terminal_wraps_inside_its_columns():
+    lines = shown("| Arquivo | Problema | Linha |\n|---|---|--:|\n| src/loja.py | aceita desconto acima de cem e devolve um valor negativo | 12 |\n| b.py | nada | 3 |").splitlines()
+    assert [line.rstrip() for line in lines] == [
+        "  Arquivo      Problema                                Linha", "  ───────────  ──────────────────────────────────────  ─────", "  src/loja.py  aceita desconto acima de cem e devolve     12",
+        "               um valor negativo", "", "  b.py         nada                                        3"]
+
+
+@pytest.mark.parametrize("line, cells", [("| a | b |", ["a", "b"]), ("a | b", ["a", "b"]), ("| a | |", ["a", ""]), ("| a |  | c |", ["a", "", "c"]), ("||a||", ["", "a", ""]), ("| \\| |", ["|"]), ("| x \\|", ["x |"]), ("|", [""])])
+def test_the_cells_of_a_row(line, cells):
+    assert answer_ui._row(line) == cells
+
+
+def test_a_table_becomes_a_list_in_a_narrow_terminal():
+    narrow = theme.Mode(rich=True, color=True, width=30)
+    lines = shown("| Arquivo | Problema | Linha |\n|---|---|---|\n| src/loja.py | aceita desconto acima de cem | 12 |\n| b.py | | 3 |", narrow).splitlines()
+    assert lines == ["  src/loja.py", "    Problema: aceita desconto", "      acima de cem", "    Linha: 12", "", "  b.py", "    Linha: 3"]
+
+
+def test_every_word_of_a_wide_table_stays():
+    answer = f"| {'a' * 40} | {'b' * 40} |\n|---|---|\n| um<br>dois | `x` |"
+    text = re.sub(r"\s+", "", shown(answer))
+    assert text.count("a") == 40 and text.count("b") == 40 and "umdois" in text and "x" in text
+    assert "|" in shown(answer, PLAIN) or "um" in shown(answer, PLAIN)
+
+
+def test_numbers_align_to_the_right_when_the_table_says_so():
+    lines = shown("| n | v |\n|--:|---|\n| 5 | a |\n| 1234 | b |").splitlines()
+    assert lines[0] == "     n  v" and lines[2] == "     5  a" and lines[3] == "  1234  b"
+
+
+def test_a_quote_keeps_its_bar_on_every_line():
+    lines = shown("> uma citação comprida que passa da largura do terminal e continua\n> fim\n>> dentro").splitlines()
+    assert len(lines) == 4 and all(line.startswith("  │ ") for line in lines) and lines[-1] == "  │ │ dentro"
+    assert shown("> a", PLAIN).strip() == "> a"
+
+
+def test_emphasis_and_links():
+    assert styles("um *termo* novo")["termo"] == "class:emphasis" and shown("um *termo* novo").strip() == "um termo novo"
+    assert shown("[a doc](https://x.dev/y)").strip() == "a doc (https://x.dev/y)" and shown("[https://x.dev](https://x.dev)").strip() == "https://x.dev"
+    for text in ("a*b*c", "2 * 3 * 4", "src/*.py e *.js", "[x](javascript:alert(1))", "[x](y)", "![img](https://x.dev/a.png)", "f[i](https://x.dev)", "\\*a\\*"):
+        assert shown(text).strip() == text
+
+
+def test_each_code_block_has_its_number():
+    answer = "a\n```go\nfunc A() {\n\treturn 1\n}\n```\n- b\n  ```\n  x\n    y\n  ```\n```diff\n-a\n```\n```py\nsem fim"
+    text = theme.render_text(answer_blocks(answer, COLOUR, copy_command="/copiar"), COLOUR)
+    assert [line.strip() for line in text.splitlines() if "/copiar" in line] == ["go  /copiar 1", "/copiar 2", "diff  /copiar 3", "py  /copiar 4"]
+    assert codes(answer) == ["func A() {\n\treturn 1\n}\n", "x\n  y\n", "-a\n", "sem fim\n"] and codes("nada") == [] and codes("```\n```") == [""]
+    assert codes("\t```\n\tx\n\t\ty\n\t```") == ["x\n\ty\n"] and codes("  ```\n\tx\n  ```") == ["x\n"]  # a tab before the fence, or inside a list
+
+
+def test_a_code_block_ends_a_table():
+    lines = shown("| a |\n|---|\n| b |\n```x|y\nz\n```").splitlines()
+    assert [line.strip() for line in lines] == ["a", "─", "b", "x|y", "z"]
 
 
 def test_wide_characters_count_their_cells():
@@ -99,9 +150,10 @@ def test_every_line_fits_a_narrow_terminal(width):
 def test_hostile_answers_render_in_linear_time():
     for answer in ("`" * 100_000, "**" * 50_000, ("`a" * 990 + "\n") * 50, ("**a " * 490 + "\n") * 50, "|" * 100_000 + "\n|-|",
                    "|a" * 900 + "\n" + "|-" * 900 + "|\n" + ("|b" * 900 + "\n") * 60, "- " * 50_000, "#" * 100_000,
-                   "-" * 60_000 + "|\n" + "-" * 60_000 + "|", " " * 60_000 + "x", "```\n" * 3000, "| \\" * 20_000 + "\n|-|-|"):
+                   "-" * 60_000 + "|\n" + "-" * 60_000 + "|", " " * 60_000 + "x", "```\n" * 3000, ("[a](https://x" * 180 + "\n") * 40, ("*a " * 600 + "\n") * 40, ("[" * 1900 + "\n") * 40, "> " * 50_000, "| a |\n|---|\n" + ("| " + "b " * 900 + "|\n") * 150, "| \\" * 20_000 + "\n|-|-|"):
         started = time.perf_counter()
-        answer_blocks(answer, COLOUR)
+        answer_blocks(answer, COLOUR, copy_command="/copiar")
+        codes(answer)
         assert time.perf_counter() - started < 3, answer[:12]
 
 
