@@ -36,7 +36,7 @@ def lines(found, path):
 def test_the_function_that_answers_goes_from_a_file_larger_than_the_budget(tmp_path, question):
     found = asked(tmp_path, question)
     assert found.paths[0] == "loja/expire.py" and set(range(6, 9)) <= set(lines(found, "loja/expire.py")) and "del db[key]" in found.text
-    assert found.size_bytes <= 16_000 and found.notes[0].startswith("só uma parte do arquivo, ") and found.notes[0].endswith("loja/expire.py")
+    assert found.size_bytes <= 16_000 and found.notes[0].startswith("só uma parte das linhas destes arquivos: loja/expire.py (")
 
 
 def test_a_portuguese_question_finds_the_english_name(tmp_path):
@@ -52,7 +52,7 @@ def test_a_question_about_tests_reads_them(tmp_path):
 def test_a_follow_up_with_another_subject_changes_the_sources(tmp_path):
     first, second = "como as chaves expiram?", "onde a senha é validada?"
     assert asked(tmp_path, first, second).paths[0] == "loja/auth.py"
-    for question in ("e se a senha for vazia?", "isso é seguro?", "onde o zebralino fica?", "explique melhor", "por que isso usa password?"):
+    for question in ("e se a senha for vazia?", "isso é seguro?", "quais os casos de borda?", "como a chave é apagada?", "onde o zebralino fica?", "explique melhor", "por que isso usa password?"):
         assert asked(tmp_path, first, question).paths[0] == "loja/expire.py", question
     # A function that the question names stays the subject.
     for named in ("explique `expire_key`", "o que faz expire_key()?"):

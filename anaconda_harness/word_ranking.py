@@ -20,7 +20,7 @@ from . import question_focus, review_order, snapshot
 _SECONDS = 4.0
 _MOST_BYTES = 64 * 1024 * 1024
 _MOST_TERMS = 12
-_LONG = 20_000  # bytes: a word says less in a file longer than this
+LONG = 20_000  # bytes: a word says less in a file longer than this
 _TIMES_LONGER = 5
 _MOST_SEEN = 40
 _PARTS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
@@ -191,7 +191,7 @@ def ranked(index, known, question):
     weight, scores = _weights(frequency, len(entries)), {}
     total = sum(weight.values()) or 1
     for path, (seen, titled, around, size) in counts.items():
-        score = relevance(seen, weight, size, _LONG) + 1.5 * named(matcher, weight, _title(PurePosixPath(path)))
+        score = relevance(seen, weight, size, LONG) + 1.5 * named(matcher, weight, _title(PurePosixPath(path)))
         score += 0.4 * sum(weight.get(root, 0) for root in around)
         covered = sum(weight.get(root, 0) for root in seen.keys() | titled.keys()) / total
         scores[path] = score * covered ** 0.25 * (1 if tests else (1, 0.6, 0.35, 0.35)[group[path]])

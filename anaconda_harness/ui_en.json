@@ -1171,7 +1171,7 @@
  "só o começo das mudanças por falta de espaço (cite o arquivo): {}": "only the first changes for lack of space (cite the file): {0}",
  "só o que mudou vai para o modelo, com as linhas removidas": "only what changed goes to the model, with the removed lines",
  "só os {#} commits mais recentes desse período": "only the {0} most recent commits of that period",
- "só uma parte do arquivo, {} de {} linhas: {}": "only a part of the file, {0} of {1} lines: {2}",
+ "só uma parte das linhas destes arquivos: {}": "only a part of the lines of these files: {0}",
  "só uma parte dos {} arquivos do escopo cabe nas fontes, com o código de operações sensíveis primeiro": "only a part of the {0} files of the scope fits in the sources, with the code of sensitive operations first",
  "tentativa encerrada sem desfecho": "attempt ended without an outcome",
  "teste existente não pode ser alterado: {}": "an existing test cannot be changed: {0}",

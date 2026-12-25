@@ -299,7 +299,7 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         # An unproven follow-up must not widen the selection to the entire scope. A name with a definition is proven.
         asked = () if filenames or cited_paths else question_focus.named_words(question, _SOURCE_SUFFIXES)
         return (asked and _homonyms_context(index, revision, budget, asked, question)
-                or other_subject and word_context.another_subject(index, revision, budget, question) or previous)
+                or other_subject and word_context.another_subject(index, revision, budget, question, previous) or previous)
     cited = target
     target = _without_frames(target, index.resolution_paths)
     if any(target):
