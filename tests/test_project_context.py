@@ -129,3 +129,26 @@ def test_a_secret_does_not_block_a_general_question_about_a_part_of_the_scope(tm
     found = asked(tmp_path, "tem algum bug?", files)
     assert found.paths[0] == "loja/rede.py" and "ghp_" not in found.text and "loja/a_rede.py" not in found.paths
     assert any("possível segredo: loja/a_rede.py" in note for note in found.notes)
+
+
+@pytest.mark.parametrize("question, kind", [
+    ("por que o build falha?", None), ("por que run falha?", None), ("como melhorar o build?", None), ("qual o risco do setup?", None),
+    ("tem erro na configuração?", None), ("is there a bug in the entry point?", None),
+    ("tem algum erro?", "review"), ("por que o projeto falha?", "review"), ("revise o módulo principal", "review"), ("analise a arquitetura", "review"),
+    ("como instalar?", "overview"), ("how do I build it?", "overview"), ("o que faz a função principal?", "overview"),
+    ("o que faz a função error?", None), ("what does the show function do?", None), ("por que error falha?", None), ("por que tudo falha?", "review"),
+])
+def test_a_problem_of_one_part_is_about_that_part(question, kind):
+    assert project_context.kind(question) == kind
+
+
+def test_the_build_that_fails_is_searched_for(tmp_path):
+    files = project() | {"build.sh": "# build do pacote\nset -e\n" + "echo build\n" * 80}
+    assert asked(tmp_path, "por que o build falha?", files).paths[0] == "build.sh"
+
+
+@pytest.mark.parametrize("question", ["o que faz a função run?", "what does the run function do?", "explique o método run", "o que faz run?"])
+def test_a_function_with_a_general_name_is_found(tmp_path, question):
+    files = project() | {"loja/fila.py": "def run(fila):\n    return fila.pop() + 77\n" + "# n\n" * 900}
+    found = asked(tmp_path, question, files)
+    assert found.paths == ("loja/fila.py",) and "fila.pop() + 77" in found.text
