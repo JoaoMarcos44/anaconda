@@ -4,7 +4,7 @@ import pytest
 from anaconda_harness import snapshot, usage_context
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.experiment_data import fixture_repository
-from anaconda_harness.question_usage import asked_usage, asks_about_tests
+from anaconda_harness.question_usage import asked_again, asked_usage, asks_about_tests
 from .git_tree_support import fixture_with_git_path
 
 ASKED = [
@@ -270,6 +270,21 @@ def test_an_ordinary_word_can_be_the_name(name):
 @pytest.mark.parametrize("question", ["alguém usa isso?", "onde ela é chamada?", "posso remover arquivos?", "onde fica a configuração?", "onde o login é validado?", "por quem foi feito?", "o cache é usado como?", "is it used?", "quando o backup é executado?"])
 def test_a_question_without_a_name_stays_out(question):
     assert asked_usage(question) is None
+
+
+SHOWN = "### a.py\n 10 | def preparar(self, dados, nome=None):\n 11 |     if dados is None:\n 12 |         total(dados)\n 13 | def total(x):\n 14 |     \"\"\"Lê com parse e devolve.\"\"\"\n"
+
+
+@pytest.mark.parametrize("question", ["where is the result used?", "does anyone use the value?", "can I remove the check?", "how do I test the error?", "posso trocar a ordem?", "onde o valor é usado?", "alguém usa o resultado?",
+                                      "onde dados é usado?", "posso renomear dados?", "como testar dados?", "is nome used?", "onde a variável dados é usada?"])
+def test_a_follow_up_about_a_variable_of_the_sources_asks_no_uses(question):
+    assert asked_usage(question) is not None and asked_again(question, SHOWN) is None
+
+
+@pytest.mark.parametrize("question", ["onde total é usada?", "posso apagar total?", "onde parse é usado?", "posso apagar a Default?", "onde a função dados é usada?", "where is the function result used?", "quem usa dados?", "quem chama o fechar?",
+                                      "onde `dados` é usado?", "onde o total() é usado?", "alguém usa Default?"])
+def test_a_follow_up_about_a_function_still_asks_its_uses(question):
+    assert asked_again(question, SHOWN) == asked_usage(question) is not None
 
 
 def test_long_text_with_an_ordinary_word_stays_fast_and_is_understood():

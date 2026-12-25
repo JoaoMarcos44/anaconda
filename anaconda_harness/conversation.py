@@ -592,7 +592,7 @@ class Conversation:
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ) or revision.line is None and any(asked(question) not in (None, asked(last_question))
-                                           for asked in (usage_key, asked_changes, name_history.asked, type_context.asked_types, type_context.asked_bare, dependency_context.asked, folder_context.asked, howto_context.asked_firmly, document_context.asked)) or (
+                                           for asked in (partial(usage_key, sources=context.text), asked_changes, name_history.asked, type_context.asked_types, type_context.asked_bare, dependency_context.asked, folder_context.asked, howto_context.asked_firmly, document_context.asked)) or (
                 other_subject := not any(target) and not any(self.target)
                 and word_context.changes_subject(question, last_question, context.text)) or (
                 new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, context.text)):

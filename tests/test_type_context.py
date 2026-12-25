@@ -275,6 +275,29 @@ def test_an_ordinary_word_in_the_place_of_a_name(tmp_path, name):
         assert found.paths == ("z/caixa.go",) and "return n + 77" in found.text, question
 
 
+SUBJECTS = {  # what else has the name of the function `sessao`
+    "a file": {"a/caixa.py": "class Caixa:\n    def sessao(self):\n        return 77\n", "b/_sessao.py": "def abrir_sessao():\n    return 5  # sessao falha\n"},
+    "a type": {"a/caixa.py": "def sessao():\n    return 77\n", "b/tipos.py": "class Sessao:\n    def abrir(self):\n        return 5  # sessao falha\n"},
+    "a property": {"a/caixa.py": "class Caixa:\n    @property\n    def sessao(self):\n        return 77\n\n    @sessao.setter\n    def sessao(self, valor):\n        self.valor = valor\n", "b/abrir.py": "def abrir(sessao):\n    return 5  # sessao falha, sessao\n"},
+    "an example": {"examples/caixa.py": "def sessao():\n    return 77\n", "b/abrir.py": "def abrir(sessao):\n    return 5  # sessao falha, sessao\n"},
+    "a file with a secret": {"a/caixa.py": "def sessao():\n    return 77\n\napi_key = 'fixture-sensitive-1234'\n", "b/abrir.py": "def abrir(sessao):\n    return 5  # sessao falha, sessao\n"},
+}
+
+
+@pytest.mark.parametrize("other", SUBJECTS)
+@pytest.mark.parametrize("question", ["por que sessao falha?", "sessao pode falhar?", "is sessao safe?", "onde fica sessao?", "tem bug em sessao?"])
+def test_a_word_that_is_also_a_subject_keeps_the_files_about_it(tmp_path, other, question):
+    files = {path: source + filler(".py") for path, source in SUBJECTS[other].items()} | {f"z/f{n:02}.py": "x = 1\n" + filler(".py") for n in range(40)}
+    assert "return 5" in asked(tmp_path, files, question).text
+
+
+def test_the_function_of_the_file_with_its_name_is_still_the_answer(tmp_path):
+    files = {"a/sessao.py": "def sessao():\n    return 77\n" + filler(".py"), "b/caixa.py": "class Caixa:\n    def sessao(self):\n        return 78\n" + filler(".py")} | {
+        f"z/f{n:02}.py": "x = 1  # sessao falha\n" + filler(".py") for n in range(40)}
+    found = asked(tmp_path, files, "por que sessao falha?")
+    assert found.paths == ("a/sessao.py", "b/caixa.py") and "return 77" in found.text
+
+
 @pytest.mark.parametrize("question", ["isso pode falhar?", "ela está correta?", "onde fica isso?", "por que isso é lento?", "is it safe?", "tudo está certo?", "revise tudo", "código é bom?", "e agora?", "what about this?"])
 def test_a_pronoun_is_no_name(question):
     assert type_context.bare_names(question) == ()
@@ -299,6 +322,17 @@ GO = {"caixa.go": "package a\n\nfunc Abrir(n int) int {\n\terro := n\n\tFechar(n
 def test_a_follow_up_moves_to_the_function_that_it_names(tmp_path, question, value):
     sources, turns = talk(tmp_path, GO, "o que faz Abrir?", question)
     assert f"+ {value}" in sources.text and turns == 1
+
+
+@pytest.mark.parametrize("question", ["onde o erro é usado?", "where is the erro used?", "posso remover o erro?", "onde erro é usado?", "como testar o erro?"])
+def test_a_follow_up_about_the_uses_of_a_variable_keeps_the_sources(tmp_path, question):
+    sources, turns = talk(tmp_path, GO, "o que faz Abrir?", question)
+    assert "erro + 11" in sources.text and "return 99" not in sources.text and turns == 2
+
+
+def test_a_follow_up_about_the_uses_of_a_function_moves_to_them(tmp_path):
+    sources, turns = talk(tmp_path, GO, "o que faz Abrir?", "onde Fechar é usada?")
+    assert "+ 77" in sources.text and "Fechar(n)" in sources.text and turns == 1
 
 
 @pytest.mark.parametrize("question", ["explique erro", "por que erro é nil?", "e o somar?", "somar pode falhar?", "e se n for zero?", "explique melhor", "explique o retorno", "o que retorna?", "e agora?", "Abrir pode falhar?", "explique config", "o que faz Abrir mesmo?"])

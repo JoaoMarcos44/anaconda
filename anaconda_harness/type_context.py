@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import time
+from itertools import takewhile
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -20,6 +21,7 @@ from .languages import C_SUFFIXES
 from .partial_sources import _attach_citations
 from .privacy import privacy_flags
 from .question_mentions import _ascii
+from .review_order import _ASIDE
 from .slicing import parse_source, physical_lines
 from .source_layout import _masked
 
@@ -92,6 +94,7 @@ _NO_SLOT = frozenset("""isso isto aquilo ele ela eles elas esse essa este esta e
 cada algo tudo nada este deste desse desta dessa nele nela dele dela aqui ali agora hoje sempre nunca tambem ainda mais menos muito what where which who whom whose why how when
 there here this that these those they them she her his him its you your our everything something nothing anything all any some each every also still
 never always codigo code projeto project repositorio repository arquivo file sistema system aplicacao app funcao function metodo method classe class""".split())
+_PROPERTY = re.compile(r"[ \t]*@(?:(?:[\w.]+\.)?(?:cached_)?property|\w+\.(?:setter|getter|deleter))\b")
 _NOTE = r"//|/\*|\*|#(?![ \t]*(?:include|define|if|endif|else|pragma)\b|\[)"
 _COMMENT = re.compile(rf"[ \t]*(?:{_NOTE}|@Override\b)")
 _ABOVE = re.compile(rf"[ \t]*(?:{_NOTE}|#\[|@[A-Za-z]|\[[A-Za-z])")  # comments, attributes and annotations
@@ -166,9 +169,35 @@ def implied_function(index, _names, question, sent=""):
     if found is None or not less_clear and not _after_article(question):
         return found
     target, _source, others, crowd = found
-    if less_clear and target.leaf not in words:
+    if crowd or less_clear and target.leaf not in words or not implied(question) and _is_a_subject(index, found):
         return None
-    return None if crowd or all(is_test_path(item.path) for item in (target, *(item for item, *_ in others))) else found
+    return None if all(is_test_path(item.path) for item in (target, *(item for item, *_ in others))) else found
+
+
+def _is_a_subject(index, found):
+    """Whether an ordinary word means more than the function called like it, as `session` in `why does session fail?`.
+
+    A file or a type also has the name, the project only declares a property, or only an example declares the function in a
+    file that can go. Then the files about the word answer, as they do when no function has it.
+    """
+    target, source, others, _crowd = found
+    word, places = target.leaf, [(target, source), *((item, text) for item, _, text in others)]
+    held = {flag["path"] for flag in privacy_flags({item.path: text for item, text in places})}
+    aside = _ASIDE - set(index.scope.casefold().split("/"))
+    if all(item.path in held or aside & set(item.path.casefold().split("/")[:-1]) for item, _ in places):
+        return True
+    if not word.islower():
+        return False
+    files = {path for path in name_definitions.readable(index) if PurePosixPath(path).stem.strip("_").casefold() in {word, f"{word}s"} and not is_test_path(path)}
+    if files and not any(item.path in files and not item.owner for item, _ in places) or all(_is_property(item, text) for item, text in places):
+        return True
+    return any(not is_test_path(path) for path, _ in name_definitions.find(index, word[0].upper() + word[1:]).locations)
+
+
+def _is_property(item, source):
+    """Whether a decorator of Python makes this method an attribute. The definition begins at its decorators."""
+    decorators = takewhile(lambda line: line.lstrip().startswith("@"), physical_lines(source)[item.first - 1:])
+    return item.path.casefold().endswith(".py") and any(_PROPERTY.match(line) for line in decorators)
 
 
 def _in_the_sources(word, text):

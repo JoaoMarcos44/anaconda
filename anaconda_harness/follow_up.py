@@ -10,7 +10,7 @@ from typing import NamedTuple
 from . import lazy_re as re
 from . import dependency_context, document_context, name_history, question_focus
 from .question_target import _Frame
-from .question_usage import _folded, asked_usage
+from .question_usage import _folded, asked_again, asked_usage
 from .type_context import asked_bare, asked_types
 
 _LONGEST = 160
@@ -52,7 +52,7 @@ def subject(question: str, target, context, previous: Subject | None, rebuilt: b
     names = dict.fromkeys((*symbols, *question_focus.named_words(question)))
     if not names:
         history = name_history.asked(question)
-        usage = asked_usage(question)
+        usage = asked_usage(question) if rebuilt else asked_again(question, context.text)
         words = dict.fromkeys((*(asked_types(question) or ()), *(asked_bare(question) or ()), usage and usage[0], history and history.name))
         names = [word for word in words if word and declared(word)]
     leaves = {re.split(r"\.|::", name)[-1] for name in names}
