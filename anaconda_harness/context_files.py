@@ -129,9 +129,12 @@ def _file_unresolved(path, source, root, deadline):
     """Names a whole file uses from elsewhere: its repository imports plus what its first functions call."""
     found = list(_imported_names(path, source))
     if path.casefold().endswith(_DEFINITION_SCRIPTS):
-        for definition in question_focus.definitions(path, source)[:_WHOLE_DEFINITIONS]:
+        names = [definition.name for definition in question_focus.definitions(path, source)[:_WHOLE_DEFINITIONS]]
+        _check_deadline(deadline)
+        cross_file.prepare_targets(path, source, names, root, deadline)
+        for name in names:
             _check_deadline(deadline)
-            found.extend(cross_file.unresolved_names(path, source, definition.name, root) or ())
+            found.extend(cross_file.unresolved_names(path, source, name, root) or ())
     return list(dict.fromkeys(found))
 
 
