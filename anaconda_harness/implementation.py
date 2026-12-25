@@ -20,6 +20,7 @@ from .locking import audit_lock
 from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_request
 from .patching import Limits, Validation, _git_path, _invalid_path, _protected, applied_reasons, validate_patch
 from .policy import ScopePolicy, policy_for
+from .privacy import display_path
 from .provenance import Reply, require_identity
 from .review import validate_settings
 from .sandbox_git import (
@@ -186,7 +187,15 @@ def _new_modules(root: Path, location: Path, index: snapshot.Inventory, policy: 
 
 
 def _focused_sources(index: snapshot.Inventory, selected: tuple[str, ...]) -> tuple[dict[str, str], dict[str, str]]:
-    if any(path not in index.entries for path in selected):
+    for path in selected:
+        if path in index.entries:
+            continue
+        if path in index.size_limits:
+            raise ValueError(f"{display_path(path)} passa de {index.size_limits[path] // 1024} KiB, o limite de um arquivo no patch. "
+                             "Escolha um arquivo menor ou divida este antes.")
+        from .nearby import look_alike
+        if similar := look_alike([*index.entries, *index.oversized], path):
+            raise ValueError(f"Arquivo-alvo indisponível ou fora do escopo autorizado. Você quis dizer {similar}?")
         raise ValueError("Arquivo-alvo indisponível ou fora do escopo autorizado.")
     if any(_protected(path) or engineering_context.is_test_path(path) for path in selected):
         raise ValueError("Um arquivo-alvo não pode ser um teste existente ou arquivo protegido.")

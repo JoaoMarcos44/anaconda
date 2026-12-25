@@ -1,14 +1,17 @@
 """What a person on Windows types, installs and reads. The system calls have their own tests, which only run there."""
 import ast
 import hashlib
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from anaconda_harness import codex, display, executables, patch_ui, path_spelling, sandbox_git, snapshot, theme
+from anaconda_harness import bounded_io, codex, display, executables, inspection, patch_ui, path_spelling, sandbox_git, snapshot, theme
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.dependency_context import both
 from anaconda_harness.experiment_data import fixture_repository
@@ -232,3 +235,132 @@ def test_the_output_of_the_tests_keeps_its_accents(monkeypatch):
     raw = "falhou: ação\r\n".encode("cp1252") + "ok: ação ✓\n".encode() + "cortado: é".encode()[:-1]
     assert sandbox_git._output_text(raw, windows=True) == "falhou: ação\r\nok: ação ✓\ncortado: Ã"
     assert sandbox_git._output_text("ação ✓".encode(), windows=False) == "ação ✓"
+
+
+@pytest.mark.parametrize("typed, expected", [
+    ("/ler src\\t", ["src/total.py"]), ("/ler .\\src\\t", ["src/total.py"]), ("/ler SRC\\To", ["src/total.py"]), ("/escopo SRC\\lo", ["src/loja", "src/loja/preço final.py"]), ('/ler ".\\src\\loja\\pre', ['"src/loja/preço final.py"']),
+    ("/implementar --alvo src\\t", ["src/total.py"]), ("/implementar --alvo .\\SRC\\t", ["src/total.py"]), ("/implementar --alvo src/total.py --n", ["--novo="]),
+    ("/implementar --testes tests\\te", ["tests/test_total.py"]), ("/implementar --alvo ", ["src/total.py", '"src/loja/preço final.py"']), ("explique SRC\\to", ["src/total.py"]), ("/buscar defs:total@.\\src\\t", []),
+])
+def test_tab_completes_the_paths_of_windows(typed, expected):
+    from prompt_toolkit.completion import CompleteEvent
+    from prompt_toolkit.document import Document
+
+    from anaconda_harness import console_ui, terminal
+    made = console_ui._ConsoleCompleter(terminal.completion_commands())
+    made.load_paths = lambda: ("src/total.py", "src/loja/preço final.py", "tests/test_total.py")
+    assert [item.text for item in made.get_completions(Document(typed), CompleteEvent(completion_requested=True))] == expected
+
+
+@pytest.mark.parametrize("system", ["nt", "posix"])
+def test_a_report_goes_to_a_disk_without_links(tmp_path, monkeypatch, system):
+    def refused(*_):
+        raise OSError(22, "Incorrect function")
+
+    def rename(old, new):  # the one of Windows
+        if Path(new).exists():
+            raise FileExistsError(17, "exists")
+        Path(old).replace(new)
+    monkeypatch.setattr(bounded_io, "os", SimpleNamespace(name=system, link=refused, rename=rename, fsync=lambda _: None))
+    target = tmp_path / "relatório.md"
+    assert inspection.write_markdown("# Relatório\n", target) == str(target.resolve()) and target.read_bytes() == "# Relatório\n".encode()
+    with pytest.raises(FileExistsError):
+        inspection.write_markdown("outro", target)
+    if system == "posix":
+        monkeypatch.setattr(bounded_io.os, "fsync", refused)
+        with pytest.raises(OSError):
+            inspection.write_markdown("x", tmp_path / "incompleto.md")
+    assert [path.name for path in tmp_path.iterdir()] == ["relatório.md"] and "Relatório" in target.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name, device", [("nul.md", True), ("CON", True), ("com1.txt", True), ("lpt9 .md", True), ("aux.tar.gz", True), ("console.md", False), ("com10.md", False), ("nulo.md", False), ("relatorio.md", False)])
+def test_a_report_never_goes_to_a_device(tmp_path, monkeypatch, name, device):
+    assert (inspection._DEVICE.match(name) is not None) == device
+    if device:
+        monkeypatch.setattr(inspection, "os", SimpleNamespace(name="nt"))
+        with pytest.raises(ValueError, match="nome reservado do Windows"):
+            inspection.write_markdown("x", tmp_path / name)
+
+
+def _held_folder(monkeypatch, folder, errors):
+    """A folder that Windows refuses to remove once for each error."""
+    from anaconda_harness import processes
+    calls = []
+
+    class Held:
+        name = str(folder)
+
+        def cleanup(self):
+            calls.append(1)
+            if len(calls) <= len(errors):
+                error = PermissionError(13, "synthetic")
+                error.winerror = errors[len(calls) - 1]
+                raise error
+    monkeypatch.setattr(processes, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(processes.tempfile, "TemporaryDirectory", lambda **_: Held())
+    return calls
+
+
+def test_a_folder_in_use_for_a_moment_does_not_lose_the_answer(tmp_path, monkeypatch):
+    from anaconda_harness import processes
+    calls = _held_folder(monkeypatch, tmp_path, [32, 5, 145, 33])
+    with processes.temporary_workdir(prefix="fixture-") as folder:
+        assert folder == str(tmp_path)
+    assert len(calls) == 5
+    calls = _held_folder(monkeypatch, tmp_path, [2])
+    with pytest.raises(PermissionError), processes.temporary_workdir(prefix="fixture-"):
+        pass
+    assert len(calls) == 1
+
+
+def test_only_the_shared_function_makes_the_folders_of_the_providers():
+    """`TemporaryDirectory` gives up at the first refusal of Windows, after the answer already arrived."""
+    root = Path(codex.__file__).parent
+    for name in ("codex.py", "claude_code.py", "codex_models.py", "typescript_context.py", "java_context.py", "forensics.py", "sandbox_git.py"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert "TemporaryDirectory(" not in text and "temporary_workdir(" in text, name
+    # The updater also repairs an installation without the other modules, so it has its own.
+    assert "ignore_cleanup_errors=True" in (root / "updater.py").read_text(encoding="utf-8")
+
+
+def test_a_wrong_place_for_a_report_says_what_to_do(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="é uma pasta. Informe também o nome"):
+        inspection.write_markdown("x", tmp_path)
+    with pytest.raises(ValueError, match="A pasta .*nada não existe. Crie a pasta"):
+        inspection.write_markdown("x", tmp_path / "nada" / "a.md")
+
+    def refused(**_):
+        raise PermissionError(13, "synthetic")
+    monkeypatch.setattr(inspection.tempfile, "mkstemp", refused)
+    with pytest.raises(ValueError, match="Sem permissão para gravar em .*Escolha outra pasta"):
+        inspection.write_markdown("x", tmp_path / "a.md")
+
+
+@pytest.mark.parametrize("system, found", [("nt", True), ("posix", False)])
+def test_the_copy_of_a_patch_accepts_the_long_paths_of_windows(tmp_path, monkeypatch, system, found):
+    calls = []
+
+    def run(argv, **_):
+        calls.append(argv)
+        return SimpleNamespace(stdout=b"", returncode=0)
+    monkeypatch.setattr(sandbox_git, "_git_executable", lambda _: "git")
+    monkeypatch.setattr(sandbox_git, "_environment", dict)
+    monkeypatch.setattr(sandbox_git.subprocess, "run", run)
+    monkeypatch.setattr(sandbox_git, "os", SimpleNamespace(name=system))
+    sandbox_git._git(tmp_path, ["status"])
+    assert ("core.longpaths=true" in calls[0]) == found and calls[0][-3:] == ["-C", str(tmp_path), "status"]
+
+
+@pytest.mark.parametrize("encoding, language", [("cp437", "pt"), ("cp850", "pt"), ("ascii", "en")])
+def test_the_help_goes_to_a_file_of_any_code_page(encoding, language):
+    environment = {**os.environ, "PYTHONIOENCODING": encoding, "ANACONDA_LANG": language}
+    done = subprocess.run([sys.executable, "-m", "anaconda_harness", "--help"], cwd=Path(codex.__file__).parents[1], env=environment, capture_output=True, timeout=60)
+    assert done.returncode == 0 and b"Traceback" not in done.stderr and "--repo" in done.stdout.decode(encoding)
+
+
+def test_a_character_that_the_console_splits_is_joined():
+    from anaconda_harness.stray_input import whole_characters
+    assert whole_characters("explique \ud83d\ude00 ação") == "explique 😀 ação"
+    assert whole_characters("a\ud83d b") == "a\ufffd b" and whole_characters("\ude00") == "\ufffd"
+    for plain in ("", "/ler a.py", "ação 😀 名"):
+        assert whole_characters(plain) is plain

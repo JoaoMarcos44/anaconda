@@ -220,6 +220,13 @@ def _english_search(session: Session, found: dict, location, query: str, filters
                  else f"With the names in English there are {number}: /search {names}", "muted")]
 
 
+def _only_the_scope(session: Session):
+    """Without this, a file that others import looks unused when the scope is only that file."""
+    if session.scope != "." and (session.repo.resolve() != (repository_root(session.repo) / session.scope).resolve()):
+        emit(Note(f"O mapa cobre só o escopo {_path_label(session.scope)}. As ligações com o resto do projeto não aparecem. "
+                  "Use /escopo . para incluí-las.", "warn"))
+
+
 def _architecture(session: Session, path: str = ""):
     if path:
         from .architecture_view import file_blocks, folder_blocks
@@ -232,11 +239,13 @@ def _architecture(session: Session, path: str = ""):
                 None if folder else both(session.repo, session.scope, session.data_dir, path))
         lines = {source: found[0] for source, found in links["importers"] if found} if folder and links else {}
         emit(*(folder_blocks(folder, lines, full=not _rich()) if folder else file_blocks(links)))
+        _only_the_scope(session)
         return
     with _working("Mapping the dependencies"):
         graph = module_graph(session.repo, session.scope, session.data_dir)
     from .architecture_view import blocks
     emit(*blocks(graph, full=not _rich()))
+    _only_the_scope(session)
     coverage = dict(graph["coverage"])
     coverage["skipped"] = ({_skip_label(reason): number for reason, number in coverage["skipped"].items()}
                            or word("nenhum")) if "skipped" in coverage else word("nenhum")

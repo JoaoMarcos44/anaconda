@@ -15,9 +15,16 @@ import sys
 from .review import ProviderError
 
 
+# Windows: access denied to an entry that is being deleted, file in use, locked file, and folder that still has such an entry.
+_BUSY_FOLDER = (5, 32, 33, 145)
+
+
 @contextmanager
 def temporary_workdir(*, prefix):
-    """Remove an owned workdir, allowing short Windows sharing delays to clear."""
+    """Remove an owned workdir, allowing short Windows sharing delays to clear.
+
+    A client that just ended or an antivirus can hold the folder for a moment, and the answer is already here.
+    """
     directory = tempfile.TemporaryDirectory(prefix=prefix)
     try:
         yield directory.name
@@ -29,7 +36,7 @@ def temporary_workdir(*, prefix):
                 break
             except OSError as exc:
                 remaining = deadline - time.monotonic()
-                if os.name != "nt" or getattr(exc, "winerror", None) not in (32, 33) or remaining <= 0:
+                if os.name != "nt" or getattr(exc, "winerror", None) not in _BUSY_FOLDER or remaining <= 0:
                     raise
                 time.sleep(min(0.05, remaining))
 

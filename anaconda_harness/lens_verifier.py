@@ -26,6 +26,7 @@ import tempfile
 
 from . import lenses
 from . import guard_verifier as guards
+from .bounded_io import publish_new
 from .integrity import unique_object
 from .privacy import display_path, privacy_flags
 
@@ -616,7 +617,7 @@ def _publish_key(path: Path) -> None:
             flow.flush()
             os.fsync(flow.fileno())
         try:
-            os.link(temporary, path)
+            publish_new(temporary, path)
         except FileExistsError:
             pass  # Another process published its key first.
     finally:

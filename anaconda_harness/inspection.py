@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import tempfile
 
+from .bounded_io import publish_new
 from .claims import claim_graph
 from .integrity import BROKEN_EVIDENCE
 from .ledger import _store, _verified_report, load
@@ -316,19 +318,32 @@ def audit_markdown(data_dir: Path, report: dict, *, investigation: dict | None =
     return markdown(report, decisions=decisions, graph=graph, investigation=investigation)
 
 
+# Windows sends what is written to `nul.md` or `con` to a device, and no file appears.
+_DEVICE = re.compile(r"(?i)(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])[ ]*(?:[.:].*)?$")
+
+
 def write_markdown(content: str, out_path) -> str:
     """Atomically publish UTF-8 Markdown without replacing an existing path."""
     if not isinstance(content, str):
         raise ValueError("O conteúdo Markdown deve ser texto.")
     encoded = content.encode("utf-8")
     target = Path(out_path).absolute()
-    fd, temporary = tempfile.mkstemp(prefix=".anaconda-export-", dir=target.parent)
+    if os.name == "nt" and _DEVICE.match(target.name):
+        raise ValueError(f"{target.name} é um nome reservado do Windows. Escolha outro nome para o arquivo.")
+    if target.is_dir():
+        raise ValueError(f"{target} é uma pasta. Informe também o nome do arquivo.")
+    if not target.parent.is_dir():
+        raise ValueError(f"A pasta {target.parent} não existe. Crie a pasta ou escolha outro caminho para o arquivo.")
+    try:
+        fd, temporary = tempfile.mkstemp(prefix=".anaconda-export-", dir=target.parent)
+    except (PermissionError, FileNotFoundError):  # the protected folders of Windows answer that nothing is there
+        raise ValueError(f"Sem permissão para gravar em {target.parent}. Escolha outra pasta.") from None
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(encoded)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, target)
+        publish_new(Path(temporary), target)
     finally:
         Path(temporary).unlink(missing_ok=True)
     return str(target.resolve())

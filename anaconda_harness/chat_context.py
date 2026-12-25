@@ -143,6 +143,11 @@ class Revision:
     include_config: bool = False
 
 
+def partial_scope(scope: str) -> str:
+    """What the model has to know before it says that nothing else uses a name or a file."""
+    return "" if scope == "." else f"o escopo é só {display_path(scope)}: o resto do projeto não foi lido"
+
+
 @dataclass(frozen=True)
 class SourceContext:
     revision: Revision

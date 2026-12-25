@@ -69,7 +69,7 @@ def test_a_very_long_line_stays_fast(completer):
 def test_the_session_supplies_the_paths_that_index_shows(tmp_path):
     fixture_repository(tmp_path / "repo", {"src/a.py": "x = 1\n", "b.js": "f()\n"}, "Caminhos")
     session = terminal.Session(repo=tmp_path / "repo", data_dir=tmp_path / "profile")
-    assert set(path_completion.load(session)) == {"src/a.py", "b.js"} == set(session.paths)
+    assert set(path_completion.load(session)) == {"src/a.py", "b.js"} == set(session.tab_paths)
     assert not (tmp_path / "profile").exists()  # reading creates no history
     empty = terminal.Session(repo=tmp_path / "outro", data_dir=tmp_path / "profile")
     (tmp_path / "outro").mkdir()

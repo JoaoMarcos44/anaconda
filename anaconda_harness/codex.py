@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
 
 from .bounded_io import read_limited
@@ -90,7 +89,7 @@ def _login_status(argv, env, timeout=10, deadline=None):
         kind = "authentication_rejected" if code == 1 and not confirmed else "provider_error"
         return ProviderError(kind, "Codex could not confirm the local ChatGPT login.")
 
-    with tempfile.TemporaryDirectory(prefix="anaconda-status-") as cwd:
+    with temporary_workdir(prefix="anaconda-status-") as cwd:
         try:
             login_deadline = time.monotonic() + timeout
             if deadline is not None:
@@ -274,7 +273,7 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
                 raise ProviderError("unavailable_or_unauthorized",
                                     "The Codex catalog does not list this model and reasoning level together. "
                                     "Use /models to see the available choices.")
-        with tempfile.TemporaryDirectory(prefix="anaconda-codex-") as temp:
+        with temporary_workdir(prefix="anaconda-codex-") as temp:
             scratch = Path(temp)
             if any((parent / ".git").exists() for parent in scratch.resolve().parents):
                 raise ProviderError("unsafe_workspace", "Selecione um diretório temporário fora de um checkout Git.")

@@ -163,7 +163,7 @@ def test_native_workspace_inside_checkout_is_rejected_before_client(tmp_path, mo
     fixture_repository(repo, {"src/app.py": "value = 1\n"}, "local workspace control")
     scratch = repo / "scratch"
     scratch.mkdir()
-    monkeypatch.setattr(providers.codex.tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr("tempfile.tempdir", str(scratch))
     monkeypatch.setattr(providers.codex, "verified_binary", lambda: (["unused-local-stub"], "a" * 64))
     monkeypatch.setattr(providers.codex, "_login_status", lambda *args: True)
     client = Mock(side_effect=AssertionError("unexpected client execution"))

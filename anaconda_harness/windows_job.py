@@ -134,6 +134,16 @@ def _job_for(pid, resource_limits=None):
         kernel.CloseHandle(job)
 
 
+# The only program that the launcher runs itself instead of starting another Python for it.
+_OWN_WORKER = Path(__file__).resolve().with_name("typescript_context.py")
+
+
+def _own_worker(argv) -> bool:
+    """True for our parser script with this interpreter in isolated mode, and for nothing else."""
+    return (len(argv) > 5 and list(argv[1:5]) == ["-I", "-S", "-B", str(_OWN_WORKER)]
+            and argv[0] in {sys.executable, getattr(sys, "_base_executable", None)})
+
+
 @contextmanager
 def job_process(argv, *, interactive=False, **options):
     # The trusted launcher waits on the pipe. No provider code can run before assignment.
@@ -173,7 +183,8 @@ def job_process(argv, *, interactive=False, **options):
             os.close(read_fd)
             os.close(write_fd)
         return
-    launcher.extend(argv)
+    # The launcher is already isolated and inside the job when it reads the byte. A second Python would add nothing but time.
+    launcher.extend(["--own-worker", *argv[5:]] if _own_worker(argv) else argv)
     options["creationflags"] = options.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
     with subprocess.Popen(launcher, **options) as process:
         try:
@@ -199,5 +210,11 @@ if __name__ == "__main__":
         sys.exit(subprocess.call(sys.argv[3:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr))
     if os.read(0, 1) != b"\0":
         sys.exit(1)
+    if sys.argv[1:2] == ["--own-worker"]:
+        import runpy
+        sys.dont_write_bytecode = True
+        del sys.argv[1]
+        runpy.run_path(str(_OWN_WORKER), run_name="__main__")
+        sys.exit(0)
     sys.exit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
                              creationflags=subprocess.CREATE_NO_WINDOW))

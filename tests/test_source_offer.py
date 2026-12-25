@@ -12,10 +12,12 @@ ABOUT_THE_CODE = ["explica total()", "erkläre total()", "que fait total() ?", "
                   "explique total()", "o que faz `frete`?", "quem chama total?", "revise src/loja.py", "revise o último commit",
                   "explique este projeto", "review my code", "tem erro em loja.py?", "quais testes cobrem fechar()?",
                   "como o frete é calculado?", "onde fica a loja?", "how is the frete computed?", "o que o projeto faz?", "tem algum bug?", "quais os riscos?",
-                  "where is the entry point?", "resuma a arquitetura", "por que a soma dos itens falha?"]
+                  "where is the entry point?", "resuma a arquitetura", "por que a soma dos itens falha?",
+                  # A word that the project declares as a function.
+                  "explique frete", "o que faz frete?", "frete pode falhar?", "posso apagar fechar?", "qual a complexidade de total?", "was macht frete?"]
 OTHER = ["oi, tudo bem?", "o que é um monad?", "explique print()", "o que faz `json.loads`?", "compare REST e gRPC",
          "revise nada.py", "como faço um commit?", "qual a capital da França?", "como calcular o frete?", "how do I compute a total in Python?", "o que é um frete?",
-         "what is a loja?", "explique frete", "me conte uma piada sobre frete", "por que usar uma loja?", "você calcula frete?", "o que é um bug?", "como o zebralino funciona?",
+         "what is a loja?", "me conte uma piada sobre frete", "por que usar uma loja?", "você calcula frete?", "o que é um bug?", "como o zebralino funciona?",
          "quais as boas práticas de segurança?", "escreva um texto sobre a loja", "compare o frete e a loja"]
 
 

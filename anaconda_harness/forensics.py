@@ -8,9 +8,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sys
 import time
 
+from . import git_cache
 from ._syntax.module_refs import module_name
 from ._syntax.outline import SYMBOL_KINDS, _GRAMMARS, grammar_suffix
 from ._syntax.web import COMPONENTS
@@ -20,7 +20,7 @@ from .privacy import display_path
 from .processes import ProcessLimits, capture, temporary_workdir
 from .python_bindings import parse_source, physical_lines
 from .review import ProviderError
-from .typescript_context import _parser_path
+from .typescript_context import _interpreter, _parser_path
 
 MAX_REPORT_SPANS = 64
 MAX_REPORT_IMPORTS = 64
@@ -88,9 +88,13 @@ def _required_modules(suffix):
     return modules
 
 
+def _outline_key(suffix, text):
+    return "outline", suffix, hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _native(sources, repo):
     """Batch only eligible grammars in the same isolated runner used for dependency excerpts."""
-    result, pending, roots = {}, {}, {}
+    result, pending, roots, cache = {}, {}, {}, git_cache.current()
     for path, source in sources.items():
         if path.casefold().endswith((".py", ".pyw", ".pyi")):
             try:
@@ -111,15 +115,19 @@ def _native(sources, repo):
         if any(roots[grammar] is None for grammar in modules):
             result[path] = _text("parser_unavailable")
             continue
-        pending[path] = (suffix, source.removeprefix("\ufeff"))
+        text = source.removeprefix("\ufeff")
+        if cache is not None and (kept := cache.answer(_outline_key(suffix, text))) is not None:
+            result[path] = _decoded_spans(*kept, source)
+            continue
+        pending[path] = (suffix, text)
     if not pending:
         return result
 
     env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
     script = Path(__file__).resolve().with_name("typescript_context.py")
-    # The Windows job already counts its launcher. Avoid a third process for the venv redirector.
-    executable = getattr(sys, "_base_executable", None) if os.name == "nt" else sys.executable
-    if not executable or not Path(executable).is_absolute():
+    try:
+        executable = _interpreter()
+    except OSError:
         return {**result, **{path: _text("parser_unavailable") for path in pending}}
     argv = [executable, "-I", "-S", "-B", str(script), "--outline", *sorted(set(filter(None, roots.values())))]
     try:
@@ -143,11 +151,16 @@ _PARSER_ERRORS = (OSError, ProviderError, ValueError, RecursionError)
 
 
 def _parse(argv, env, pending, sources, deadline):
+    cache = git_cache.current()  # here, because the reading happens in another thread
+
     def read(stream):
         raw = stream.read(_MAX_OUTPUT + 1)
         items = json.loads(raw) if len(raw) <= _MAX_OUTPUT else None
         if not isinstance(items, list) or len(items) != len(pending):
             raise ValueError("Resposta inválida do analisador de código.")
+        if cache is not None:
+            for key, rows in zip(pending.values(), items, strict=True):
+                cache.keep_answer(_outline_key(*key), (rows,), 4 * len(rows) + 1 if isinstance(rows, list) else 1)
         return {path: _decoded_spans(rows, sources[path]) for path, rows in zip(pending, items, strict=True)}
 
     data = json.dumps(list(pending.values()), ensure_ascii=False, separators=(",", ":")).encode("utf-8")

@@ -74,17 +74,28 @@ def in_question(paths: Iterable[str], text: str) -> Iterator[tuple[str, int]]:
 
 
 def load(session) -> tuple[str, ...]:
-    """The eligible paths at HEAD, as /indexar lists them. Nothing is sent and no error interrupts the typing."""
+    """The eligible paths at HEAD and the large files that /ler opens. Nothing is sent and no error interrupts the typing."""
+    from .git_cache import head_state
+    from .name_definitions import readable
     from .policy import policy_for
     from .snapshot import inventory
-    if session.paths:
-        return session.paths
+    if session.tab_paths:
+        return session.tab_paths
     try:
         location = session.lookup_repository(announce=False)
-        scope = session.lookup_scope(location)
+        scope, state = session.lookup_scope(location), head_state(location)
         index = inventory(location, scope, permits=policy_for(session.data_dir, location).includes,
                           include_config=session.include_config)
     except Exception:  # noqa: BLE001 - outside a repository, without a commit or with an unreadable policy: no paths
         return ()
-    session.indexed_directory, session.paths = index.scope, tuple(index.entries)
-    return session.paths
+    session.indexed_directory, session.tab_paths, session.tab_state = index.scope, tuple(sorted(readable(index))), state
+    return session.tab_paths
+
+
+def kept(session) -> tuple[str, ...]:
+    """The paths that the last Tab read, or none when a commit changed them since. No program starts for this."""
+    from .git_cache import head_state
+    if session.tab_paths and session.tab_state is not None and (
+            state := head_state(session.lookup_repository(announce=False))) not in (None, session.tab_state):
+        session.tab_paths, session.tab_state = (), state
+    return session.tab_paths

@@ -435,7 +435,7 @@ def test_sources_confirmation_rich_shows_size_ranges_and_scope(capsys, rich_tty,
         reference_paths=(), lines_by_path=(("src/a.py", (1, 2, 4, 5, 6, 7, 8, 9)),), restorable=(),
         may_reduce=False, size_bytes=4200, notes=())
     prompts = []
-    monkeypatch.setattr(terminal, "_ask", lambda prompt: prompts.append(prompt) or "yes")
+    monkeypatch.setattr("anaconda_harness.console_ui.ask", lambda prompt: prompts.append(prompt) or "yes")
     assert session.confirm_sources(context) is True
     out = capsys.readouterr().out
     assert "4,200 of 32,000 UTF-8 bytes" in out and "1–2, 4–9" in out

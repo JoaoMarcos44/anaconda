@@ -48,8 +48,8 @@ _PLACEHOLDER = "Ask a question or type /skill"
 _PLACEHOLDER_SHORT = "Command or question"
 _PATH_COMMANDS = SOURCE_PATH_COMMANDS - {"/repo"}
 _DEVELOPMENT_OPTION = re.compile(
-    r"""(?:--(?:previa|preview)|--(?:corrigir|repair)=(?:patch_[0-9a-f]{32}|[0-9a-f]{8})"""
-    r"""|--(?:alvo|target|novo|new-file)=(?:"[^"]*"|'[^']*'|[^\s'"]+)|--(?:testes|tests)=\S+)\s+"""
+    r"""(?:--(?:previa|preview)|--(?:corrigir|repair)(?:=|[ \t]+)(?:patch_[0-9a-f]{32}|[0-9a-f]{8})"""
+    r"""|--(?:alvo|target|novo|new-file)(?:=|[ \t]+)(?:"[^"]*"|'[^']*'|[^\s'"]+)|--(?:testes|tests)(?:=|[ \t]+)\S+)\s+"""
 )
 
 
@@ -237,7 +237,7 @@ class _ConsoleCompleter(Completer):
         prefix = argument_path[1:] if quote else argument_path
         if quote and prefix.endswith(quote):
             prefix = prefix[:-1]
-        prefix = prefix.replace("\\", "/").casefold()
+        prefix = prefix.replace("\\", "/").removeprefix("./").casefold()
         for count, (path, kind) in enumerate(self._path_candidates(command, prefix), 1):
             delimiter = quote
             if not delimiter and (path.startswith(("'", '"')) or path != path.strip()):
@@ -256,7 +256,7 @@ class _ConsoleCompleter(Completer):
         position = 0
         repairing = focused = False
         while match := _DEVELOPMENT_OPTION.match(argument, position):
-            option = match.group().strip()
+            option = re.sub(r"^(--[a-z-]+)[ \t]+", r"\1=", match.group().strip())
             if creating and option.startswith(("--alvo=", "--target=", "--testes=", "--tests=")):
                 return
             if option.startswith(("--corrigir=", "--repair=")):
@@ -278,8 +278,8 @@ class _ConsoleCompleter(Completer):
             position = match.end()
 
         current = argument[position:]
-        target = re.match(r"--(?:alvo|target)=", current)
-        tests = re.match(r"--(?:testes|tests)=", current)
+        target = re.match(r"--(?:alvo|target)(?:=|[ \t]+)", current)
+        tests = re.match(r"--(?:testes|tests)(?:=|[ \t]+)", current)
         path_option = target or tests
         if creating or repairing or path_option is None:
             flags: tuple[str, ...]
@@ -931,9 +931,15 @@ def ask(prompt: str) -> str:
     return input(prompt)
 
 
-def agreed(prompt: str) -> bool:
-    """Whether the person typed the word that the prompt asks for, in either language."""
-    return ask(prompt).strip().casefold() in {"yes", "sim"}
+_SHORT_YES = frozenset({"s", "y", "ok", "si", "sí", "ss", "sin", "oui", "ja"})
+
+
+def agreed(prompt: str, *also: str) -> bool:
+    """Whether the person typed the word that the prompt asks for, in either language. A letter asks once more, instead of losing the request."""
+    answer = ask(prompt).strip().casefold()
+    if _ACTIVE is not None and answer in _SHORT_YES:
+        answer = ask("Type the whole word yes (Enter cancels): ").strip().casefold()
+    return answer in {"yes", "sim", *also}
 
 
 def interactive_terminal() -> bool:
