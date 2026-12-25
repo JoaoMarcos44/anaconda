@@ -30,6 +30,12 @@ def test_scripts_resolve_extensions_folders_aliases_and_packages():
     assert not found.missing
 
 
+@pytest.mark.parametrize("operand", ["..", "../", "../index", "../index.js", "./.."])
+def test_the_root_of_the_project_is_a_folder_too(operand):
+    found = import_links.link({"index.js": "", "test/app.js": f"var express = require('{operand}')\n", "test/other.ts": f"import express from '{operand}';\n"})
+    assert set(found.edges) == {("test/app.js", "index.js"), ("test/other.ts", "index.js")} and not found.missing
+
+
 def test_type_imports_and_import_calls_do_not_run_while_loading():
     files = {"a.ts": 'import type { B } from "./b";\nimport type {\n  C,\n} from "./c";\nimport { d } from "./d";\nexport type { E } from "./e";\n'
                      'const f = () => import("./f");\nimport type G from "./g";\nimport { g } from "./g";\n',

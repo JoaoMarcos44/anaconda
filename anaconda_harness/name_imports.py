@@ -24,6 +24,7 @@ _NAME = r"[A-Za-z_]\w*"
 # The keyword is searched in the text without comments and strings, and the operand after it in the original line.
 _WORD = re.compile(r"(?:(?<![\w$.#])|(?<=\.\.\.))(?:(?:require|import)[ \t]*\(|(?:from|import)(?![\w$]))")
 _QUOTED = re.compile(r"[ \t]*([\"'`])([^\"'`\\]+)\1")
+_ABOVE = re.compile(r"\.\.?(?:/\.\.?)*/?")  # `require("../..")`, the folder itself: `module_name` wants a name
 _INCLUDE = re.compile(r"[ \t]*#[ \t]*(?:include|import)[ \t]*(?:<([^<>\"]+)>|\"([^<>\"]+)\")")
 _DOTTED = {
     ".java": re.compile(rf"[ \t]*import[ \t]+(?:static[ \t]+)?({_NAME}(?:\.{_NAME})*)(?:\.\*)?[ \t]*;"),
@@ -73,7 +74,7 @@ def references(path, source):
         reader = _script if suffix in SCRIPT_SUFFIXES else _go if suffix == ".go" else _php if suffix == ".php" else None
         found = list(reader(pairs)) if reader else [
             (n, match[1]) for n, _, row in pairs for match in [_DOTTED[suffix].match(row)] if match]
-    return [(line, module) for line, module in found if module_name(module)]
+    return [(line, module) for line, module in found if module_name(module) or suffix in SCRIPT_SUFFIXES and _ABOVE.fullmatch(module)]
 
 
 def _script(pairs):

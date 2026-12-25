@@ -191,7 +191,8 @@ def _script_options(base, typed):
     compiled = [stem + other for other in _COMPILED.get(suffix, ())]
     order = _SCRIPT_ORDER if typed else (*_PLAIN_SCRIPT, *_SCRIPT_ORDER)
     first = compiled if typed and suffix in {".js", ".jsx", ".mjs", ".cjs"} else []
-    return [*first, base, *compiled, *(base + other for other in order), *(f"{base}/index{other}" for other in order)]
+    index = "index" if base == "." else f"{base}/index"  # the examples and the tests of a library import its root
+    return [*first, base, *compiled, *(base + other for other in order), *(index + other for other in order)]
 
 
 def _package_file(known, packages, module, typed):
