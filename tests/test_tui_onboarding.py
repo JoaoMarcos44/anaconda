@@ -122,6 +122,19 @@ def test_skipped_paths_reuse_the_session_ast_cache(project, monkeypatch, capsys)
     assert found == {"privacy": ["app/server.py"], "syntax_error": ["app/ruim.py"]} and parsed == []
 
 
+def test_only_the_files_that_the_analysis_counted_are_named(tmp_path):
+    from anaconda_harness.experiment_data import fixture_repository
+    secret = 'k = "ghp_' + "a1B2" * 9 + '"\n'
+    files = {f"m/f{n:02}.py": "x = 1\n" * (5 + n) for n in range(60)}
+    fixture_repository(tmp_path / "repo", files | {"z/s.py": secret, "z/ruim.py": "def (\n", "a/grande.py": secret + "# n\n" * 1500,
+                                                   "a/quebrado.py": "def (\n" + "# n\n" * 1500}, "Nomes")
+    session = terminal.Session(repo=tmp_path / "repo", scope=".", data_dir=tmp_path / "p")
+    result = session.repository_action("analyze", scope=".")
+    skipped = result["coverage"]["skipped"]
+    assert skipped["privacy"] == skipped["syntax_error"] == 1 and skipped["file_limit"]
+    assert session._skipped_paths(result, ".") == {"privacy": ["z/s.py"], "syntax_error": ["z/ruim.py"]}
+
+
 def test_analysis_lists_at_most_five_paths_per_reason():
     result = {"coverage": {"skipped": {"privacy": 7, "review_budget": 1}}, "selection_status": "partial"}
     notes = terminal._skipped_notes(result, {"privacy": [f"s{n}.py" for n in range(7)]})
