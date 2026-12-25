@@ -375,6 +375,9 @@ class Session:
                 raise ValueError("A análise está fora do escopo selecionado. Consulte /escopo.")
             result = self.repository_action("compare", scope=scope, audit_id=argument)
             if result is not None:
+                if _rich():
+                    from . import evidence_views
+                    emit(*evidence_views.comparison(result))
                 comparison = result.get("source_comparison")
                 if comparison is not None:
                     emit(Title("Fontes comparadas por SHA-256"),
@@ -384,7 +387,8 @@ class Session:
                         if row["status"] == "changed":
                             emit(Line(f"{_path_label(row['path'])} · {row['original_sha256'][:12]} → "
                                       f"{row['current_sha256'][:12]}", "warn"))
-                _fields({key: value for key, value in result.items() if key != "source_comparison"})
+                if not _rich():
+                    _fields({key: value for key, value in result.items() if key != "source_comparison"})
             return
         settings = self.review_settings()
         if command == "/plano":

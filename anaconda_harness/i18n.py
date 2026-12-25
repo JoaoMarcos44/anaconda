@@ -201,7 +201,7 @@ _WORDS = {
     "selects": {"pt": "seleciona"}, "Preview": {"pt": "Prévia"}, "Files": {"pt": "Arquivos"},
     "Read": {"pt": "Ler"}, "RSI help": {"pt": "Ajuda RSI"}, "Patch": {}, "Repos": {},
     "indisponível": {"en": "not available"}, "sim": {"en": "yes"}, "não": {"en": "no"}, "nenhum": {"en": "none"},
-    "nenhuma": {"en": "none"}, "geral": {"en": "general"}, "atual": {"en": "current"}, "desatualizado": {"en": "out of date"}, "achado": {"en": "finding"}, "achados": {"en": "findings"},
+    "nenhuma": {"en": "none"}, "geral": {"en": "general"}, "atual": {"en": "current"}, "desatualizado": {"en": "out of date"}, "raiz": {"en": "root"}, "achado": {"en": "finding"}, "achados": {"en": "findings"},
 }
 
 
