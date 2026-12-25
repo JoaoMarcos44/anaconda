@@ -144,7 +144,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em bytes UTF-8. |
 | `/orcamento prever TEXTO` | Medir o prompt e conferir as fontes que caberiam na próxima pergunta, sem envio. |
 | `/indexar [--linguagem=NOME] [--lote=N]` | Listar os arquivos elegíveis e atualizar os caminhos sugeridos pelo Tab. |
-| `/arquitetura` | Mapear diretórios e importações locais de Python por análise estática. |
+| `/arquitetura` | Mapear diretórios e dependências entre os arquivos por análise estática. |
 | `/buscar CONSULTA` | Buscar texto ou localizar declarações com `defs:NOME`. Use `/buscar --linguagem=Rust defs:calcular` para focar em uma linguagem. |
 | `/search defs:NAME` · `/search calls:NAME` · `/search callers:NAME` | Find named declarations across languages or follow Python module calls. Use `*` for a prefix and `@src/price.py` to pick a file. |
 | `/ler CAMINHO`, `/ler CAMINHO:LINHA` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
@@ -243,7 +243,8 @@ todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novam
 Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura antes os arquivos de que ela trata. A procura lê localmente os arquivos permitidos pela política, até 20.000 arquivos e 64 MiB, e guarda só caminhos e contagens. Os limites do que é enviado não mudam, e a confirmação mostra a seleção como sempre.
 
 - Um nome como `total()` ou `Conta.total` leva ao arquivo que o declara. Se até seis definições têm o mesmo nome, cada uma vai com o seu caminho.
-- Uma pergunta sem nome de código começa pelos arquivos que mais compartilham palavras com ela.
+- Uma pergunta sem nome de código, como `como as chaves expiram?`, vai com as funções dos arquivos que tratam do assunto, mesmo quando o arquivo passa do orçamento. As terminações das palavras não importam, e os termos comuns de programação em português e espanhol também procuram o nome em inglês: `senha` acha `check_password`.
+- A pergunta seguinte continua com as mesmas fontes. Quando ela é outra pergunta completa e nenhuma das palavras dela está nas fontes, a seleção muda de assunto. Uma função que você citou pelo nome continua sendo o assunto até você citar outra ou usar `/limpar`.
 - Se nenhum arquivo do escopo escreve o nome, só esse aviso segue para o modelo.
 - Um pedido de `/implementar` sem `--alvo` usa a mesma ordem para escolher os arquivos.
 
@@ -267,10 +268,12 @@ Uma referência exibida por `/buscar`, como `src/total mensal.py:61`, pode ser u
 diretamente em `/ler`. Na CLI, use `anaconda ler "src/total mensal.py:61" --repo . --scope src`.
 No console, você também pode completar o caminho com Tab e acrescentar a linha depois das aspas, como em `/ler "src/total mensal.py":61`.
 Informe uma linha positiva que exista no arquivo. Ao indicar apenas o caminho, a leitura começa na linha 1.
-`/arquitetura` lê todos os arquivos Python do escopo, de até 1 MiB cada. Em um projeto grande, a tela mostra os totais, os
-arquivos mais importados e os que mais importam. Use `/escopo PASTA` para ver as ligações uma por uma, ou envie a saída para um arquivo.
+`/arquitetura` lê os arquivos do escopo, de até 1 MiB cada, em Python, JavaScript, TypeScript, Go, Rust, Java, Kotlin, C, C++, C#, PHP,
+Ruby e Swift. Em um projeto grande, a tela mostra os totais, os arquivos mais importados e os que mais importam. Use `/escopo PASTA` para ver as ligações uma por uma, ou envie a saída para um arquivo.
 Os ciclos que acontecem no carregamento aparecem com o caminho mais curto, separados dos que só existem por causa de um import
-dentro de uma função ou de `if TYPE_CHECKING`. Imports dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
+dentro de uma função, de `if TYPE_CHECKING` ou de `import type`. Go liga o arquivo à pasta que ele importa. Em Java, Kotlin, C#, PHP e
+Swift, um tipo escrito no código liga ao arquivo que o declara. O nome dos módulos vem de `go.mod` e `package.json`, lidos só nesta
+máquina. `Imports sem arquivo` lista os caminhos que não existem no commit. Imports dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
 não uma garantia de que todos os problemas foram encontrados.
 
 `/doctor` consulta versões locais e executáveis no PATH sem testar autenticação. Para
