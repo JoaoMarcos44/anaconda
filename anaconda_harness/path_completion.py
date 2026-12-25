@@ -129,9 +129,16 @@ def function_names(session, path: str) -> tuple[str, ...]:
 
 
 def kept(session) -> tuple[str, ...]:
-    """The paths that the last Tab read, or none when a commit changed them since. No program starts for this."""
+    """The paths that the last Tab read, or none when a commit changed them since. No program starts for this.
+
+    `/indexar --linguagem=Java` limits them to what it listed.
+    """
     from .git_cache import head_state
-    if session.tab_paths and session.tab_state is not None and (
-            state := head_state(session.lookup_repository(announce=False))) not in (None, session.tab_state):
+    (chosen, before), state = session.tab_filter, None
+    if chosen and before is not None or session.tab_paths and session.tab_state is not None:
+        state = head_state(session.lookup_repository(announce=False))
+    if chosen and before is not None and state not in (None, before):
+        chosen, session.tab_filter = (), ((), None)
+    if session.tab_paths and session.tab_state is not None and state not in (None, session.tab_state):
         session.tab_paths, session.tab_state = (), state
-    return session.tab_paths
+    return chosen or session.tab_paths

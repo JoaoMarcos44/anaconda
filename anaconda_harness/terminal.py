@@ -95,6 +95,7 @@ class Session:
     tab_paths: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
     told_again: bool = field(default=False, init=False, repr=False, compare=False)
     tab_state: tuple | None = field(default=None, init=False, repr=False, compare=False)
+    tab_filter: tuple[tuple[str, ...], tuple | None] = field(default=((), None), init=False, repr=False, compare=False)
     indexed_directory: str = field(default=".", init=False)
     page: dict | None = None
     audit_id: str | None = None
@@ -232,6 +233,7 @@ class Session:
 
     def clear_index(self):
         self.paths = self.tab_paths = ()
+        self.tab_filter = (), None
         self.indexed_directory = "."
 
     def clear_navigation(self):
@@ -337,11 +339,14 @@ class Session:
         location = self.lookup_repository() if command == "/indexar" else self.repo
         values = {**(filters or {}), **(self.review_settings() if command == "/privacidade" else {})}
         waiting = {"/indexar": "Indexing the local commit", "/cobertura": "Conferindo a cobertura de envio"}
+        state = git_cache.head_state(location) if refresh_index and filters else None
         with _working(waiting[command]) if command in waiting else nullcontext():
             result = self.repository_action(action, repo=location, scope=self.lookup_scope(location), **values)
         if refresh_index:
             self.indexed_directory = result["scope"]
             self.paths = tuple(entry["path"] for entry in result["files"])
+            if filters:
+                self.tab_filter = self.paths, state
         if command == "/cobertura":
             old = prior_git_blobs(self.data_dir, result["repository"], self.paths)
             same = changed = legacy = 0
