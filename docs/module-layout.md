@@ -60,6 +60,7 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 
 | Task | Starting point |
 | --- | --- |
+| Fit the message history in the prompt and tell what a confirmation covered | `chat_prompt.py` |
 | Inspect settings, revision identity, source envelopes or byte accounting | `chat_context.py` |
 | Interpret a file, symbol, signature or traceback in a question | `question_target.py` |
 | Select a language-specific target excerpt and fit dependencies | `target_context.py` |
@@ -78,6 +79,10 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Suggest the file for a name without its folder, a typo or a function name | `nearby.py` |
 | Compile a regular expression when it is first used, to open the program faster | `lazy_re.py` |
 | Turn paths typed as in Windows, or with other letter case, into the ones of the commit | `path_spelling.py`, `question_target.posix_paths` |
+| Recognize two ordinary words as functions, in a comparison or a patch request | `plain_names.py` |
+| Find what a short question such as `quem chama?` is about | `follow_up.py` |
+| Send the lines that a question cites | `line_context.py` |
+| Answer when or by whom a function or a file was changed | `name_history.py` |
 | Recognize a question about who uses a name | `question_usage.py` |
 | Select the places that use a name | `usage_context.py` |
 | Outline a file that does not fit the budget | `file_overview.py` |
@@ -119,6 +124,8 @@ Saving a completed audit still records its metrics in the same transaction as th
 | Task | Starting point |
 | --- | --- |
 | Dispatch one command, change options or restore a checkpoint | `terminal_dispatch.py` |
+| Bring back a recent command or a canceled question with the up arrow | `console_history.py` |
+| Show the excerpt of `/fatiar` | `terminal_slice.py` |
 | Inspect a prompt preview, a source confirmation or cache use | `terminal_chat.py` |
 | Draw the Markdown of an answer | `answer_ui.py` |
 | Choose the interface language or translate a message | `i18n.py`, with the texts in `ui_pt.json` and `ui_en.json` |
