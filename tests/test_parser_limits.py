@@ -1,7 +1,7 @@
 """A Python file that exhausts the parser is one unreadable file. It never stops the work on the others."""
 import pytest
 
-from anaconda_harness import architecture, question_focus, repository_actions
+from anaconda_harness import project_graph, question_focus, repository_actions
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.patching import _ast_reasons
@@ -23,7 +23,7 @@ def test_the_other_files_are_still_read(tmp_path, source):
     root = tmp_path / "repo"
     fixture_repository(root, {"a/mau.py": source, "a/b.py": "import a.c\n", "a/c.py": "def soma(a, b):\n    return a + b\n",
                               "a/d.py": "try:\n    x()\nexcept:\n    pass\n"}, "Limites")
-    graph = architecture.module_graph(root, ".", tmp_path / "p")
+    graph = project_graph.module_graph(root, ".", tmp_path / "p")
     assert graph["coverage"]["syntax_errors"] == 1 and graph["coverage"]["analyzed_python"] == 3 and graph["edges"]
 
     def run(action, **values):

@@ -580,6 +580,32 @@ def blobs(repo: Path, entries: dict[str, Entry], deadline: float) -> Generator[t
         yield from _blobs(repo, rows, env, deadline)
 
 
+def project_files(index: Inventory, names: frozenset[str], permits: Callable[[str], bool], *,
+                  most: int = 200) -> tuple[set[str], dict[str, str]]:
+    """(every path of the commit, the texts of the files with these names, such as `go.mod`), for local use only.
+
+    The texts follow every rule of the sources but the extension. At most `most` are read, the ones nearest the root first.
+    """
+    env, deadline, found, paths = _environment(), time.monotonic() + TIMEOUT_SECONDS, [], set()
+    with closing(_tree_records(index.repo, index.commit, ".", env, deadline)) as records:
+        for record in records:
+            header, _, raw_path = record.partition(b"\t")
+            mode, kind, oid = header.split(b" ")
+            try:
+                path = raw_path.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if kind != b"blob":
+                continue
+            paths.add(path)
+            if path.rpartition("/")[2] in names and exclusion(path, mode, permits) in {"", "extension"}:
+                found.append((path, oid))
+    found = sorted(found, key=lambda item: (item[0].count("/"), item[0]))[:most]
+    entries, _, _ = _metadata(index.repo, found, Counter(), env, deadline)
+    texts = {path: text_of(contents)[0] for path, contents in blobs(index.repo, entries, deadline)}
+    return paths, {path: text for path, text in texts.items() if text is not None}
+
+
 def oversized_text(index: Inventory, path: str, limit: int) -> tuple[str | None, str]:
     """(text, "") of a file above the capture limit and up to `limit` bytes, for local use, or (None, reason)."""
     entry = index.oversized.get(path)
