@@ -196,7 +196,7 @@ _WORDS = {
     "unavailable": {"pt": "indisponível"}, "default": {"pt": "padrão"}, "error": {"pt": "erro"},
     "chamada perigosa": {"en": "dangerous call"}, "função envolvente": {"en": "wrapper function"},
     "proteção": {"en": "guard"}, "origem de dados": {"en": "data source"}, "suportada": {"en": "supported"}, "não suportada": {"en": "not supported"}, "conversa": {"en": "chat"},
-    "auditoria": {"en": "review"},
+    "auditoria": {"en": "review"}, "humano": {"en": "set by a person"}, "lente": {"en": "from a lens"},
     "complete": {"pt": "completar"}, "completar": {"en": "complete"},
     "selects": {"pt": "seleciona"}, "Preview": {"pt": "Prévia"}, "Files": {"pt": "Arquivos"},
     "Read": {"pt": "Ler"}, "RSI help": {"pt": "Ajuda RSI"}, "Patch": {}, "Repos": {},

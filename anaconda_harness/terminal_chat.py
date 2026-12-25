@@ -61,8 +61,47 @@ def _answer_blocks(result: dict, provider: str, model: str, *, first: bool = Tru
     return blocks
 
 
+def _patch_to_copy(session: Session, value: str) -> tuple[str, str, str] | None:
+    """(the short ID, the diff, the file) for `/copiar patch [ID] [FILE]` and `/copiar ID [FILE]`, or None for an answer."""
+    from . import implementation  # lazy: an ordinary answer does not need the patches
+    from .ledger import patch_record, patches
+    first, _, rest = value.strip().partition(" ")
+    if first.casefold() in {"patch", "diff"}:
+        first, _, rest = rest.strip().partition(" ")
+        if not re.fullmatch(r"(?:patch_)?[0-9a-f]{8,32}", first):  # the newest one, and a file name or nothing
+            newest = patches(session.data_dir, 1)
+            if not newest:
+                raise ValueError("There is no patch in the local history to copy.")
+            first, rest = newest[0]["id"], f"{first} {rest}".strip()
+    elif not re.fullmatch(r"patch_[0-9a-f]{32}|[0-9a-f]{8}", first) or session.last_answer and first.isdecimal():
+        return None
+    record = patch_record(session.data_dir, implementation.resolve_id(session.data_dir, first))
+    if not (diff := (record["desfechos"] or {}).get("diff")):
+        raise ValueError("This record does not contain a diff.")
+    return implementation.short_id(record["id"]), diff, rest
+
+
+def _save(text: str, destination: str) -> None:
+    try:
+        emit(Note(f"Saved: {_path_label(write_markdown(text, Path(destination).expanduser()))}", "ok"))
+    except FileExistsError:
+        raise ValueError("The file already exists. Choose another name. Nothing was saved.") from None
+
+
+_NO_CLIPBOARD = "The system did not accept the text in the clipboard. Save it to a file: /copy N FILE, or /copy FILE for the whole answer."
+
+
 def copy_answer(session: Session, value: str) -> None:
-    """Put the last answer, or one code block of it, in the clipboard or in a new file."""
+    """Put the last answer, one code block of it or the diff of a patch in the clipboard or in a new file."""
+    if patch := _patch_to_copy(session, value):
+        short, diff, path = patch
+        if destination := _argument(path):
+            _save(diff, destination)  # as it is: `git apply` needs every line ending
+        elif not clipboard.copy(clipboard.clean(diff)):
+            raise ValueError(_NO_CLIPBOARD)
+        else:
+            emit(Note(f"Patch {short} copied to the clipboard: {_count(diff.rstrip().count(chr(10)) + 1, 'line', 'lines')}.", "ok"))
+        return
     if not session.last_answer:
         raise ValueError("There is no answer to copy in this session. Ask a question first.")
     blocks = answer_ui.codes(session.last_answer)
@@ -80,13 +119,10 @@ def copy_answer(session: Session, value: str) -> None:
                          else "The last answer has no code block. Use /copy to copy the whole answer.")
     text = clipboard.clean(blocks[number - 1] if number else session.last_answer)
     if destination := _argument(path):
-        try:
-            emit(Note(f"Saved: {_path_label(write_markdown(text, Path(destination).expanduser()))}", "ok"))
-        except FileExistsError:
-            raise ValueError("The file already exists. Choose another name. Nothing was saved.") from None
+        _save(text, destination)
         return
     if not clipboard.copy(text):
-        raise ValueError("The system did not accept the text in the clipboard. Save it to a file: /copy N FILE, or /copy FILE for the whole answer.")
+        raise ValueError(_NO_CLIPBOARD)
     size = _count(text.rstrip("\n").count("\n") + 1, "line", "lines")
     emit(Note(f"Code block {number} copied to the clipboard: {size}." if number else f"Answer copied to the clipboard: {size}.", "ok"))
 

@@ -57,14 +57,14 @@ def _similar(paths, text: str) -> list[str]:
     return sorted((path for path in paths if _leaf(path).casefold() in best), key=order)
 
 
-def _shown(paths) -> str:
+def some_of(paths) -> str:
     listed = ", ".join(map(display_path, paths[:_LISTED]))
     return listed + (f" (+{len(paths) - _LISTED})" if len(paths) > _LISTED else "")
 
 
 def look_alike(paths, text: str) -> str:
     """The names to suggest for a path that is not there, or an empty text."""
-    return _shown([path for path in _similar(paths, text) if path != text])
+    return some_of([path for path in _similar(paths, text) if path != text])
 
 
 _UNAVAILABLE = "Arquivo indisponível no escopo permitido."
@@ -121,7 +121,7 @@ def definition(session, text: str) -> tuple[str, int] | None:
             raise ValueError(f"Nenhuma função com o nome “{name}” em {display_path(scope)}. Procure com /buscar {name}.")
         return None
     if len(places) > 1:
-        listed = _shown([f"{path}:{line}" for path, line in sorted(places)])
+        listed = some_of([f"{path}:{line}" for path, line in sorted(places)])
         raise ValueError(f"“{name}” tem {len(places)} definições: {listed}. Escolha uma com CAMINHO:LINHA.")
     return next(iter(places))
 
@@ -138,7 +138,7 @@ def to_read(session, location: Path, text: str, line: int | None, last: int | No
         if line is None and (place := definition(session, text)) is not None:
             return f"{place[0]}:{place[1]}"
         if similar:  # an extension that is missing or wrong also comes here
-            raise ValueError(f"Arquivo indisponível no escopo permitido. Você quis dizer {_shown(similar)}?")
+            raise ValueError(f"Arquivo indisponível no escopo permitido. Você quis dizer {some_of(similar)}?")
         if line is None and text.isidentifier():
             raise ValueError(f"Nenhum arquivo permitido e nenhuma função com o nome “{text}” no escopo. Procure com /buscar {text}.")
     raise ValueError(_UNAVAILABLE)

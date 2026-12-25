@@ -170,6 +170,7 @@ def _provider_error(text: str, *, console: bool, context: ErrorContext) -> str:
         text += _CHECKSUM_NOTE if context.in_doctor else _CHECKSUM_HINT[console]
     if not console:
         text = _LOGIN_HINT.sub("Rode anaconda login entrar.", text).replace("Use /update ", "Use anaconda update ")
+        text = text.replace("Use /provedor claude-code para", "Use --provider claude-code para").replace(", /analisar para as regras", ", anaconda analisar para as regras")
     return text
 
 

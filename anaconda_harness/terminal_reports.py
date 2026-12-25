@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import privacy, report_ui, theme
 from .display import safe_text as _safe
-from .i18n import tr, tr_field
+from .i18n import tr, tr_field, word
 from .inspection import audit_markdown
 from .ledger import classes_by_finding
 from .reporting import classes_section, source_mode, symbol_label
@@ -396,11 +396,17 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
     if partial:
         blocks.append(Line("A revisão leu só uma parte do escopo. Repita a auditoria para ler o próximo lote: o que já foi enviado fica para o fim.", "muted"))
     blocks += _forensic_blocks(result)
+    reviewed = result.get("provider") not in {None, "local"}  # the local rules have the same summary and limitations for every project
+    if reviewed and isinstance(result.get("summary"), str) and result["summary"].strip():
+        blocks += [Title("Resumo", level=2), Spans((("", "  "), ("", _safe(result["summary"].strip()))), hang=2, data=True)]
     if not findings:
         return blocks + [Line(""), Note("Nenhuma observação registrada. A ausência de observações não comprova "
                                         "segurança.", "info")]
     where = _cli(f"/exportar {_safe(result['audit_id'])} para o relatório completo", one_shot)
-    return blocks + [Title("Achados", level=2), *report_ui.detailed_list(findings, where=where)]
+    blocks += [Title("Achados", level=2), *report_ui.detailed_list(findings, where=where)]
+    if reviewed and (limits := [str(text) for text in result.get("limitations") or () if str(text).strip()]):
+        blocks += [Title("Limitações", level=2), *(Item(_safe(text)) for text in limits)]
+    return blocks
 
 
 def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
@@ -408,7 +414,9 @@ def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
         emit(*_report_blocks(result, one_shot))
         labels = classes_by_finding(data_dir, [f["finding_id"] for f in result.get("findings", [])])
         if labels:
-            print(_screen_markdown("\n".join(classes_section(result, labels))))
+            emit(Title("Classes de falha", level=2),
+                 *(Spans((("", "  "), ("accent", report_ui.short_id(finding_id)), ("", "  " + ", ".join(f"{_safe(item['class_id'])} ({word(item['origin'])})" for item in classes))), hang=12, data=True)
+                   for finding_id, classes in labels.items()))
         return
     emit(Title(f"Relatório da análise {_safe(result['audit_id'])}"))
     print(_screen_report(audit_markdown(data_dir, result)))
@@ -567,13 +575,15 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
         blocks.append(Title("Achados", note=report_ui.counts(result["findings"]), level=2))
         where = f"anaconda achados {_safe(result['audit_id'])}" if one_shot else "/achados mostra todos"
         blocks += report_ui.finding_list(result["findings"], where=where)
+        if not one_shot:
+            blocks += [Line(""), Line(report_ui.NEXT, "muted")]
         blocks += [Line(""), *_closing(result, one_shot)]
         return blocks
     if mixed:
         return blocks + _closing(result, one_shot)
     number = len(result.get("rule_ids") or RULES)
-    blocks += [Line(""), Line(_cli(f"0 findings from {_count(number, 'local rule', 'local rules')}. "
-                                   "Use /lenses auto for a local review.", one_shot), "muted")]
+    rules = _count(number, "local rule", "local rules")
+    blocks += [Line(""), Line(_cli(f"0 findings from {rules}. Use /lenses auto for a local review.", one_shot), "muted")]
     return blocks + ([] if one_shot else [Line(_OTHER_LANGUAGES, "muted")])
 
 

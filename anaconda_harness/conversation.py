@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    changes_context, chat_context, chat_history, dependency_context, document_context, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, privacy, project_context,
+    changes_context, chat_context, chat_history, dependency_context, document_context, error_places, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, privacy, project_context,
     providers, question_focus, scope_lookup, snapshot as snapshots, type_context, word_context,
 )
 from .chat_prompt import Prompt, PromptPreview, _messages, _within_confirmed as _within_confirmed, source_budget
@@ -99,7 +99,8 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
             raise ValueError("O arquivo citado tem nome de credencial, como token ou password, e fica fora da leitura. "
                              "Cole na pergunta o trecho que pode ser enviado.")
         if len(matches) != 1:
-            raise ValueError("Arquivo citado ausente ou ambíguo no escopo autorizado. Confira /indexar e /escopo.")
+            from .cited_files import refusal  # only an error needs it
+            raise refusal(index, revision, literal, matches)
         path, = matches
         if path in index.size_limits and len(filenames) == 1 and functions and not scoped_java and (
                 context := _oversized_context(index, revision, budget, path, functions)):
@@ -264,6 +265,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
     filenames, question = as_committed(index.resolution_paths, filenames, question)
     target = filenames, functions
+    if not cited_paths and (context := error_places.select(index, revision, budget, question)) is not None:
+        return context
     if not scoped_java and not cited_paths and (context := _history_context(index, revision, budget, question, filenames)) is not None:
         return context
     if question and not scoped_java and not cited_paths and (context := line_context.select(index, revision, budget, question)) is not None:
@@ -525,6 +528,8 @@ class Conversation:
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
         typed, in_scope = question, partial(_in_scope, revision)
+        if revision and revision.line is None:
+            question = error_places.marked(question, lambda: _index(revision), lambda: revision)
         question = separate_scripts(quote_paths(question, in_scope), in_scope)
         about, last_subject, declared = None, self.subject, lambda name: plain_names.declared(_index(revision), name)
         if revision and revision.line is None:
@@ -592,14 +597,14 @@ class Conversation:
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ) or revision.line is None and any(asked(question) not in (None, asked(last_question))
-                                           for asked in (partial(usage_key, sources=context.text), asked_changes, name_history.asked, type_context.asked_types, type_context.asked_bare, dependency_context.asked, folder_context.asked, howto_context.asked_firmly, document_context.asked)) or (
+                                           for asked in (partial(usage_key, sources=context.text), error_places.asked, asked_changes, name_history.asked, type_context.asked_types, type_context.asked_bare, dependency_context.asked, folder_context.asked, howto_context.asked_firmly, document_context.asked)) or (
                 other_subject := not any(target) and not any(self.target)
                 and word_context.changes_subject(question, last_question, context.text)) or (
                 new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, context.text)):
             remaining = source_budget(settings, typed)
             # Keep the usual half-budget ceiling for untargeted sources.
             # A file chosen as the scope is a target, and so are the changes of a commit.
-            chosen = any(target) or asked_changes(question) is not None or PurePosixPath(revision.scope).suffix.casefold() in SOURCE_EXTENSIONS
+            chosen = any(target) or error_places.asked(question) or asked_changes(question) is not None or PurePosixPath(revision.scope).suffix.casefold() in SOURCE_EXTENSIONS
             available = remaining if chosen else (settings.budget - len(settings.instructions.encode("utf-8"))) // 2
             try:
                 reuse = not any(target) or (self.approved and not resolve_again)

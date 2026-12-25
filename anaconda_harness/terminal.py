@@ -42,13 +42,13 @@ from .terminal_reports import (
     _CONTEXT_BEFORE, _TAB, _analysis_blocks, _batch_lines, _closing, _forensic_blocks, _nothing_analyzed, _numbered_fragments,
     _privacy_reason as _privacy_reason, _program, _screen_markdown as _screen_markdown,
     _screen_report as _screen_report, _search_fragments as _search_fragments, _show_index, _show_plan,
-    _batch_hint, _show_policy, _show_privacy, _show_program, _show_report, _skipped_notes, code_fragments as code_fragments,
+    _batch_hint, _show_policy, _show_privacy, _show_report, _skipped_notes, code_fragments as code_fragments,
 )
 from .terminal_views import (
-    _CANCELLED, _CLIENT_MISSING, _DAYBREAK_NOTE, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NEXT_CODEX, _NOTHING_SENT,
+    _CANCELLED, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NEXT_CODEX, _NOTHING_SENT,
     _NOT_KEPT, _SEND_PROMPT, _argument, _count, _doctor_screen, _doctor_verdict, _error_blocks, _fields,
     _help as _help, _numbered, _path_label, _read_reference,
-    _rich, _size, _usage as _usage, _when as _when, _working, completion_commands, restart_chat,
+    _rich, _size, _usage as _usage, _when as _when, _working, client_missing, completion_commands, restart_chat,
 )
 
 
@@ -158,7 +158,7 @@ class Session:
 
     def ask(self, question: str, *, authorized: bool = False):
         if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
-            raise ValueError(_CLIENT_MISSING.format(client=providers.get(self.provider).label))
+            raise ValueError(client_missing(self.provider))
         chat, source = self.chat, self.chat_source()
         if source is None and not authorized and (source := source_offer.offered(self, question)):
             chat = Conversation()
@@ -439,73 +439,8 @@ class Session:
                       f"{'bloqueia' if len(paths) == 1 else 'bloqueiam'} o envio: {', '.join(paths)}.", "warn"))
 
     def configure_review(self, command, arg):
-        if command == "/skill" and not arg:
-            from .skill_ui import show_tutorial
-            show_tutorial(self.skill)
-            return
-        # An old checkpoint can have a retired destination. Allow replacing it before validation.
-        if command == "/provedor":
-            if arg:
-                provider = arg.casefold()
-                if provider not in DEFAULT_MODELS:
-                    raise ValueError("Choose a provider from " + ", ".join(DEFAULT_MODELS) + ".")
-                if provider != self.provider:
-                    self.reset_models()
-                    self.provider, self.model, self.blue = provider, DEFAULT_MODELS[provider], False
-                    restart_chat(self.chat, english=True, preserve_last_response=True)
-                    self.identity_warned = False
-            validate_settings(self.provider, self.model, self.blue, self.skill)
-            if _rich():
-                blocks = [Field("Destination", DESTINATIONS[self.provider]), Field("Model", _safe(self.model))]
-            else:
-                blocks = [Field("Destination", f"{DESTINATIONS[self.provider]} · Model: {_safe(self.model)}")]
-            capabilities = providers.get(self.provider).capabilities()
-            for key, label in (("conversation", "Chat"), ("formal_audit", "Formal review")):
-                capability = capabilities[key]
-                supported = capability["supported"]
-                blocks.append(Field(label, f"{'available' if supported else 'unavailable'}. {capability['reason']}",
-                                    tone="ok" if supported else "warn"))
-            emit(*blocks)
-            return
-        previous = self.chat_settings()
-        if command in {"/modelo", "/esforco"}:
-            from .model_ui import configure_model
-            configure_model(self, command, arg)
-        elif command == "/skill":
-            skill = None if arg.casefold() == "off" else arg.casefold()
-            if skill is not None and skill not in SKILLS:
-                raise ValueError("Unknown review focus. Use /skill to see available names and examples.")
-            validate_settings(self.provider, self.model, self.blue, skill)
-            self.skill = skill
-            emit(Field("Active focus", skill or "general"))
-            if skill:
-                from .commands import SKILL_HINTS
-                emit(Line(SKILL_HINTS[skill]))
-                if self.one_shot:
-                    emit(Line("This focus applies only to this command. To start a chat with it, run", "muted"),
-                         Line(f"  anaconda --console --skill {skill}", "brand"))
-                else:
-                    emit(Line("Ask a question or use /skill off to return to general assistance.", "muted"))
-        elif command == "/daybreak":
-            mode = (arg or "status").casefold()
-            if mode not in {"on", "off", "status"}:
-                raise ValueError("Use /daybreak [on|off|status].")
-            if mode != "status":
-                validate_settings(self.provider, self.model, mode == "on", self.skill)
-                self.blue = mode == "on"
-            _show_program(self.blue)
-            if mode == "on" and _rich():
-                emit(Line(_DAYBREAK_NOTE, "muted"))
-        elif command == "/orcamento":
-            if arg:
-                if not re.fullmatch(r"[0-9]{1,19}", arg) or int(arg) >= 2**63:
-                    raise ValueError("Use /budget BYTES with a whole number from 0 to 9223372036854775807.")
-                self.budget = int(arg)
-            emit(Field("Prompt limit", f"{self.budget} UTF-8 bytes"))
-        if self.chat_settings() != previous:
-            restart_chat(self.chat, english=command in {"/skill", "/modelo", "/orcamento"})
-        if self.model != previous.model:
-            self.identity_warned = False  # another model: its identity warning in full again
+        from .review_options import configure
+        configure(self, command, arg)
 
     def local_analysis(self, command, arg):
         if command == "/fatiar":
@@ -661,8 +596,8 @@ class Session:
         action = parsed[0] if parsed else "/perguntar"
         try:
             if parsed is None and line:
-                from . import patch_follow_up
-                if patch_follow_up.asks(line):
+                from . import finding_request, patch_follow_up
+                if patch_follow_up.asks(line) or finding_request.mentions(line):
                     from .development_flow import continue_request
                     action = "/implementar"
                     if continue_request(self, line):
@@ -678,7 +613,7 @@ class Session:
                 if line and not stray_input.explained(self, line):
                     keep_local(line)
                     source_offer.check_repository(self, line)
-                    self.ask(line)
+                    self.ask(finding_request.question(self, line))
                 return None
             result = self.execute_command(*parsed)
             following = (_NEXT_CODEX if self.provider == "codex" else {}).get(parsed[0], _NEXT.get(parsed[0]))
