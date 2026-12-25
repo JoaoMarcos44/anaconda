@@ -162,7 +162,7 @@ Quando dois nomes importam o mesmo módulo, a busca e a prévia verificam altera
 
 ### Seleção por orçamento
 
-A unidade do orçamento de revisão é um byte UTF-8 de fonte, com custo mínimo 1 para arquivos vazios. O inventário e a análise preliminar de possíveis tipos de nó antecedem a aplicação do orçamento. O custo limita os arquivos incluídos na análise local. A seleção multilíngue atribui peso 3 à cobertura de cada linguagem. O orçamento de conversa continua sendo controlado por `/orcamento`.
+A unidade do orçamento de revisão é um byte UTF-8 de fonte, com custo mínimo 1 para arquivos vazios. O inventário e a análise preliminar de possíveis tipos de nó antecedem a aplicação do orçamento. O custo limita os arquivos incluídos na análise local. A seleção multilíngue atribui peso 3 à cobertura de cada linguagem. Quando o escopo tem mais arquivos do que o lote comporta, entram primeiro um arquivo de cada linguagem, depois os arquivos Python, os únicos que as regras conferem, e então os demais. Para ver o resto, use `--batch` ou `--language`. O orçamento de conversa continua sendo controlado por `/orcamento`.
 
 Os objetivos são arquivos, pastas, tipos de regra potencialmente aplicáveis e interfaces locais identificadas pelos imports. Os pesos iniciais são 1 por arquivo, 2 por pasta, 3 por regra e 2 por interface. A maior suspeição Ochiai do arquivo acrescenta de 0 a 4 ao peso do arquivo. São escolhas configuradas nesta versão do motor. Uma regra potencialmente aplicável pode produzir zero achados.
 
