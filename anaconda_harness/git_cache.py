@@ -81,7 +81,6 @@ class GitCache:
         while len(self.heads) > _MOST_HEADS:
             self.heads.popitem(last=False)
 
-
     # ---------------------------------------------------------------- a file outside Git, while the index and the commit are the same
 
     def is_untracked(self, repository: str, path: str) -> bool:
@@ -116,6 +115,8 @@ def head_state(location: Path, *, index: bool = False):
             if ".." in name.split("/") or "\\" in name:
                 return None
             files.append(git / name)
+            if (git / name).is_file() and (git / name).read_bytes()[:4] == b"ref:":
+                return None  # another name for a branch: a commit writes the file of the other one
         state, newest = [str(folder), head], 0
         for path in files:
             try:
