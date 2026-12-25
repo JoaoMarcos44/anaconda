@@ -231,7 +231,7 @@ def test_tui_codex_audit_preflight_never_confirms_or_spawns(monkeypatch, repo, t
     monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("confirmation should not be offered"))
     monkeypatch.setattr(codex, "verified_binary", lambda: pytest.fail("provider process started"))
     assert cli.main(["auditar", "--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "profile")]) == 1
-    assert "antes do envio" in capsys.readouterr().err
+    assert "Nada foi enviado" in capsys.readouterr().err
 
 
 def test_console_operations_keep_the_result_and_the_error_as_they_are(monkeypatch, tmp_path):

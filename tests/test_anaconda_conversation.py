@@ -853,7 +853,7 @@ def declined_context(monkeypatch):
 
 @pytest.mark.parametrize(("question", "error"), [
     ("Explique ausente.py.", "Arquivo citado"),
-    ("Explique total.py.", "Arquivo citado"),
+    ("Explique total.py.", "Mais de um arquivo tem o nome total.py"),
     ("Explique src/grande.py.", "or.amento"),
 ])
 def test_failed_target_does_not_poison_the_next_general_question(continuity_scope, declined_context, question, error):

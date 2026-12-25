@@ -88,10 +88,10 @@ def test_a_cited_line_of_an_oversized_file_goes_with_the_ones_around_it(project)
     assert small.lines_by_path == (("src/loja.py", (1,)),) and small.source_bytes < 500
 
 
-@pytest.mark.parametrize("question", ["Veja fora.py", "Veja src/.oculto.py", "Veja nao_existe.py"])
-def test_size_message_requires_the_requested_eligible_path(project, question):
+@pytest.mark.parametrize("question, message", [("Veja fora.py", "fora.py fica fora do escopo atual, src"), ("Veja src/.oculto.py", "ausente ou ambíguo"), ("Veja nao_existe.py", "ausente ou ambíguo")])
+def test_size_message_requires_the_requested_eligible_path(project, question, message):
     repo, profile = project
-    with pytest.raises(ValueError, match="ausente ou ambíguo") as error:
+    with pytest.raises(ValueError, match=message) as error:
         Conversation().preview(question, ChatSettings(), GitScope(repo, "src", profile))
     assert "KiB" not in str(error.value)
 
@@ -142,5 +142,5 @@ def test_oversized_names_take_part_in_ambiguity_without_entering_capture(project
     assert "src/.oculto.py" not in index.resolution_paths and "src/dados.json" not in index.resolution_paths
     with pytest.raises(ValueError, match="unknown inventory path"):
         snapshot.read_inventory(index, ["src/loja.py"])
-    with pytest.raises(ValueError, match="ausente ou ambíguo"):
+    with pytest.raises(ValueError, match="Mais de um arquivo tem o nome loja.py: src/loja.py, src/pequeno/loja.py"):
         Conversation().preview("Confira loja.py", ChatSettings(), GitScope(repo, ".", profile))

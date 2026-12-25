@@ -170,7 +170,7 @@ def test_analysis_rich_sorts_and_cuts_the_findings(many, monkeypatch, capsys, ri
 def test_analysis_rich_with_no_findings_points_to_the_lenses(clean, monkeypatch, capsys, rich_tty, no_send):
     repo, profile = clean
     out = _console([f'/repo "{repo}"', "/analisar"], profile, monkeypatch, capsys)
-    assert "0 findings from 4 local rules. Use /lenses auto for a local review." in out
+    assert "0 findings from 4 local rules. Use /lenses auto for a local review." in out and out.count("/lenses auto") == 1
 
 
 def test_omissions_rich_are_one_block(tmp_path, monkeypatch, capsys, rich_tty, no_send):
