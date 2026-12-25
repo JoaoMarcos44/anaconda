@@ -54,6 +54,9 @@ _ABOUT_TESTS = tuple(re.compile(pattern) for pattern in (
 _NAME = (r"(?:(?:a|o|as|os|la|el|las|los|le|les|il|the|die|das|der|den|l')\s+)?"
          r"(?:(?:funcao|metodo|classe|constante|variavel|funcion|clase|function|method|class|constant|variable|"
          r"fonction|methode|funzione|funktion|klasse)\s+)?`?((?:[a-z_$][\w$]*(?:\.|::))?[a-z_$][\w$]*)`?(?:\(\))?")
+_ARTICLE = re.compile(r"\b(?:a|o|as|os|la|el|las|los|le|les|il|the|die|das|der|den)\s+$")
+_FUNCTION = re.compile(r"\b(?:funcao|metodo|classe|funcion|clase|function|method|class|fonction|methode|funzione|funktion|klasse)\s+`?$")
+_DECLARES = r"(?:func|function|def|fn|fun|sub|class|struct|interface|trait|enum|type|record|object|module)"
 _PLAIN = re.compile(rf"\s*(?:(?:de|do|da|dos|das|del|di|von|of|on)\s+)?{_NAME}")
 _PLACE = r"(?:onde|aonde|donde|em\s+que\s+lugar(?:es)?|em\s+quais\s+lugares|where|dove|por\s+quem)"
 _IS = r"(?:e|eh|sao|foi|esta|estao|is|are|viene|sendo|being|ainda|still|hoje|mesmo|currently|actually|ever|even)"
@@ -124,13 +127,34 @@ def asks_about_tests(question):
     return any(pattern.search(folded) for pattern in _ABOUT_TESTS) or any(_plain_marks(folded, _TESTS_OF_PLAIN))
 
 
-def usage_key(question):
+def usage_key(question, sources=""):
     """What makes two questions about uses need different sources: the name and whether only the tests matter. None for any other question."""
-    return (*found, asks_about_tests(question)) if (found := asked_usage(question)) else None
+    return (*found, asks_about_tests(question)) if (found := asked_again(question, sources)) else None
 
 
 def asked_usage(question):
     """(name, whether the question writes it as code) of what it asks the uses of, or None."""
+    return found[0] if (found := _asked(question)) else None
+
+
+def asked_again(question, sources):
+    """The same for a follow-up. `where is the result used?` and `alguém usa data?` speak of what the sources already have."""
+    if (found := _asked(question)) is None:
+        return None
+    (name, as_code), loose = found
+    return None if sources and loose and not as_code and (loose == "article" and name.islower() or _is_a_variable(name, sources)) else (name, as_code)
+
+
+def _is_a_variable(name, sources):
+    """Whether the numbered lines use the name as a value and do not declare a function or a type with it."""
+    word = rf"(?<![\w$.\"'`]){re.escape(name)}\b"
+    declared, used = re.compile(rf"\b{_DECLARES}[ \t]+(?:\([^()]*\)[ \t]*)?{word}"), re.compile(rf"{word}(?![ \t]*[(\"'`]|[ \t]+[^\W\d])|{word}(?=[ \t]+(?:is|in|if|else)\b)")
+    lines = [code for number, _, code in (line.partition("|") for line in sources.split("\n") if name in line) if number.strip().isdecimal()]
+    return not any(declared.search(code) for code in lines) and any(used.search(code) for code in lines)
+
+
+def _asked(question):
+    """((name, whether it is written as code), how surely it is one: "", "word" or "article" before an ordinary word), or None."""
     folded = _folded(question)
     marks, using = ([match for pattern in patterns if (match := pattern.search(folded))] for patterns in (_BEFORE_NAME, _HOW_TO_USE))
     names = [(start, f"{owner}.{leaf}" if owner else leaf) for start, owner, leaf, _ in _mentions(question, _DEFINITION_SUFFIXES)]
@@ -139,14 +163,16 @@ def asked_usage(question):
     names.sort()
     for mark in sorted((*marks, *using), key=lambda match: match.start()):
         if after := next((name for start, name in names if start >= mark.end() - 1), None):
-            return after, True
+            return (after, True), ""
     if names and any(pattern.search(folded) for pattern in (*_AROUND_NAME, *_ABOUT_TESTS)):
-        return names[0][1], True
+        return (names[0][1], True), ""
     plain = [(match, 0) for mark in marks if (match := _PLAIN.match(folded, mark.end()))]
     plain += [(match, 0) for mark in using if (match := _PLAIN.match(folded, mark.end())) and question[match.start(1)].isupper()]
     for match, offset in (*plain, *_plain_marks(folded, (*_AROUND_PLAIN, *_TESTS_OF_PLAIN))):
         if match[1] not in _NO_NAME:
             start, end = match.start(1) + offset, match.end(1) + offset
             name = next((name for at, name in names if start <= at < end), None)
-            return (name, True) if name else (question[start:end], False)
+            before = folded[max(0, start - 12):start]
+            loose = "" if (match, offset) in plain or _FUNCTION.search(before) else "article" if _ARTICLE.search(before) else "word"
+            return ((name, True) if name else (question[start:end], False)), loose
     return None
