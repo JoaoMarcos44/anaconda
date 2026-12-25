@@ -6,6 +6,7 @@ import time
 import unicodedata
 
 from . import snapshot
+from .path_spelling import spelled
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
 from .slicing import physical_lines
@@ -131,7 +132,15 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
             cache.clear()
         raise _unavailable()
 
-    commit, oid = _literal_blob(root, normalized_path, expected_commit)
+    try:
+        commit, oid = _literal_blob(root, normalized_path, expected_commit)
+    except RevisionChanged:
+        raise
+    except ValueError:
+        if (real := spelled(root, normalized_path)) == normalized_path:
+            raise
+        return read_source(repo, scope, real, data_dir, start=start, limit=limit, include_config=include_config, tabs=tabs, cache=cache,
+                           expected_commit=expected_commit)
     if snapshot.is_document_path(normalized_path):
         index = snapshot.inventory_document(repo, normalized_path, permits=policy.includes)
     else:

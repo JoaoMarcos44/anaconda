@@ -78,7 +78,7 @@ def fixture_repository(repo: Path, files: dict[str, str], message: str) -> str:
     def git(*args):
         try:
             return subprocess.check_output(
-                [_git_executable(), "-C", str(repo), *args], env=env, text=True, timeout=30,
+                [_git_executable(), "-C", str(repo), *args], env=env, encoding="utf-8", timeout=30,
                 stderr=subprocess.DEVNULL
             ).strip()
         except subprocess.SubprocessError:

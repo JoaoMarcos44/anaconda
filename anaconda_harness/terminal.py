@@ -24,6 +24,7 @@ from .i18n import say, tr, usage as tr_usage
 from .inspection import repository_report
 from .languages import filter_argument, language_for
 from .local_tools import doctor
+from .path_spelling import typed_scope
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
 from .reader import LookupCache, RevisionChanged, read_source
@@ -31,7 +32,7 @@ from .review import (
     DEFAULT_MODELS, DESTINATIONS, ProviderError, SKILLS, validate_settings,
 )
 from .slicing import committed_slice
-from .snapshot import _scope, head_kind, inventory, read_inventory, repository_context, repository_root, repository_state
+from .snapshot import head_kind, inventory, read_inventory, repository_context, repository_root, repository_state
 from .theme import Field, Line, Meter as Meter, Note, Spans, Title, emit
 from .triage import AstCache, _capture_order
 from .workflow import prior_git_blobs
@@ -323,6 +324,7 @@ class Session:
             next_line = result["next_line"]
             if self.one_shot:
                 # A copyable literal for ordinary paths in Bash, PowerShell and cmd.
+                path = path.replace("\\", "/")
                 copyable = re.fullmatch(r"[\w./ -]+", path) and not path.startswith("-")
                 reference = f'"{path}:{next_line}"' if copyable else f"PATH:{next_line}"
                 emit(Line(f"Continue with anaconda read {reference} and the same options.", "muted"))
@@ -545,7 +547,7 @@ class Session:
                 raise ValueError("Orçamento de análise inválido.")
             values["review_bytes"] = int(arg)
         elif arg is not None:
-            scope = _scope(arg.replace("\\", "/"))
+            scope = typed_scope(self.repo, arg)
             if self.scope != "." and scope != self.scope and not scope.startswith(self.scope + "/"):
                 raise ValueError("O caminho está fora do escopo selecionado. Consulte /escopo.")
         if scope == "." and self.scope == ".":
@@ -595,11 +597,12 @@ class Session:
 
     def checked_scope(self, arg: str) -> str:
         """The scope /escopo would select, validated without changing the session."""
-        scope = _scope(arg.replace("\\", "/"))
+        scope = typed_scope(self.repo, arg)
         try:
             root = repository_root(self.repo)
-        except ValueError:
-            raise ValueError(repository_hint(self.repo, console=True)
+        except ValueError as exc:
+            owner = str(exc) if "safe.directory" in str(exc) else ""
+            raise ValueError(owner or repository_hint(self.repo, console=True)
                              or "Não foi possível abrir o repositório Git indicado.") from None
         if not (root / scope).is_relative_to(self.repo.resolve()):
             raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
@@ -782,7 +785,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
     state = Session(data_dir=(data_dir or Path(".anaconda")).absolute(), provider=provider, model=model,
                     blue=blue, skill=skill, budget=budget, include_config=include_config, reviewed=reviewed, effort=effort)
     if scope is not None:
-        scope = _scope(scope.replace("\\", "/"))
+        scope = typed_scope(repo or Path.cwd(), scope)
     if command and command[0] == "/criar":
         state.repo = (repo or Path.cwd()).expanduser().resolve()
     elif repo is not None:

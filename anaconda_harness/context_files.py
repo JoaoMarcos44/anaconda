@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 
 from . import chat_context, cross_file, envelope, privacy, question_focus, snapshot as snapshots
 from .languages import SCRIPT_SUFFIXES
+from .path_spelling import spelled
 from .review import ProviderError
 from .slicing import parse_source, physical_lines
 from .snapshot import CITED_DATA_EXTENSIONS, _scope, inventory
@@ -204,7 +205,7 @@ def _whole_files_context(index, revision, files, raw_text, budget, question=""):
 
 def _is_data(path):
     pure = PurePosixPath(path)
-    return not isinstance(path, _Frame) and (pure.suffix.casefold() in CITED_DATA_EXTENSIONS or pure.name == "go.mod")
+    return not isinstance(path, _Frame) and (pure.suffix.casefold() in CITED_DATA_EXTENSIONS or pure.name.casefold() == "go.mod")
 
 
 def _capture_limit(limit, *, excerpt=False):
@@ -257,6 +258,8 @@ def _cited_data_files(revision, names):
     for name in names:
         literal = _cited_data_name(name)
         found = _data_file(revision, (literal, f"{revision.scope}/{literal}") if literal else (), cited=True)
+        if found is None and literal and (real := spelled(revision.root, literal)) != literal:
+            found = _data_file(revision, (real,), cited=True)
         if found is None:
             missing.append(str(name))
             continue

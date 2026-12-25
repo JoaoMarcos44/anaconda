@@ -13,6 +13,21 @@ import sys
 from .review import ProviderError
 
 
+# `npm install -g` puts a `codex.cmd` on the PATH, and the program itself under `node_modules`. Both layouts of npm are here.
+_NPM_PROGRAMS = {
+    "codex.exe": tuple(f"@openai/{folder}codex-win32-{cpu}/vendor/{target}/bin/codex.exe" for cpu, target in (
+        ("x64", "x86_64-pc-windows-msvc"), ("arm64", "aarch64-pc-windows-msvc")) for folder in ("codex/node_modules/@openai/", "")),
+    "claude.exe": ("@anthropic-ai/claude-code/bin/claude.exe",),
+}
+
+
+def _npm_program(directory: Path, name: str) -> str | None:
+    """The native program behind the script that npm writes on Windows. Its checksum is verified as any other."""
+    if not (directory / name).with_suffix(".cmd").is_file():
+        return None
+    return next((str(path) for part in _NPM_PROGRAMS.get(name.casefold(), ()) if (path := directory / "node_modules" / part).is_file()), None)
+
+
 def select(name: str, *, native_windows: bool = False, excluded_roots: tuple[Path, ...] = ()) -> str | None:
     """Return a canonical executable outside the current checkout.
 
@@ -39,7 +54,7 @@ def select(name: str, *, native_windows: bool = False, excluded_roots: tuple[Pat
             if (directory == cwd or checkout is not None and directory.is_relative_to(checkout)
                     or any(directory.is_relative_to(root) for root in excluded)):
                 continue
-            found = shutil.which(str(directory / name))
+            found = shutil.which(str(directory / name)) or (_npm_program(directory, name) if native_windows else None)
             if not found:
                 continue
             candidate = Path(found)
@@ -61,7 +76,8 @@ def select(name: str, *, native_windows: bool = False, excluded_roots: tuple[Pat
     return None
 
 
-def verified(path: str | None, pin_name: str, label: str, *, release_digests: tuple[str, ...] = ()) -> tuple[list[str], str]:
+def verified(path: str | None, pin_name: str, label: str, *, release_digests: tuple[str, ...] = (), newest: str = "") -> tuple[list[str], str]:
+    """``newest`` is the latest version among ``release_digests``."""
     if not path:
         raise ProviderError("client_unavailable", f"Instale o binário nativo oficial de {label} e confira o PATH.")
     expected = os.environ.get(pin_name)
@@ -82,5 +98,8 @@ def verified(path: str | None, pin_name: str, label: str, *, release_digests: tu
         stream.seek(0)
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
     if not any(hmac.compare_digest(actual, digest) for digest in release_digests):
+        if expected is None and newest:
+            raise ProviderError("binary_integrity", f"Este ANACONDA ainda não reconhece a versão instalada de {label}. Use /update ou instale a versão {newest}. "
+                                f"Para usar a versão instalada, confira o SHA-256 {actual} na distribuição oficial e configure {pin_name}. Nada foi enviado.")
         raise ProviderError("binary_integrity", f"O executável de {label} difere do checksum esperado. Confira {pin_name} na distribuição oficial.")
     return [path], actual

@@ -218,7 +218,47 @@ def _environment() -> dict[str, str]:
         "GIT_PAGER": "cat",
         "GIT_TERMINAL_PROMPT": "0",
     })
+    _trust(env, _trusted)
     return env
+
+
+# The folders that the person told Git to trust (`safe.directory`), read only when Git refuses the owner of a repository.
+_trusted: tuple[str, ...] = ()
+
+
+def _trust(env: dict[str, str], folders: tuple[str, ...]) -> None:
+    first = int(env["GIT_CONFIG_COUNT"])
+    for number, folder in enumerate(folders, first):
+        env[f"GIT_CONFIG_KEY_{number}"], env[f"GIT_CONFIG_VALUE_{number}"] = "safe.directory", folder
+    env["GIT_CONFIG_COUNT"] = str(first + len(folders))
+
+
+def _refused_owner(location: Path, env: dict[str, str], deadline: float) -> bool:
+    """Whether Git refuses the repository because another user of the computer owns the folder.
+
+    It happens on Windows to a folder made by an administrator or on a removable disk. Git tells the person to add the folder
+    to `safe.directory` in the settings of the user, which the commands here ignore together with everything else there.
+    """
+    global _trusted
+    git = [_git_executable(location), "--no-pager"]
+
+    def output(args, settings, **options):
+        return subprocess.run([*git, *args], stdin=subprocess.DEVNULL, env={**settings, "LC_ALL": "C", "LANGUAGE": "C"}, timeout=_remaining(deadline),
+                              check=False, **options)
+
+    try:
+        answer = output(["-C", str(location), "rev-parse", "--show-toplevel"], env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if b"dubious ownership" not in answer.stderr:
+            return False
+        own = {name: value for name, value in env.items() if name not in {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}}
+        listed = b""
+        for level in ("--system", "--global"):
+            listed += output(["config", level, "--includes", "-z", "--get-all", "safe.directory"], own, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+        _trusted = tuple(folder.decode("utf-8") for folder in listed.split(b"\0")[:-1])[-200:]
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return False
+    _trust(env, _trusted)
+    return True
 
 
 def _git_executable(repo: Path | str | None = None) -> str:
@@ -662,7 +702,16 @@ def _repository(repo: Path, env: dict[str, str], deadline: float) -> tuple[Path,
 
 
 def _repository_at_location(location: Path, env: dict[str, str], deadline: float) -> Path:
-    root_bytes = _run(location, ["rev-parse", "--show-toplevel"], env, deadline)
+    try:
+        root_bytes = _run(location, ["rev-parse", "--show-toplevel"], env, deadline)
+    except ValueError:
+        if not _refused_owner(location, env, deadline):
+            raise
+        try:
+            root_bytes = _run(location, ["rev-parse", "--show-toplevel"], env, deadline)
+        except ValueError:
+            raise ValueError("O Git recusa este repositório porque a pasta pertence a outro usuário do computador. "
+                             f'Se você confia nela, rode git config --global --add safe.directory "{location.as_posix()}" e tente de novo.') from None
     try:
         root = Path(root_bytes.decode("utf-8").rstrip("\n")).resolve(strict=True)
     except (OSError, UnicodeError, RuntimeError):

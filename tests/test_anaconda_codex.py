@@ -39,7 +39,7 @@ class CodexTests(unittest.TestCase):
             binary.chmod(0o755)
             with (patch.object(Path, "cwd", return_value=checkout),
                   patch.object(executables.os, "get_exec_path", return_value=[str(checkout)]),
-                  self.assertRaisesRegex(ValueError, "codex")):
+                  self.assertRaisesRegex(ValueError, "Codex")):
                 codex.executable()
 
     def test_completed_text_turn(self):
