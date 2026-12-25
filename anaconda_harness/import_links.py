@@ -44,8 +44,9 @@ _PACKAGE = {
 _PACKAGE[".kts"] = _PACKAGE[".kt"]
 _TYPE = re.compile(r"(?<![\w.$])(?:(namespace|extension)|class|interface|enum|record|struct|trait|object|protocol|actor|typealias|delegate)"
                    r"[ \t]+(?:class[ \t]+|struct[ \t]+)?([A-Z_]\w*)|[{}]")
-_TOP_KOTLIN = re.compile(r"(?:(?:public|internal|private|inline|suspend|infix|operator|tailrec|const|expect|actual|lateinit)[ \t]+)*"
-                         r"(?:fun(?:[ \t]*<[^>]*>)?|val|var)[ \t]+(?:[\w<>?, .*]+\.)?([\w]+)")
+_TOP_KOTLIN = re.compile(r"(?:(?:public|internal|(?P<own>private)|inline|suspend|infix|operator|tailrec|const|expect|actual|lateinit|external)[ \t]+)*"
+                         r"(?:fun(?:[ \t]*<[^>]*>)?|val|var|typealias)[ \t]+(?:[\w<>?, .*]+\.)?(?P<name>[\w]+)")
+_PRIVATE = re.compile(r"\b(?:file)?private[ \t]+(?:\w+[ \t]+)*$")
 _IMPORT_KOTLIN = re.compile(r"[ \t]*import[ \t]+([\w.`]+?)(\.\*)?(?:[ \t]+as[ \t]+(\w+))?[ \t]*;?[ \t]*$")
 _IMPORT_JAVA = re.compile(r"[ \t]*import[ \t]+(?:static[ \t]+)?([\w.]+?)(\.\*)?[ \t]*;")
 _IMPORT_SWIFT = re.compile(r"[ \t]*(?:@\w+(?:\([^()]*\))?[ \t]+)*(?:(?:public|internal|private|package|fileprivate)[ \t]+)?import[ \t]+(?:(?:struct|class|enum|protocol|typealias|func|var|let)[ \t]+)?(\w+)")
@@ -444,6 +445,7 @@ class _File(NamedTuple):
     words: set[str]
     full: set[str]  # full names, imported or written in the code
     around: set[str]  # types that this file continues, whose nested types it sees
+    own: set[str]  # what only this file sees
 
 
 def _types(files, _tree):
@@ -459,7 +461,7 @@ def _types(files, _tree):
     for package, name in declared:
         leaves[name].add(package)
     for path, item in described.items():
-        for name in item.words & leaves.keys() - {name for _, name in item.types}:
+        for name in item.words & leaves.keys() - {name for _, name in item.types} - item.own:
             packages = leaves[name]
             full = item.exact.get(name)
             if full is not None:
@@ -489,11 +491,12 @@ def _declaring(path, name, options):
 
 
 def _declarations(suffix, rows):
-    """The types of a file, each with the types around it, and the ones that other files continue."""
-    found, continued, stack, pending = set(), set(), [], None
+    """The types of a file, each with the types around it, the ones that other files continue and the private ones of Kotlin and Swift."""
+    found, continued, own, stack, pending = set(), set(), set(), [], None
+    private = _PRIVATE if suffix in {".kt", ".kts", ".swift"} else None
     for row in rows:
         if suffix in {".kt", ".kts"} and not stack and row[:1] not in " \t" and (match := _TOP_KOTLIN.match(row)):
-            found.add(("", match[1]))
+            own.add(match["name"]) if match["own"] else found.add(("", match["name"]))
         for match in _TYPE.finditer(row):
             if match[0] == "{":
                 stack.append(pending)
@@ -507,9 +510,11 @@ def _declarations(suffix, rows):
                     pending = match[2]
                     if match[1] or "partial" in row[:match.start()]:
                         continued.add(".".join(filter(None, (outer, pending))))
-                    if not match[1]:
+                    if private and not stack and private.search(row[max(0, match.start() - 60):match.start()]):
+                        own.add(pending)
+                    elif not match[1]:
                         found.add((outer, pending))
-    return found, continued
+    return found, continued, own
 
 
 def _describe(path, suffix, rows):
@@ -555,5 +560,5 @@ def _describe(path, suffix, rows):
             full.add(f"{exact[first]}.{rest}" if first in exact else f"{package}.{name}" if package else name)
         elif first not in exact:
             full.add(name)
-    types, continued = _declarations(suffix, rows)
-    return _File(package, types, exact, packages, words, full, {".".join(filter(None, (package, name))) for name in continued})
+    types, continued, own = _declarations(suffix, rows)
+    return _File(package, types, exact, packages, words, full, {".".join(filter(None, (package, name))) for name in continued}, own)

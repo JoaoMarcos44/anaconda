@@ -106,6 +106,18 @@ def test_java_and_kotlin_types_need_the_package_or_an_import():
                             ("src/k/Tela.kt", "src/b/Pedido.java"), ("src/k/Tela.kt", "src/a/Caixa.java"), ("src/k/Tela.kt", "src/b/Soma.kt")}
 
 
+def test_what_is_private_in_a_file_of_kotlin_or_swift_links_no_other():
+    files = {"src/a/Medida.kt": "package a\nprivate val tamanho = 1\nprivate class Regra\nprivate fun soma() = tamanho\nclass Medida { private class Dentro }\n",
+             "src/a/Tela.kt": "package a\nfun tela(tamanho: Int): Int { val r = Regra(); return tamanho + soma() }\n", "src/a/Uso.kt": "package a\nfun uso(m: Medida) = m\n",
+             "src/b/Sistema.kt": "package b\nimport c.fd_read\nimport c.errno\nfun ler(): errno = fd_read()\n",
+             "src/b/Regra.kt": "package b\nimport c.*\nprivate class Regra\nfun regra() = Regra()\n", "src/c/Regra.kt": "package c\nclass Regra\n",
+             "src/c/Nativo.kt": "package c\n@WasmImport(\"wasi\", \"fd_read\")\ninternal external fun fd_read(): Int\ninternal typealias errno = Short\n"}
+    assert pairs(files) == {("src/a/Uso.kt", "src/a/Medida.kt"), ("src/b/Sistema.kt", "src/c/Nativo.kt")}
+    files = {"Sources/Loja/A.swift": "private struct Regra {}\nfileprivate class Conta {}\npublic private(set) var x = 1\nstruct Livre {}\n", "Sources/Loja/B.swift": "let r = Regra()\nlet c = Conta()\n",
+             "Sources/Loja/C.swift": "let l = Livre()\n"}
+    assert pairs(files) == {("Sources/Loja/C.swift", "Sources/Loja/A.swift")}
+
+
 def test_csharp_php_and_swift_follow_their_own_visibility():
     files = {"Loja.cs": "using Contas;\nnamespace Loja.Web\n{\n    public partial class Tela : Base { Conta c; Interno i; Longe l; }\n}\n",
              "Tela.Interno.cs": "namespace Loja.Web\n{\n    public partial class Tela\n    {\n        class Interno { }\n    }\n}\n",
