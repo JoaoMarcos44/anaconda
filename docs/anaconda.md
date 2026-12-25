@@ -466,6 +466,14 @@ Fora do console, `anaconda perguntar "explique total()"` envia só a pergunta e 
 
 Se a pergunta diz para não enviar nada, ela não é enviada. Use `/buscar` ou `/ler` para ver o código localmente.
 
+### Quando o provedor falha
+
+Uma queda rápida da conexão não perde a resposta. O Codex tenta de novo sozinho, e o ANACONDA espera o fim do pedido. Com o Claude Code, a conversa e os pedidos de patch aceitam duas novas tentativas. A revisão formal continua com um único pedido.
+
+Quando a falha continua, o console diz o motivo e o próximo passo: limite de uso do plano com a hora em que ele volta, cota ou crédito no fim, login vencido, modelo sem acesso, pedido maior que a janela, serviço fora do ar, internet, erro no `config.toml` do Codex ou versão antiga do cliente. O texto original do provedor não aparece nem fica gravado. A seta para cima traz a pergunta de volta. Depois de três falhas seguidas do serviço, o console espera um minuto e mostra quanto falta.
+
+`/tentativas` mostra o motivo de cada falha. Uma tentativa `sem fim registrado` é de um console que foi fechado no meio da resposta.
+
 ### Colar um erro
 
 Cole a mensagem inteira na pergunta, com ou sem um texto antes, como em `por que dá esse erro?`. O console encontra os lugares do projeto e envia a função em volta de cada um, com um aviso que lista os arquivos e as linhas. Ele lê os formatos do Python, pytest, mypy, Ruff, Node.js, ESLint, TypeScript, Vite, Java, Maven, .NET, C e C++, Go, Rust, Ruby e PHP. O caminho pode ser o de outra pasta ou de outro computador, como `C:\Users\ana\loja\src\a.py`: basta que o fim dele aponte para um único arquivo do commit. As linhas que o PowerShell acrescenta, como `No linha:1 caractere:1` e `CategoryInfo`, não atrapalham a busca.
