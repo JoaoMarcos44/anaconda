@@ -554,7 +554,10 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
             seeded = {(p, definitions[p, n].lineno, n) for p, n in matched}
     elif not direction:
         candidates, seeded = _text_candidates(lines_by_path, functions, terms)
-        declared = _whole_scope_text(index, batch.files.keys() | large.keys(), terms, candidates, lines_by_path)
+        # When one capture holds the scope, its binary files were read too. Only the larger files are left.
+        cut = batch.skipped.keys() & {"file_limit", "total_size"}
+        captured = (batch.files.keys() if cut else index.entries.keys()) | large.keys()
+        declared = _whole_scope_text(index, captured, terms, candidates, lines_by_path)
         withheld += len(declared.withheld) if declared else 0
 
     if calls is not None:

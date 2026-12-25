@@ -621,10 +621,11 @@ def test_cache_hits_still_consume_the_git_capture_budget(repo, tmp_path, monkeyp
     session.execute("/ler src/b.py")
     capsys.readouterr()
     monkeypatch.setattr(snapshot, ceiling, 12 if ceiling == "MAX_TOTAL_BYTES" else 1)
-    session.execute("/buscar total")
-    output = capsys.readouterr().out
-    assert "total = 24" not in output
+    # The analysis of calls stays within one capture, and what it reuses counts.
+    assert session.repository_action("search", query="calls:total")["coverage"]["read_files"] == 1
     assert len(requests) == 2
+    session.execute("/buscar total")
+    assert "total = 24" in capsys.readouterr().out  # a text search reads the other files too
 
 
 def test_navigation_reuses_only_eligible_and_privacy_checked_sources(repo, tmp_path, monkeypatch, capsys):
@@ -753,7 +754,7 @@ def test_hit_count_uses_the_batch_before_replacing_older_entries(repo, tmp_path,
     session.execute("/ler src/b.py")
     session.execute("/ler src/c.py")
     session.execute("/buscar charge")
-    assert [len(batch) for batch in requests] == [1, 1, 1]
+    assert [len(batch) for batch in requests] == [1, 1, 1, 1]  # the last one is outside the capture
     capsys.readouterr()
     session.execute("/cache")
     assert "1 read avoided" in capsys.readouterr().out

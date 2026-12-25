@@ -40,7 +40,9 @@ _CAPITAL = re.compile(r"(?<=[\w,;:)`\"'][ \t])(_*[A-Z][A-Za-z0-9_]{2,})(?![\w(]|
 _IMPLIED = re.compile(r"(?i:\b(?:o[ \t]+que[ \t]+(?:faz|[eé])|para[ \t]+que[ \t]+serve|como[ \t]+funciona|explique|explica|descreva|detalhe|"
                       r"what[ \t]+(?:is|does)|how[ \t]+does|explain|describe|qu[eé][ \t]+(?:es|hace)|para[ \t]+qu[eé][ \t]+sirve)"
                       r"(?:[ \t]+(?:o|a|os|as|the|um|uma|an|el|la|un|una))?)[ \t]+([A-Za-z_]\w{2,})(?![\w(/]|\.\w|::)")
-_COMMENT = re.compile(r"[ \t]*(?://|/\*|\*|#(?!\s*(?:include|define|if|endif|else|pragma)\b)|@[A-Za-z]|\[[A-Za-z])")
+_NOTE = r"//|/\*|\*|#(?![ \t]*(?:include|define|if|endif|else|pragma)\b|\[)"
+_COMMENT = re.compile(rf"[ \t]*(?:{_NOTE}|@Override\b)")
+_ABOVE = re.compile(rf"[ \t]*(?:{_NOTE}|#\[|@[A-Za-z]|\[[A-Za-z])")  # comments, attributes and annotations
 _PAIRS = re.compile(r"[{}()\[\];]")
 
 
@@ -182,7 +184,7 @@ def _rows(item, source, limit):
             chosen.pop()
     used, numbers = size(chosen), set(chosen)
     for method in sorted(outside, key=lambda d: d.first):
-        signature = [n for n in range(method.first, method.signature_end + 1)]
+        signature = [n for n in range(method.start, method.signature_end + 1) if lines[n - 1].strip()]
         if used + size(signature) > limit:
             cut = True
             break
@@ -201,10 +203,10 @@ def _rows(item, source, limit):
 def _documentation(lines, first):
     """The beginning of the comment right above a declaration, where the summary is, and its annotations."""
     start = first
-    while start > 1 and first - start < _MOST_DOC_LINES and _COMMENT.match(lines[start - 2]) and len(lines[start - 2]) <= 300:
+    while start > 1 and first - start < _MOST_DOC_LINES and _ABOVE.match(lines[start - 2]) and len(lines[start - 2]) <= 300:
         start -= 1
     above = [n for n in range(start, first) if lines[n - 1].strip(" \t*/#")]
-    return [n for position, n in enumerate(above) if position < _DOC_LINES or lines[n - 1].lstrip()[0] in "@["]
+    return [n for position, n in enumerate(above) if position < _DOC_LINES or lines[n - 1].lstrip().startswith(("@", "[", "#["))]
 
 
 def _files(index, names, path, deadline):
