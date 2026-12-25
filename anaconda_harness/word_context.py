@@ -11,7 +11,7 @@ from bisect import bisect_right
 from dataclasses import replace
 from typing import NamedTuple
 
-from . import chat_context, envelope, file_overview, project_context, question_focus, scope_lookup, snapshot, word_ranking
+from . import chat_context, dependency_context, envelope, file_overview, project_context, question_focus, scope_lookup, snapshot, word_ranking
 from .chat_context import SourceContext
 from .context_callers import _name_note, _without_secrets
 from .name_definitions import readable
@@ -77,7 +77,7 @@ def changes_subject(question, last_question, text):
         return False
     if project_context.kind(last_question):
         return project_context.kind(question) is None
-    return f"({_ROLE})" in text and _QUESTION.match(question) is not None and not matcher.count(text.encode("utf-8"))
+    return any(f"({role})" in text for role in (_ROLE, *dependency_context.ROLES)) and _QUESTION.match(question) is not None and not matcher.count(text.encode("utf-8"))
 
 
 def another_subject(index, revision, budget, question):

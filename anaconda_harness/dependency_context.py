@@ -1,0 +1,284 @@
+"""Sources for a question about the links between files: who imports one, what one imports and which imports are circular.
+
+The text of a file cannot tell who imports it, and a search by its name also finds every other use of the word. Here the
+links come from the imports, as in `/arquitetura`, and the sources are the lines that make each one.
+"""
+from __future__ import annotations
+
+import re
+import time
+from pathlib import PurePosixPath
+from typing import NamedTuple
+
+from . import architecture, chat_context, envelope, import_links, name_imports, project_graph, review_order, snapshot
+from .chat_context import SourceContext
+from .languages import C_SUFFIXES, SCRIPT_SUFFIXES
+from .name_definitions import readable
+from .privacy import display_path, privacy_flags
+from .question_usage import _folded
+from .slicing import physical_lines
+from .source_layout import _masked
+
+_SECONDS = 6.0
+_MOST_BYTES = 24 * 1024 * 1024
+_MOST_LINES = 4  # of one file
+_CYCLES = 6
+ROLES = ("importa o alvo", "imports do alvo", "import do ciclo")
+_NAMED = 40  # files that the note names
+_LINK = r"(?:import\w*|inclu\w*|depend\w*|requer\w*|requir\w*|carreg\w*|loads?\b)"
+_USE = rf"(?:{_LINK}|us[ae]\w*|utiliz\w*|referenc\w*)"
+_WHO = r"\b(?:quem|o que|que|quais|qual|quant[oa]s|quien|cuales|what|who|which|how many|qui|quels?|quelles?|chi|wer)\b"
+_CHANGE = r"(?:mud\w*|alter\w*|remov\w*|renom\w*|renam\w*|apag\w*|delet\w*|exclu\w*|chang\w*|mov\w*|cambi\w*|elimin\w*|troc\w*|modif\w*)"
+# `@` takes the place of the path that the question cites.
+_NOUN = r"(?:dependencias?|dependencies|dependency|imports|importacoes|includes)"
+_IMPORTERS = tuple(re.compile(pattern) for pattern in (
+    rf"{_WHO}[^.;\n@]{{0,60}}\b{_USE}\b[^.;\n@]{{0,25}}@", rf"\b(?:onde|where|donde)\b[^.;\n@]{{0,20}}@[^.;\n]{{0,30}}\b{_USE}\b",
+    rf"\b(?:se|si|if|when)\b[^.;\n@]{{0,30}}\b{_CHANGE}\b[^.;\n@]{{0,20}}@", r"\b(?:dependentes|importadores|dependents|importers|dependants)\b[^.;\n@]{0,20}@"))
+_IMPORTS = tuple(re.compile(pattern) for pattern in (
+    rf"(?:{_WHO}|\bon what\b)[^.;\n@]{{0,40}}@[^.;\n@]{{0,20}}\b{_USE}\b",
+    rf"(?<!tem )(?<!ter )(?<!have )(?<!has )\b{_NOUN}\b[^.;\n@]{{0,15}}\b(?:de|do|da|of|in|em|no|na|del|for)\b[^.;\n@]{{0,20}}@",
+    r"@[^.;\n@]{0,10}\bdepend\w*\b[^.;\n]{0,10}\b(?:de|do|da|on)\b[^.;\n]{0,10}\b(?:que|quem|quais|what|which)\b"))
+_NAME = re.compile(rf"{_WHO}[^.;\n@]{{0,60}}\b(?:import\w*|inclu\w*|depend\w*\s+(?:de|do|da|dos|das|on|of|del)|requer\w*|requir\w*)\s+"
+                   r"(?:(?:o|a|os|as|the|el|la|modulo|pacote|arquivo|pasta|module|package|file|folder|paquete|archivo|carpeta|classe|class|tipo|type|clase)\s+)*"
+                   r"[`\"']?([\w./-]*\w)[`\"']?(?:\s+(?:module|package|file|folder|class|header))?\s*[?.!]*\s*$")
+_PACKAGE = re.compile(rf"{_WHO}[^.;\n@]{{0,60}}\b{_USE}\s+(?:(?:o|a|the|el|la)\s+)?(?:modulo|pacote|arquivo|pasta|module|package|file|folder|paquete|archivo|carpeta)\s+"
+                      r"[`\"']?([\w./-]*\w)[`\"']?\s*[?.!]*\s*$")
+# A change or a reason needs the code of the file, and not only the links.
+_ELSE = re.compile(r"\W*(?:por ?que|why|pourquoi|warum|corrij\w*|corrig\w*|fix|arrum\w*|ajust\w*|refator\w*|refactor|melhor\w*|improve|remov\w*|adicion\w*|add|crie|escrev\w*|write|"
+                   r"organiz\w*|implement\w*|troque|mude|change|delete|apague|renomeie|rename|tire|gere|generate|create)\b")
+_LINKS = r"(?:dependenc\w*|import\w*|include\w*|referenc\w*|modul\w*)"
+_CIRCULAR = re.compile(rf"\b{_LINKS}\b[^.;\n]{{0,20}}\b(?:circular\w*|c[iy]clic\w*)|\b(?:circular\w*|c[iy]clic\w*)\s+{_LINKS}|"
+                       rf"\b(?:ciclos?|cycles?|loops?)\s+(?:de|of|in|entre|between|nos|nas|em)\s+(?:\w+\s+)?{_LINKS}|\b(?:import|dependency|include|module)\s+(?:cycles?|loops?)\b")
+
+
+_DECLARED = re.compile(rb"\b(?:class|interface|enum|record|struct|trait|object|protocol|actor|typealias|delegate|type|func|fun|val|var|module)[ \t]+(?:<[^>\n]{0,80}>[ \t]*)?(?:[\w<>?]+\.)?(\w+)")
+
+
+class Asked(NamedTuple):
+    kind: str  # importers, imports or cycles
+    name: str  # the path that the question cites, a plain name, or an empty text for the whole scope
+
+
+def asked(question, cited=""):
+    """What a question asks about the links between files, or None. `cited` is the path as the question writes it."""
+    folded = _folded(question)
+    if _ELSE.match(folded):
+        return None
+    if _CIRCULAR.search(folded):
+        return Asked("cycles", cited)
+    if cited:
+        text = folded.replace(_folded(cited), "@", 1)
+        for kind, patterns in (("imports", _IMPORTS), ("importers", _IMPORTERS)):
+            if any(pattern.search(text) for pattern in patterns):
+                return Asked(kind, cited)
+        return None
+    match = _NAME.search(folded) or _PACKAGE.search(folded)
+    return Asked("importers", question[match.start(1):match.end(1)]) if match else None
+
+
+def select(index, revision, budget, question, cited=""):
+    """The lines that link the files, or None when the question is about something else or the name is not one file."""
+    found = asked(question, cited)
+    if found is None:
+        return None
+    known = readable(index)
+    target = _target(known, found.name) if found.name else ""
+    if target is None:
+        return None
+    if found.kind == "cycles":
+        return _circular(index, revision, budget, known, target)
+    if not _family(target):
+        return None
+    paths, manifests = snapshot.project_files(index, import_links.MANIFESTS, revision.policy.includes)
+    names = import_links.module_names(manifests)
+    texts = _texts(index, known, target, names, incoming=found.kind == "importers")
+    if texts is None:
+        return None
+    edges = _edges(index, known, texts, names, paths)
+    if found.kind == "importers":
+        folder = f"{PurePosixPath(target).parent}/" if target.endswith(".go") and not target.endswith("_test.go") else target
+        chosen = sorted({source for source, to in edges if to in {target, folder} and source != target}, key=lambda path: (review_order.is_test(path), path))
+        note = f"arquivos do escopo que importam ou usam {_shown(target)}: {len(chosen)}"
+        rows = [(path, _evidence(path, texts[path], target, texts.get(target, ""), _words(target, names))) for path in chosen]
+        return _compose(revision, budget, rows, texts, note if chosen else f"nenhum arquivo do escopo importa {_shown(target)}", ROLES[0])
+    chosen = sorted({to for source, to in edges if source == target})
+    lines = {number for number, _ in _references(target, texts[target])}
+    for path in chosen:
+        lines.update(_evidence(target, texts[target], path, texts.get(path, ""), _words(path, names))[:1])
+    more = f" e mais {len(chosen) - _NAMED}" if len(chosen) > _NAMED else ""
+    note = f"arquivos do escopo que {_shown(target)} importa ou usa: {', '.join(map(_shown, chosen[:_NAMED]))}{more}" if chosen else (
+        f"{_shown(target)} não importa outro arquivo do escopo")
+    return _compose(revision, budget, [(target, sorted(lines))], texts, note, ROLES[1])
+
+
+def _circular(index, revision, budget, known, target):
+    """The imports that close each cycle. A scope without cycles gets only the note that says so."""
+    found, deferred, groups, read = project_graph.cycles(index, revision.policy.includes)
+    if target:
+        found = [item for item in found if target in item["path"]]
+    chosen = found[:_CYCLES]
+    paths = dict.fromkeys(path for item in chosen for path in item["path"])
+    try:
+        texts = {path: snapshot.text_of(contents)[0] or "" for path, contents in
+                 snapshot.scan(index, {path: known[path] for path in paths}, time.monotonic() + _SECONDS)}
+    except (ValueError, OSError):
+        return None
+    lines = {path: set() for path in paths}
+    for item in chosen:
+        for source, to in zip(item["path"], [*item["path"][1:], item["path"][0]]):
+            lines[source].update(_evidence(source, texts[source], to, texts[to], {_title(to)})[:2])
+    where = f" que passam por {_shown(target)}" if target else ""
+    notes = [f"ciclos de imports{where} nos {read} arquivos lidos do escopo: {len(found) or 'nenhum'}"]
+    notes += [f"ciclo: {' -> '.join(map(_shown, (*item['path'], item['path'][0])))}" for item in chosen]
+    if deferred:
+        notes.append(f"ciclos só por causa de imports dentro de funções ou só de tipos: {deferred}")
+    if groups:
+        notes.append(f"arquivos que se referem uns aos outros em linguagens que permitem isso: {groups['files']} em {groups['count']} grupos")
+    return _compose(revision, budget, [(path, sorted(numbers)) for path, numbers in lines.items()], texts, "\n".join(notes), ROLES[2])
+
+
+def _references(path, source):
+    """[(line, what it imports)] of the literal imports."""
+    if path.casefold().endswith(".rb"):
+        return [(number, operand) for number, _, operand, _ in import_links.ruby_operands(source)]
+    return name_imports.references(path, source) or []
+
+
+def _shown(path):
+    return envelope.escape(display_path(path))
+
+
+def _target(known, name):
+    """The file or the Go folder that a name means, or None when none or many have it."""
+    name = name.strip("/").removeprefix("./")
+    exact = [path for path in known if path == name] or [path for path in known if f"/{path}".endswith("/" + name)]
+    if not exact and "/" not in name:
+        exact = [path for path in known if name in {_title(path), PurePosixPath(path).stem} and PurePosixPath(path).suffix.casefold() in {".py", *import_links.SUFFIXES}]
+        exact = [path for path in exact if not review_order.is_test(path)] or exact
+    folders = {f"{PurePosixPath(path).parent}/" for path in known if path.endswith(".go")}
+    packages = [folder for folder in folders if f"/{folder}".endswith(f"/{name}/")]
+    if len(packages) == 1 and (not exact or all(path.startswith(packages[0]) for path in exact)):
+        return packages[0]
+    return exact[0] if len(exact) == 1 else None
+
+
+def _title(path):
+    """The word that names a file in an import. An import of Go names the folder."""
+    file = PurePosixPath(path)
+    if path.endswith((".go", "/")):
+        return file.parent.name if path.endswith(".go") else file.name
+    return file.parent.name if file.stem in {"__init__", "index", "mod"} and file.parent.name else file.stem
+
+
+def _words(target, names):
+    """The words that name a target in an import."""
+    file = PurePosixPath(target)
+    if target.endswith((".go", "/")):
+        folder = "/".join(file.parts) if target.endswith("/") else str(file.parent)
+        roots = [module for module, root in names["go.mod"].items() if (root or ".") == (folder or ".")]
+        return {_title(target)} - {""} | {part for module in roots for part in module.split("/")[-2:] if not re.fullmatch(r"v\d+", part)}
+    if target.endswith(".rs") and file.stem in {"lib", "main"}:
+        folder = file.parent.parent if file.parent.name == "src" else file.parent
+        return {"crate", folder.name.replace("-", "_")} - {""}
+    return {_title(target)}
+
+
+def _texts(index, known, target, names, *, incoming):
+    """{path: text} of the target and of the files that can link to it, or that it can link to. None without time to read them."""
+    own, family = {}, _family(target)
+    try:
+        if target in known:
+            own = {path: snapshot.text_of(contents)[0] for path, contents in snapshot.scan(index, {target: known[target]}, time.monotonic() + _SECONDS)}
+            if own.get(target) is None:
+                return None
+        file, entries, used = PurePosixPath(target), {}, 0
+        for path, entry in sorted(known.items(), key=lambda item: (review_order.is_test(item[0]), item[0])):
+            if path != target and _family(path) == family and (used := used + entry.size) <= _MOST_BYTES:
+                entries[path] = entry
+        # `./`, `super` and the like name these files by their place, so any file can link to them.
+        anywhere = file.stem in {"index", "mod", "lib", "main", "__init__"} or target in {"./"} or target.endswith(".go") and str(file.parent) == "."
+        words = [name.encode("utf-8") for name in _words(target, names) | _types(target, own.get(target, ""))]
+        said = set() if incoming else {word.casefold().encode("utf-8") for word in re.findall(r"[^\W_]+", own[target])}
+        found = {}
+        for path, contents in snapshot.scan(index, entries, time.monotonic() + _SECONDS):
+            if incoming:
+                near = anywhere or any(word in contents for word in words)
+            else:
+                stem = _title(path).casefold().encode("utf-8")
+                near = any(part in said for part in re.findall(rb"[^\W_]+", stem)) or any(name.lower() in said for name in _DECLARED.findall(contents))
+            if near and (text := snapshot.text_of(contents)[0]) is not None:
+                found[path] = text
+    except (ValueError, OSError):
+        return None
+    return {**own, **found}
+
+
+def _family(path):
+    """The files that can link to each other."""
+    suffix = ".go" if path.endswith("/") else PurePosixPath(path).suffix.casefold()
+    for family in (SCRIPT_SUFFIXES, C_SUFFIXES, {".java", ".kt", ".kts"}):
+        if suffix in family:
+            return min(family)
+    return suffix if suffix in {".py", *import_links.SUFFIXES} else ""
+
+
+def _types(path, source):
+    """The names that link to this file without an import."""
+    suffix = PurePosixPath(path).suffix.casefold()
+    rows = _masked(suffix, source) or () if suffix in {".go", ".rb", *import_links.TYPED} else ()
+    if suffix == ".go":
+        return import_links._go_names(rows)[0]
+    if suffix == ".rb":
+        return {match[2] for row in rows if (match := import_links._RUBY_TYPE.match(row)) and match[2].casefold() == PurePosixPath(path).stem.replace("_", "")}
+    return {name for _, name in import_links._declarations(suffix, rows)[0]}
+
+
+def _edges(index, known, texts, names, paths):
+    """{(file, file or Go folder)} among these texts. The other files only lend their paths."""
+    python = [path for path in known if path.casefold().endswith(".py")]
+    edges = {(edge["source"], edge["target"]) for edge in architecture.analyze_imports(python, {
+        path: text for path, text in texts.items() if path.casefold().endswith(".py")}, index.scope)["edges"]} if python else set()
+    others = {path: texts.get(path, "") for path in known if PurePosixPath(path).suffix.casefold() in import_links.SUFFIXES}
+    if any(path in texts for path in others):
+        edges |= import_links.link(others, names, paths).edges.keys()
+    return edges
+
+
+def _evidence(path, source, target, declared, words):
+    """The lines of a file that import the target or, in the languages where a name is enough, that use one of its types."""
+    lines, title = physical_lines(source), re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(map(re.escape, sorted(words)))})(?![A-Za-z0-9])")
+    found = [number for number, module in _references(path, source) if number <= len(lines) and (title.search(module) or title.search(lines[number - 1]))]
+    if not found:
+        names = _types(target, declared) or words
+        used = re.compile(rf"(?<![\w$])(?:{'|'.join(map(re.escape, sorted(names, key=len, reverse=True)))})(?![\w$])")
+        rows = _masked(PurePosixPath(path).suffix.casefold(), source) or lines
+        found = [number for number, row in enumerate(rows[:len(lines)], 1) if used.search(row)]
+    return list(dict.fromkeys(found))[:_MOST_LINES]
+
+
+def _compose(revision, budget, rows, texts, note, role):
+    """The blocks that fit, with the count of every link in the note."""
+    blocks, by_path, withheld, left = [], [], 0, []
+    room = budget - len(note.encode("utf-8")) - 200
+    for path, numbers in rows:
+        lines = physical_lines(texts[path])
+        if privacy_flags({path: texts[path]}):
+            withheld += 1
+            continue
+        block = chat_context._numbered_source(role, {"path": path, "lines": [(n, lines[n - 1]) for n in numbers]}) if numbers else ""
+        if not block or (price := len(block.encode("utf-8")) + 1) > room - 400:
+            left.append(_shown(path))
+            continue
+        room -= price
+        blocks.append(block)
+        by_path.append((path, tuple(numbers)))
+    notes = note.splitlines()
+    if left and rows[0][0] != left[0]:
+        named = [name for position, name in enumerate(left) if sum(len(item.encode("utf-8")) + 2 for item in left[:position + 1]) < min(room - 100, 2_000)]
+        more = f" e mais {len(left) - len(named)}" if len(named) < len(left) else ""
+        notes.append(f"ligações sem a linha nas fontes: {', '.join(named)}{more}")
+    if withheld:
+        notes.append(f"arquivos com possível segredo fora das fontes: {withheld}")
+    return SourceContext(revision, tuple(path for path, _ in by_path), "\n".join((*notes, *blocks)), by_path[0][1] if len(by_path) == 1 else (),
+                         lines_by_path=tuple(by_path), notes=tuple(notes),
+                         fit_factory=lambda limit: _compose(revision, limit, rows, texts, note, role) if limit > 400 else None)

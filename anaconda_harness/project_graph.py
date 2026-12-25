@@ -90,6 +90,17 @@ def _other_languages(index, entries, skipped, permits) -> dict:
     }
 
 
+def cycles(index, permits) -> tuple[list[dict], int, dict, int]:
+    """(cycles of the imports that run while loading, how many are only deferred, mutual references, files read)."""
+    entries, skipped = readable(index), Counter()
+    python = {path: entry for path, entry in entries.items() if _python(path)}
+    files = _read(index, python, skipped, _MOST_BYTES)
+    graph = _cycles(python, analyze_imports(sorted(python), files, index.scope, deferred=True)["edges"])
+    others = _other_languages(index, entries, skipped, permits)
+    return (graph["loading"] + others["cycles"]["loading"], graph["deferred"] + others["cycles"]["deferred"], others["groups"],
+            len(files) + sum(others["files"].values()))
+
+
 def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
     """Map the authorized inventory and link its files by their imports, without running anything."""
     root = snapshot.repository_root(repo)
