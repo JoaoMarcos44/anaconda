@@ -100,6 +100,15 @@ def _skipped_notes(result: dict, paths_by_reason: dict, one_shot: bool = False) 
     return notes
 
 
+def _batch_hint(result: dict, one_shot: bool = False) -> list:
+    """How to reach the files that one capture leaves out."""
+    coverage = result["coverage"]
+    if coverage.get("source_batch") or not any(coverage.get("skipped", {}).get(reason) for reason in ("total_size", "file_limit")):
+        return []
+    return [Line("Use anaconda analyze --batch=1 to go through all the files, one batch at a time." if one_shot
+                 else "Use /analyze --batch=1 to go through all the files, one batch at a time.", "muted")]
+
+
 def _skipped_block(result: dict, paths_by_reason: dict, one_shot: bool = False) -> list:
     """Group excluded files by reason and highlight limits on the analysis."""
     skipped = {reason: number for reason, number in result["coverage"].get("skipped", {}).items() if number}
@@ -535,7 +544,7 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
         blocks.append(Field("Complexity", f"{_count(metrics['total'], 'function', 'functions')} · maximum "
                                             f"{peak['complexity']} at {_path_label(peak['path'])}:{peak['line']} "
                                             f"({_safe(peak['name'])})"))
-    blocks += _skipped_block(result, paths_by_reason or {}, one_shot)
+    blocks += _skipped_block(result, paths_by_reason or {}, one_shot) + _batch_hint(result, one_shot)
     if result.get("omitted_findings"):
         blocks.append(Note(f"Findings omitted due to the report limit: {result['omitted_findings']}.", "warn"))
     if result["findings"]:

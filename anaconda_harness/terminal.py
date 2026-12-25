@@ -41,7 +41,7 @@ from .terminal_reports import (
     _CONTEXT_BEFORE, _TAB, _analysis_blocks, _batch_lines, _closing, _forensic_blocks, _nothing_analyzed, _numbered_fragments,
     _privacy_reason as _privacy_reason, _program, _screen_markdown as _screen_markdown,
     _screen_report as _screen_report, _search_fragments as _search_fragments, _show_index, _show_plan,
-    _show_policy, _show_privacy, _show_program, _show_report, _skipped_notes, code_fragments as code_fragments,
+    _batch_hint, _show_policy, _show_privacy, _show_program, _show_report, _skipped_notes, code_fragments as code_fragments,
 )
 from .terminal_views import (
     _CANCELLED, _CLIENT_MISSING, _DAYBREAK_NOTE, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NEXT_CODEX, _NOTHING_SENT,
@@ -571,6 +571,7 @@ class Session:
                 blocks += _forensic_blocks(result)
             empty = _nothing_analyzed(result, self.one_shot)
             blocks += ([empty] if empty is not None else []) + _skipped_notes(result, paths_by_reason, self.one_shot)
+            blocks += _batch_hint(result, self.one_shot)
             if result.get("omitted_findings"):
                 blocks.append(Note(f"Findings omitted due to the report limit: {result['omitted_findings']}.", "warn"))
             planning = result["planning"]
