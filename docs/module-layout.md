@@ -82,6 +82,9 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Recognize two ordinary words as functions, in a comparison or a patch request | `plain_names.py` |
 | Find what a short question such as `quem chama?` is about | `follow_up.py` |
 | Send the lines that a question cites | `line_context.py` |
+| Read the places of a pasted error in the way that each tool writes them | `error_places.py` |
+| Say why a cited file is not in the sources | `cited_files.py` |
+| Take a finding of a saved review to a question or a patch request | `finding_request.py` |
 | Answer when or by whom a function or a file was changed | `name_history.py` |
 | Recognize a question about who uses a name | `question_usage.py` |
 | Select the places that use a name | `usage_context.py` |
@@ -103,6 +106,7 @@ When changing selection, compare the final prompt at several budgets. Include a 
 | --- | --- |
 | Tell a patch request from a question | `development_intent.py` |
 | Continue the subject of the conversation, as in `corrija isso` | `patch_follow_up.py` |
+| Choose the files of `corrija esse erro: …` | `error_request.py` |
 | Choose the files of a request | `development_targets.py`, `implementation.py` |
 | Decide what the new tests have to prove | `patch_kind.py` |
 | Write the prompt and read the reply | `patch_prompt.py` |
@@ -142,7 +146,7 @@ Saving a completed audit still records its metrics in the same transaction as th
 | Draw the Markdown of an answer and number its code blocks | `answer_ui.py` |
 | Put text in the clipboard of Windows, macOS or Linux | `clipboard.py` |
 | Inspect a prompt preview, a source confirmation or cache use | `terminal_chat.py` |
-| Draw the Markdown of an answer | `answer_ui.py` |
+| Change the provider, the model, the effort, the focus or the size limit | `review_options.py` |
 | Choose the interface language or translate a message | `i18n.py`, with the texts in `ui_pt.json` and `ui_en.json` |
 | Load saved reports, history or decisions | `terminal_history.py` |
 | Render a plan, report, source listing or search result | `terminal_reports.py` |
