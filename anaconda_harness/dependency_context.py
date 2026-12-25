@@ -325,6 +325,7 @@ def _evidence(path, source, target, declared, words):
 
 def _compose(revision, budget, rows, texts, note, role):
     """The blocks that fit, with the count of every link in the note."""
+    note = "\n".join(filter(None, (note, chat_context.partial_scope(revision.scope))))
     blocks, by_path, withheld, left = [], [], 0, []
     room = budget - len(note.encode("utf-8")) - 200
     for path, numbers in rows:

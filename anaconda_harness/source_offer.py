@@ -8,9 +8,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import lazy_re as re
-from . import dependency_context, document_context, folder_context, howto_context, project_context, repository_discovery, scope_lookup, snapshot, word_ranking
+from . import (
+    dependency_context, document_context, folder_context, howto_context, name_definitions, project_context, repository_discovery, scope_lookup,
+    snapshot, type_context, word_ranking,
+)
 from .conversation import GitScope
 from .development_intent import named_repository
+from .engineering_context import is_test_path
 from .name_definitions import readable
 from .path_spelling import in_scope
 from .question_changes import asked_changes
@@ -79,6 +83,12 @@ def _declared(index, names) -> bool:
     return any(declares for _, declares in found or ())
 
 
+def _function(index, word) -> bool:
+    """Whether a file that is not a test declares a function or a type written just like this word."""
+    found = name_definitions.find(index, word)
+    return any(not is_test_path(path) for path, _ in found.locations) or bool(found.methods)
+
+
 def about_the_code(source: GitScope, question: str) -> bool:
     """Whether the question asks about changes, a file or a name that this repository has."""
     if "\\" in question:
@@ -91,7 +101,8 @@ def about_the_code(source: GitScope, question: str) -> bool:
             _THE_PROJECT.search(_folded(question)) or _about_the_project(question) or howto_context.asked_firmly(question))
         links, folders = dependency_context.asked(question, next(iter(paths), "")), folder_context.asked(question)
         documents = document_context.asked(question)
-        if not (whole or paths or names or links or folders or documents or _ASKS.match(_folded(question))):
+        bare = () if whole or paths or names else type_context.bare_names(question)  # `o que faz parse?`
+        if not (bare or whole or paths or names or links or folders or documents or _ASKS.match(_folded(question))):
             return False
         revision = source.revision()
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
@@ -101,7 +112,8 @@ def about_the_code(source: GitScope, question: str) -> bool:
         index = snapshot.inventory(revision.location, revision.scope, permits=revision.policy.includes)
         cited = [str(path).replace("\\", "/").removeprefix("./") for path in paths]
         return (any(path == name or path.endswith("/" + name) for name in cited for path in index.resolution_paths)
-                or folders and bool(folder_context.folders(readable(index), question)[0]) or _declared(index, names) or not (paths or functions) and _by_words(index, question))
+                or folders and bool(folder_context.folders(readable(index), question)[0]) or _declared(index, names) or not (paths or functions) and _by_words(index, question)
+                or any(_function(index, word) for word in bare))
     except (ValueError, OSError):
         return False  # Outside a repository, or a question that the usual route refuses with its own message.
 

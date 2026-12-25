@@ -241,3 +241,54 @@ def test_a_path_outside_the_repository_is_explained(tmp_path, path):
         Conversation()._prepare(f"explique {path}", ChatSettings(), GitScope(tmp_path / "r", ".", tmp_path / "p"))
     with pytest.raises(ValueError, match="não é relativo ao repositório"):
         Conversation()._prepare(f"quem chama total() em {path}?", ChatSettings(), GitScope(tmp_path / "r", ".", tmp_path / "p"))
+
+
+PLAIN_ASKED = [
+    "onde {} é usada?", "onde a função {} é usada?", "onde é usada a função {}?", "onde {} é chamada?", "em que lugar {} é chamado?", "{} é usado onde?", "where is {} used?", "where is {} called?",
+    "is {} used anywhere?", "alguém usa {}?", "alguem chama {}?", "does anyone use {}?", "{} ainda é usada?", "a função {} é usada?", "¿dónde se usa {}?", "où est utilisé {} ?", "posso apagar {}?",
+    "dá para remover a função {}?", "can I delete {}?", "onde usamos {}?", "onde uso {}?", "quem depende de {}?", "onde está sendo usada a {}?", "o que quebra se eu remover {}?", "por quem {} é chamada?",
+    "de onde {} é chamada?", "mostre onde {} aparece", "where does {} appear?",
+]
+PLAIN_TESTS = ["{} é usada em algum teste?", "{} tem teste?", "algum teste cobre {}?", "which tests cover {}?", "is {} tested?", "{} é testada?", "como testar {}?", "how do I test {}?"]
+# None of these asks who uses a name.
+OTHER_PLAIN = ["{} é usada para quê?", "crie um teste que cobre {}", "corrija {}", "o que {} usa?", "explique {}", "posso chamar {} duas vezes?", "como mudar {}?"]
+
+
+@pytest.mark.parametrize("name", ["Default", "parse", "Loja.abrir"])
+def test_an_ordinary_word_can_be_the_name(name):
+    code = "." in name
+    for question in PLAIN_ASKED + PLAIN_TESTS:
+        assert asked_usage(question.format(name)) == (name, code), question
+    for question in PLAIN_TESTS[1:]:
+        assert asks_about_tests(question.format(name)), question
+    if not code:
+        for question in OTHER_PLAIN:
+            assert asked_usage(question.format(name)) is None, question
+
+
+@pytest.mark.parametrize("question", ["alguém usa isso?", "onde ela é chamada?", "posso remover arquivos?", "onde fica a configuração?", "onde o login é validado?", "por quem foi feito?", "o cache é usado como?", "is it used?", "quando o backup é executado?"])
+def test_a_question_without_a_name_stays_out(question):
+    assert asked_usage(question) is None
+
+
+def test_long_text_with_an_ordinary_word_stays_fast_and_is_understood():
+    import time
+    code = "x = 1\n" * 20_000
+    assert asked_usage(f"onde Default é usada?\n{code}") == asked_usage(f"{code}\nonde Default é usada?") == ("Default", False)
+    started = time.monotonic()
+    for text in ("onde é " * 20_000, "a função " * 15_000, "$" * 100_000, " " * 100_000, "\n" * 100_000, "x." * 50_000, "posso mudar " * 10_000, "is " * 40_000):
+        asked_usage(text), asks_about_tests(text)
+    assert time.monotonic() - started < 5
+
+
+def test_the_uses_of_an_ordinary_word_need_a_declaration(shop):
+    for question in ("onde total é usada?", "alguém usa total?", "posso apagar total?", "total ainda é usada?"):
+        assert _sources(shop, question).paths == _sources(shop, "Quem chama total()?").paths, question
+    assert "nenhum uso encontrado no escopo: parado" in _sources(shop, "posso apagar parado?").notes
+    assert not any("nenhum uso" in note for note in _sources(shop, "posso apagar inexistente?").notes)
+
+
+def test_a_smaller_scope_is_told_to_the_model(shop):
+    whole, part = _sources(shop, "Quem chama parado()?"), _sources(shop, "Quem chama parado()?", "src/preco.py")
+    note = "o escopo é só src/preco.py: o resto do projeto não foi lido"
+    assert note not in whole.text and note in part.text and note in part.notes

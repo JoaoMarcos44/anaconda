@@ -276,7 +276,7 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if not scoped_java and (context := _usage_context(index, revision, budget, filenames, question)) is not None:
         return context
     if question and not scoped_java and not any(target) and (
-            context := document_context.select(revision, budget, question) or folder_context.select(index, revision, budget, question) or howto_context.select(index, revision, budget, question)):
+            context := document_context.select(revision, budget, question) or folder_context.select(index, revision, budget, question) or (previous is None or howto_context.asked_firmly(question)) and howto_context.select(index, revision, budget, question)):
         return context
     if question and not scoped_java and not functions and len(filenames) < 2 and not any(isinstance(name, _Frame) for name in filenames):
         cited = [path for path in index.resolution_paths if filenames and f"/{path}".endswith("/" + _cited_path(filenames[0]))]
@@ -304,7 +304,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if previous is not None and previous.paths and not any(target):
         # An unproven follow-up must not widen the selection to the entire scope. A name with a definition is proven.
         asked = () if filenames or cited_paths else question_focus.named_words(question, _SOURCE_SUFFIXES)
-        return (asked and _homonyms_context(index, revision, budget, asked, question)
+        again = None if filenames or cited_paths else partial(type_context.implied_function, question=question, sent=previous.text)
+        return ((asked or again) and _homonyms_context(index, revision, budget, asked, question, lookup=_homonyms if asked else again)
                 or other_subject and word_context.another_subject(index, revision, budget, question, previous) or previous)
     cited = target
     target = _without_frames(target, index.resolution_paths)
@@ -693,7 +694,7 @@ class Conversation:
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ) or revision.line is None and any(asked(question) not in (None, asked(last_question))
-                                           for asked in (asked_usage, asked_changes, type_context.asked_types, dependency_context.asked, folder_context.asked, howto_context.asked_firmly, document_context.asked)) or (
+                                           for asked in (asked_usage, asked_changes, type_context.asked_types, type_context.asked_bare, dependency_context.asked, folder_context.asked, howto_context.asked_firmly, document_context.asked)) or (
                 other_subject := not any(target) and not any(self.target)
                 and word_context.changes_subject(question, last_question, context.text)) or (
                 new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, context.text)):

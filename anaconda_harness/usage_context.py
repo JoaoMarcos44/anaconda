@@ -217,7 +217,8 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     partial = search.partial or not complete
     if tests and not sites:
         found_nothing = f"nenhum teste do escopo chama diretamente{' (busca parcial)' if partial else ''}: {name}"
-    notes = ((found_nothing,) if tests and not sites else _notes(context, name, sites, partial)) + (absent, withheld)
+    notes = ((found_nothing,) if tests and not sites else _notes(context, name, sites, partial)) + (
+        chat_context.partial_scope(revision.scope), absent, withheld)
     if through:
         notes = (*notes, indirect_tests.note(name, through))
     return context, "\n".join(filter(None, notes))

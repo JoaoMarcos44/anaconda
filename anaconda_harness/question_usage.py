@@ -45,9 +45,44 @@ _ABOUT_TESTS = tuple(re.compile(pattern) for pattern in (
     r"\b(?:e|esta|estao|is|are|esta|est|wird)\s+(?:\w+\s+)?(?:testad[ao]s?|cobert[ao]s?|tested|covered|probad[ao]s?|testee?|getestet)\b",
     r"\b(?:is|are)\b[^.;\n]{0,80}?\b(?:tested|covered)\b",
 ))
-_PLAIN = re.compile(r"\s*(?:(?:a|o|as|os|la|el|las|los|le|les|il|the|die|das|der|den|l')\s+)?"
-                    r"(?:(?:funcao|metodo|classe|constante|variavel|funcion|clase|function|method|class|constant|variable|"
-                    r"fonction|methode|funzione|funktion|klasse)\s+)?`?((?:[a-z_$][\w$]*(?:\.|::))?[a-z_$][\w$]*)`?")
+_NAME = (r"(?:(?:a|o|as|os|la|el|las|los|le|les|il|the|die|das|der|den|l')\s+)?"
+         r"(?:(?:funcao|metodo|classe|constante|variavel|funcion|clase|function|method|class|constant|variable|"
+         r"fonction|methode|funzione|funktion|klasse)\s+)?`?((?:[a-z_$][\w$]*(?:\.|::))?[a-z_$][\w$]*)`?(?:\(\))?")
+_PLAIN = re.compile(rf"\s*(?:(?:de|do|da|dos|das|del|di|von|of|on)\s+)?{_NAME}")
+_PLACE = r"(?:onde|aonde|donde|em\s+que\s+lugar(?:es)?|em\s+quais\s+lugares|where|dove|por\s+quem)"
+_IS = r"(?:e|eh|sao|foi|esta|estao|is|are|viene|sendo|being|ainda|still|hoje|mesmo|currently|actually|ever|even)"
+_CHANGE = (r"(?:apagar|remover|excluir|deletar|tirar|renomear|mudar|alterar|trocar|delete|remove|rename|drop|change|modify|"
+           r"eliminar|borrar|renombrar|cambiar|quitar|supprimer|renommer)")
+_COVERS = r"(?:cobre[m]?|testa[m]?|exercita[m]?|chama[m]?|usa[m]?|covers?|tests?|exercises?|calls?|uses?|cubren?|prueban?)"
+# The same questions around a name that can be an ordinary word: "onde Default é usada?", "alguém usa parse?", "posso apagar New?".
+_AROUND_PLAIN = tuple(re.compile(pattern) for pattern in (
+    rf"\b{_PLACE}\s+{_NAME}\s+(?:{_IS}\s+){{1,3}}{_VERB}",
+    rf"\b{_PLACE}\s+(?:{_IS}\s+){{1,3}}{_VERB}\s+{_NAME}",
+    rf"\b{_PLACE}\s+(?:(?:se|eu|nos|a\s+gente|do|does|did|we|i|you|they|voces?)\s+){{0,3}}(?:{_VERB}|(?:us|cham|invoc|utiliz|import)o)\s+{_NAME}",
+    rf"\b(?:where|dove)\s+(?:is|are|viene|e)\s+{_NAME}\s+(?:{_IS}\s+)?{_VERB}",
+    rf"\b{_PLACE}\s+(?:does\s+)?{_NAME}\s+(?:{_IS}\s+)?(?:aparecem?|appears?|mencionad[ao]|mentioned)\b",
+    rf"\bou\s+(?:est|sont)\s+(?:appele|utilise|invoque)e?s?\s+{_NAME}",
+    rf"^\W*{_NAME}\s+(?:{_IS}\s+){{1,3}}{_VERB}(?!\s+(?:para|pra|to|for|como|as)\b)",
+    rf"^\W*(?:is|are)\s+{_NAME}\s+(?:{_IS}\s+)?{_VERB}",
+    rf"\b(?:alguem|ninguem|algum(?:a)?\s+\w+|anyone|anybody|anything|someone|something|nobody|nothing|alguien|nadie)\s+"
+    rf"(?:(?:ainda|mais|still|else|aqui)\s+)?{_VERB}\s+{_NAME}",
+    rf"\b(?:posso|podemos|da\s+(?:para|pra)|e\s+seguro|seria\s+seguro|can\s+(?:i|we)|safe\s+to|puedo|podemos|je\s+peux)\s+"
+    rf"{_CHANGE}\s+{_NAME}",
+    rf"\b(?:se|if|si)\s+(?:(?:eu|a\s+gente|voce|nos|i|we|you)\s+)?{_CHANGE}\s+{_NAME}",
+))
+_TESTS_OF_PLAIN = tuple(re.compile(pattern) for pattern in (
+    rf"^\W*{_NAME}\s+(?:tem|possui|tiene|has|have)\s+(?:\w+\s+)?{_TEST}\b",
+    # Not "crie um teste que cobre total".
+    rf"(?:^\W*|\b(?:alguns|algum|quais|qual|que|existem?|tem|ha|os|which|what|any|hay|algunas?|cuales)\s+){_TEST}\s+(?:que\s+|that\s+)?"
+    rf"{_COVERS}\s+{_NAME}",
+    rf"^\W*(?:is|are)\s+{_NAME}\s+(?:\w+\s+)?(?:tested|covered)\b",
+    rf"^\W*{_NAME}\s+(?:{_IS}\s+){{1,2}}(?:testad|cobert)[ao]s?\b",
+    rf"^\W*(?:como|how\s+(?:do\s+(?:i|we)|can\s+(?:i|we)|should\s+(?:i|we)|to))\s+(?:testar|testo|test|testear|probar)\s+{_NAME}\W*$",
+))
+_NO_NAME = frozenset("""isso isto aquilo ele ela eles elas esse essa este esta esses essas it this that them they these those cada algo tudo
+alguem ninguem qual quais que quem de do da dos das um uma uns umas no na em por para com sem se e ou mais algum alguma nenhum nenhuma
+any some all each here there aqui ali funcao funcoes metodo metodos classe classes arquivo arquivos codigo function functions method
+methods class file files code eso esto""".split())
 
 
 def _folded(question):
@@ -64,10 +99,21 @@ def asks_comparison(question):
     return _COMPARES.search(_folded(question)) is not None
 
 
+_END = 400  # A question stands before or after the code that is pasted with it, and a longer text would cost too much.
+
+
+def _plain_marks(folded, patterns):
+    """(match, where its text starts) of each pattern that asks around an ordinary word."""
+    starts = [0] if len(folded) <= 2 * _END else [0, len(folded) - _END]
+    for start in starts:
+        text = folded if len(starts) == 1 else folded[start:start + _END]
+        yield from ((match, start) for pattern in patterns if (match := pattern.search(text)))
+
+
 def asks_about_tests(question):
     """Whether the uses that matter are the ones in tests."""
     folded = _folded(question)
-    return any(pattern.search(folded) for pattern in _ABOUT_TESTS)
+    return any(pattern.search(folded) for pattern in _ABOUT_TESTS) or any(_plain_marks(folded, _TESTS_OF_PLAIN))
 
 
 def asked_usage(question):
@@ -83,7 +129,10 @@ def asked_usage(question):
             return after, True
     if names and any(pattern.search(folded) for pattern in (*_AROUND_NAME, *_ABOUT_TESTS)):
         return names[0][1], True
-    for mark in marks:
-        if plain := _PLAIN.match(folded, mark.end()):
-            return question[plain.start(1):plain.end(1)], False
+    plain = [(match, 0) for mark in marks if (match := _PLAIN.match(folded, mark.end()))]
+    for match, offset in (*plain, *_plain_marks(folded, (*_AROUND_PLAIN, *_TESTS_OF_PLAIN))):
+        if match[1] not in _NO_NAME:
+            start, end = match.start(1) + offset, match.end(1) + offset
+            name = next((name for at, name in names if start <= at < end), None)
+            return (name, True) if name else (question[start:end], False)
     return None

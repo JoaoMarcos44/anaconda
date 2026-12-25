@@ -257,3 +257,51 @@ def test_a_follow_up_about_a_function_of_a_large_file(tmp_path, first):
     files = {"a.py": "def abrir():\n    return 77\n" + filler(".py"), "z.py": large} | {f"m{n}.py": f"def m{n}():\n    return {n}\n" for n in range(9)}
     found, _ = talk(tmp_path, files, first, "e `fechar_o_dia`?")
     assert found.paths == ("z.py",) and "return caixa + 88" in found.text and "filler" not in found.text
+
+
+BARE = [
+    "qual a complexidade de {}?", "tem bug em {}?", "quais parâmetros {} recebe?", "o que {} retorna?", "{} pode falhar?", "{} trata erros?", "{} está correta?", "{} é thread-safe?", "is {} safe?",
+    "por que {} é lenta?", "o que acontece quando {} falha?", "onde fica {}?", "onde está definida {}?", "onde {} está definida?", "where is {} defined?", "simplifique {}", "revise {}", "documente {}",
+    "que fait {} ?", "was macht {}?", "a função {} retorna o quê?",
+]
+
+
+@pytest.mark.parametrize("name", ["Fechar", "fechar"])
+def test_an_ordinary_word_in_the_place_of_a_name(tmp_path, name):
+    source = f"package a\n\nfunc {name}(n int) int {{\n\treturn n + 77\n}}\n" + filler(".go")
+    files = {"z/caixa.go": source} | {f"a/f{n:02}.go": f"package a\n\nfunc F{n}() int {{\n\treturn {n}\n}}\n// complexidade parâmetros recebe falha\n" + filler(".go") for n in range(40)}
+    for question in BARE:
+        found = asked(tmp_path, files, question.format(name))
+        assert found.paths == ("z/caixa.go",) and "return n + 77" in found.text, question
+
+
+@pytest.mark.parametrize("question", ["isso pode falhar?", "ela está correta?", "onde fica isso?", "por que isso é lento?", "is it safe?", "tudo está certo?", "revise tudo", "código é bom?", "e agora?", "what about this?"])
+def test_a_pronoun_is_no_name(question):
+    assert type_context.bare_names(question) == ()
+
+
+def test_a_word_that_no_function_has_keeps_the_route(tmp_path):
+    files = {"a/rede.py": "def abrir(rede):\n    return rede + 5  # falha\n" + filler(".py")} | {f"b/f{n:02}.py": "x = 1\n" + filler(".py") for n in range(40)}
+    assert "return rede + 5" in asked(tmp_path, files, "por que rede falha?").text
+
+
+@pytest.mark.parametrize("text, held", [("3|func Abrir(n int) {", True), ("3|\tx := Abrir(n)", False), ("3|\tif Abrir != nil {", True), ("func Abrir(n int) {", False), ("3|\tx.Abrir = 1", False), ("3|class Abrir:", True), ("", False), ("3|" + "Abrir" * 900, False)])
+def test_what_the_sources_already_have(text, held):
+    assert type_context._in_the_sources("Abrir", text) == held
+
+
+GO = {"caixa.go": "package a\n\nfunc Abrir(n int) int {\n\terro := n\n\tFechar(n)\n\treturn erro + 11\n}\n" + filler(".go"), "outro.go": "package a\n\nfunc Fechar(n int) int {\n\treturn n + 77\n}\n" + filler(".go"),
+      "mais.go": "package a\n\nfunc somar(n int) int {\n\treturn n + 88\n}\n\nfunc erro() int {\n\treturn 99\n}\n" + filler(".go")} | {f"f{n:02}.go": "package a\n" + filler(".go") for n in range(40)}
+
+
+@pytest.mark.parametrize("question, value", [("e o que faz Fechar?", 77), ("e Fechar?", 77), ("what about Fechar?", 77), ("explique Fechar", 77), ("agora explique somar", 88), ("qual a complexidade de somar?", 88), ("onde está definida somar?", 88),
+                                             ("mas Fechar retorna o quê?", 77), ("Fechar pode falhar?", 77)])
+def test_a_follow_up_moves_to_the_function_that_it_names(tmp_path, question, value):
+    sources, turns = talk(tmp_path, GO, "o que faz Abrir?", question)
+    assert f"+ {value}" in sources.text and turns == 1
+
+
+@pytest.mark.parametrize("question", ["explique erro", "por que erro é nil?", "e o somar?", "somar pode falhar?", "e se n for zero?", "explique melhor", "explique o retorno", "o que retorna?", "e agora?", "Abrir pode falhar?", "explique config", "o que faz Abrir mesmo?"])
+def test_any_other_follow_up_keeps_the_sources(tmp_path, question):
+    sources, turns = talk(tmp_path, GO, "o que faz Abrir?", question)
+    assert "erro + 11" in sources.text and turns == 2

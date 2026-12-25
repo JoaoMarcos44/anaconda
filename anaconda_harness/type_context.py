@@ -19,6 +19,7 @@ from .engineering_context import is_test_path
 from .languages import C_SUFFIXES
 from .partial_sources import _attach_citations
 from .privacy import privacy_flags
+from .question_mentions import _ascii
 from .slicing import parse_source, physical_lines
 from .source_layout import _masked
 
@@ -38,6 +39,7 @@ _AFTER_KIND = re.compile(rf"(?i:\b{_KIND})[ \t]+`?([A-Za-z_]\w*)(?:::|\.)?([A-Za
 _BEFORE_KIND = re.compile(r"\b(_*[A-Z]\w+)[ \t]+(?:class|struct|type|interface|enum|trait|record)\b")
 # After an acronym, a capitalized word ends a longer noun: `JSON Schema`.
 _CAPITAL = re.compile(r"(?<=[\w,;:)`\"'][ \t])(?<![A-Z]{2}[ \t])(_*[A-Z][A-Za-z0-9_]{2,})(?![\w(]|\.\w|::)")
+_NOUN_CAPITAL = re.compile(r"\b(?:[Nn][oa]|[Dd][oae]|[Ee]m|[oa]|the|in|of|with|com)[ \t]+(_*[A-Z][A-Za-z0-9_]{2,})(?![\w(]|\.\w|::|[ \t]+[A-Z])")
 # `para que serve config?` names something without saying what it is. It counts only when the scope declares it. After an
 # article the word is an ordinary one: `how does the session expire?` does not ask for a function called `session`. In
 # Portuguese and Spanish the article also goes before a name (`como funciona o fechar?`), so there the word must end the phrase.
@@ -54,6 +56,42 @@ _IMPLIED = re.compile(rf"(?i:\b(?:what|how)[ \t]+does[ \t]+(?!(?:the|an?)\b){_NA
                       r"qu[eé][ \t]+(?:es|hace)|para[ \t]+qu[eé][ \t]+sirve)[ \t]+"
                       rf"(?:(?!(?:os?|as?|uma?|el|las?|una?)\b)|(?:os?|as?|uma?|el|las?|una?)[ \t]+(?=\w+[ \t]*(?:[^\w \t]|$))){_NAME}{_ENDS}|"
                       rf"\b{_FUNCTION}[ \t]+(?!(?:que|para|com|d[aeo]s?|that|which|with|from|for|does|and)\b){_NAME}|\bthe[ \t]+{_NAME}(?=[ \t]+(?:function|method|routine)\b))")
+# The same without a verb that names it: `qual a complexidade de parse?`, `parse pode falhar?`, `onde está definida parse?`, `is parse safe?`.
+# There is no article, which would make the word an ordinary one, and the scope has to declare a function written just like it.
+_STATE = (r"(?:[eé]|est[aá]|pode|trata|retorna|recebe|falha|lan[cç]a|devolve|precisa|deveria|deve|demora|altera|muda|is|can|returns?|handles?|throws?|"
+          r"fails?|raises?|should|needs?|takes?|puede|devuelve|recibe|faz)")
+_TRAIT = (r"(?:safe|unsafe|correct|slow|fast|thread|pure|idempotent|recursive|async|asynchronous|deprecated|ok|okay|right|wrong|buggy|broken|efficient|"
+          r"needed|necessary|blocking|reentrant|deterministic|atomic|public|private|exported)")
+_DECLARES = r"(?:func|function|def|fn|fun|sub|class|struct|interface|trait|enum|type|record|object|module|public|private|protected|static|const)"
+_GOES_ON = r"(?:(?:e|mas|ent[aã]o|agora|ok|certo|and|but|so|now|then|y|pero)[ \t,]+){0,2}"
+_SLOTS = tuple(re.compile(pattern) for pattern in (
+    r"(?i:\b(?:complexidade|par[aâ]metros?|argumentos?|retorno|assinatura|comportamento|objetivo|prop[oó]sito|implementa[cç][aã]o|defini[cç][aã]o|"
+    r"corpo|c[oó]digo|bugs?|erros?|falhas?|problemas?|complexity|parameters?|arguments?|signature|purpose|behaviou?r|implementation|definition|body|"
+    rf"issues?|problems?)[ \t]+(?:de|em|of|in|with|com|en)[ \t]+{_NAME}\W*$)",
+    rf"(?i:^\W*{_GOES_ON}(?:(?:por favor|please)[ \t,]+)?" r"(?:revise|revisa|review|simplifique|simplify|refatore|refactor|otimize|optimi[sz]e|documente|document|comente|"
+    rf"analise|analy[sz]e|audite|audit|melhore|improve|corrija|conserte|fix|resuma|summari[sz]e)[ \t]+{_NAME}\W*$)",
+    rf"(?i:\b(?:par[aâ]metros|argumentos|valores|valor|erros|exce[cç][oõ]es|tipo|parameters|arguments|values|errors)[ \t]+(?:que[ \t]+|does[ \t]+)?{_NAME}[ \t]+"
+    r"(?:recebe|retorna|aceita|lan[cç]a|devolve|pode|espera|takes?|returns?|accepts?|throws?|expects?)\b)",
+    r"(?i:\bonde[ \t]+(?:fica|(?:est[aá]|[eé]|foi)[ \t]+(?:definid|declarad|implementad|escrit)[ao]|est[aá])[ \t]+"
+    rf"(?:{_FUNCTION}[ \t]+)?{_NAME}\W*$)",
+    rf"(?i:\bonde[ \t]+{_NAME}[ \t]+(?:fica|(?:est[aá]|[eé]|foi)[ \t]+(?:definid|declarad|implementad|escrit)[ao])\W*$)",
+    rf"(?i:\bwhere[ \t]+is[ \t]+{_NAME}(?:[ \t]+(?:defined|declared|implemented|located))?\W*$)",
+    r"(?i:\b(?:que[ \t]+fait|comment[ \t]+fonctionne|[aà][ \t]+quoi[ \t]+sert|was[ \t]+macht|wie[ \t]+funktioniert|cosa[ \t]+fa|come[ \t]+funziona)[ \t]+"
+    rf"{_NAME}\W*$)",
+))
+# In a conversation these often speak of a variable of the sources that are there: `por que error é nil?`.
+_STATES = tuple(re.compile(pattern) for pattern in (
+    rf"(?i:^\W*{_GOES_ON}(?:{_FUNCTION}[ \t]+)?{_NAME}[ \t]+{_STATE}\b)",
+    rf"(?i:\b(?:por[ \t]*que|porque|quando|when|se|if|why)[ \t]+(?:does[ \t]+|is[ \t]+)?{_NAME}[ \t]+(?:{_STATE}|fail|return|throw|so)\b)",
+    rf"(?i:\b(?:o[ \t]+que|oq|qu[eé]|what)[ \t]+(?:does[ \t]+)?{_NAME}[ \t]+(?:retorna|recebe|faz|devolve|aceita|lan[cç]a|espera|returns?|takes?|"
+    r"accepts?|throws?|devuelve|recibe|hace)\b)",
+    rf"(?i:^\W*is[ \t]+{_NAME}[ \t]+(?:\w+[ \t]+)?{_TRAIT}\b)",
+    r"(?i:^\W*(?:(?:e|and|y|et|und)[ \t]+(?:(?:quanto[ \t]+)?(?:ao?|à)[ \t]+)?|(?:what|how)[ \t]+about[ \t]+))(_*[A-Z]\w{2,})\W*$",
+))
+_NO_SLOT = frozenset("""isso isto aquilo ele ela eles elas esse essa este esta esses essas quem qual quais que onde aonde como quando quanto quantos por porque
+cada algo tudo nada este deste desse desta dessa nele nela dele dela aqui ali agora hoje sempre nunca tambem ainda mais menos muito what where which who whom whose why how when
+there here this that these those they them she her his him its you your our everything something nothing anything all any some each every also still
+never always codigo code projeto project repositorio repository arquivo file sistema system aplicacao app funcao function metodo method classe class""".split())
 _NOTE = r"//|/\*|\*|#(?![ \t]*(?:include|define|if|endif|else|pragma)\b|\[)"
 _COMMENT = re.compile(rf"[ \t]*(?:{_NOTE}|@Override\b)")
 _ABOVE = re.compile(rf"[ \t]*(?:{_NOTE}|#\[|@[A-Za-z]|\[[A-Za-z])")  # comments, attributes and annotations
@@ -74,7 +112,7 @@ def asked(question):
     named = [name for name in question_focus.named_words(question) if scope_lookup.split(name)[1] not in after]
     strong = [name for name in dict.fromkeys((*after, *named)) if len(name) > 2]
     known = {scope_lookup.split(name)[1] for name in strong}
-    weak = [name for name in dict.fromkeys((*_CAPITAL.findall(question), *implied(question))) if name not in known]
+    weak = [name for name in dict.fromkeys((*_CAPITAL.findall(question), *implied(question), *_slots(question))) if name not in known]
     return strong[:_MAX_NAMES], weak[:_MAX_NAMES]
 
 
@@ -89,20 +127,56 @@ def implied(question):
     return tuple(dict.fromkeys(match[match.lastindex] for match in _IMPLIED.finditer(question)))[:2]
 
 
-def implied_function(index, _names, question):
+def _slots(question, patterns=(*_SLOTS, *_STATES)):
+    """The bare words that a question about one function has in the place of its name. They count only when the scope declares them."""
+    if len(question) > 400:
+        return ()
+    found = (match[match.lastindex] for pattern in patterns if (match := pattern.search(question)))
+    return tuple(dict.fromkeys(name for name in found if _ascii(name).casefold() not in _NO_SLOT))[:2]
+
+
+def bare_names(question):
+    """The ordinary words that stand where a question about one function or type has its name: not `o que é um mutex?`."""
+    names = dict.fromkeys((*implied(question), *_slots(question), *_NOUN_CAPITAL.findall(question)))
+    return tuple(name for name in names if not re.search(rf"(?i:\b(?:uma?|an?|una?)[ \t]+){re.escape(name)}\b", question))[:3]
+
+
+def asked_bare(question):
+    """The names of `bare_names` that a follow-up surely asks about, or None. Another one can need other sources."""
+    if _after_article(question):
+        return None
+    named = (*implied(question), *_slots(question, _SLOTS), *(name for name in _slots(question, _STATES) if name[0].isupper()))
+    return tuple(dict.fromkeys(named))[:2] or None
+
+
+def implied_function(index, _names, question, sent=""):
     """The function that a question names without parentheses, as in `o que faz fechar?`, when the scope has it.
 
     `como funciona o config?` is less clear. A name that only the tests declare, or that many places declare, is there an
-    ordinary word, and the files about it answer better.
+    ordinary word, and the files about it answer better. A follow-up about a function that was already `sent` keeps its sources.
     """
     words = implied(question)
+    less_clear = not words or bool(sent)
+    words = (asked_bare(question) or ()) if sent else words or _slots(question) or tuple(dict.fromkeys(_CAPITAL.findall(question)))[:2]
+    if sent and any(_in_the_sources(word, sent) for word in words):
+        return None
     found = words and (_homonyms(index, words) or _called(index, words, " ".join(f"`{word}`" for word in words), required=False)) or None
     if found is not None and all(word.isupper() for word in words) and found[0].leaf not in words:
         return None  # `how does DNS work?` is about a subject, unless the code declares the name like that
-    if found is None or not _after_article(question):
+    if found is None or not less_clear and not _after_article(question):
         return found
     target, _source, others, crowd = found
+    if less_clear and target.leaf not in words:
+        return None
     return None if crowd or all(is_test_path(item.path) for item in (target, *(item for item, *_ in others))) else found
+
+
+def _in_the_sources(word, text):
+    """Whether the sources declare the name or use it as a variable. A function that they only call is another subject."""
+    name = rf"(?<![\w$.]){re.escape(word)}\b"
+    shown = re.compile(rf"\b{_DECLARES}\b[^={{]*{name}|{name}(?![ \t]*(?:\(|[<\[][\w,. *]{{0,80}}[>\]]\(|!\())")
+    lines = (line.partition("|") for line in text.split("\n") if word in line and len(line) <= _MAX_LINE)
+    return any(number.strip().isdecimal() and shown.search(code) for number, _, code in lines)
 
 
 def _after_article(question):
