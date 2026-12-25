@@ -132,7 +132,7 @@ def test_the_plan_says_how_the_files_were_chosen(tmp_path, capsys, monkeypatch):
         assert words in " ".join(capsys.readouterr().out.split())
 
 
-@pytest.mark.parametrize("piece", [b"open(", b"select ", b"exec 'a' ", b"\n", b" ", b"{", b"a = b\n", b"where(\"", b"//", b"\t\n", b"sprintf(\"%s"])
+@pytest.mark.parametrize("piece", [b"open(", b"select ", b"exec 'a' ", b"\n", b" ", b"{", b"a = b\n", b"where(\"", b"//", b"\t\n", b"sprintf(\"%s", b"/*", b"/* a */", b"*/", b"# a\n"])
 def test_hostile_text_is_scored_fast(piece):
     import time
     started = time.monotonic()
@@ -147,3 +147,14 @@ def test_the_capture_never_returns_a_flagged_file(tmp_path, monkeypatch):
     captured, withheld = review_order.without_secrets(index, list(index.entries), snapshot.read_inventory)
     assert list(captured.files) == ["c.py"] and withheld == 2
     assert replace(captured, files={}).files == {}
+
+
+def test_a_license_is_not_code(tmp_path):
+    license = "/*\n" + " * password token exec(a + b) SELECT x FROM y WHERE z\n" * 20 + " */\n// exec('ls ' + a)\n"
+    files = {f"src/m{n:02}.ts": "export function f(a: number) {\n" + "  a += 1\n" * 9 + "  return a\n}\n" for n in range(40)}
+    found = order(tmp_path, files | {"src/licenca.ts": license + files["src/m00.ts"], "src/zz.ts": "export const f = (a: string) => eval(a)\n"})
+    assert found[0] == "src/zz.ts" and found.index("src/licenca.ts") > 20
+
+
+def test_a_word_is_not_a_part_of_another():
+    assert review_order._score("a.java", b"opens com.google.gson;\nrunning = 'a' + b;\nwhereas = 1;\n" * 9)[1] < 1

@@ -157,7 +157,7 @@ def _search(session: Session, arg, page=1, commit=None):
     if commit not in {None, found["commit"]}:
         emit(Note("The commit changed. Repeat /search to see its results.", "warn"))
         return
-    if found["coverage"]["omitted_results"] > found["coverage"].get("results_before", 0):
+    if found["coverage"].get("omitted_results", 0) > found["coverage"].get("results_before", 0):
         session.search_page = search, page + 1, found["commit"]
     if found.get("uses"):
         from .name_uses import blocks

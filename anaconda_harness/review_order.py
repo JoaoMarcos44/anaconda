@@ -39,9 +39,10 @@ _MARKS = tuple(re.compile(text) for text in (
     rb"innerhtml|dangerouslysetinnerhtml|document\.write|\|\s*safe\b|html_safe|mark_safe|raw\(|redirect\w*\(",
 ))
 # A command, a query or a path put together with a value. It counts twice.
-_BUILT = re.compile(rb"\b(?:exec\w*|eval|system|popen|run|check_\w+|spawn\w*|command|query\w*|raw\w*|where|open|fopen|readfile\w*|sendfile|include|require|sprintf)"
+_BUILT = re.compile(rb"\b(?:exec\w*|eval|system|popen|run|check_\w+|spawn\w*|command|query\w*|raw\w*|where|open|fopen|readfile\w*|sendfile|include|require|sprintf)\b"
                     rb"\s*\(?[^\n;]{0,80}?(?:[\"'\x60]\s*(?:\+|%|\.)\s*[\w$(]|\$\{?\w|#\{|\\\(|\{\w+\}|\bformat\w*!?\()|\bshell\s*=\s*true")
 _CODE_LINE = re.compile(rb"(?m)^[ \t]*+(?!\r?$|//|#(?![ \t]*(?:define|if))|/?\*|--|<!--|(?:import|from|package|using|use|include|require)\b|[{}()\[\];,]++[ \t\r]*$)[^\r\n]")
+_COMMENT_LINE = re.compile(rb"(?m)^[ \t]*+(?://|--|#(?![ \t]*(?:define|if|include)))[^\n]*+$")
 _ASIDE = frozenset({"example", "examples", "sample", "samples", "demo", "demos", "benchmark", "benchmarks", "bench", "benches", "docs", "doc", "vendor",
                     "vendored", "third_party", "thirdparty", "external", "deps", "node_modules", "dist", "build", "generated", "gen", "locales", "locale", "i18n", "scripts", "tools"})
 _TOOLING = frozenset({".sql", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".gradle", ".cmake", ".mk", ".rake"})
@@ -80,9 +81,18 @@ def is_test(path):
     return _group(path) == 3
 
 
+def _without_comments(contents):
+    """The text without `/* ... */` and lines that are only a comment: a license says nothing about the code."""
+    kept, position = [], 0
+    while (start := contents.find(b"/*", position)) >= 0 and (end := contents.find(b"*/", start + 2)) >= 0:
+        kept.append(contents[position:start])
+        position = end + 2
+    return _COMMENT_LINE.sub(b"", b"".join((*kept, contents[position:])))
+
+
 def _score(path, contents):
     """(whether the file has next to no code, how much sensitive code it seems to have)."""
-    lowered = contents.lower()
+    lowered = _without_comments(contents).lower()
     lines, score = sum(1 for _ in islice(_CODE_LINE.finditer(contents), _MANY_LINES)), 0.0
     for mark in _MARKS:
         if seen := len(mark.findall(lowered)):
