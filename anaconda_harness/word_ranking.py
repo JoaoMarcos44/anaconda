@@ -32,6 +32,10 @@ _LATIN_WORDS = re.compile(r"(?i)\b(?:como|onde|quando|qual|quais|quem|que|por|pa
 _CONTENT = frozenset({"loop", "import", "package", "async", "match", "type", "union", "module", "yield"})  # keywords that a question can be about
 
 
+# The beginnings in the table that lost their last letter, for a query that a person reads.
+_CUT = frozenset("authoriz combin compar compil decid decod duplicat encod expir generat pars restor rotat sampl schedul translat".split())
+
+
 class _Words(NamedTuple):
     english: dict[str, list[str]]  # the root of a word in Portuguese or Spanish: the beginnings of names in English that say the same
     short: dict[str, list[str]]  # a word in English: the short forms that names use, such as `cfg`
@@ -77,6 +81,22 @@ def groups(question):
         names.update(word for word in written if word.casefold() == term)
         found.setdefault(root, tuple(sorted(names)))
     return dict(list(found.items())[:_MOST_TERMS])
+
+
+def in_english(query):
+    """The query with the usual names in English in place of the words in Portuguese or Spanish, or None without any."""
+    words, table, found, changed = query.split(), _words(), [], False
+    for word in words:
+        folded = question_focus._ascii(word).casefold()
+        size = next((size for size in range(len(folded), 2, -1) if folded[:size] in table.english), 0)
+        if size and len(folded) - size <= 2 * size - 4:
+            name = table.english[folded[:size]][0]
+            name = "notify" if name == "notif" else name + "e" if name in _CUT else name
+            found.append(name)
+            changed = changed or name != folded
+        elif folded not in question_focus._FOCUS_STOPWORDS and len(folded) > 2 or len(words) == 1:
+            found.append(word)
+    return " ".join(found) if changed and all(word.isidentifier() for word in words) else None
 
 
 class Matcher:

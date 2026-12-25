@@ -163,8 +163,10 @@ def _search(session: Session, arg, page=1, commit=None):
         from .name_uses import blocks
         emit(*blocks(found["uses"], found["commit"]))
         return
+    names_hint = _english_search(session, found, location, arg, filters)
     if _rich():
         theme.emit_fragments(_search_fragments(found, arg, session.one_shot))
+        emit(*names_hint)
         return
     coverage = found["coverage"]
     files = _count(coverage["eligible_files"], "file searched", "files searched")
@@ -195,10 +197,27 @@ def _search(session: Session, arg, page=1, commit=None):
         return
     if "matched_functions" in coverage:
         blocks.append(Line(f"Matching functions: {coverage['matched_functions']}", "muted"))
+    blocks += names_hint
     blocks.append(Line(f"Confirmed relations: {coverage['relations']} · Shown: {shown} · "
                        f"Omitted: {coverage['relations'] - shown} · "
                        f"{_unresolved_label(found)}: {coverage['unresolved_calls']}", "muted"))
     emit(*blocks)
+
+
+def _english_search(session: Session, found: dict, location, query: str, filters: dict) -> list:
+    """When nothing has the words in Portuguese or Spanish, the same search with the usual names in English."""
+    from .word_ranking import in_english
+    if found["results"] or found.get("direction") or not (names := in_english(query)):
+        return []
+    try:
+        other = session.repository_action("search", repo=location, scope=session.lookup_scope(location), query=names, **filters)
+    except ValueError:
+        return []
+    if not other["results"]:
+        return []
+    number = _count(other["coverage"]["candidate_results"], "result", "results")
+    return [Line(f"With the names in English there are {number}: anaconda search {names}" if session.one_shot
+                 else f"With the names in English there are {number}: /search {names}", "muted")]
 
 
 def _architecture(session: Session, path: str = ""):

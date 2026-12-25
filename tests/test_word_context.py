@@ -159,3 +159,21 @@ def test_an_acronym_is_a_subject_unless_the_code_declares_it(tmp_path):
     files = project() | {"loja/rede.py": "# DNS lookup\ndef resolve(host):\n    return cache.dns(host)\n", "loja/cache.py": "class Cache:\n    def dns(self, host):\n        return host\n" * 1}
     found = asked(tmp_path, "how does DNS resolve a host?", files=files)
     assert {"loja/rede.py", "loja/cache.py"} <= set(found.paths) and "trechos sobre a pergunta" in found.text
+
+
+@pytest.mark.parametrize("query, names", [("senha", "password"), ("chaves expiram", "key expire"), ("conexão", "connection"), ("total", None), ("session expire", None), ("src/a.py", None),
+                                          ("password", None), ("", None), ("cor", "color"), ("corrigir", None), ("usuário total", "user total"), ("busca de usuário", "search user")])
+def test_the_names_in_english_of_a_query(query, names):
+    assert word_ranking.in_english(query) == names
+
+
+def test_an_empty_search_offers_the_names_in_english(tmp_path, monkeypatch, capsys):
+    from anaconda_harness.terminal import Session
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    fixture_repository(tmp_path / "repo", project(), "Projeto")
+    session = Session(repo=tmp_path / "repo", data_dir=tmp_path / "p")
+    session.execute("/buscar senha")
+    assert "Com os nomes em inglês há 2 resultados: /buscar password" in " ".join(capsys.readouterr().out.split())
+    for query in ("password", "zebralino", "cor", "defs:senha"):
+        session.execute(f"/buscar {query}")
+        assert "nomes em inglês" not in capsys.readouterr().out, query
