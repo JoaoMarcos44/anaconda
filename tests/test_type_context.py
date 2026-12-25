@@ -174,3 +174,21 @@ def test_a_bare_name_inside_a_longer_question(tmp_path, question):
     files |= {f"a/f{n}.go": f"package a\n\nfunc F{n}() int {{\n\treturn {n}\n}}\n" + filler(".go") for n in range(3)}
     found = asked(tmp_path, files, question)
     assert found.paths == ("z.go",) and "return 77" in found.text and "filler" not in found.text
+
+
+@pytest.mark.parametrize("where, wanted", [("tests/conftest.py", "app/cliente.py"), ("app/fabrica.py", "app/fabrica.py")])
+def test_a_word_after_an_article_that_only_the_tests_declare(tmp_path, where, wanted):
+    files = {where: "def client():\n    return 77\n" + filler(".py"),
+             "app/cliente.py": "class Cliente:\n    def abrir(self, client):\n        return client + 88\n" + filler(".py", 300)}
+    found = asked(tmp_path, files, "como funciona o client?")
+    assert (wanted in found.paths) and (found.paths == (wanted,)) == (where == wanted)
+    bare = asked(tmp_path, files, "o que faz client?")
+    assert bare.paths == (where,) and "return 77" in bare.text
+
+
+def test_a_word_after_an_article_with_many_functions_is_an_ordinary_one(tmp_path):
+    files = {f"app/m{n}.py": f"class M{n}:\n    def path(self):\n        return {n}\n" + filler(".py", 300) for n in range(9)}
+    files["app/path.py"] = "# o path de cada pedido\ndef montar(path):\n    return path + 88\n" + filler(".py", 300)
+    ordinary = asked(tmp_path, files, "como funciona o path?", budget=200_000)
+    assert "return path + 88" in ordinary.text and not ordinary.notes and len(ordinary.paths) == 10
+    assert asked(tmp_path, files, "o que faz path?").notes[0].startswith("nome com 9 definições")
