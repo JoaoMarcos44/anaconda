@@ -297,7 +297,7 @@ def _definition_rows(source, definition, limit=_COMPANION_LINES):
     """The whole definition when short, otherwise its signature."""
     lines = physical_lines(source)
     last = definition.last if definition.last - definition.first < limit else definition.signature_end
-    return {n: lines[n - 1] for n in range(definition.first, last + 1) if lines[n - 1].strip()}
+    return {n: lines[n - 1] for n in range(definition.start, last + 1) if lines[n - 1].strip()}
 
 
 def _companion_rows(source, companion, target, targets, question):
@@ -309,7 +309,7 @@ def _companion_rows(source, companion, target, targets, question):
 
 def _frame_rows(source, definition, line):
     lines = physical_lines(source)
-    wanted = {*range(definition.first, definition.signature_end + 1),
+    wanted = {*range(definition.start, definition.signature_end + 1),
               *range(line, min(definition.last, line + 5) + 1)}
     return {n: lines[n - 1] for n in sorted(wanted) if n <= len(lines) and lines[n - 1].strip()}
 

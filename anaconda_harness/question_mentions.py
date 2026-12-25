@@ -107,6 +107,12 @@ class Definition:
     signature_end: int
     last: int
     body_columns: tuple[int, int] | None = None
+    attributes: int | None = None  # where the attributes above `first` begin; a Python definition starts at its decorators
+
+    @property
+    def start(self):
+        """The first line to show: the attributes of a function go with it."""
+        return self.attributes or self.first
 
 
 def _python_definitions(path, source):
@@ -190,6 +196,7 @@ def _c_like_definitions(path, suffix, source):
         return tuple(Definition(path, f"{owner}.{leaf}" if owner else leaf, owner, leaf, *lines)
                      for owner, leaf, *lines in other_definitions.find(suffix, masked))
     pairs, script = script_definitions.bracket_pairs(masked), suffix in SCRIPT_SUFFIXES
+    opens = {close: opened for opened, close in pairs.items()}
     found, containers, number = [], [], 1
     while number <= len(masked):
         while containers and containers[-1][1] < number:  # (name, last line, whether it is an object literal)
@@ -220,7 +227,8 @@ def _c_like_definitions(path, suffix, source):
             declared_owner, leaf = declared
             name = f"{declared_owner}.{leaf}" if declared_owner else leaf
             (signature_end, left), (last, right) = span
-            found.append(Definition(path, name, declared_owner, leaf, number, signature_end, last, (left, right)))
+            start = other_definitions.first_line(suffix, masked, opens, number)
+            found.append(Definition(path, name, declared_owner, leaf, number, signature_end, last, (left, right), start))
             number = last
         number += 1
     return tuple(found)
@@ -239,7 +247,7 @@ def definitions(path, source):
 
 def enclosing(found, line):
     """The innermost definition holding `line`, else None."""
-    holding = [d for d in found if d.first <= line <= d.last]
+    holding = [d for d in found if d.start <= line <= d.last]
     return min(holding, key=lambda d: d.last - d.first) if holding else None
 
 

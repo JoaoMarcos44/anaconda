@@ -387,7 +387,7 @@ def _around(item, piece, level):
     shown = set(range(piece.at - margin, last + margin + 1))
     if (whole or header) and (inside := enclosing(item.found, min(piece.at, len(item.lines)))):
         end = inside.last if whole and inside.last - inside.first < _WHOLE_DEFINITION else inside.signature_end
-        shown.update(range(inside.first, end + 1))
+        shown.update(range(inside.start, end + 1))
     return shown
 
 
