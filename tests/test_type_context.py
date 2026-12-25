@@ -1,0 +1,159 @@
+"""Questions about a class or another type send its declaration, not the files that write its name."""
+import time
+
+import pytest
+
+from anaconda_harness import type_context
+from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+from anaconda_harness.experiment_data import fixture_repository
+
+CASES = [
+    (".py", "import abc\n\n@marca\nclass Caixa(abc.ABC):\n    \"\"\"Guarda o dia.\"\"\"\n    taxa = 1\n\n    def fechar(self):\n        return 1\n\nx = 1\n", (3, 9)),
+    (".java", "/** Guarda o dia. */\n@Final\npublic final class Caixa<T extends A>\n    extends Base {\n  int taxa;\n}\nclass Outra {}\n", (3, 6)),
+    (".ts", "export interface Caixa extends Base {\n  taxa: number\n}\ntype Outra = 1\n", (1, 3)),
+    (".ts", "export type Caixa =\n  | { taxa: 1 }\n  | { taxa: 2 };\ntype Outra = 1;\n", (1, 3)),
+    (".go", "package a\n\ntype Caixa struct {\n\tTaxa int\n}\n\ntype Outra int\n", (3, 5)),
+    (".go", "package a\n\ntype Caixa = map[string]int\n\ntype Outra int\n", (3, 3)),
+    (".rs", "#[derive(Debug)]\npub struct Caixa(u8, u8);\nenum Outra { A }\n", (2, 2)),
+    (".rs", "pub trait Caixa: Base\nwhere\n    Self: Sized,\n{\n    fn taxa(&self);\n}\n", (1, 6)),
+    (".c", "typedef struct {\n    int taxa;\n} Caixa;\nstruct outra { int a; };\n", (1, 3)),
+    (".c", "struct Caixa;\nstruct Caixa\n{\n    int taxa;\n};\nstruct Caixa *abrir(void);\n", (2, 5)),
+    (".cc", "class API Caixa final : public Base {\n public:\n  int taxa;\n};\nclass Caixa;\n", (1, 4)),
+    (".cs", "public sealed record Caixa(int Taxa);\npublic class Outra { }\n", (1, 1)),
+    (".php", "<?php\nfinal class Caixa extends Base\n{\n    public $taxa;\n}\nclass Outra {}\n", (2, 5)),
+    (".kt", "data class Caixa(\n  val taxa: Int,\n)\n\nclass Outra\n", (1, 3)),
+    (".swift", "public struct Caixa: Codable {\n    let taxa: Int\n}\nenum Outra { case a }\n", (1, 3)),
+    (".rb", "module Loja\n  class Caixa < Base\n    def taxa\n    end\n  end\n  class Outra; end\nend\n", (2, 5)),
+]
+
+
+def filler(suffix, lines=900):
+    return ("# filler\n" if suffix in {".py", ".rb"} else "// filler\n") * lines
+
+
+def asked(tmp_path, files, question, budget=32_000):
+    if not (tmp_path / "repo").exists():
+        fixture_repository(tmp_path / "repo", files, "Tipos")
+    _, _, prompt, _ = Conversation()._prepare(question, ChatSettings(budget=budget), GitScope(tmp_path / "repo", ".", tmp_path / "p"))
+    return prompt.sources
+
+
+@pytest.mark.parametrize("suffix, source, lines", CASES)
+def test_where_a_type_starts_and_ends(suffix, source, lines):
+    assert [(item.first, item.last) for item in type_context.types("a" + suffix, source, "Caixa")] == [lines]
+
+
+@pytest.mark.parametrize("suffix, source, lines", CASES)
+@pytest.mark.parametrize("others", [3, 60])
+def test_a_question_sends_the_type(tmp_path, suffix, source, lines, others):
+    files = {f"z/caixa{suffix}": source + filler(suffix)}
+    files |= {f"a/f{n:02}.py": f"def f{n}():\n    return Caixa  # usa\n" + filler(".py") for n in range(others)}
+    found = asked(tmp_path, files, "o que é a classe Caixa?")
+    assert found.paths == (f"z/caixa{suffix}",) and set(range(lines[0], lines[1] + 1)) - set(found.lines) <= {
+        n for n, text in enumerate(source.split("\n"), 1) if not text.strip()}
+    assert "filler" not in found.text and "Outra" not in found.text and found.size_bytes < 600
+
+
+@pytest.mark.parametrize("question", ["o que é a classe Caixa?", "explique `Caixa`", "para que serve Caixa?", "how does the Caixa struct work?", "What is Caixa?",
+                                      "¿qué es la clase Caixa?", "explique loja::Caixa", "o tipo `Caixa` guarda o quê?", "o que é a struct Caixa em z/caixa.go?"])
+def test_ways_to_ask(tmp_path, question):
+    files = {"z/caixa.go": "package a\n\n// Caixa guarda o dia.\ntype Caixa struct {\n\tTaxa int\n}\n" + filler(".go"), "b.go": "package a\n\nvar c Caixa\n" + filler(".go")}
+    found = asked(tmp_path, files, question)
+    assert found.paths == ("z/caixa.go",) and "guarda o dia" in found.text and "Taxa int" in found.text and found.size_bytes < 400
+
+
+def test_the_methods_of_go_and_rust_come_with_the_type(tmp_path):
+    go = "package a\n\ntype Caixa struct {\n\ttaxa int\n}\n\nfunc (c *Caixa) Fechar() int {\n\treturn c.taxa\n}\n\nfunc solta() int {\n\treturn 9\n}\n"
+    found = asked(tmp_path, {"a.go": go + filler(".go")}, "explique `Caixa`")
+    assert "return c.taxa" in found.text and "return 9" not in found.text
+
+
+def test_a_long_type_keeps_fields_and_signatures(tmp_path):
+    methods = "".join(f"  int m{n}(int a) {{\n" + f"    a += {n}; // corpo {n}\n" * 40 + "    return a;\n  }\n" for n in range(30))
+    source = "/**\n * Resumo do tipo.\n" + " * detalhe\n" * 60 + " */\n@Marca\nclass Caixa {\n  int taxa;\n" + methods + "  int curta() {\n    return 7;\n  }\n}\n"
+    found = asked(tmp_path, {"Caixa.java": source, "b.go": filler(".go")}, "o que é a classe Caixa?")
+    assert "Resumo do tipo." in found.text and "@Marca" in found.text and "int taxa;" in found.text and found.text.count("detalhe") < 15
+    assert all(f"int m{n}(int a) {{" in found.text for n in range(30)) and "return 7;" in found.text and "corpo 29" not in found.text
+    assert found.size_bytes < 9_000 and found.notes == ("tipo longo, métodos fora das fontes ou só pela assinatura: Caixa",)
+
+
+def test_homonyms_and_crowds(tmp_path):
+    files = {f"p{n:02}/a.kt": f"class Caixa {{\n  val taxa = {n}00\n}}\n" + filler(".kt", 900) for n in range(9)}
+    few = asked(tmp_path, dict(list(files.items())[:3]), "o que é a classe Caixa?")
+    assert len(few.paths) == 3 and few.notes == ("3 definições com o mesmo nome (cite o arquivo para escolher uma): Caixa",)
+    (tmp_path / "b").mkdir()
+    many = asked(tmp_path / "b", files, "o que é a classe Caixa?")
+    assert len(many.paths) == 6 and many.notes[0].startswith("nome com 9 definições")
+
+
+def test_an_extension_comes_after_the_declaration(tmp_path):
+    files = {"a.swift": "extension Caixa {\n    func total() -> Int { 2 }\n}\n" + filler(".swift"), "z/b.swift": "struct Caixa {\n    let taxa = 1\n}\n" + filler(".swift")}
+    found = asked(tmp_path, files, "o que é a struct Caixa?")
+    assert found.paths == ("z/b.swift", "a.swift") and "filler" not in found.text
+
+
+def test_a_type_and_a_function_of_the_question(tmp_path):
+    files = {"a.cs": "class Caixa {\n  int taxa;\n}\n" + filler(".cs"), "b.cs": "class Loja {\n  int somar_tudo() {\n    return 5;\n  }\n}\n" + filler(".cs")}
+    found = asked(tmp_path, files, "como `Caixa` se liga a `somar_tudo`?")
+    assert "int taxa;" in found.text and "return 5;" in found.text and "filler" not in found.text
+
+
+def test_a_function_first_keeps_its_own_route(tmp_path):
+    files = {"a.py": "class Caixa:\n    taxa = 1\n\n\ndef somar_tudo(itens):\n    return sum(itens)\n" + filler(".py")}
+    found = asked(tmp_path, files, "`somar_tudo` usa `Caixa`?")
+    assert "return sum(itens)" in found.text
+
+
+@pytest.mark.parametrize("question", ["o que faz fechar?", "explique fechar", "what does fechar do?", "como funciona o fechar?"])
+@pytest.mark.parametrize("others", [3, 60])
+def test_a_function_without_parentheses(tmp_path, question, others):
+    files = {f"a/f{n:02}.go": f"package a\n\nfunc F{n}() int {{\n\treturn {n}\n}}\n" + filler(".go") for n in range(others)}
+    files["z.go"] = "package a\n\nfunc fechar() int {\n\treturn 77\n}\n" + filler(".go")
+    found = asked(tmp_path, files, question)
+    assert found.paths == ("z.go",) and "return 77" in found.text and "filler" not in found.text
+
+
+@pytest.mark.parametrize("question", ["explique o projeto", "o que é isso?", "O Python é usado aqui?", "Conte sobre o ANACONDA."])
+def test_ordinary_words_name_nothing(tmp_path, question):
+    files = {f"f{n}.go": f"package a\n\nfunc F{n}() int {{\n\treturn {n}\n}}\n" + filler(".go", 400) for n in range(3)}
+    found = asked(tmp_path, files, question)
+    assert len(found.paths) == 3 and not found.notes
+
+
+def test_a_secret_blocks_the_type(tmp_path):
+    files = {"a.go": "package a\n\ntype Caixa struct {\n\tk string\n}\n// ghp_" + "a1B2" * 9 + "\n" + filler(".go"), "b.go": filler(".go")}
+    with pytest.raises(ValueError, match="segredo"):
+        asked(tmp_path, files, "o que é a struct Caixa?")
+
+
+def test_the_budget_holds(tmp_path):
+    source = "struct Caixa {\n" + "".join(f"    int campo_{n:03};\n" for n in range(400)) + "};\n"
+    found = asked(tmp_path, {"a.h": source, "b.c": filler(".c")}, "o que é a struct Caixa?", budget=2_600)
+    assert found.size_bytes <= 2_600 and "campo_000" in found.text
+
+
+@pytest.mark.parametrize("suffix", [".go", ".rs", ".java", ".ts", ".c", ".rb", ".kt", ".swift"])
+@pytest.mark.parametrize("piece", ["class a ", "type a =\n", "struct a\n", "struct a {\n", "} a;\n", "class a(\n", "type a = {", "module a\n", "extension a ", "class a:\n"])
+def test_hostile_sources_stay_fast(suffix, piece):
+    source = piece * (120_000 // len(piece))
+    started = time.monotonic()
+    type_context.types("x" + suffix, source, "a")
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("piece", ["classe ", "o que é a ", "A ", "`A` ", "tipo A::", "explique a ", "what is "])
+def test_hostile_questions_stay_fast(piece):
+    started = time.monotonic()
+    type_context.asked(piece * 20_000)
+    assert time.monotonic() - started < 3
+
+
+def test_the_attributes_of_a_long_type_stay(tmp_path):
+    body = "        a += 1; // corpo\n" * 60
+    methods = "".join(f"    [Authorize(Roles = \"r{n}\")]\n    public int M{n}(int a) {{\n{body}        return a;\n    }}\n" for n in range(12))
+    source = "[Route(\"caixa\")]\npublic class Caixa {\n    // nota\n    int taxa;\n" + methods + "}\n"
+    found = asked(tmp_path, {"Caixa.cs": source, "b.go": filler(".go")}, "o que é a classe Caixa?")
+    assert "[Route(" in found.text and found.text.count("[Authorize(") == 12 and "// nota" not in found.text and found.size_bytes < 9_000
+    rust = "pub struct Conta(u8);\n\nimpl Conta {\n    #[must_use]\n    pub fn abrir(&self) -> u8 {\n        self.0\n    }\n}\n"
+    (tmp_path / "r").mkdir()
+    assert "#[must_use]" in asked(tmp_path / "r", {"a.rs": rust + filler(".rs")}, "explique `Conta`").text

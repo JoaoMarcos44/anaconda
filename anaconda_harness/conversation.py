@@ -10,8 +10,8 @@ from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    changes_context, chat_context, chat_history, envelope, file_overview, java_context, nested_functions, privacy,
-    providers, question_focus, scope_lookup, snapshot as snapshots,
+    changes_context, chat_context, chat_history, file_overview, java_context, nested_functions, privacy,
+    providers, question_focus, scope_lookup, snapshot as snapshots, type_context,
 )
 from .display import Cancelled, activity
 from .ledger import conversation_receipt
@@ -68,55 +68,12 @@ QUESTION_FOCUS = False
 _OVERVIEW_FILES = 4
 
 
-def _runs(numbers, order):
-    """Ranges of consecutive sent rows, written as `a–b`."""
-    position = {n: i for i, n in enumerate(order)}
-    runs = []
-    for number in numbers:
-        if runs and position[number] == position[runs[-1][1]] + 1:
-            runs[-1][1] = number
-        else:
-            runs.append([number, number])
-    return ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in runs)
-
-
 def _question_focus(context, index, path, source, name, question):
     """Keep the target statements the question points at; the context stays as is when nothing is proven."""
     if not (QUESTION_FOCUS and question) or context.reference_paths:
         return context
-    terms = question_focus.focus_terms(question, (name, *context.paths))
-    text_lines = context.text.split("\n")
-    blocks = envelope.blocks(context.text, context.paths)
-    if not terms or path not in blocks or set(blocks) != set(context.paths):
-        return context
-    others = [p for p in blocks if p != path]
-    try:
-        sources = {path: source, **(snapshots.read_inventory(index, others).files if others else {})}
-        payloads = {p: (sources[p], blocks[p].rows) for p in blocks}
-        focus = question_focus.question_focus(path, name, terms, payloads)
-    except (OSError, ValueError, KeyError, IndexError, SyntaxError, RecursionError):
-        # The focus is a refinement: an unreadable dependency or an unexpected layout keeps the C4 context.
-        return context
-    if focus is None or path not in focus.rows or all(focus.rows.get(p) == payloads[p][1] for p in blocks):
-        return context
-    rendered, starts = [], {item.start: item for item in blocks.values()}
-    i = 0
-    while i < len(text_lines):
-        current = starts.get(i)
-        if current is None:
-            rendered.append(text_lines[i])
-            i += 1
-            continue
-        i = current.end
-        if current.path not in focus.rows:
-            continue
-        if current.path == path and focus.omitted:
-            rendered.append("Corpo do alvo recortado pelo foco da pergunta: linhas omitidas "
-                            + _runs(focus.omitted, sorted(payloads[path][1])) + ".")
-        rendered.append(current.render(rows=focus.rows[current.path]))
-    paths = tuple(p for p in context.paths if p in focus.rows)
-    return SourceContext(context.revision, paths, "\n".join(rendered), tuple(focus.rows[path]),
-                         context.base_context, lines_by_path=tuple((p, tuple(focus.rows[p])) for p in paths))
+    from .focus_experiment import focused  # the switch is off by default
+    return focused(context, index, path, source, name, question)
 
 
 def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False, question=""):
@@ -315,6 +272,11 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         raise ValueError("O arquivo Java selecionado está ausente ou fora dos limites de captura.")
     if not scoped_java and (context := _usage_context(index, revision, budget, filenames, question)) is not None:
         return context
+    if question and not scoped_java and not functions and len(filenames) < 2 and not any(isinstance(name, _Frame) for name in filenames):
+        cited = [path for path in index.resolution_paths if filenames and f"/{path}".endswith("/" + _cited_path(filenames[0]))]
+        words = question.replace(filenames[0], " ") if filenames else question
+        if (not filenames or len(cited) == 1) and (context := type_context.select(index, revision, budget, words, *cited)):
+            return context
     started = time.monotonic()
     inferred = None if scoped_java else _inferred_target(index, question, target)
     if inferred is not None and time.monotonic() - started < chat_context._INFERENCE_SECONDS / 2:
@@ -378,7 +340,9 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         return SourceContext(revision, (), "")
     names = tuple(names) or question_focus.named_words(question, _SOURCE_SUFFIXES)
     if not cited_paths and (context := _homonyms_context(index, revision, budget, names, question)
-                            or _nested_context(index, revision, budget, names, question)) is not None:
+                            or _nested_context(index, revision, budget, names, question)
+                            or not names and _homonyms_context(index, revision, budget, (), question, lookup=partial(
+                                type_context.implied_function, question=question)) or None) is not None:
         return context
     note = _oversized_note(index, names)
     order = [p for p in inventory_order(index.entries, {}) if p not in cited_paths and index.entries[p].size <= budget]

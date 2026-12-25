@@ -32,7 +32,9 @@ Em buscas com `::`, `coverage.methods_without_owner` conta métodos de nome comp
 
 `defs:` percorre o escopo inteiro, com arquivos de até 1 MiB, e dispensa as gramáticas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift e Ruby. Em C e C++, encontra também `typedef` e `#define`. Nas outras linguagens, continua valendo o lote abaixo, e o aviso de busca parcial aparece quando um arquivo que escreve o nome ficou sem leitura.
 
-Na busca de texto em um escopo maior que uma captura, o ANACONDA lê primeiro os arquivos que escrevem o termo, com as declarações na frente, e informa quantos arquivos leu. Até quatro arquivos de 48 a 256 KiB que escrevem o termo também entram. Para percorrer tudo, use `/buscar --lote=1 defs:Conta` e repita nos demais [lotes de fontes](investigacao.md#percorrer-repositórios-grandes). Para diferenciar um método privado JavaScript de um público, pesquise `defs:#refresh` ou `defs:refresh`. Para métodos com anotações, a busca usa a linha do identificador quando disponível.
+A busca de texto percorre o escopo inteiro, com arquivos de até 1 MiB, e conta todas as linhas com o termo. Em um escopo maior que uma captura, as palavras inteiras vêm primeiro, o código vem antes dos testes, e um arquivo com muitos resultados deixa espaço para os outros na página. O aviso final lista os arquivos com mais resultados fora dela: use `/escopo CAMINHO` e repita a busca para ver um deles. As chamadas entre funções Python são conferidas só no lote capturado. Para o projeto inteiro, use `callers:NOME`. Um arquivo com um possível segredo entra na contagem de retidos e não aparece. Se a leitura passar de alguns segundos, a busca responde com o que leu e avisa que é parcial.
+
+Para diferenciar um método privado JavaScript de um público, pesquise `defs:#refresh` ou `defs:refresh`. Para métodos com anotações, a busca usa a linha do identificador quando disponível.
 
 ## Importações declaradas
 
