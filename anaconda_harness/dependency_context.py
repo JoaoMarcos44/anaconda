@@ -30,7 +30,7 @@ _LATIN = r"(?:a|am|ar|em|e|er|i|ir|ad[oa]s?|id[oa]s?|an|en)?"
 _USE = (rf"(?:import(?:{_LATIN}|s|ed|ing)|inclu(?:{_LATIN}|des?|ded|ding|yen?)|depend(?:{_LATIN}|s|ed|ing)|requ[ei]r(?:{_LATIN}|es?|ed|ing)|carreg{_LATIN}|loads?|loaded|"
         rf"us(?:{_LATIN}|es?|ed|ing)|utiliz{_LATIN}|referenc(?:{_LATIN}|es?|ed|ing|iad[oa]s?|ia|iam))")
 # `dependency_rows()`, `importLinks` and a name in backticks are not the words of the question.
-_CODE = re.compile(r"`[^`\n]*`|\w*_\w*|\w*[a-z][A-Z]\w*|\w+[?!]?(?=\()")
+_CODE = re.compile(r"`[^`\n]*`|(?<!\w)(?:\w*_\w*|\w*[a-z][A-Z]\w*|\w+[?!]?(?=\())")  # from the start of a word, or a pasted text takes minutes
 _CALL = re.compile(r"\b(?:cham\w+|calls?|called|callers?|invo[ck]\w*|llam\w+)\b")
 _WHO = r"\b(?:quem|o que|que|quais|qual|quant[oa]s|quien|cuales|what|who|which|how many|qui|quels?|quelles?|chi|wer)\b"
 _CHANGE = r"(?:mud\w*|alter\w*|remov\w*|renom\w*|renam\w*|apag\w*|delet\w*|exclu\w*|chang\w*|mov\w*|cambi\w*|elimin\w*|troc\w*|modif\w*)"
