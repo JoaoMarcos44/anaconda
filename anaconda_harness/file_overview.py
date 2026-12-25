@@ -59,7 +59,7 @@ def _without_docstrings(lines, numbers):
 def _spans(path, source, repo):
     """[(name, first, end of the signature, last)] of the functions, or of the declarations the grammar finds."""
     if found := question_focus.definitions(path, source):
-        return [(d.name, d.first, d.signature_end, d.last) for d in found]
+        return [(d.name, d.start, d.signature_end, d.last) for d in found]
     try:
         spans = outlines({path: source}, repo)[path]["spans"]
     except Exception:  # noqa: BLE001 - the parser is optional, and the file may be beyond its limits
