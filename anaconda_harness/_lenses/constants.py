@@ -326,7 +326,7 @@ def _origin_imported(file: _Context, name: str) -> tuple[str, str] | None:
                     c = _resolve_module(file, [base + x for x in ("", ".ts", ".tsx", ".js", "/index.ts")])
                     return (c, parts[0]) if c else None
     elif lang == "python" and re.fullmatch(r"[A-Za-z_]\w*", name):
-        for m in re.finditer(r"^\s*from\s+(\.*)([\w.]*)\s+import\s+\(?([\w ,]+)\)?\s*$", text, re.M):
+        for m in re.finditer(r"^[^\S\n]*from\s+(\.*)([\w.]*)\s+import\s+\(?([\w ,]+)\)?\s*$", text, re.M):
             for item in m.group(3).split(","):
                 parts = item.split()
                 if parts and parts[-1] == name and (len(parts) == 1 or (len(parts) == 3 and parts[1] == "as")):
@@ -341,7 +341,7 @@ def _origin_imported(file: _Context, name: str) -> tuple[str, str] | None:
                     c = _resolve_module(file, paths)
                     return (c, parts[0]) if c else None
     elif lang == "java" and re.fullmatch(r"[A-Za-z_]\w*", name):
-        m = re.search(r"^\s*import\s+static\s+([\w.]+)\.([A-Z]\w*)\.(?:" + re.escape(name) + r"|\*)\s*;", text, re.M)
+        m = re.search(r"^[^\S\n]*import\s+static\s+([\w.]+)\.([A-Z]\w*)\.(?:" + re.escape(name) + r"|\*)\s*;", text, re.M)
         if m:
             c = _resolve_module(file, [m.group(1).replace(".", "/") + "/" + m.group(2) + ".java", m.group(2) + ".java"])
             return (c, name) if c else None
@@ -349,7 +349,7 @@ def _origin_imported(file: _Context, name: str) -> tuple[str, str] | None:
         m = re.fullmatch(r"([a-z_]\w*)\.([A-Za-z_]\w*)", name)
         if m:
             path = next((g.group("p") for g in re.finditer(
-                r"^\s*(?:import\s+)?(?:(?P<a>[A-Za-z_]\w*)\s+)?\"(?P<p>[\w./-]+)\"\s*$", text, re.M)
+                r"^[^\S\n]*(?:import\s+)?(?:(?P<a>[A-Za-z_]\w*)\s+)?\"(?P<p>[\w./-]+)\"\s*$", text, re.M)
                 if (g.group("a") or g.group("p").rsplit("/", 1)[-1]) == m.group(1)), None)
             if path is None:
                 return None
@@ -365,7 +365,7 @@ def _origin_imported(file: _Context, name: str) -> tuple[str, str] | None:
                        and any(re.match(r"\s*(?:const\s+)?" + re.escape(m.group(2)) + r"\b[^=\n]*=", x) for x in lines)]
             return (define[0], m.group(2)) if len(define) == 1 else None
     elif lang == "rust" and re.fullmatch(r"[A-Za-z_]\w*", name):
-        for m in re.finditer(r"^\s*(?:pub\s+)?use\s+(crate|super|self)::((?:\w+::)*)(?:\{([^}]*)\}|(\w+))(?:\s+as\s+(\w+))?\s*;", text, re.M):
+        for m in re.finditer(r"^[^\S\n]*(?:pub\s+)?use\s+(crate|super|self)::((?:\w+::)*)(?:\{([^}]*)\}|(\w+))(?:\s+as\s+(\w+))?\s*;", text, re.M):
             items = [x.strip() for x in (m.group(3) or m.group(4)).split(",")]
             target = next((x.split()[0] for x in items if (x.split()[-1] if x.split() else "") == name), None)
             if m.group(4) and m.group(5):
@@ -474,8 +474,9 @@ def _parameter_identifiers(file: _Context) -> frozenset[str]:
             closure[stack.pop()] = k
     end_line = [m.start() for m in re.finditer("\n", text)] + [len(text)]
     opening_positions = []  # merged spans of lists still open after 80 lines
-    next_item = re.compile(r"\s*(?:->\s*[^{\n]{1,150}?)?(?::\s*[^{;=\n]{0,200}?)?(?:\bthrows\b[^{;\n]{1,200}?)?"
-                          r"\s*(?:\{|=>|->)")
+    # The blanks never backtrack: a blanked comment is a run of thousands of them, and trying each split took minutes.
+    next_item = re.compile(r"\s*+(?:->\s*+[^{\n]{1,150}?)?(?::\s*+[^{;=\n]{0,200}?)?(?:\bthrows\b[^{;\n]{1,200}?)?"
+                          r"\s*+(?:\{|=>|->)")
     for m in re.finditer(r"\(", text):
         p = m.start()
         before = text[max(0, p - 120):p]

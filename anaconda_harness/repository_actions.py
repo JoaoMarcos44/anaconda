@@ -29,7 +29,7 @@ from .snapshot import DEFAULT_REVIEW_BYTES, Inventory, _scope, inventory, read_i
 from .triage import analyze
 from .workflow import prior_coverage, prior_git_blobs
 
-Action = Literal["set_policy", "policy", "search", "index", "analyze", "compare", "plan", "privacy", "audit"]
+Action = Literal["set_policy", "policy", "search", "index", "analyze", "lenses", "rules", "compare", "plan", "privacy", "audit"]
 AUTHORIZE_ANALYSIS = "Para analisar outro repositório, acrescente --authorized (confirma que você pode ler esse código)."
 
 
@@ -112,6 +112,13 @@ def run(request: RepositoryRequest, *, ast_cache=None, lookup_cache=None) -> dic
             return _analyze(request, context, ast_cache)
         if request.action == "index":
             return _index(context)
+        if request.action == "lenses":
+            from . import lens_scope  # lazy: the lens catalog is large and most commands never read it
+            return {**context.stamp, "mode": "offline_lenses", **lens_scope.scan(context.index)}
+        if request.action == "rules":
+            from . import rule_scope
+            return {**context.stamp, "mode": "offline_rules",
+                    **rule_scope.scan(context.index, request.rules, skip=frozenset(request.targets))}
         if request.action == "compare":
             return _compare(request, context)
         return _review(request, context)
@@ -236,17 +243,22 @@ def _review(request, context):
     index, case, policy = context.index, context.case, context.policy
     provider = providers.get(request.provider)
     lens_ids, lens_selection, use_index = _lens_ids(request.lenses), None, False
-    if request.auto_lenses:
-        selected_ids, lens_selection, use_index = _lens_selection(index)
-        lens_ids = list(dict.fromkeys([*lens_ids, *selected_ids]))
     case_focus = {key: case[key] for key in ("hypothesis", "contract")} if case is not None else None
-    prompt_focus = _prompt_focus(case_focus, lens_ids, use_index)
-    options = {"skill": request.skill}
-    if prompt_focus is not None:
-        options["case_focus"] = prompt_focus
-    render = partial(provider.audit_prompt, **options)
-    selected, selection, skipped, digests, git_blobs = _select_review(
-        context.location, request.profile, index, context.targets, context.configs, context.budget, render)
+
+    def selected_with(lens_ids, use_index):
+        prompt_focus = _prompt_focus(case_focus, lens_ids, use_index)
+        options = {"skill": request.skill, **({"case_focus": prompt_focus} if prompt_focus is not None else {})}
+        render = partial(provider.audit_prompt, **options)
+        return prompt_focus, options, render, _select_review(context.location, request.profile, index, context.targets,
+                                                             context.configs, context.budget, render)
+
+    if request.auto_lenses:
+        # The lenses are for the files that go to the review, so a first selection without them finds these files.
+        *_, (files, *_) = selected_with(lens_ids, False)
+        selected_ids, lens_selection, use_index = _lens_selection(files)
+        lens_ids = list(dict.fromkeys([*lens_ids, *selected_ids]))
+    prompt_focus, options, render, chosen = selected_with(lens_ids, use_index)
+    selected, selection, skipped, digests, git_blobs = chosen
     destination = {"provider": provider.client, "model": request.model, "skill": request.skill,
                    "access_program_requested": "daybreak_blue" if request.blue else "default"}
     partial_selection = bool(skipped or selection.get("context_selection", {}).get("omissions")
@@ -388,14 +400,14 @@ def _lens_ids(values) -> list[str]:
     return list(dict.fromkeys(chosen(value) for value in values))
 
 
-def _lens_selection(index) -> tuple[list[str], dict, bool]:
-    """Run lens selection over the already authorized inventory, read locally from HEAD."""
+def _lens_selection(files) -> tuple[list[str], dict, bool]:
+    """Run lens selection over the files of a review, already authorized and read locally from HEAD."""
     from . import lenses
-    choice = lenses.select(read_inventory(index, list(index.entries)).files)
+    choice = lenses.select(files)
     shown = {"lentes": [{"lente": item.id, "sinais": [f"{s.path}:{s.line} ({s.role})"
                                                      for s in choice.signals_by_lens[item.id]]}
                         for item in choice.lenses],
-             "omitidas": list(choice.omitted), "indice": choice.index}
+             "omitidas": list(choice.omitted), "indice": choice.index, "arquivos": len(files)}
     return [item.id for item in choice.lenses], shown, choice.index
 
 

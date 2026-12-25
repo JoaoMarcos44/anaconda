@@ -79,7 +79,7 @@ def _findings(lens_: Lens, language: str, path: str, lines: list[str], logical, 
             cand.update(i for i, n in normal.items() if any(p.search(n) for p in _union(tuple(patterns))))
     findings = []
     for i in range(len(lines)):
-        if i % 64 == 0 and index is not None and index.exhausted():
+        if (i % 64 == 0 or len(lines[i]) > 1_000) and index is not None and index.exhausted():
             raise _Exhausted
         findings += [Signal(path, i + 1, "guard" if role == "sink" and _unused_import(language, lines, i, text)
                           else role)

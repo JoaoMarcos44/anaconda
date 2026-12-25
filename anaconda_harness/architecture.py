@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import ast
-from collections import defaultdict
+from collections import Counter, defaultdict
 import keyword
+import time
 from pathlib import Path
 
-from .dependencies import adjacency, topology
+from .dependencies import adjacency, shortest_cycle, topology
 from .slicing import parse_source
 from .policy import policy_for
 from . import snapshot
+
+
+_SECONDS = 10.0
+_MOST_BYTES = 64 * 1024 * 1024
 
 
 def _python(path: str) -> bool:
@@ -124,8 +129,11 @@ def _imports(path: str, module: str | None, tree: ast.AST,
     return edges, unresolved, ambiguous
 
 
-def analyze_imports(paths: list[str], files: dict[str, str], scope: str, *, trees=None) -> dict:
-    """Resolve static imports against known paths using only the texts supplied."""
+def analyze_imports(paths: list[str], files: dict[str, str], scope: str, *, trees=None, deferred=False) -> dict:
+    """Resolve static imports against known paths using only the texts supplied.
+
+    With `deferred`, an edge that no import of the module level makes is marked, because it does not run while loading.
+    """
     python_paths = [path for path in paths if _python(path)]
     scope_directory = scope
     if scope in paths:
@@ -136,7 +144,7 @@ def analyze_imports(paths: list[str], files: dict[str, str], scope: str, *, tree
             targets[alias].add(path)
 
     modules = []
-    edges = set()
+    edges, loading = set(), set()
     syntax_errors = 0
     analyzed = 0
     unresolved = 0
@@ -157,13 +165,16 @@ def analyze_imports(paths: list[str], files: dict[str, str], scope: str, *, tree
                 analyzed += 1
                 found, missing, collisions = _imports(path, name, tree, targets)
                 edges.update(found)
+                if deferred:
+                    loading.update(_imports(path, name, _loading(tree), targets)[0])
                 unresolved += missing
                 ambiguous += collisions
         modules.append({"path": path, "module": name, "status": state})
 
     return {
         "modules": modules,
-        "edges": [{"source": source, "target": target} for source, target in sorted(edges)],
+        "edges": [{"source": source, "target": target, **({"deferred": True} if deferred and (source, target) not in loading else {})}
+                  for source, target in sorted(edges)],
         "coverage": {
             "eligible_files": len(paths), "eligible_python": len(python_paths),
             "analyzed_python": analyzed, "syntax_errors": syntax_errors,
@@ -174,8 +185,41 @@ def analyze_imports(paths: list[str], files: dict[str, str], scope: str, *, tree
     }
 
 
+def _loading(tree: ast.AST) -> ast.Module:
+    """Only the imports that run while the module loads: outside functions and `if TYPE_CHECKING`."""
+    found, pending = [], [tree]
+    while pending:
+        for node in ast.iter_child_nodes(pending.pop()):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                found.append(node)
+            elif isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test):
+                pending.append(ast.Module(node.orelse, []))
+            elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.expr)):
+                pending.append(node)
+    return ast.Module(found, [])
+
+
+def _read_python(index, entries, skipped) -> dict[str, str]:
+    """The text of the Python files of the scope, as many as the time allows."""
+    files, used, python = {}, 0, {path: entry for path, entry in entries.items() if _python(path)}
+    try:
+        for path, contents in snapshot.scan(index, python, time.monotonic() + _SECONDS) if python else ():
+            text, reason = snapshot.text_of(contents)
+            if text is None:
+                skipped[reason] += 1
+                continue
+            files[path], used = text, used + len(contents)
+            if used > _MOST_BYTES:
+                skipped["total_size"] += len(python) - len(files)
+                break
+    except (ValueError, OSError):
+        skipped["time_limit"] += len(python) - len(files)
+    return files
+
+
 def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
-    """Map the authorized inventory and parse a bounded batch without importing it."""
+    """Map the authorized inventory and parse its Python files without importing them."""
+    from .name_definitions import readable
     root = snapshot.repository_root(repo)
     policy = policy_for(data_dir, root)
     normalized_scope = snapshot._scope(scope)
@@ -184,17 +228,27 @@ def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
     index = snapshot.inventory(repo, normalized_scope, permits=policy.includes)
     if index.repo != root:
         raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
-    paths = sorted(index.entries)
-    batch = snapshot.read_inventory(index, [path for path in paths if _python(path)])
-    graph = analyze_imports(paths, batch.files, index.scope)
-    graph["topology"] = topology(adjacency((m["path"] for m in graph["modules"]), graph["edges"]))
-    graph["coverage"]["skipped"] = dict(sorted(batch.skipped.items()))
+    entries, skipped = readable(index), Counter(index.skipped)
+    paths = sorted(entries)
+    skipped["file_size"] -= len(entries) - len(index.entries)  # read here, although too large for a prompt
+    files = _read_python(index, entries, skipped)
+    graph = analyze_imports(paths, files, index.scope, deferred=True)
+    names = [m["path"] for m in graph["modules"]]
+    graph["topology"] = topology(adjacency(names, graph["edges"]))
+    loading = adjacency(names, [edge for edge in graph["edges"] if not edge.get("deferred")])
+    cycles = [group for group in topology(loading)["cycles"]]
+    closed = {name for group in cycles for name in group}
+    graph["import_cycles"] = {
+        "loading": [{"path": shortest_cycle(loading, group), "files": len(group)} for group in cycles],
+        "deferred": sum(not closed.intersection(group) for group in graph["topology"]["cycles"]),
+    }
+    graph["coverage"]["skipped"] = {reason: number for reason, number in sorted(skipped.items()) if number > 0}
     return {
         **graph, "mode": "offline_architecture", "repository": str(index.repo),
         "commit": index.commit, "scope": index.scope, "directories": _directories(paths),
         "limitations": [
             "O inventário inclui somente fontes elegíveis; filtros e omissões constam em skipped.",
-            "Somente um lote Python é lido e analisado; outras linguagens aparecem apenas no inventário.",
+            "Somente arquivos Python são analisados; outras linguagens aparecem apenas no inventário.",
             "O grafo é parcial e estático: imports dinâmicos, dependências externas e execução não são verificados.",
             "Nomes usam a raiz, o escopo e a convenção src; colisões são ambíguas e a resolução real pode diferir.",
             "Imports dentro de condições ou funções não indicam que o código será executado.",

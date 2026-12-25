@@ -79,7 +79,7 @@ def test_graph_resolves_absolute_relative_and_from_import_without_running_code(r
     assert result == architecture.module_graph(repo, "src", tmp_path / "unused-ledger")
 
 
-def test_complete_eligible_directory_map_and_bounded_python_batch(repo, tmp_path, monkeypatch):
+def test_every_python_file_of_the_scope_is_analyzed_whatever_one_capture_holds(repo, tmp_path, monkeypatch):
     for name in ("a.py", "b.py", "c.py"):
         write(repo, "src/pkg/" + name, "pass\n")
     write(repo, "src/ui/app.js", "source not read\n")
@@ -90,14 +90,71 @@ def test_complete_eligible_directory_map_and_bounded_python_batch(repo, tmp_path
 
     coverage = result["coverage"]
     assert coverage["eligible_files"] == 4 and coverage["eligible_python"] == 3
-    assert coverage["analyzed_python"] == 2 and coverage["not_read_python"] == 1
-    assert coverage["non_python"] == 1 and coverage["skipped"]["file_limit"] == 1
+    assert coverage["analyzed_python"] == 3 and coverage["not_read_python"] == 0
+    assert coverage["non_python"] == 1 and not coverage["skipped"]
     directories = {item["path"]: item for item in result["directories"]}
     assert directories["src"]["subtree_files"] == 4
     assert directories["src"]["subtree_python"] == 3
     assert directories["src/pkg"]["direct_files"] == 3
     assert directories["src/ui"]["direct_files"] == 1
-    assert sum(item["status"] == "not_read" for item in result["modules"]) == 1
+    assert all(item["status"] == "parsed" for item in result["modules"])
+
+
+@pytest.mark.parametrize("reason", ["time_limit", "total_size"])
+def test_files_that_were_not_read_are_counted(repo, tmp_path, monkeypatch, reason):
+    for name in "abcd":
+        write(repo, f"src/{name}.py", "import src.a\n")
+    commit(repo)
+    original = snapshot.scan
+
+    def slow(*args):
+        for number, item in enumerate(original(*args)):
+            if number == 2:
+                raise ValueError("Git operation timed out")
+            yield item
+
+    if reason == "time_limit":
+        monkeypatch.setattr(snapshot, "scan", slow)
+    else:
+        monkeypatch.setattr(architecture, "_MOST_BYTES", 14)
+    coverage = architecture.module_graph(repo, "src", tmp_path / "ledger")["coverage"]
+    assert coverage["analyzed_python"] == 2 and coverage["not_read_python"] == 2 and coverage["skipped"] == {reason: 2}
+
+
+def test_a_cycle_of_the_loading_is_told_from_one_inside_functions(repo, tmp_path):
+    write(repo, "src/__init__.py", "")
+    write(repo, "src/a.py", "import src.b\n")
+    write(repo, "src/b.py", "try:\n    import src.c\nexcept ImportError:\n    pass\n")
+    write(repo, "src/c.py", "import src.a\nimport src.d\n")
+    write(repo, "src/d.py", "import src.c\n")
+    write(repo, "src/x.py", "import src.y\n")
+    write(repo, "src/y.py", "def f():\n    import src.x\n\n\nclass K:\n    pass\n")
+    write(repo, "src/m.py", "import src.n\n")
+    write(repo, "src/n.py", "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import src.m\nelse:\n    import src.x\n")
+    commit(repo)
+    result = architecture.module_graph(repo, "src", tmp_path / "ledger")
+    assert result["import_cycles"] == {"loading": [{"path": ["src/c.py", "src/d.py"], "files": 4}], "deferred": 2}
+    assert {"source": "src/y.py", "target": "src/x.py", "deferred": True} in result["edges"]
+    assert {"source": "src/n.py", "target": "src/x.py"} in result["edges"]
+
+
+def test_the_shortest_cycle_of_random_graphs():
+    import random
+
+    from anaconda_harness.dependencies import adjacency, shortest_cycle, topology
+    rng = random.Random(23)
+    for _ in range(300):
+        names = [f"n{i}" for i in range(rng.randrange(2, 9))]
+        graph = adjacency(names, [{"source": a, "target": b} for a in names for b in names if rng.random() < .22])
+        for group in topology(graph)["cycles"]:
+            cycle = shortest_cycle(graph, group)
+            assert set(cycle) <= set(group) and len(set(cycle)) == len(cycle)
+            assert all(b in graph[a] for a, b in zip(cycle, cycle[1:] + cycle[:1]))
+            reach, length = {(a, b) for a in names for b in graph[a]}, 1
+            step = set(reach)
+            while not any(a == b and a in group for a, b in step):
+                step, length = {(a, d) for a, b in step for c, d in reach if b == c}, length + 1
+            assert len(cycle) == length
 
 
 def test_policy_filter_precedes_blob_metadata_and_read(repo, tmp_path, monkeypatch):
@@ -142,30 +199,31 @@ def test_duplicate_module_names_are_not_resolved_arbitrarily(repo, tmp_path):
 def test_binary_and_oversized_files_are_reported_as_omissions(repo, tmp_path):
     write(repo, "src/invalid.py", b"\x00binary")
     write(repo, "src/large.py", "x" * (snapshot.MAX_FILE_BYTES + 1))
+    write(repo, "src/huge.py", "x" * (1024 * 1024 + 1))
     write(repo, "src/ok.py", "pass\n")
     commit(repo)
 
     result = architecture.module_graph(repo, "src", tmp_path / "ledger")
 
-    assert result["coverage"]["eligible_python"] == 2
-    assert result["coverage"]["analyzed_python"] == 1
+    # A file too large for a prompt is still read here. One above 1 MiB is not.
+    assert result["coverage"]["eligible_python"] == 3
+    assert result["coverage"]["analyzed_python"] == 2
     assert result["coverage"]["not_read_python"] == 1
-    assert result["coverage"]["skipped"]["binary"] == 1
-    assert result["coverage"]["skipped"]["file_size"] == 1
+    assert result["coverage"]["skipped"] == {"binary": 1, "file_size": 1}
 
 
 def test_graph_is_pinned_to_one_commit_if_head_moves(repo, tmp_path, monkeypatch):
     write(repo, "src/a.py", "import src.b\n")
     write(repo, "src/b.py", "pass\n")
     first = commit(repo)
-    original = snapshot.read_inventory
+    original = snapshot.scan
 
-    def advance(index, paths):
+    def advance(*args):
         write(repo, "src/a.py", "pass\n")
         commit(repo)
-        return original(index, paths)
+        return original(*args)
 
-    monkeypatch.setattr(snapshot, "read_inventory", advance)
+    monkeypatch.setattr(snapshot, "scan", advance)
     result = architecture.module_graph(repo, "src", tmp_path / "ledger")
 
     assert result["commit"] == first
@@ -179,3 +237,34 @@ def test_relative_parent_import_stays_in_package_while_absolute_aliases_remain_a
     graph = architecture.analyze_imports(list(files), files, ".")
     assert [(edge["source"], edge["target"]) for edge in graph["edges"]] == [("loja/sub/a.py", "loja/taxa.py")]
     assert graph["coverage"]["ambiguous_imports"] == 1
+
+
+def _graph(edges, *, cycles=(), deferred=0):
+    names = sorted({name for edge in edges for name in edge})
+    return {"scope": "src", "commit": "a" * 40, "directories": [{"path": f"d{n}", "direct_files": 1} for n in range(50)],
+            "edges": [{"source": a, "target": b} for a, b in edges], "topology": {"dependency_order": [[name] for name in names]},
+            "import_cycles": {"loading": [{"path": list(path), "files": files} for path, files in cycles], "deferred": deferred}}
+
+
+def _text(blocks):
+    from anaconda_harness import theme
+    return theme.render_text(blocks, theme.Mode(rich=False, width=200))
+
+
+def test_the_screen_sums_up_a_large_graph_and_a_pipe_gets_all_of_it(monkeypatch):
+    from anaconda_harness import architecture_view
+    monkeypatch.setenv("ANACONDA_LANG", "en")
+    graph = _graph([(f"m{n:02}.py", "base.py") for n in range(60)] + [("m00.py", "m01.py")],
+                   cycles=[(("a.py", "b.py"), 5)] + [(("c.py",), 1)] * 11, deferred=1)
+    short, full = _text(architecture_view.blocks(graph)), _text(architecture_view.blocks(graph, full=True))
+    assert "61 links between 61 files" in short and "base.py  (imported by 60 files)" in short and "m00.py  (imports 2 files)" in short
+    assert "m59.py" not in short and "d49" not in short and "… and 10 more" in short and "61 components." in short
+    assert "a.py" in short and "(in a group of 5 files)" in short and "… and 2 more" in short and "1 cycle only exists because" in short
+    assert "m59.py" in full and "d49" in full and "links between" not in full and full.count("c.py") == 22
+
+
+def test_a_small_graph_lists_everything(monkeypatch):
+    from anaconda_harness import architecture_view
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    text = _text(architecture_view.blocks(_graph([("a.py", "b.py")])))
+    assert "a.py" in text and "nenhuma" in text.split("Dependências circulares")[1] and "ligações" not in text

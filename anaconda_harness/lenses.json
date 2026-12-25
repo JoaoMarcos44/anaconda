@@ -104,7 +104,7 @@
      "compostos": [
       {
        "sink": "(?<![\\w.])Template\\(\\s*(?!\\s|[\\\"'](?:[^\\\"'\\\\\\n]|\\\\.)*[\\\"']\\s*[,)]|\\x60[^\\x60$]*\\x60\\s*[,)]|\\))",
-       "exige": "(?m)^\\s*from\\s+(?:jinja2|mako\\.template)(?:\\.\\w{1,40}){0,4}\\s+import\\s+[^\\n]*\\bTemplate\\b"
+       "exige": "(?m)^[^\\S\\n]*from\\s+(?:jinja2|mako\\.template)(?:\\.\\w{1,40}){0,4}\\s+import\\s+[^\\n]*\\bTemplate\\b"
       },
       {
        "sink": "\\.from_string\\(\\s*(?!\\s|[\\\"'](?:[^\\\"'\\\\\\n]|\\\\.)*[\\\"']\\s*[,)]|\\x60[^\\x60$]*\\x60\\s*[,)]|\\))",
@@ -1388,11 +1388,11 @@
      "compostos": [
       {
        "sink": "(?:jsonify|json\\.dumps|JSONResponse|Response)\\((?:[^()]|\\([^()]*\\))*(?:__dict__|\\bvars\\(|\\basdict\\()",
-       "exige": "(?im)^[ \\t]*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^\\s*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
+       "exige": "(?im)^[ \\t]*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^[^\\S\\n]*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
       },
       {
        "sink": "(?:jsonify|json\\.dumps|JSONResponse|Response|return)\\b[^#]*\\.(?:model_dump|dict|to_dict)\\(\\s*\\)",
-       "exige": "(?im)^[ \\t]*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^\\s*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
+       "exige": "(?im)^[ \\t]*(?:self\\.)?\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*(?::\\s*[\\w\\[\\]|. ]+)?=|^[^\\S\\n]*\\w*(?:pass(?:wd|word)|senha|secret|segredo|api_?key|apikey|credential|credencial|cpf|ssn|cvv|cvc|card_?number|numero_?cartao|cartao|private_?key|chave_?privada|(?<!max_)(?<!max)token(?!i[sz]|_?types?|s?_?(?:count|limit|len)\\b|s\\b))\\w*\\s*:\\s*\\w"
       }
      ],
      "neutralizadores": [

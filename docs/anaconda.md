@@ -181,6 +181,8 @@ Depois de `/analisar src/total.py`, use `/comparar` para conferir as citações 
 arquivo no commit atual. A comparação respeita o escopo da sessão e independe das
 lentes selecionadas para a próxima revisão.
 
+`/lentes auto` procura os sinais das lentes em todos os arquivos do escopo e mostra o arquivo e a linha de cada um. Só ficam ativas as lentes com sinal nos arquivos que a próxima revisão lê. Quando um sinal está fora desse lote, o console avisa: use `/escopo CAMINHO` para revisar a pasta. A busca lê primeiro o código e depois os testes, para em cerca de 20 segundos e informa quantos arquivos leu. Um sinal é uma pista para conferir, e não um defeito confirmado.
+
 `/investigar` e `--lente` aceitam o nome comum da falha, em português ou inglês, como `/investigar sql injection`,
 `/investigar injeção` ou `--lente ssrf`. Também valem `CWE-89`, `89`, `CAPEC-66` e as famílias do catálogo.
 
@@ -265,8 +267,10 @@ Uma referência exibida por `/buscar`, como `src/total mensal.py:61`, pode ser u
 diretamente em `/ler`. Na CLI, use `anaconda ler "src/total mensal.py:61" --repo . --scope src`.
 No console, você também pode completar o caminho com Tab e acrescentar a linha depois das aspas, como em `/ler "src/total mensal.py":61`.
 Informe uma linha positiva que exista no arquivo. Ao indicar apenas o caminho, a leitura começa na linha 1.
-O mapa de `/arquitetura` é parcial: apenas um lote de Python é analisado, e imports
-dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
+`/arquitetura` lê todos os arquivos Python do escopo, de até 1 MiB cada. Em um projeto grande, a tela mostra os totais, os
+arquivos mais importados e os que mais importam. Use `/escopo PASTA` para ver as ligações uma por uma, ou envie a saída para um arquivo.
+Os ciclos que acontecem no carregamento aparecem com o caminho mais curto, separados dos que só existem por causa de um import
+dentro de uma função ou de `if TYPE_CHECKING`. Imports dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
 não uma garantia de que todos os problemas foram encontrados.
 
 `/doctor` consulta versões locais e executáveis no PATH sem testar autenticação. Para

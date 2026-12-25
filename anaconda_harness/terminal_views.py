@@ -437,7 +437,7 @@ def restart_chat(chat, *, english: bool = False, **options) -> None:
 _NOTHING_SENT = "Cancelado. Nada foi enviado."
 _CANCELLED = {"/perguntar": "Question cancelled.", "/login": "Login cancelled.", "/auditar": "Review cancelled.",
               "/analisar": "Analysis cancelled.", "/lentes": "Signal search cancelled.", "/buscar": "Search cancelled.",
-              "/indexar": "Indexing cancelled.", "/cobertura": "Coverage check cancelled.",
+              "/arquitetura": "Architecture map cancelled.", "/indexar": "Indexing cancelled.", "/cobertura": "Coverage check cancelled.",
               "/implementar": "Patch request cancelled.",
               "/aplicar": "Interrupted. Check git status and git diff. The patch may have been partially applied."}
 

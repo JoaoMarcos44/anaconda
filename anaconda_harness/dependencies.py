@@ -94,6 +94,32 @@ def topology(graph):
             "cycles": [g for g in order if len(g) > 1 or g[0] in graph[g[0]]]}
 
 
+def shortest_cycle(graph, group, *, starts=64):
+    """The shortest cycle through the first nodes of a strongly connected group, as the list of its nodes."""
+    members, best = set(group), None
+    if itself := next((node for node in sorted(group) if node in graph[node]), None):
+        return [itself]
+    for start in sorted(group)[:starts]:
+        parent, queue = {start: None}, deque([start])
+        while queue:
+            node = queue.popleft()
+            if start in graph[node]:
+                path = []
+                while node is not None:
+                    path.append(node)
+                    node = parent[node]
+                if best is None or len(path) < len(best):
+                    best = path[::-1]
+                break
+            for target in sorted(graph[node]):
+                if target in members and target not in parent:
+                    parent[target] = node
+                    queue.append(target)
+        if best is not None and len(best) == 2:
+            break
+    return best
+
+
 def maximum_coverage(goals, costs, weights, budget, *, required=()):
     """Budgeted weighted coverage. Exact mask DP for small universes, bounded greedy otherwise."""
     if type(budget) is not int or budget < 0:

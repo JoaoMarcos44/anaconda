@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from itertools import chain, islice
 from typing import NamedTuple
 
-from .python_parsing import parse_module
+from .python_parsing import parse_module, parse_text
 
 
 def parse_source(source, *, mode="exec"):
@@ -19,7 +19,7 @@ def parse_source(source, *, mode="exec"):
         # Python accepts a UTF-8 BOM on disk, but ast.parse rejects it in decoded text.
         if mode == "exec" and isinstance(source, str):
             return parse_module(source.removeprefix("\ufeff"))
-        return ast.parse(source, mode=mode)
+        return parse_text(source, mode)
 
 
 def physical_lines(source: str) -> list[str]:

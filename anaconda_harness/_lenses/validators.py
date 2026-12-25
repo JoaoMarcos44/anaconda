@@ -32,7 +32,7 @@ def _fa1_local_call(context: _Context, text: str, start_index: int, name: str) -
     call = text[start_index:end]
     if _READ_CONFIG.fullmatch(call) or re.fullmatch(_expr_local(), call):
         return True
-    if name == "getenv" and re.search(r"(?m)^\s*from\s+os\s+import\s+[^\n]*\bgetenv\b", "\n".join(context.code)):
+    if name == "getenv" and re.search(r"(?m)^[^\S\n]*from\s+os\s+import\s+[^\n]*\bgetenv\b", "\n".join(context.code)):
         return _READ_CONFIG.fullmatch("os." + call) is not None
     return False
 
@@ -215,7 +215,7 @@ def _validated_helper(context: _Context, x: str, j: int) -> bool:
         return False
     c, _definition_start, params, body = defs[0]
     if c != context.path and context.language != "go" and not re.search(
-            r"^\s*(?:from|import|use)\b[^\n]*\b" + re.escape(m.group("f")) + r"\b", "\n".join(_file_context(context).code), re.M):
+            r"^[^\S\n]*(?:from|import|use)\b[^\n]*\b" + re.escape(m.group("f")) + r"\b", "\n".join(_file_context(context).code), re.M):
         return False
     if c != context.path and context.language == "go" and posixpath.dirname(c) != posixpath.dirname(context.path):
         return False

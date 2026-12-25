@@ -12,13 +12,21 @@ from .snapshot import MAX_FILE_BYTES
 _PARSER = ContextVar("anaconda_preview_parser", default=None)
 
 
+def parse_text(source, mode="exec"):
+    """`ast.parse`, where a source that exhausts the parser is a syntax error too. One such file must not stop a scan."""
+    try:
+        return ast.parse(source, mode=mode)
+    except (MemoryError, OverflowError):
+        raise SyntaxError("Python source too complex to parse") from None
+
+
 @contextmanager
 def reuse_module_trees():
     """Keep room for a target, two callers and a package. Never retain source on the session."""
-    cached = lru_cache(maxsize=4)(ast.parse)
+    cached = lru_cache(maxsize=4)(parse_text)
 
     def parse(source):
-        return ast.parse(source) if cached is None else cached(source)
+        return parse_text(source) if cached is None else cached(source)
 
     token = _PARSER.set(parse)
     try:
@@ -36,4 +44,4 @@ def parse_module(source):
     if (parse is not None and type(source) is str and len(source) <= MAX_FILE_BYTES
             and (source.isascii() or len(source.encode("utf-8", "surrogatepass")) <= MAX_FILE_BYTES)):
         return parse(source)
-    return ast.parse(source)
+    return parse_text(source)

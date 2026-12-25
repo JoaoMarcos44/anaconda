@@ -33,7 +33,7 @@ from .review import (
 from .slicing import committed_slice
 from .snapshot import _scope, head_kind, inventory, read_inventory, repository_context, repository_root, repository_state
 from .theme import Field, Line, Meter as Meter, Note, Spans, Title, emit
-from .triage import AstCache
+from .triage import AstCache, _capture_order
 from .workflow import prior_git_blobs
 
 from .terminal_chat import _answer_blocks
@@ -559,7 +559,7 @@ class Session:
             paths_by_reason = self._skipped_paths(result, scope)
             if _rich():
                 emit(*_analysis_blocks(result, paths_by_reason, self.one_shot))
-                return
+                return result, scope, values
             findings, scanned = len(result["findings"]), len(result["coverage"]["scanned"])
             summary = (f"{_count(findings, 'local rule finding', 'local rule findings')} in "
                        f"{_count(scanned, 'Python file', 'Python files')}.")
@@ -589,6 +589,7 @@ class Session:
                        for finding in result["findings"]]
             blocks += _closing(result, self.one_shot)
             emit(*blocks)
+            return result, scope, values
 
     def checked_scope(self, arg: str) -> str:
         """The scope /escopo would select, validated without changing the session."""
@@ -626,11 +627,11 @@ class Session:
             return {}
         try:
             root = repository_root(self.repo)
-            authorized = self.repo
+            authorized, targets = self.repo, set()
             if self.investigation_id:  # the same directory the CLI authorizes for a case
                 from .investigations import audit_context
                 case = audit_context(self.data_dir, self.repo, self.investigation_id)
-                authorized = root / case["authorized_directory"]
+                authorized, targets = root / case["authorized_directory"], set(case["targets"])
             index = inventory(authorized, scope, permits=policy_for(self.data_dir, root).includes,
                               include_config=self.include_config)
             if index.commit != result.get("commit"):
@@ -638,13 +639,14 @@ class Session:
             if labels := result.get("forensics", {}).get("language_filter"):
                 index = index.for_languages(labels)
             scanned = set(result["coverage"]["scanned"])
-            files = read_inventory(index, [path for path in index.entries if path not in scanned
-                                           and (path.casefold().endswith(".py") or
-                                                result.get("method") == "static_source" and language_for(path))]).files
+            # The same capture as the analysis: a file outside it was not counted, so it is not named.
+            files = read_inventory(index, _capture_order(index, list(filter(language_for, index.entries)), targets, {})).files
         except (LedgerError, ValueError, OSError):
             return {}  # the counts are still shown
         found: dict[str, list[str]] = {}
         for path, source in files.items():
+            if path in scanned:
+                continue
             if privacy_flags({path: source}):
                 found.setdefault("privacy", []).append(path)
             elif path.casefold().endswith(".py") and self.ast_cache.parse(index.entries[path].oid, source)[0] is None:
