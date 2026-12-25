@@ -1148,6 +1148,7 @@
  "onde a senha é validada?": "where is the password validated?",
  "outra definição fora das fontes, em arquivo de {#} KiB: {} em {}": "another definition outside the sources, in a file of {0} KiB: {1} in {2}",
  "outro motivo": "another reason",
+ "palavras da pergunta que não aparecem nos arquivos do escopo: {}": "words of the question that do not appear in the files of the scope: {0}",
  "pasta ou arquivo ausente do commit": "folder or file missing from the commit",
  "pastas do escopo com os arquivos de código de cada uma: {}": "folders of the scope with the code files of each one: {0}",
  "pastas do escopo com os arquivos de código de cada uma: {} e mais {} pastas": "folders of the scope with the code files of each one: {0} and {1} more folders",

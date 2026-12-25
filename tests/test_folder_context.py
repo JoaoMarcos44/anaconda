@@ -84,3 +84,18 @@ def test_a_long_question_is_read_quickly(unit):
     started = time.perf_counter()
     folder_context.folders(PATHS, (unit * 20_000)[:20_000])
     assert time.perf_counter() - started < 2
+
+
+def test_a_word_that_the_search_leaves_out_keeps_the_outline_of_the_folder(tmp_path):
+    plain, left_out = asked(tmp_path, "a pasta loja é zebralina?"), asked(tmp_path, "a interface da pasta loja é zebralina?")
+    assert left_out.paths == plain.paths and left_out.notes == plain.notes and plain.notes[0].startswith("arquivos de código da pasta ")
+
+
+@pytest.mark.parametrize("question, found", [
+    ("how is the static folder served?", []), ("what does the main module do?", []), ("how does the auth package work?", []), ("explain the api package", ["src/api"]),
+    ("what is in the examples folder?", ["examples"]), ("what does the folder static have?", ["examples/site/static"]), ("o que faz a pasta static?", ["examples/site/static"]),
+    ("what is in the `static` folder?", ["examples/site/static"]), ("what does the examples/site/static folder have?", ["examples/site/static"]),
+])
+def test_a_kind_of_folder_is_not_one_of_the_examples(question, found):
+    paths = ["src/web/a.py", "src/api/x.py", "examples/site/static/a.css", "examples/site/main/b.js", "tests/auth/a.py", "examples/b.py"]
+    assert folder_context.folders(paths, question)[0] == found

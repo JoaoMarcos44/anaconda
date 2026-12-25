@@ -123,3 +123,17 @@ def test_the_links_of_a_folder(tmp_path):
         assert folder_links(tmp_path / "repo", ".", tmp_path / "p", name) is None
     text = [getattr(block, "text", "") for block in folder_blocks(links)]
     assert text == ["loja/", "Usada por", "app.py  (importa 2 arquivos)", "Usa de fora", "util/texto.py  (importado por 1 arquivo)", "Mais importados dentro dela", "loja/base.py  (importado por 1 arquivo)"]
+
+
+@pytest.mark.parametrize("piece", ["a", "aB", "_", "1", "`", "a.", "é", "quem importa "])
+def test_a_long_pasted_text_is_read_fast(piece):
+    import time
+    started = time.monotonic()
+    dependency_context.asked("quem importa " + piece * (30_000 // len(piece)) + " web/total.ts?", "web/total.ts")
+    assert time.monotonic() - started < 2
+
+
+def test_a_name_written_as_code_is_not_a_word_of_the_question():
+    for question in ("quem importa_tudo web/total.ts?", "quem importaTudo web/total.ts?", "quem `importa` web/total.ts?", "quem importa(1) web/total.ts?"):
+        assert dependency_context.asked(question, "web/total.ts") is None, question
+    assert dependency_context.asked("quem importa web/total.ts?", "web/total.ts") == ("importers", "web/total.ts")

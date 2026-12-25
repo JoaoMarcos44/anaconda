@@ -30,6 +30,9 @@ _MOST_DOC = 15  # lines of the comment above a function, from its beginning
 _AROUND = 6  # lines shown around a word, in a function that does not fit whole
 _ROLE = "trechos sobre a pergunta"
 NOWHERE = "nenhuma palavra da pergunta aparece nos arquivos do escopo"
+_ABSENT = "palavras da pergunta que não aparecem nos arquivos do escopo: "
+# Almost every file has these words, so the search leaves them out. The note must not say that they are absent.
+_LEFT_OUT = re.compile(r"(?i)\b(?:classe?s?|interfaces?|enums?|structs?|return|retornos?|erros?|errors?|m[eé]todos?|methods?|fun[cç](?:[aã]o|[oõ]es)|functions?|arquivos?|files?)\b")
 _SHORT = 2_500  # bytes: a short file goes whole
 # What the sources found without a name in the question have: the ones of a word, a link or a folder.
 _BY_WORDS = (*(f"({role})" for role in (_ROLE, *dependency_context.ROLES)), "\narquivos de código da pasta ")
@@ -63,12 +66,25 @@ def select(index, revision, budget, question, names=()):
         return None
     if not ranked.files:
         # Any code would only cost tokens and suggest that it answers. What the project has says why it does not.
-        overview = None if names else project_context.overview(index, revision, budget - len(NOWHERE.encode("utf-8")) - 1, question)
-        return overview and _attach_citations(overview, NOWHERE, "", ())
+        note = _nowhere(question)
+        overview = None if names else project_context.overview(index, revision, budget - len(note.encode("utf-8")) - 1, question)
+        return overview and _attach_citations(overview, note, "", ())
     files, note = _read(index, known, ranked)
     if not files:
         return None
     return _compose(revision, budget, question, files, ranked, "\n".join(filter(None, (said, note))))
+
+
+def _nowhere(question):
+    """What the search looked for and did not find."""
+    if not _LEFT_OUT.search(question):
+        return NOWHERE
+    return _ABSENT + ", ".join(dict.fromkeys(word for word in re.findall(r"\w+", question)[:200] if word_ranking.groups(word)))
+
+
+def nothing_found(context):
+    """Whether no word of the question led to a file, so these sources only say what the scope has."""
+    return any(note == NOWHERE or note.startswith(_ABSENT) for note in context.notes[:1])
 
 
 def changes_subject(question, _last_question, text):
