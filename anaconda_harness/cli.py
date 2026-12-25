@@ -375,6 +375,9 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         _fail(f"ANACONDA: {tr(safe_text(exc))}")
         return 2  # a usage error, like argparse's
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:
+        from .launcher import PIPE_CLOSED, reader_left
+        if isinstance(exc, BrokenPipeError) and reader_left():
+            return PIPE_CLOSED
         text = safe_text(exc)
         _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False, context=ErrorContext.of(exc))}")
         return 1

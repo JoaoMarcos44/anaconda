@@ -4,6 +4,9 @@ import os
 import sys
 
 
+PIPE_CLOSED = 141  # what a shell reports for a command that SIGPIPE stopped
+
+
 def utf8_for_msys(*streams) -> None:
     """Use UTF-8 for Windows and MSYS pipes, respecting TTYs and PYTHONIOENCODING."""
     if (sys.platform != "win32" and not os.environ.get("MSYSTEM")) or os.environ.get("PYTHONIOENCODING"):
@@ -16,7 +19,40 @@ def utf8_for_msys(*streams) -> None:
             continue
 
 
+def reader_left(*, failed: bool = True) -> bool:
+    """Whether the program that read the output has closed it, as `| head` does. The rest of the output is dropped.
+
+    `failed` says that a write already raised, so an open pipe means that another one was broken.
+    """
+    try:
+        sys.stdout.flush()
+        if not failed:
+            return False
+        from select import POLLERR, poll  # Windows has none and keeps the usual error
+        state = poll()
+        state.register(sys.stdout.fileno(), 0)
+        if not any(event & POLLERR for _, event in state.poll(0)):
+            return False
+    except BrokenPipeError:
+        pass
+    except (ImportError, AttributeError, OSError, ValueError):
+        return False
+    # Python writes what is left once more when it exits, so the output needs another place to go.
+    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    return True
+
+
 def main() -> int:
+    try:
+        code = _run()
+    except BrokenPipeError:
+        if not reader_left():
+            raise
+        return PIPE_CLOSED
+    return PIPE_CLOSED if reader_left(failed=False) else code
+
+
+def _run() -> int:
     if sys.argv[1:] == ["--version"]:
         from argparse import HelpFormatter
 
