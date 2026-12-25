@@ -32,7 +32,8 @@ _LINES_OF = re.compile(rf"\b{_THE}{_LINES}\s+{_RANGE}\s+{_IN}{_FILE}")
 _FILE_LINES = re.compile(rf"{_FILE}\s*[,(]?\s*(?:(?:n[ao]s?|at|on|in|as?|the|e|and)\s+){{0,2}}{_LINES}\s+{_RANGE}\)?")
 _LINES_ALONE = re.compile(rf"\b{_THE}{_LINES}\s+{_RANGE}")
 _TRACE = re.compile(r"\bfile\s+\"[^\"\n]+\",\s*line\b")
-_CITED = re.compile(r"(`[^`\n]+`|[\w@+\-./]*\w\.[A-Za-z]\w{0,11}|(?<=[`\"])):(\d{1,7})(?:-(\d{1,7}))?(?![\w:.]\w)")
+# The numbers never give digits back: `a.py:307:12` of a compiler is not line 30.
+_CITED = re.compile(r"(`[^`\n]+`|[\w@+\-./]*\w\.[A-Za-z]\w{0,11}|(?<=[`\"])):(\d{1,7}+)(?:-(\d{1,7}+))?+(?!\d|[\w:.]\w)")
 
 
 _WINDOWS_LINES = re.compile(r"(?<![\w\\/:])\.?[\w@+\-./\\]{0,200}\\[\w@+\-.]{1,120}:\d{1,7}-\d{1,7}(?![\w-])")
