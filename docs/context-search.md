@@ -32,7 +32,7 @@ Em buscas com `::`, `coverage.methods_without_owner` conta métodos de nome comp
 
 `defs:` percorre o escopo inteiro, com arquivos de até 1 MiB, e dispensa as gramáticas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift e Ruby. Em C e C++, encontra também `typedef` e `#define`. Nas outras linguagens, continua valendo o lote abaixo, e o aviso de busca parcial aparece quando um arquivo que escreve o nome ficou sem leitura.
 
-Nas demais buscas em um escopo maior que uma captura, o ANACONDA lê primeiro os arquivos que escrevem o termo, com as declarações na frente, e informa quantos arquivos leu. Até quatro arquivos de 48 a 256 KiB que escrevem o termo também entram. Para percorrer tudo, use `/buscar --lote=1 defs:Conta` e repita nos demais [lotes de fontes](investigacao.md#percorrer-repositórios-grandes). Para diferenciar um método privado JavaScript de um público, pesquise `defs:#refresh` ou `defs:refresh`. Para métodos com anotações, a busca usa a linha do identificador quando disponível.
+Na busca de texto em um escopo maior que uma captura, o ANACONDA lê primeiro os arquivos que escrevem o termo, com as declarações na frente, e informa quantos arquivos leu. Até quatro arquivos de 48 a 256 KiB que escrevem o termo também entram. Para percorrer tudo, use `/buscar --lote=1 defs:Conta` e repita nos demais [lotes de fontes](investigacao.md#percorrer-repositórios-grandes). Para diferenciar um método privado JavaScript de um público, pesquise `defs:#refresh` ou `defs:refresh`. Para métodos com anotações, a busca usa a linha do identificador quando disponível.
 
 ## Importações declaradas
 
@@ -46,7 +46,9 @@ Use `imports:` para encontrar o nome literal de um módulo, sem carregar depend�
 /buscar imports:math
 ```
 
-A busca abrange as formas de importação reconhecidas em Python, Java, Rust, JavaScript, TypeScript, Go, C, C++, CUDA, Objective-C, C#, Kotlin, Swift, Scala, PHP e Dart, além de scripts locais em componentes web compatíveis. Uma referência agrupada como `use std::io::{self, Write}` registra o caminho comum `std::io`. O Anaconda reconhece declarações como `extern crate serde as data` em Rust e `import Ui = require("widgets")` em TypeScript. Chamadas comuns a `require()` e importações dinâmicas ficam de fora. Para incluir menções textuais, procure pelo nome sem o seletor.
+A busca abrange as formas de importação reconhecidas em Python, Java, Rust, JavaScript, TypeScript, Go, C, C++, CUDA, Objective-C, C#, Kotlin, Swift, Scala, PHP e Dart, além de scripts locais em componentes web compatíveis. Uma referência agrupada como `use std::io::{self, Write}` registra o caminho comum `std::io`. O Anaconda reconhece declarações como `extern crate serde as data` em Rust e `import Ui = require("widgets")` em TypeScript. Em JavaScript e TypeScript, `require("modulo")` e `import("modulo")` com texto literal também contam. Para incluir menções textuais, procure pelo nome sem o seletor.
+
+A busca percorre o escopo inteiro e dispensa as gramáticas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, Kotlin, Swift e PHP. Nas outras linguagens, usa a gramática instalada e um lote de fontes.
 
 O campo `import_modules` agrupa os nomes distintos encontrados em cada linha. `coverage.matched_imports` conta as referências, inclusive repetições. Confira `coverage.import_files_unavailable` para saber quantos arquivos pesquisáveis ficaram sem extração de importações. Uma busca parcial pode omitir resultados.
 

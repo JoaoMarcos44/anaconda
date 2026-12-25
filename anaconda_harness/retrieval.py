@@ -8,11 +8,11 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from typing import NotRequired, TypedDict
 
-from . import forensics, name_definitions, python_callers, scope_lookup, snapshot
+from . import forensics, name_definitions, name_imports, python_callers, scope_lookup, snapshot
 from ._syntax.outline import supports_definitions, supports_imports
 from .architecture import _aliases, _module
 from .commands import MAX_QUERY_CHARS, search_selector
-from .languages import language_rounds
+from .languages import SCRIPT_SUFFIXES, language_rounds
 from .privacy import display_path, privacy_flags
 from .python_calls import _CallScope, _ImportIndex
 from .python_flow import _FUNCTION, _SCOPE, _function_body_nodes, _function_calls
@@ -338,6 +338,24 @@ def _whole_scope_definitions(index, files, captured, query, prefix, requested_pa
     return found
 
 
+def _whole_scope_imports(index, files, captured, query, prefix, requested_path, locations, gaps):
+    """Add the imports outside the capture, in files without a grammar and in `require("module")` to `locations`."""
+    if index.source_batch is not None:
+        return None
+    missing = gaps["import_files_unavailable"]
+    found = name_imports.find(index, query, prefix=prefix, path=requested_path, skip=captured)
+    for path in [path for path in files if requested_path in (None, path) and not path.casefold().endswith(".py")]:
+        if name_imports.understood(path) and (path in missing or path.casefold().endswith(SCRIPT_SUFFIXES)):
+            missing.pop(path, None)
+            found.references.extend((path, line, module) for line, module in name_imports.references(path, files[path]) or ()
+                                    if (module.startswith(query) if prefix else module == query) and module not in locations.get((path, line), ()))
+    for path, line, module in found.references:
+        if len(path) <= MAX_PATH_CHARS and _safe_path(path):
+            locations[path, line].append(module)
+            files.setdefault(path, found.texts.get(path))
+    return found
+
+
 def _whole_scope_callers(index, paths, query, prefix, requested_path):
     """The callers in every Python file of the scope, or None to answer from one bounded capture."""
     large = []
@@ -493,6 +511,10 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         python_refs, parse_counts = _search_python(index, files, cache, _python_references)
         locations, gaps = _source_locations(index, files, query, prefix, requested_path, cache,
                                             python_refs=python_refs)
+        captured = batch.files.keys() | large.keys()
+        declared = _whole_scope_imports(index, files, captured, query, prefix, requested_path, locations, gaps)
+        withheld += len(declared.withheld) if declared else 0
+        lines_by_path.update({path: physical_lines(files[path]) for path, _ in locations if path not in lines_by_path})
         candidates = {key: {"lexical": 0, "relations": set()} for key in locations}
     else:
         functions, definitions, bindings, imports, parse_counts, trees = _search_python(index, files, cache, _parsed_python)
@@ -606,7 +628,8 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         # A caller search reads Python only, and every file of it.
         eligible, read = len(index.entries) + len(large), len(batch.files) + len(large)
         unread = len(index.entries) - path_limit - privacy_path - len(batch.files)
-        if declared is not None and declared.complete and not declared.others - batch.files.keys():
+        reads = supports_imports if direction == "imports" else supports_definitions
+        if declared is not None and declared.complete and not any(map(reads, declared.others - batch.files.keys())):
             # Every file that writes the name was read, whatever the limits of the capture.
             entries = name_definitions.readable(index)
             large = entries.keys() - index.entries.keys()
