@@ -108,3 +108,17 @@ def test_the_command_shows_both_directions_of_one_file(tmp_path, monkeypatch, ca
     for name, message in (("total", "Mais de um arquivo corresponde a total"), ("nada.ts", "Nenhum arquivo de código do escopo corresponde a nada.ts"), ("a.sql", "Nenhum arquivo de código")):
         with pytest.raises(ValueError, match=message):
             session.execute(f"/arquitetura {name}")
+
+
+@pytest.mark.parametrize("piece", ["a", "aB", "_", "1", "`", "a.", "é", "quem importa "])
+def test_a_long_pasted_text_is_read_fast(piece):
+    import time
+    started = time.monotonic()
+    dependency_context.asked("quem importa " + piece * (30_000 // len(piece)) + " web/total.ts?", "web/total.ts")
+    assert time.monotonic() - started < 2
+
+
+def test_a_name_written_as_code_is_not_a_word_of_the_question():
+    for question in ("quem importa_tudo web/total.ts?", "quem importaTudo web/total.ts?", "quem `importa` web/total.ts?", "quem importa(1) web/total.ts?"):
+        assert dependency_context.asked(question, "web/total.ts") is None, question
+    assert dependency_context.asked("quem importa web/total.ts?", "web/total.ts") == ("importers", "web/total.ts")
