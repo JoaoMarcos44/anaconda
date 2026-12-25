@@ -29,6 +29,7 @@ class _Body(NamedTuple):
     lines: tuple[int, ...]
     rank: tuple
     function: bool
+    name: str = ""
 
 
 class _Outline(NamedTuple):
@@ -90,7 +91,7 @@ def _outline(path, source, repo, terms):
     def body(numbers, name="", function=False):
         words = question_focus._words("\n".join(lines[n - 1] for n in numbers))
         related = sum(question_focus._mentions_focus(word, terms) for word in {name.rpartition(".")[2], *words})
-        bodies.append(_Body(path, tuple(numbers), (-min(related, 3), len(numbers), numbers[0]), function))
+        bodies.append(_Body(path, tuple(numbers), (-min(related, 3), len(numbers), numbers[0]), function, name))
 
     run = []
     for n in rest:

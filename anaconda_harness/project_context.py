@@ -196,7 +196,7 @@ def overview(index, revision, budget, question):
             rows = ((readme[0], tuple(sorted(readme[1]))),)
         files, chosen = {}, _key_files(index, known, revision.policy.includes)[:4 * _KEY_FILES]
         if large := [path for path in chosen[:_KEY_FILES] if known[path].size > MAX_EXCERPT_FILE_BYTES]:
-            note += f"; arquivos centrais grandes demais para as fontes: {', '.join(map(envelope.escape, large))}"
+            note += f"\narquivos centrais grandes demais para as fontes: {', '.join(map(envelope.escape, large))}"
         room = budget - len(note.encode("utf-8")) - len(data.encode("utf-8")) - 2
         captured = snapshot.read_inventory(index, [path for path in chosen if path in index.entries]).files
         for path in chosen:
