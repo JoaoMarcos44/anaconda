@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 from . import (
     changes_context, chat_context, chat_history, file_overview, java_context, nested_functions, privacy, project_context,
-    providers, question_focus, scope_lookup, snapshot as snapshots, type_context,
+    providers, question_focus, scope_lookup, snapshot as snapshots, type_context, word_context,
 )
 from .display import Cancelled, activity
 from .ledger import conversation_receipt
@@ -238,7 +238,7 @@ def _with_cited_data(revision, budget, target, data_names, **options):
 
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
                    question: str = "", previous: SourceContext | None = None,
-                   plan_limit: int | None = None, cited_paths=(), names=()) -> SourceContext:
+                   plan_limit: int | None = None, cited_paths=(), names=(), other_subject=False) -> SourceContext:
     if revision.line is not None:
         return _slice_context(revision, budget)
     filenames, functions = target
@@ -298,7 +298,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if previous is not None and previous.paths and not any(target):
         # An unproven follow-up must not widen the selection to the entire scope. A name with a definition is proven.
         asked = () if filenames or cited_paths else question_focus.named_words(question, _SOURCE_SUFFIXES)
-        return asked and _homonyms_context(index, revision, budget, asked, question) or previous
+        return (asked and _homonyms_context(index, revision, budget, asked, question)
+                or other_subject and word_context.another_subject(index, revision, budget, question) or previous)
     cited = target
     target = _without_frames(target, index.resolution_paths)
     if any(target):
@@ -347,6 +348,9 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         return context
     general = project_context.kind(question) if question and not names and not cited_paths and not project_context.small(index, budget) else None
     if general == "overview" and (context := project_context.overview(index, revision, budget, question)):
+        return context
+    if (general is None and question and not names and not cited_paths and not project_context.small(index, budget)
+            and (context := word_context.select(index, revision, budget, question))):
         return context
     note = _oversized_note(index, names)
     order = [p for p in inventory_order(index.entries, {}) if p not in cited_paths and index.entries[p].size <= budget]
@@ -685,7 +689,7 @@ class Conversation:
             return
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
             raise ValueError("A política deste repositório bloqueia o contexto solicitado.")
-        context, new_subject = self.context, False
+        context, new_subject, other_subject = self.context, False, False
         resolve_again = compare_caller or (bool(paths) and frames != self._frames)
         if repeats_approved_symbols and context is not None:
             # A new caller can change the evidence even when the operator omits the approved path.
@@ -696,6 +700,8 @@ class Conversation:
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ) or revision.line is None and any(asked(question) not in (None, asked(last_question))
                                            for asked in (asked_usage, asked_changes, type_context.asked_types)) or (
+                other_subject := not any(target) and not any(self.target)
+                and word_context.changes_subject(question, last_question, context.text)) or (
                 new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, last_question)):
             remaining = source_budget(settings, typed)
             # Keep the usual half-budget ceiling for untargeted sources.
@@ -706,7 +712,8 @@ class Conversation:
                 reuse = not any(target) or (self.approved and not resolve_again)
                 with reuse_module_trees(), snapshots.reuse_question_blobs():
                     context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
-                                             previous=self.context if reuse and not new_subject else None, plan_limit=remaining)
+                                             previous=self.context if reuse and not new_subject else None, plan_limit=remaining,
+                                             other_subject=other_subject)
             except (Exception, KeyboardInterrupt):
                 # Keep approval only if the new selection proved equivalent.
                 if resolve_again and self.context is not None:

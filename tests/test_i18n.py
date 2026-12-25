@@ -157,7 +157,7 @@ def test_every_message_has_a_translation(monkeypatch, language, own, other):
     assert not missing, "\n".join(missing)
 
 
-_PORTUGUESE_NOUNS = ("arquivo", "condiç", "observaç", "pendente", "achado", "ligaç", "componente", "ciclo")
+_PORTUGUESE_NOUNS = ("arquivo", "grupo", "condiç", "observaç", "pendente", "achado", "ligaç", "componente", "ciclo")
 
 
 def test_every_counted_noun_has_a_translation(monkeypatch):

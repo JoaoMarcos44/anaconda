@@ -387,7 +387,7 @@
  "Map the relevant contracts and identify missing context.": "mapear os contratos relevantes e o contexto que falta",
  "Map to send (names only)": "Mapa a enviar (só nomes)",
  "Map to send (names only, {}):": "Mapa a enviar (só nomes, {0}):",
- "Mapping the Python dependencies": "Mapeando as dependências Python",
+ "Mapping the dependencies": "Mapeando as dependências",
  "Match documented safeguards to checks in the code.": "comparar as proteções documentadas com as verificações do código",
  "Matching files": "Arquivos correspondentes",
  "Matching functions": "Funções encontradas",

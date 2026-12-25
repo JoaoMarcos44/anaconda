@@ -1,21 +1,12 @@
-"""Build an offline, bounded directory map and static Python import graph."""
+"""Resolve the static imports of Python files. `project_graph.py` joins them to the other languages."""
 from __future__ import annotations
 
 import ast
-from collections import Counter, defaultdict
+from collections import defaultdict
 import keyword
 import sys
-import time
-from pathlib import Path
 
-from .dependencies import adjacency, shortest_cycle, topology
 from .slicing import parse_source
-from .policy import policy_for
-from . import snapshot
-
-
-_SECONDS = 10.0
-_MOST_BYTES = 64 * 1024 * 1024
 
 
 def _python(path: str) -> bool:
@@ -30,24 +21,6 @@ def _module(path: str) -> str | None:
     if not parts or any(not part.isidentifier() or keyword.iskeyword(part) for part in parts):
         return None
     return ".".join(parts)
-
-
-def _directories(paths: list[str]) -> list[dict]:
-    groups = {}
-    for path in paths:
-        parents = path.split("/")[:-1]
-        for depth in range(len(parents) + 1):
-            directory = "/".join(parents[:depth]) if depth else "."
-            counts = groups.setdefault(directory, {
-                "path": directory, "direct_files": 0, "subtree_files": 0,
-                "direct_python": 0, "subtree_python": 0,
-            })
-            counts["subtree_files"] += 1
-            counts["subtree_python"] += int(_python(path))
-            if depth == len(parents):
-                counts["direct_files"] += 1
-                counts["direct_python"] += int(_python(path))
-    return [groups[path] for path in sorted(groups)]
 
 
 def _aliases(module: str | None, scope_directory: str, packages: set[str] = frozenset()) -> set[str]:
@@ -208,60 +181,3 @@ def _loading(tree: ast.AST) -> ast.Module:
             elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.expr)):
                 pending.append(node)
     return ast.Module(found, [])
-
-
-def _read_python(index, entries, skipped) -> dict[str, str]:
-    """The text of the Python files of the scope, as many as the time allows."""
-    files, used, python = {}, 0, {path: entry for path, entry in entries.items() if _python(path)}
-    try:
-        for path, contents in snapshot.scan(index, python, time.monotonic() + _SECONDS) if python else ():
-            text, reason = snapshot.text_of(contents)
-            if text is None:
-                skipped[reason] += 1
-                continue
-            files[path], used = text, used + len(contents)
-            if used > _MOST_BYTES:
-                skipped["total_size"] += len(python) - len(files)
-                break
-    except (ValueError, OSError):
-        skipped["time_limit"] += len(python) - len(files)
-    return files
-
-
-def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
-    """Map the authorized inventory and parse its Python files without importing them."""
-    from .name_definitions import readable
-    root = snapshot.repository_root(repo)
-    policy = policy_for(data_dir, root)
-    normalized_scope = snapshot._scope(scope)
-    if not policy.includes(normalized_scope):
-        raise ValueError("O escopo solicitado está fora da política deste repositório.")
-    index = snapshot.inventory(repo, normalized_scope, permits=policy.includes)
-    if index.repo != root:
-        raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
-    entries, skipped = readable(index), Counter(index.skipped)
-    paths = sorted(entries)
-    skipped["file_size"] -= len(entries) - len(index.entries)  # read here, although too large for a prompt
-    files = _read_python(index, entries, skipped)
-    graph = analyze_imports(paths, files, index.scope, deferred=True)
-    names = [m["path"] for m in graph["modules"]]
-    graph["topology"] = topology(adjacency(names, graph["edges"]))
-    loading = adjacency(names, [edge for edge in graph["edges"] if not edge.get("deferred")])
-    cycles = [group for group in topology(loading)["cycles"]]
-    closed = {name for group in cycles for name in group}
-    graph["import_cycles"] = {
-        "loading": [{"path": shortest_cycle(loading, group), "files": len(group)} for group in cycles],
-        "deferred": sum(not closed.intersection(group) for group in graph["topology"]["cycles"]),
-    }
-    graph["coverage"]["skipped"] = {reason: number for reason, number in sorted(skipped.items()) if number > 0}
-    return {
-        **graph, "mode": "offline_architecture", "repository": str(index.repo),
-        "commit": index.commit, "scope": index.scope, "directories": _directories(paths),
-        "limitations": [
-            "O inventário inclui somente fontes elegíveis; filtros e omissões constam em skipped.",
-            "Somente arquivos Python são analisados; outras linguagens aparecem apenas no inventário.",
-            "O grafo é parcial e estático: imports dinâmicos, dependências externas e execução não são verificados.",
-            "Nomes usam a raiz, o escopo e a convenção src; colisões são ambíguas e a resolução real pode diferir.",
-            "Imports dentro de condições ou funções não indicam que o código será executado.",
-        ],
-    }

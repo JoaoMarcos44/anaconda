@@ -1,4 +1,4 @@
-"""Terminal screen of `/arquitetura`: directories, Python dependencies and import cycles.
+"""Terminal screen of `/arquitetura`: directories, dependencies between files and import cycles.
 
 A pipe or a file gets every line. A terminal gets the totals and the most connected files of a large project.
 """
@@ -13,6 +13,7 @@ from .theme import Item, Line, Title
 _LISTED = 40  # dependencies, directories or components shown one by one
 _TOP = 8
 _CYCLES = 10
+_MISSING = 5
 
 
 def blocks(graph: dict, *, full: bool = False) -> list:
@@ -24,11 +25,13 @@ def blocks(graph: dict, *, full: bool = False) -> list:
                for item in folders[:limit]] or [_none()]
     if len(folders) > limit:
         result.append(_more(len(folders) - limit))
-    if not full and not any(item.get("subtree_python", 1) for item in graph["directories"]):
-        return [*result, Title("Dependências Python", level=2),
-                Line("Este escopo não tem arquivos Python, e o mapa de dependências ainda cobre só essa linguagem. "
-                     "Use /buscar imports:NOME para seguir os imports das outras.", "muted")]
-    return [*result, *_dependencies(graph["edges"], limit, arrow), *_cycles(graph, arrow, full), *_order(graph, limit)]
+    others, python = graph["other_languages"], graph["coverage"]["analyzed_python"]
+    if not others["files"] and not full and not graph["coverage"]["eligible_python"]:
+        return [*result, Title("Dependências", level=2),
+                Line("Este escopo não tem arquivos das linguagens que o mapa cobre: Python, JavaScript, TypeScript, Go, Rust, "
+                     "Java, Kotlin, C, C++, C#, PHP, Ruby e Swift.", "muted")]
+    return [*result, *_dependencies(graph["edges"] + others["edges"], limit, arrow, {"Python": python, **others["files"]} if others["files"] else {}),
+            *_cycles(graph, arrow, full), *_missing(others["missing"], arrow, full), *_order(graph, limit)]
 
 
 def _none(feminine: bool = False) -> Line:
@@ -39,8 +42,11 @@ def _more(number: int) -> Line:
     return Line(f"… e mais {number}", "muted")
 
 
-def _dependencies(edges: list, limit: int, arrow: str) -> list:
-    result = [Title("Dependências Python", level=2)]
+def _dependencies(edges: list, limit: int, arrow: str, languages: dict) -> list:
+    result = [Title("Dependências" if languages else "Dependências Python", level=2)]
+    if languages:
+        named = ", ".join(f"{language} {number}" for language, number in sorted(languages.items(), key=lambda item: (-item[1], item[0])) if number)
+        result.append(Line(f"Arquivos lidos: {named}.", "muted"))
     if len(edges) <= limit:
         return result + ([Item(f"{_path_label(edge['source'])} {arrow} {_path_label(edge['target'])}") for edge in edges] or [_none(True)])
     files = {edge[side] for edge in edges for side in ("source", "target")}
@@ -58,7 +64,9 @@ def _dependencies(edges: list, limit: int, arrow: str) -> list:
 def _cycles(graph: dict, arrow: str, full: bool) -> list:
     """The cycles that happen while modules load, apart from the ones closed by an import inside a function."""
     result = [Title("Dependências circulares", level=2)]
-    cycles, deferred = graph["import_cycles"]["loading"], graph["import_cycles"]["deferred"]
+    others = graph["other_languages"]
+    cycles = graph["import_cycles"]["loading"] + others["cycles"]["loading"]
+    deferred, groups = graph["import_cycles"]["deferred"] + others["cycles"]["deferred"], others["groups"]
     shown = cycles if full else cycles[:_CYCLES]
     for item in shown:
         path = f" {arrow} ".join(_path_label(name) for name in (*item["path"], item["path"][0]))
@@ -67,13 +75,28 @@ def _cycles(graph: dict, arrow: str, full: bool) -> list:
     if len(cycles) > len(shown):
         result.append(_more(len(cycles) - len(shown)))
     if deferred:
-        result.append(Line(f"{_count(deferred, 'ciclo só existe', 'ciclos só existem')} por causa de imports dentro de funções, "
+        result.append(Line(f"{_count(deferred, 'ciclo só existe', 'ciclos só existem')} por causa de imports dentro de funções ou só de tipos, "
                            "que não impedem o carregamento.", "muted"))
-    return result if cycles or deferred else [*result, _none(True)]
+    if groups:
+        result.append(Line(f"{_count(groups['files'], 'arquivo', 'arquivos')} em {_count(groups['count'], 'grupo', 'grupos')} se referem uns "
+                           "aos outros em linguagens que permitem isso, como Java e Rust. "
+                           f"O maior grupo tem {_count(groups['largest'], 'arquivo', 'arquivos')}.", "muted"))
+    return result if cycles or deferred or groups else [*result, _none(True)]
+
+
+def _missing(items: list, arrow: str, full: bool) -> list:
+    if not items:
+        return []
+    shown = items if full else items[:_MISSING]
+    result = [Title("Imports sem arquivo", level=2), Line("Podem ser arquivos gerados na compilação ou caminhos errados.", "muted")]
+    result += [Item(f"{_path_label(item['source'])} {arrow} {_path_label(item['import'])}") for item in shown]
+    return result + ([_more(len(items) - len(shown))] if len(items) > len(shown) else [])
 
 
 def _order(graph: dict, limit: int) -> list:
-    order = graph["topology"]["dependency_order"]
+    order = graph["topology"]["dependency_order"] + graph["other_languages"]["dependency_order"]
+    if not order and graph["other_languages"]["files"]:
+        return []  # Go: an import names a folder, not a file
     result = [Title("Componentes em ordem de dependência", level=2)]
     if len(order) > limit:
         return [*result, Line(f"{_count(len(order), 'componente', 'componentes')}. Escolha uma pasta com /escopo para ver a ordem.", "muted")]

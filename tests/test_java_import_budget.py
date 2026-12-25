@@ -1,5 +1,6 @@
 """Exercise the conservative Java import fallback through source approval."""
 from io import BytesIO
+from pathlib import Path
 import shutil
 
 import pytest
@@ -66,9 +67,10 @@ def test_reduced_java_imports_preserve_references_wildcards_and_consent(tmp_path
     launches, sent = [], []
     capture = java_context.capture
 
-    def observe_capture(*args, **kwargs):
-        launches.append(1)
-        return capture(*args, **kwargs)
+    def observe_capture(argv, *args, **kwargs):
+        if "javac" not in Path(argv[0]).name:  # the parser compiles once per process, in the first test that needs it
+            launches.append(1)
+        return capture(argv, *args, **kwargs)
 
     monkeypatch.setattr(java_context, "capture", observe_capture)
     monkeypatch.setattr(providers.codex, "complete", lambda prompt, *_args, **_kwargs: (sent.append(prompt) or "Java.", None))

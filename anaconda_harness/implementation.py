@@ -13,7 +13,7 @@ import time
 from typing import TypedDict
 import unicodedata
 
-from . import engineering_context, providers, scope_lookup, snapshot
+from . import engineering_context, providers, scope_lookup, snapshot, word_ranking
 from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
 from .ledger_patches import record_verification
 from .locking import audit_lock
@@ -314,7 +314,9 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
         paths = sorted(index.entries)
         if scope_lookup.exceeds_capture(index, paths):
             # One capture cannot hold the scope: the files the request is about take their place first.
-            paths = list(dict.fromkeys([*scope_lookup.ranked(index, paths, request).files, *paths]))
+            about = scope_lookup.ranked(index, paths, request)
+            words = None if about.homes else word_ranking.ranked(index, index.entries, request)
+            paths = list(dict.fromkeys([*([path for path, _ in words.files] if words else about.files), *paths]))
         targets = read_inventory(index, paths).files
         if not targets:
             raise ValueError("Nenhum arquivo legível no escopo autorizado.")

@@ -22,7 +22,7 @@ _MAX_LINE = 2_000
 _MOST_BYTES = 24 * 1024 * 1024
 _NAME = r"[A-Za-z_]\w*"
 # The keyword is searched in the text without comments and strings, and the operand after it in the original line.
-_WORD = re.compile(r"(?<![\w$.#])(?:(?:require|import)[ \t]*\(|(?:from|import)(?![\w$]))")
+_WORD = re.compile(r"(?:(?<![\w$.#])|(?<=\.\.\.))(?:(?:require|import)[ \t]*\(|(?:from|import)(?![\w$]))")
 _QUOTED = re.compile(r"[ \t]*([\"'`])([^\"'`\\]+)\1")
 _INCLUDE = re.compile(r"[ \t]*#[ \t]*(?:include|import)[ \t]*(?:<([^<>\"]+)>|\"([^<>\"]+)\")")
 _DOTTED = {

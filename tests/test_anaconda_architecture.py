@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from anaconda_harness import architecture, snapshot
+from anaconda_harness import architecture, project_graph, snapshot
 from anaconda_harness.policy import set_policy
 
 
@@ -51,7 +51,7 @@ def test_graph_resolves_absolute_relative_and_from_import_without_running_code(r
     write(repo, "outside.py", "# OUTSIDE_SCOPE_MARKER\n")
     revision = commit(repo)
 
-    result = architecture.module_graph(repo, "src", tmp_path / "unused-ledger")
+    result = project_graph.module_graph(repo, "src", tmp_path / "unused-ledger")
 
     assert result["mode"] == "offline_architecture"
     assert result["repository"] == str(repo.resolve())
@@ -76,7 +76,7 @@ def test_graph_resolves_absolute_relative_and_from_import_without_running_code(r
     assert all(marker not in str(result) for marker in (
         "PRIVATE_SOURCE_MARKER", "BROKEN_SOURCE_MARKER", "NOT_PYTHON_MARKER", "OUTSIDE_SCOPE_MARKER"))
     assert not (tmp_path / "unused-ledger").exists()
-    assert result == architecture.module_graph(repo, "src", tmp_path / "unused-ledger")
+    assert result == project_graph.module_graph(repo, "src", tmp_path / "unused-ledger")
 
 
 def test_every_python_file_of_the_scope_is_analyzed_whatever_one_capture_holds(repo, tmp_path, monkeypatch):
@@ -86,7 +86,7 @@ def test_every_python_file_of_the_scope_is_analyzed_whatever_one_capture_holds(r
     commit(repo)
     monkeypatch.setattr(snapshot, "MAX_FILES", 2)
 
-    result = architecture.module_graph(repo, "src", tmp_path / "ledger")
+    result = project_graph.module_graph(repo, "src", tmp_path / "ledger")
 
     coverage = result["coverage"]
     assert coverage["eligible_files"] == 4 and coverage["eligible_python"] == 3
@@ -116,8 +116,8 @@ def test_files_that_were_not_read_are_counted(repo, tmp_path, monkeypatch, reaso
     if reason == "time_limit":
         monkeypatch.setattr(snapshot, "scan", slow)
     else:
-        monkeypatch.setattr(architecture, "_MOST_BYTES", 14)
-    coverage = architecture.module_graph(repo, "src", tmp_path / "ledger")["coverage"]
+        monkeypatch.setattr(project_graph, "_MOST_BYTES", 14)
+    coverage = project_graph.module_graph(repo, "src", tmp_path / "ledger")["coverage"]
     assert coverage["analyzed_python"] == 2 and coverage["not_read_python"] == 2 and coverage["skipped"] == {reason: 2}
 
 
@@ -132,7 +132,7 @@ def test_a_cycle_of_the_loading_is_told_from_one_inside_functions(repo, tmp_path
     write(repo, "src/m.py", "import src.n\n")
     write(repo, "src/n.py", "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import src.m\nelse:\n    import src.x\n")
     commit(repo)
-    result = architecture.module_graph(repo, "src", tmp_path / "ledger")
+    result = project_graph.module_graph(repo, "src", tmp_path / "ledger")
     assert result["import_cycles"] == {"loading": [{"path": ["src/c.py", "src/d.py"], "files": 4}], "deferred": 2}
     assert {"source": "src/y.py", "target": "src/x.py", "deferred": True} in result["edges"]
     assert {"source": "src/n.py", "target": "src/x.py"} in result["edges"]
@@ -173,7 +173,7 @@ def test_policy_filter_precedes_blob_metadata_and_read(repo, tmp_path, monkeypat
         return original(repo_path, args, env, deadline, data)
 
     monkeypatch.setattr(snapshot, "_run", record)
-    result = architecture.module_graph(repo, "src", profile)
+    result = project_graph.module_graph(repo, "src", profile)
 
     assert requests and all(blocked_oid not in request for request in requests)
     assert result["coverage"]["skipped"]["policy"] == 1
@@ -181,7 +181,7 @@ def test_policy_filter_precedes_blob_metadata_and_read(repo, tmp_path, monkeypat
     assert "blocked.py" not in str(result) and "BLOCKED_CONTENT_MARKER" not in str(result)
     assert not result["edges"]
     with pytest.raises(ValueError, match="política"):
-        architecture.module_graph(repo, ".", profile)
+        project_graph.module_graph(repo, ".", profile)
 
 
 def test_duplicate_module_names_are_not_resolved_arbitrarily(repo, tmp_path):
@@ -190,7 +190,7 @@ def test_duplicate_module_names_are_not_resolved_arbitrarily(repo, tmp_path):
     write(repo, "src/consumer.py", "import pkg\n")
     commit(repo)
 
-    result = architecture.module_graph(repo, "src", tmp_path / "ledger")
+    result = project_graph.module_graph(repo, "src", tmp_path / "ledger")
 
     assert not result["edges"]
     assert result["coverage"]["ambiguous_imports"] == 1
@@ -203,7 +203,7 @@ def test_binary_and_oversized_files_are_reported_as_omissions(repo, tmp_path):
     write(repo, "src/ok.py", "pass\n")
     commit(repo)
 
-    result = architecture.module_graph(repo, "src", tmp_path / "ledger")
+    result = project_graph.module_graph(repo, "src", tmp_path / "ledger")
 
     # A file too large for a prompt is still read here. One above 1 MiB is not.
     assert result["coverage"]["eligible_python"] == 3
@@ -224,7 +224,7 @@ def test_graph_is_pinned_to_one_commit_if_head_moves(repo, tmp_path, monkeypatch
         return original(*args)
 
     monkeypatch.setattr(snapshot, "scan", advance)
-    result = architecture.module_graph(repo, "src", tmp_path / "ledger")
+    result = project_graph.module_graph(repo, "src", tmp_path / "ledger")
 
     assert result["commit"] == first
     assert {"source": "src/a.py", "target": "src/b.py"} in result["edges"]
@@ -243,7 +243,8 @@ def _graph(edges, *, cycles=(), deferred=0):
     names = sorted({name for edge in edges for name in edge})
     return {"scope": "src", "commit": "a" * 40, "directories": [{"path": f"d{n}", "direct_files": 1} for n in range(50)],
             "edges": [{"source": a, "target": b} for a, b in edges], "topology": {"dependency_order": [[name] for name in names]},
-            "import_cycles": {"loading": [{"path": list(path), "files": files} for path, files in cycles], "deferred": deferred}}
+            "import_cycles": {"loading": [{"path": list(path), "files": files} for path, files in cycles], "deferred": deferred},
+            "coverage": {"eligible_python": len(names), "analyzed_python": len(names)}, "other_languages": project_graph.NO_LINKS}
 
 
 def _text(blocks):
@@ -270,14 +271,14 @@ def test_a_small_graph_lists_everything(monkeypatch):
     assert "a.py" in text and "nenhuma" in text.split("Dependências circulares")[1] and "ligações" not in text
 
 
-def test_a_project_without_python_says_so_and_skips_empty_levels(monkeypatch):
+def test_a_project_in_no_known_language_says_so_and_skips_empty_levels(monkeypatch):
     from anaconda_harness import architecture_view
     monkeypatch.setenv("ANACONDA_LANG", "en")
-    graph = architecture.analyze_imports(["a/b/C.java"], {}, ".") | {
-        "scope": ".", "commit": "a" * 40, "directories": architecture._directories(["a/b/C.java"]),
-        "topology": {"dependency_order": []}, "import_cycles": {"loading": [], "deferred": 0}}
+    graph = architecture.analyze_imports(["a/b/c.sql"], {}, ".") | {
+        "scope": ".", "commit": "a" * 40, "directories": project_graph._directories(["a/b/c.sql"]),
+        "topology": {"dependency_order": []}, "import_cycles": {"loading": [], "deferred": 0}, "other_languages": project_graph.NO_LINKS}
     text = _text(architecture_view.blocks(graph))
-    assert "a/b  (1 direct file)" in text and "(0 " not in text and "This scope has no Python files" in text and "Circular" not in text
+    assert "a/b  (1 direct file)" in text and "(0 " not in text and "This scope has no files in the languages that the map covers" in text and "Circular" not in text
     assert "(0 direct files)" in _text(architecture_view.blocks(graph, full=True))
 
 
@@ -289,7 +290,7 @@ def test_a_package_that_imports_its_modules_is_no_cycle(repo, tmp_path):
     write(repo, "src/pkg/typing.py", "import typing\n")
     commit(repo)
     for scope in ("src", "src/pkg"):
-        result = architecture.module_graph(repo, scope, tmp_path / "ledger")
+        result = project_graph.module_graph(repo, scope, tmp_path / "ledger")
         edges = {(edge["source"], edge["target"]) for edge in result["edges"]}
         assert ("src/pkg/__init__.py", "src/pkg/json.py") in edges and ("src/pkg/b.py", "src/pkg/json.py") in edges
         assert not any(source == target for source, target in edges)
@@ -302,6 +303,6 @@ def test_a_file_that_imports_itself_is_a_cycle(repo, tmp_path):
     write(repo, "src/pkg/a.py", "import pkg.a\n")
     write(repo, "src/random.py", "import random\n")  # `src` is a source root: this file hides the one of the library
     commit(repo)
-    result = architecture.module_graph(repo, "src", tmp_path / "ledger")
+    result = project_graph.module_graph(repo, "src", tmp_path / "ledger")
     assert sorted(item["path"] for item in result["import_cycles"]["loading"]) == [
         ["src/pkg/__init__.py"], ["src/pkg/a.py"], ["src/random.py"]]

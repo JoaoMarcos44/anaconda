@@ -1,0 +1,173 @@
+"""Sources for a question in plain words about a scope that does not fit: "como as chaves expiram?".
+
+Whole files used to go while they fitted, so the file that answers stayed out when it was long, and short tests took its
+place. Now the best files are read whole on this machine, and the functions that share the rarest words with the
+question go first, each with its lines. The imports, the class headers and the other signatures follow while they fit.
+"""
+from __future__ import annotations
+
+import re
+from bisect import bisect_right
+from dataclasses import replace
+from typing import NamedTuple
+
+from . import chat_context, envelope, file_overview, project_context, question_focus, snapshot, word_ranking
+from .chat_context import SourceContext
+from .context_callers import _without_secrets
+from .name_definitions import readable
+from .privacy import display_path, privacy_flags
+from .scope_lookup import MAX_EXCERPT_FILE_BYTES
+
+_FILES = 6
+_RELEVANT = 0.25  # of the score of the best file
+_RELEVANT_PART = 0.2  # of the score of the best function
+_LONG_PART = 1_500
+_FEW = 6_000  # characters: short files leave room for less likely ones
+_OUTLINE = 0.3  # of the budget
+_AROUND = 6  # lines shown around a word, in a function that does not fit whole
+_ROLE = "trechos sobre a pergunta"
+_QUESTION = re.compile(r"(?i)\W*(?:como|onde|quando|quem|qual|quais|por ?que|o que|how|where|when|who|which|what|why|c[oó]mo|d[oó]nde|cu[aá]ndo|qui[eé]n|cu[aá]l)\b")
+_FOLLOWS = re.compile(r"(?i)\b(?:isso|isto|esse|essa|esses|essas|este|esta|nesse|nessa|nisso|disso|dele|dela|deles|delas|ele|ela|eles|elas|aqui|aí|mesmo|mesma|tamb[eé]m|ent[aã]o"
+                      r"|it|its|this|that|these|those|they|them|here|there|same|also|then|instead|eso|esto|ese|ella|ellos|all[ií]|aqu[ií]|tambi[eé]n|entonces)\b")
+
+
+class _Part(NamedTuple):
+    path: str
+    lines: tuple[int, ...]
+    score: float
+    marks: tuple[int, ...]  # the lines with words of the question
+
+
+def select(index, revision, budget, question):
+    """The parts of the best files, or None when the words of the question lead nowhere."""
+    known = readable(index)
+    ranked = word_ranking.ranked(index, known, question)
+    if ranked is None or not ranked.files:
+        return None
+    files, note = _read(index, known, ranked)
+    if not files:
+        return None
+    return _compose(revision, budget, question, files, ranked, note)
+
+
+def changes_subject(question, last_question, text):
+    """Whether a follow-up asks about something else than `text`, the sources of the conversation.
+
+    `e se a entrada for vazia?` goes on with the subject. `onde a senha é validada?` after the cache is another one, when
+    those sources have none of its words. After a question about the whole project, any subject is another one. The code
+    that a question named stays: only sources found by words give way.
+    """
+    if _FOLLOWS.search(question) or not (matcher := word_ranking.Matcher(question)):
+        return False
+    if project_context.kind(last_question):
+        return project_context.kind(question) is None
+    return f"({_ROLE})" in text and _QUESTION.match(question) is not None and not matcher.count(text.encode("utf-8"))
+
+
+def another_subject(index, revision, budget, question):
+    """The sources of a follow-up that changes the subject, when a file of the project has most words of it."""
+    ranked = word_ranking.ranked(index, readable(index), question)
+    if ranked is None or not ranked.files or 2 * len(ranked.words[ranked.files[0][0]]) < len(ranked.matcher.names):
+        return None
+    return select(index, revision, budget, question)
+
+
+def _read(index, known, ranked):
+    """({path: (text, share of the best score)}, a line naming the files that stayed out for a possible secret)."""
+    enough, found, flagged = _RELEVANT * ranked.files[0][1], {}, {}
+    within = [(path, score) for path, score in ranked.files if known[path].size <= MAX_EXCERPT_FILE_BYTES]
+    # The best file for a word that no better one has, as in "o cache e o login".
+    alone = {next((path for path, _ in within if root in ranked.words[path]), None) for root in ranked.weight}
+    for path, score in within:
+        if len(found) == _FILES or len(flagged) == _FILES:
+            break
+        if score < enough and path not in alone and sum(len(text) for text, _ in found.values()) >= _FEW:
+            continue
+        if path in index.entries:
+            text = snapshot.read_inventory(index, [path]).files.get(path)
+        else:
+            text = snapshot.oversized_text(index, path, MAX_EXCERPT_FILE_BYTES)[0]
+        if text is not None:
+            (flagged if privacy_flags({path: text}) else found)[path] = text, score / ranked.files[0][1]
+    return found, _without_secrets({path: text for path, (text, _) in flagged.items()})[1]
+
+
+def _parts(outline, ranked, share):
+    """The functions and the other blocks of a file, each with how much it is about the question."""
+    found = []
+    for body in outline.bodies:
+        text = "\n".join(outline.lines[n - 1] for n in body.lines)
+        score = word_ranking.relevance(ranked.matcher.count(text.encode("utf-8")), ranked.weight, len(text), _LONG_PART)
+        if body.function:
+            score += word_ranking.named(ranked.matcher, ranked.weight, body.name)
+        if score:
+            marks = tuple(n for n in body.lines if ranked.matcher.count(outline.lines[n - 1].encode("utf-8")))
+            found.append(_Part(outline.path, body.lines, score * share ** 0.5, marks))
+    return found
+
+
+def _compose(revision, budget, question, files, ranked, note):
+    terms = question_focus.focus_terms(question)
+    outlines = file_overview.outlined({path: text for path, (text, _) in files.items()}, revision.root, terms)
+    parts = sorted((part for outline in outlines for part in _parts(outline, ranked, files[outline.path][1])),
+                   key=lambda part: (-part.score, part.path, part.lines))
+    parts = [part for part in parts if part.score >= _RELEVANT_PART * parts[0].score]
+    said = {outline.path: {n for n in outline.base if ranked.matcher.count(outline.lines[n - 1].encode("utf-8"))} for outline in outlines}
+    size = {outline.path: [len(line.encode("utf-8")) + 7 for line in outline.lines] for outline in outlines}
+    rows = {outline.path: set() for outline in outlines}
+
+    def cost(path, numbers):
+        return sum(size[path][n - 1] for n in numbers if n not in rows[path])
+
+    room = budget - 400 - sum(len(outline.path.encode("utf-8")) * 2 + 120 for outline in outlines)
+    # The signatures say what else a file has. The ones that share words with the question come first.
+    spare = int(room * _OUTLINE)
+    for position, outline in enumerate(outlines):
+        share = spare // (len(outlines) - position)
+        for n in sorted(outline.base, key=lambda n: (n not in said[outline.path], n)):
+            if (price := cost(outline.path, [n])) > share:
+                break
+            rows[outline.path].add(n)
+            share, spare, room = share - price, spare - price, room - price
+    for part in parts:
+        if (price := cost(part.path, part.lines)) <= room:
+            rows[part.path].update(part.lines)
+        else:
+            near = _around(part, room // 2, lambda numbers: cost(part.path, numbers))
+            price = cost(part.path, near)
+            rows[part.path].update(near)
+        room -= price
+        if room < 200:
+            break
+    # Past the first two files, a few signatures alone say little.
+    chosen = {part.path for part in parts if rows[part.path].intersection(part.marks)} | {outline.path for outline in outlines[:2]}
+    if sum(size[path][n - 1] for path in chosen for n in rows[path]) >= _FEW:
+        outlines = [outline for outline in outlines if outline.path in chosen]
+    context = _context(revision, outlines, rows, note)
+    if context is None or context.size_bytes > budget:
+        return None
+    return replace(context, fit_factory=lambda limit: _compose(revision, limit, question, files, ranked, note))
+
+
+def _around(part, room, cost):
+    """The beginning of a function and the lines near the words, as many as fit."""
+    inside = set(part.lines)
+    order = list(dict.fromkeys([*part.lines[:3], *(n for mark in part.marks for n in range(mark - _AROUND, mark + _AROUND + 1) if n in inside)]))
+    return order[:max(0, bisect_right(range(len(order) + 1), room, key=lambda count: cost(order[:count])) - 1)]
+
+
+def _context(revision, outlines, rows, note):
+    blocks, by_path, notes = [], [], [note] if note else []
+    for outline in outlines:
+        numbers = sorted(n for n in rows[outline.path] if outline.lines[n - 1].strip())
+        if not numbers:
+            continue
+        blocks.append(chat_context._numbered_source(_ROLE, {"path": outline.path, "lines": [(n, outline.lines[n - 1]) for n in numbers]}))
+        by_path.append((outline.path, tuple(numbers)))
+        code = len(rows[outline.path] & outline.code)
+        if code < len(outline.code):
+            notes.append(f"só uma parte do arquivo, {code} de {len(outline.code)} linhas: {envelope.escape(display_path(outline.path))}")
+    if not blocks:
+        return None
+    return SourceContext(revision, tuple(path for path, _ in by_path), "\n".join((*notes, *blocks)),
+                         by_path[0][1] if len(by_path) == 1 else (), lines_by_path=tuple(by_path), notes=tuple(notes))

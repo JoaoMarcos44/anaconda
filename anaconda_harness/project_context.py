@@ -12,10 +12,12 @@ import time
 from collections import Counter
 from pathlib import PurePosixPath
 
-from . import chat_context, envelope, file_overview, question_focus, review_order, snapshot
+from . import chat_context, envelope, file_overview, import_links, question_focus, review_order, snapshot
 from .languages import language_for
+from .name_definitions import readable
 from .partial_sources import _attach_citations
 from .privacy import privacy_flags
+from .scope_lookup import MAX_EXCERPT_FILE_BYTES
 from .slicing import physical_lines
 
 _SECONDS = 4.0
@@ -90,22 +92,40 @@ def changes_subject(question, last_question):
     return bool(terms) and asked not in {None, last} and (last is not None or bool(terms & _PROJECT))
 
 
-def _signals(index, paths):
-    """{path: (group, how many other files import its name, lines of code)} of the files read within the limits."""
+def _signals(index, known, permits):
+    """{path: (group, files that import it, project files that it imports, trivial)} of the files read within the limits."""
     deadline, entries, used = time.monotonic() + _SECONDS, {}, 0
-    own = review_order._own_names(paths)
-    group = {path: review_order._group(path, own) for path in paths}
-    for path in sorted(paths, key=lambda path: (group[path], path)):
-        if (used := used + index.entries[path].size) > _MOST_BYTES:
+    own = review_order._own_names(list(known))
+    group = {path: review_order._group(path, own) for path in known}
+    for path in sorted(known, key=lambda path: (group[path], path)):
+        if (used := used + known[path].size) > _MOST_BYTES:
             break
-        entries[path] = index.entries[path]
-    written, trivial = Counter(), {}
+        entries[path] = known[path]
+    words, texts, trivial = {}, {}, {}
     for path, contents in snapshot.scan(index, entries, deadline):
-        if group[path] < 3:  # what the tests import says little about the project
-            stem = PurePosixPath(path).stem.encode("utf-8")
-            written.update({word for line in _IMPORT.findall(contents) for word in _WORD.findall(line)} - {stem} - _NOT_MODULES)
         trivial[path] = review_order._score(path, contents)[0]
-    return {path: (group[path], written[_module_name(path).encode("utf-8")], trivial[path]) for path in trivial}
+        if group[path] >= 3:
+            continue  # what the tests import says little about the project
+        if PurePosixPath(path).suffix.casefold() in import_links.SUFFIXES:
+            texts[path] = snapshot.text_of(contents)[0] or ""
+        else:
+            words[path] = {word for line in _IMPORT.findall(contents) for word in _WORD.findall(line)} - _NOT_MODULES
+    importers, imported = _linked(index, texts, permits)
+    # The import lines of the other languages, Python included, name the modules, and the name of a file is one.
+    names = Counter(_module_name(path).encode("utf-8") for path in words)
+    written = Counter(word for path, found in words.items() for word in found if word != PurePosixPath(path).stem.encode("utf-8"))
+    for path, found in words.items():
+        importers[path], imported[path] = written[_module_name(path).encode("utf-8")], len(found & names.keys())
+    return {path: (group[path], importers[path], imported[path], trivial[path]) for path in trivial}
+
+
+def _linked(index, texts, permits):
+    """(how many files import each one, how many each one imports), from the literal imports and the names of types."""
+    if not texts:
+        return Counter(), Counter()
+    _, manifests = snapshot.project_files(index, import_links.MANIFESTS, permits)
+    edges = import_links.link(texts, import_links.module_names(manifests)).edges
+    return Counter(target for _, target in edges), Counter(source for source, _ in edges)
 
 
 def _module_name(path):
@@ -113,19 +133,20 @@ def _module_name(path):
     return file.parent.name if file.stem in {"__init__", "index", "mod", "lib"} and file.parent.name else file.stem
 
 
-def _key_files(index, paths, limit):
-    """The entry points and the files that the others import the most, the shallow ones first."""
-    signals = _signals(index, paths)
+def _key_files(index, known, permits):
+    """The entry points and the files that most others import or that join the most of them, the shallow ones first."""
+    signals = _signals(index, known, permits)
 
     def value(path):
-        group, importers, trivial = signals[path]
+        group, importers, imported, trivial = signals[path]
         file = PurePosixPath(path)
         entry = _ENTRY.match(file.stem) is not None or file.stem.casefold() == index.repo.name.casefold()
-        return (group, trivial and importers < 2, -(2.5 * entry + math.log2(1 + importers) - 0.4 * len(file.parts)), index.entries[path].size, path)
+        links = math.log2(1 + importers) + math.log2(1 + imported)
+        return (group, trivial and importers < 2, -(2.5 * entry + links - 0.4 * len(file.parts)), known[path].size, path)
 
     found = {}
     for path in sorted(signals, key=value):
-        if signals[path][0] < 3 and index.entries[path].size <= limit:
+        if signals[path][0] < 3:
             found.setdefault(_module_name(path), path)  # one of `Assertions.java` and `Assertions.kt`
     return list(found.values())
 
@@ -180,19 +201,25 @@ def small(index, budget):
 
 def overview(index, revision, budget, question):
     """The README, the folders and the outline of the key files, or None when they cannot be read."""
-    paths = list(index.entries)
+    known = readable(index)
+    paths = list(known)
     try:
         note, readme = _folders(paths), _readme(revision, int(budget * _README_SHARE))
         data, rows = "", ()
         if readme:
             data = chat_context._numbered_source("documento do projeto", {"path": readme[0], "lines": sorted(readme[1].items())})
             rows = ((readme[0], tuple(sorted(readme[1]))),)
+        files, chosen = {}, _key_files(index, known, revision.policy.includes)[:4 * _KEY_FILES]
+        if large := [path for path in chosen[:_KEY_FILES] if known[path].size > MAX_EXCERPT_FILE_BYTES]:
+            note += f"\narquivos centrais grandes demais para as fontes: {', '.join(map(envelope.escape, large))}"
         room = budget - len(note.encode("utf-8")) - len(data.encode("utf-8")) - 2
-        files, chosen = {}, _key_files(index, paths, snapshot.MAX_FILE_BYTES)[:4 * _KEY_FILES]
-        captured = snapshot.read_inventory(index, chosen).files
+        captured = snapshot.read_inventory(index, [path for path in chosen if path in index.entries]).files
         for path in chosen:
-            if path in captured and len(files) < _KEY_FILES and not privacy_flags({path: captured[path]}):
-                files[path] = captured[path]
+            if len(files) == _KEY_FILES:
+                break
+            text = captured.get(path) if path in index.entries else snapshot.oversized_text(index, path, MAX_EXCERPT_FILE_BYTES)[0]
+            if text is not None and not privacy_flags({path: text}):
+                files[path] = text
         while files:
             context = file_overview.select(revision, files, room, question)
             result = context and _attach_citations(context, note, data, rows)

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import claude_code, cli_views, codex, motion, terminal_history, theme
-from .architecture import module_graph
+from .project_graph import module_graph
 from .claims import claim_graph
 from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_param
 from .conversation import Conversation, MAX_PAIRS
@@ -202,13 +202,15 @@ def _search(session: Session, arg, page=1, commit=None):
 
 
 def _architecture(session: Session):
-    with _working("Mapping the Python dependencies"):
+    with _working("Mapping the dependencies"):
         graph = module_graph(session.repo, session.scope, session.data_dir)
     from .architecture_view import blocks
     emit(*blocks(graph, full=not _rich()))
     coverage = dict(graph["coverage"])
     coverage["skipped"] = ({_skip_label(reason): number for reason, number in coverage["skipped"].items()}
                            or word("nenhum")) if "skipped" in coverage else word("nenhum")
+    if not coverage["eligible_python"]:
+        coverage = {key: coverage[key] for key in ("eligible_files", "skipped")}
     limitations = [_safe(text).replace("constam em skipped", "constam em Omitidos") for text in graph["limitations"]]
     _fields({"coverage": coverage, "limitations": limitations})
 

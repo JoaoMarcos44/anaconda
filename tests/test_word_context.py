@@ -1,0 +1,135 @@
+"""Questions in plain words send the functions of the files they are about."""
+import time
+
+import pytest
+
+from anaconda_harness import word_context, word_ranking
+from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+from anaconda_harness.experiment_data import fixture_repository
+
+FILLER = "".join(f"\n\ndef passo_{n}(itens):\n" + f"    itens.append({n})\n" * 12 + "    return itens\n" for n in range(60))
+
+
+def project():
+    return {"loja/expire.py": "import time\n\nLIMIT = 90\n\n\ndef expire_key(db, key):\n    \"\"\"Drop the key.\"\"\"\n    del db[key]\n" + FILLER,
+            "loja/auth.py": "class Login:\n    def check_password(self, password):\n        return password == self.password\n" + FILLER.replace("\n", "\n    ").rstrip(" "),
+            "tests/test_expire.py": "def test_expire():\n    assert expire_key({}, 'expired key')\n" * 9, "web/keys.css": ".key { color: red }\n" * 40,
+            **{f"loja/m{n}.py": f"def outra_{n}():\n    return {n}\n" * 90 for n in range(40)}}
+
+
+def asked(tmp_path, *questions, files=None, budget=32_000):
+    if not (tmp_path / "repo").exists():
+        fixture_repository(tmp_path / "repo", files or project(), "Projeto")
+    talk, source = Conversation(), GitScope(tmp_path / "repo", ".", tmp_path / "p")
+    for question in questions:
+        prompt = talk._prepare(question, ChatSettings(budget=budget), source)[2]
+        talk.approved = True
+        talk.history.append((question, "ok"))
+    return prompt.sources
+
+
+def lines(found, path):
+    return dict(found.lines_by_path)[path]
+
+
+@pytest.mark.parametrize("question", ["como as chaves expiram?", "how are expired keys removed?", "¿cómo expiran las claves?", "when does a key expire?"])
+def test_the_function_that_answers_goes_from_a_file_larger_than_the_budget(tmp_path, question):
+    found = asked(tmp_path, question)
+    assert found.paths[0] == "loja/expire.py" and set(range(6, 9)) <= set(lines(found, "loja/expire.py")) and "del db[key]" in found.text
+    assert found.size_bytes <= 16_000 and found.notes[0].startswith("só uma parte do arquivo, ") and found.notes[0].endswith("loja/expire.py")
+
+
+def test_a_portuguese_question_finds_the_english_name(tmp_path):
+    found = asked(tmp_path, "onde a senha é validada?")
+    assert found.paths[0] == "loja/auth.py" and "def check_password" in found.text
+
+
+def test_a_question_about_tests_reads_them(tmp_path):
+    assert asked(tmp_path, "o que os testes de expiração conferem?").paths[0] == "tests/test_expire.py"
+
+
+def test_words_that_nothing_has_keep_the_previous_route(tmp_path):
+    assert asked(tmp_path, "como o zebralino funciona?").paths
+
+
+def test_a_follow_up_with_another_subject_changes_the_sources(tmp_path):
+    first, second = "como as chaves expiram?", "onde a senha é validada?"
+    assert asked(tmp_path, first, second).paths[0] == "loja/auth.py"
+    for question in ("e se a senha for vazia?", "isso é seguro?", "onde o zebralino fica?", "explique melhor", "por que isso usa password?"):
+        assert asked(tmp_path, first, question).paths[0] == "loja/expire.py", question
+    # A function that the question names stays the subject.
+    for named in ("explique `expire_key`", "o que faz expire_key()?"):
+        assert asked(tmp_path, named, second).paths == ("loja/expire.py",)
+
+
+def test_a_subject_after_a_question_about_the_project_finds_its_files(tmp_path):
+    general = "o que este projeto faz?"
+    overview = asked(tmp_path, general)
+    assert asked(tmp_path, general, "explique como as chaves expiram").paths[0] == "loja/expire.py"
+    for question in ("e como ele funciona?", "explique melhor", "como o zebralino funciona?"):
+        assert asked(tmp_path, general, question).text == overview.text, question
+
+
+@pytest.mark.parametrize("budget", [3_000, 5_000, 9_000, 20_000, 64_000])
+def test_the_budget_holds(tmp_path, budget):
+    found = asked(tmp_path, "como as chaves expiram?", budget=budget)
+    assert found.size_bytes <= budget and (found.paths[0] == "loja/expire.py" or budget < 5_000)
+
+
+def test_a_long_function_shows_the_lines_near_the_words(tmp_path):
+    body = "".join(f"    passo({n})\n" for n in range(900))
+    files = project() | {"loja/expire.py": f"def ciclo(db):\n{body}    db.expire(key)\n{body}    return db\n"}
+    found = asked(tmp_path, "como as chaves expiram?", files=files)
+    assert {1, 902} <= set(lines(found, "loja/expire.py")) and len(lines(found, "loja/expire.py")) < 100
+
+
+def test_each_subject_of_a_question_gets_a_file(tmp_path):
+    files = project() | {f"loja/k{n}.py": "def key_expire():\n    return 'expire key'\n" * 40 for n in range(9)} | {"loja/a_zelda.py": "def zelda():\n    return 1\n"}
+    assert "loja/a_zelda.py" in asked(tmp_path, "como as chaves expiram e a zelda calcula?", files=files).paths
+
+
+def test_a_file_with_a_secret_stays_out_and_is_named(tmp_path):
+    secret = 'k = "ghp_' + "a1B2" * 9 + '"\n'
+    files = project()
+    files["loja/expire.py"] = secret + files["loja/expire.py"]
+    found = asked(tmp_path, "como as chaves expiram?", files=files)
+    assert "loja/expire.py" not in found.paths and "ghp_" not in found.text and "por possível segredo: loja/expire.py" in found.text
+
+
+@pytest.mark.parametrize("question, root, names", [
+    ("how are expired files cached?", "expir", {"expir"}), ("how is the theme chosen?", "them+", {"them+"}), ("como a senha é lida?", "senh+", {"password", "senh+"}),
+    ("how is a table built?", "built", {"build"}), ("como corrigir a cor?", "cor", {"color"}), ("how does the event loop work?", "loop", {"loop"}),
+    ("where is the database opened?", "databas+", {"db", "database"}), ("como o parâmetro é extraído?", "extra", {"extract"}),
+])
+def test_the_beginnings_that_a_word_looks_for(question, root, names):
+    found = next((value for key, value in word_ranking.groups(question).items() if key.startswith(root)), ())
+    assert names <= set(found), word_ranking.groups(question)
+
+
+@pytest.mark.parametrize("question", ["", "?", "o que é isso?", "explique", "é ã ç", "bug", "a b c", "1234", "corrija"])
+def test_questions_with_nothing_to_look_for(question):
+    assert not word_ranking.Matcher(question)
+
+
+def test_a_word_counts_where_a_part_of_a_name_begins():
+    matcher = word_ranking.Matcher("which port does it open?")
+    assert matcher.count(b"port portNumber serverPort SERVER_PORT my_port") == {"port": 5}
+    assert not matcher.count(b"support import report IMPORTANT")
+    assert not word_ranking.Matcher("how is the theme drawn?").count(b"use them") and word_ranking.Matcher("the theme").count(b"Themes theme_x")
+
+
+@pytest.mark.parametrize("piece", ["chave ", "senha senha ", "a", "é", "ação ", "_", "Aa", "coes"])
+def test_long_questions_are_read_fast(piece):
+    started = time.monotonic()
+    question = piece * (32_000 // len(piece))
+    word_ranking.groups(question)
+    word_context.changes_subject("como " + question, "como o cache funciona?", "(trechos sobre a pergunta)" + question)
+    assert time.monotonic() - started < 3
+
+
+def test_a_change_request_reads_the_files_it_is_about(tmp_path):
+    from anaconda_harness import scope_lookup, snapshot
+    fixture_repository(tmp_path / "repo", project(), "Projeto")
+    index = snapshot.inventory(tmp_path / "repo", ".")
+    order = [path for path, _ in word_ranking.ranked(index, index.entries, "melhore a validação da senha").files]
+    assert order[0] == "loja/auth.py" and scope_lookup.exceeds_capture(index, list(index.entries))
