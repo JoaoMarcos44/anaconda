@@ -32,7 +32,7 @@ from .chat_context import (
     _sized,
 )
 from .context_callers import (
-    _called, _definition_alone, _files_naming, _homonyms, _inferred_target, _name_note, _oversized_note, _with_called, _with_companions,
+    _called, _crowd_note, _definition_alone, _files_naming, _homonyms, _inferred_target, _name_note, _oversized_note, _with_called, _with_companions,
     _with_named_callers, _without_secrets,
 )
 from .context_files import (
@@ -465,8 +465,7 @@ def _homonyms_context(index, revision, budget, names, question, *, lookup=_homon
         raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
     context = _with_companions(context, others, budget)
     if total:
-        note = f"nome com {total} definições, aqui só as primeiras e a assinatura de outras (cite o arquivo): {target.leaf}"
-        noted = _attach_citations(context, note, "", ())
+        noted = _attach_citations(context, _crowd_note(total, target.leaf), "", ())
         return noted if noted.size_bytes <= budget else context
     definitions = [(d.path, d.leaf) for d in (target, *(d for d, *_ in others))]
     return _with_notes(context, index, names, definitions, budget)

@@ -172,7 +172,7 @@ Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma r
 Sem análise ativa nem caso selecionado, o console usa a análise mais recente do escopo
 atual em `/achados`, `/relatorio`, `/evidencias`, `/critico`, `/tokens`, `/comparar`,
 `/vinculos`, `/integridade` e `/exportar`, e informa qual foi.
-No terminal, `/evidencias`, `/critico`, `/comparar` e `/tokens` mostram a citação primeiro, com IDs curtos, e deixam os
+No terminal, `/evidencias`, `/critico`, `/comparar`, `/tokens` e `/vinculos` mostram a citação primeiro, com IDs curtos, e deixam os
 selos SHA-256 para `/integridade` e `/exportar`. Em um pipe ou arquivo, a saída continua com todos os campos.
 Para escolher outra, copie o ID exibido em `/historico` e use `/achados AUDIT_ID`.
 O console aceita o formato abreviado, como `audit_1a2b3c4d…`, com ou sem reticências,
