@@ -222,6 +222,7 @@
  "Duração em ms": "Duration in ms",
  "Esta análise não tem citações para comparar.": "This analysis has no quotes to compare.",
  "Esta classe tem lente. Para ativá-la, use /investigar {}. Para registrar um caso, use /caso-criar ARQUIVO_JSON.": "This class has a lens. To activate it, use /investigate {0}. To record a case, use /case-create JSON_FILE.",
+ "Este escopo não tem arquivos Python, e o mapa de dependências ainda cobre só essa linguagem. Use /buscar imports:NOME para seguir os imports das outras.": "This scope has no Python files, and the dependency map covers only that language so far. Use /search imports:NAME to follow the imports of the others.",
  "Este histórico foi gravado por uma versão mais nova do ANACONDA. Execute anaconda update antes de gravar nele.": "A newer version of ANACONDA wrote this history. Run anaconda update before saving to it.",
  "Cobertura da família": "Coverage of the family",
  "Cobertura de envio em {}": "Sending coverage in {0}",

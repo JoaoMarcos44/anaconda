@@ -1260,6 +1260,8 @@
  "{} is a finding. Use /status {} to see it.": "{0} é um achado. Use /estado {1} para ver.",
  "{} is a patch. Use /patches {} to see it, /test {} or /apply {}.": "{0} é um patch. Use /patches {1} para ver, /testar {2} ou /aplicar {3}.",
  "{} is not installed. Install it and check with /doctor.": "{0} não está instalado. Instale e confira com /diagnostico.",
+ "{} more file": "mais {0} arquivo",
+ "{} more files": "mais {0} arquivos",
  "{} more finding": "mais {0} achado",
  "{} more findings": "mais {0} achados",
  "{} must be a list of finding IDs": "{0} precisa ser uma lista de IDs de achados",
@@ -1293,5 +1295,7 @@
  "{}: timed out in {#} s": "{0}: prazo esgotado em {1} s",
  "{}Append @PATH.py to the name to choose a definition.": "{0}Acrescente @CAMINHO.py ao nome para escolher uma definição.",
  "… and {}.": "… e {0}.",
+ "… and {}. Use /report to see all of them.": "… e {0}. Use /relatorio para ver todos.",
+ "… and {}. Use anaconda report {} to see all of them.": "… e {0}. Use anaconda relatorio {1} para ver todos.",
  "≈ {} input tokens": "≈ {0} tokens de entrada"
 }

@@ -48,6 +48,7 @@ _SKIP_WHY = {
     "scope_absent": "a file or directory missing from the commit",
 }
 _LISTED = 5
+_BRIEF_FILES = 6
 
 
 def _skip_label(reason) -> str:
@@ -343,17 +344,20 @@ def _batch_lines(coverage: dict) -> list:
     return [Line(message, "muted")]
 
 
-def _forensic_blocks(result: dict) -> list:
+def _forensic_blocks(result: dict, *, brief: bool = False, one_shot: bool = False) -> list:
+    """The committed files with their structure. A `brief` screen names the first ones and points to the report."""
     evidence = result.get("forensics")
     if not evidence or not evidence["files"]:
         return []
     blocks = [Title("Committed sources", level=2), Field("Languages", _language_summary(evidence["languages"]))]
     if structure := evidence.get("structure"):
         blocks.append(Field("Structure", f"{structure['parsed_files']} parsed · {structure['text_files']} text only"))
-    for item in evidence["files"]:
+    files = evidence["files"][:_BRIEF_FILES] if brief else evidence["files"]
+    for item in files:
         path = _path_label(item["path"])
-        blocks.append(Item(f"{path} · {_safe(item['language'])} · {source_mode(item)} · "
-                           f"{_count(item['lines'], 'line', 'lines')} · SHA-256 {_safe(item['sha256'][:12])}…"))
+        size = tr(_count(item["lines"], "line", "lines"))
+        blocks.append(Item(f"{path} · {_safe(item['language'])} · {size}" if brief else
+                           f"{path} · {_safe(item['language'])} · {source_mode(item)} · {size} · SHA-256 {_safe(item['sha256'][:12])}…"))
         if item["spans"]:
             samples = [f"{_safe(symbol_label(span))} {span['line']}–{span['end_line']}"
                        for span in item["spans"][:4]]
@@ -363,6 +367,10 @@ def _forensic_blocks(result: dict) -> list:
             samples = [f"{_safe(ref['module'])} ({ref['line']})" for ref in imports[:3]]
             others = len(imports) - len(samples) + item.get("omitted_imports", 0)
             blocks.append(Line("    Imports · " + ", ".join(samples) + (tr(f" and {others} more") if others else ""), "muted"))
+    if rest := len(evidence["files"]) - len(files):
+        more = _count(rest, "more file", "more files")
+        blocks.append(Line(f"… and {more}. Use anaconda report {_safe(result['audit_id'])} to see all of them." if one_shot
+                           else f"… and {more}. Use /report to see all of them.", "muted"))
     return blocks
 
 
@@ -539,7 +547,7 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
     elif isinstance(spent, int) and isinstance(budget, int):
         blocks.append(Meter(spent, budget))
     if mixed:
-        blocks += _forensic_blocks(result)
+        blocks += _forensic_blocks(result, brief=True, one_shot=one_shot)
     metrics = result["cyclomatic_complexity"]
     if metrics["functions"]:
         peak = metrics["functions"][0]
