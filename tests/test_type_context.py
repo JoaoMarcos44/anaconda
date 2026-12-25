@@ -192,3 +192,15 @@ def test_a_word_after_an_article_with_many_functions_is_an_ordinary_one(tmp_path
     ordinary = asked(tmp_path, files, "como funciona o path?", budget=200_000)
     assert "return path + 88" in ordinary.text and not ordinary.notes and len(ordinary.paths) == 10
     assert asked(tmp_path, files, "o que faz path?").notes[0].startswith("nome com 9 definições")
+
+
+def test_only_a_file_that_declares_the_class_is_parsed(monkeypatch):
+    parsed = []
+    original = type_context.parse_source
+    monkeypatch.setattr(type_context, "parse_source", lambda source: parsed.append(source) or original(source))
+    for source in ("def abrir(caixa):\n    return caixa.classe\n", "class Outra:\n    caixa = 1\n", "class caixaforte: pass\n", "subclass caixa\n"):
+        assert type_context.types("a.py", source, "caixa") == []
+    assert not parsed
+    for source in ("class caixa: pass\n", "class\tcaixa(A): pass\n", "class \\\n  caixa: pass\n", "if 1:\n    class  caixa[T]: pass\n"):
+        assert [item.name for item in type_context.types("a.py", source, "caixa")] == ["caixa"]
+    assert len(parsed) == 4
