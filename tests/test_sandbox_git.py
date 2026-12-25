@@ -134,7 +134,7 @@ def _exits_within(pid, timeout_s):
             kernel.CloseHandle(handle)
     limit = time.monotonic() + timeout_s
     while time.monotonic() < limit:
-        if not sandbox_git._process_alive(pid):
+        if not processes.process_alive(pid):
             return True
         time.sleep(0.05)
     return False

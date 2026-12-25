@@ -311,7 +311,8 @@ def _held_folder(monkeypatch, folder, errors):
                 error = PermissionError(13, "synthetic")
                 error.winerror = errors[len(calls) - 1]
                 raise error
-    monkeypatch.setattr(processes, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(processes, "_swept", True)
+    monkeypatch.setattr(processes, "os", SimpleNamespace(name="nt", getpid=os.getpid))
     monkeypatch.setattr(processes.tempfile, "TemporaryDirectory", lambda **_: Held())
     return calls
 

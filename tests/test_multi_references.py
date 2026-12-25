@@ -114,15 +114,12 @@ def test_audit_roundtrip_inspection_and_markdown_include_all_references(project,
 
 
 @pytest.mark.parametrize("mutation", [
-    "wrong_line", "wrong_quote", "outside_scope", "not_selected", "invalid_role", "duplicate_primary",
-    "duplicate_reference", "too_many", "not_list", "extra_field", "bool_line",
+    "wrong_quote", "outside_scope", "not_selected", "invalid_role", "not_list", "extra_field", "bool_line",
 ])
 def test_invalid_or_unselected_references_block_entire_audit(project, answer, monkeypatch, capsys, mutation):
     finding = answer["findings"][0]
     refs = finding["references"]
-    if mutation == "wrong_line":
-        refs[0]["line"] = 1
-    elif mutation == "wrong_quote":
+    if mutation == "wrong_quote":
         refs[0]["quote"] = "different text"
     elif mutation == "outside_scope":
         refs[0].update(path="outside.py", line=1, quote="def outside(): pass")
@@ -130,12 +127,6 @@ def test_invalid_or_unselected_references_block_entire_audit(project, answer, mo
         refs[0].update(path="src/skipped.py", line=2, quote="return 99")
     elif mutation == "invalid_role":
         refs[0]["role"] = "invented"
-    elif mutation == "duplicate_primary":
-        refs[0].update(path=finding["path"], line=finding["line"], quote=finding["quote"])
-    elif mutation == "duplicate_reference":
-        refs.append({**refs[0], "role": "source"})
-    elif mutation == "too_many":
-        refs.extend(deepcopy(refs) * 2)
     elif mutation == "not_list":
         finding["references"] = None
     elif mutation == "extra_field":
@@ -145,6 +136,25 @@ def test_invalid_or_unselected_references_block_entire_audit(project, answer, mo
     code, results, error, supplied = audit(project, answer, monkeypatch, capsys, budget=4000)
     assert code == 1 and not results and error
     assert supplied and "src/skipped.py" not in supplied[0]
+
+
+@pytest.mark.parametrize("mutation", ["wrong_line", "duplicate_primary", "duplicate_reference", "too_many"])
+def test_a_wrong_line_number_or_a_repeated_reference_does_not_lose_the_audit(project, answer, monkeypatch, capsys, mutation):
+    finding = answer["findings"][0]
+    expected = deepcopy(finding["references"])
+    refs = finding["references"]
+    if mutation == "wrong_line":
+        refs[0]["line"] = 1
+    elif mutation == "duplicate_primary":
+        refs.append({"role": "context", "path": finding["path"], "line": finding["line"], "quote": finding["quote"]})
+    elif mutation == "duplicate_reference":
+        refs.append({**refs[0], "role": "source"})
+    else:
+        refs.extend(deepcopy(refs) * 2)
+    code, results, error, _ = audit(project, answer, monkeypatch, capsys)
+    assert code == 0, error
+    assert results[0]["findings"][0]["references"] == expected
+    assert bool(results[0]["limitations"]) == (mutation == "wrong_line")
 
 
 def test_identity_preserves_legacy_history_and_distinguishes_reference_sets(project, answer, monkeypatch, capsys):
@@ -185,7 +195,7 @@ def test_identity_preserves_legacy_history_and_distinguishes_reference_sets(proj
     assert [state["state"] for state in states] == ["UNDER_REVIEW", "HYPOTHESIS", "HYPOTHESIS"]
 
 
-def test_eight_distinct_references_are_allowed_but_nine_are_rejected(project, answer, monkeypatch, capsys):
+def test_only_the_first_eight_distinct_references_are_kept(project, answer, monkeypatch, capsys):
     quotes = ["return data.upper()", "data.upper()", "upper()", "return data", "data.upper", "return", "data", "upper"]
     references = [{"role": "context", "path": "src/consumer.py", "line": 2, "quote": quote} for quote in quotes]
     answer["findings"][0]["references"] = references
@@ -193,8 +203,9 @@ def test_eight_distinct_references_are_allowed_but_nine_are_rejected(project, an
     assert code == 0, error
     assert len(results[0]["findings"][0]["references"]) == 8
     references.append({"role": "context", "path": "src/consumer.py", "line": 2, "quote": "()"})
-    code, results, _, _ = audit(project, answer, monkeypatch, capsys)
-    assert code == 1 and not results
+    code, results, error, _ = audit(project, answer, monkeypatch, capsys)
+    assert code == 0, error
+    assert results[0]["findings"][0]["references"] == references[:8]
 
 
 def test_references_use_committed_lines_not_dirty_worktree(project, answer, monkeypatch, capsys):
