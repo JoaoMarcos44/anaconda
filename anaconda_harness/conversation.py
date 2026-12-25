@@ -370,7 +370,7 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     for paths in filter(None, (about, order)):
         files = snapshots.read_inventory(index, paths).files
         # One file with a possible secret does not block a large scope: it stays out, and the model is told so.
-        files, omitted = _without_secrets(files) if large else (files, "")
+        files, omitted = _without_secrets(files) if large or general else (files, "")
         notes = "\n".join(filter(None, (note, omitted)))
         available = budget - (len(notes.encode("utf-8")) + 1 if notes else 0)
         if available < len(render({}).encode("utf-8")):

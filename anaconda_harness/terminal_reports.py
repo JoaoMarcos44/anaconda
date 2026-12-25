@@ -383,12 +383,18 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
     rows = [("Achados", report_ui.count_spans(findings))]
     if isinstance(coverage.get("scanned"), list):
         rows.append(("Arquivos", (("", tr(_count(len(coverage["scanned"]), "arquivo analisado", "arquivos analisados"))),)))
+    sent, eligible = coverage.get("submitted"), result.get("eligible_count")
+    partial = bool(sent) and isinstance(sent, list) and type(eligible) is int and len(sent) < eligible
+    if partial:
+        rows.append(("Arquivos", (("", tr(f"{len(sent)} enviados de {eligible} do escopo")),)))
     rows += [("Repositório", (("", _path_label(result.get("repository"))),)),
              ("Commit", (("", _safe(str(result.get("commit"))[:12])),)),
              ("Escopo", (("", tr_field("Escopo", _path_label(result.get("scope")))[1]),)),
              ("Método", (("", tr(_method(result))),))]
     blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows, fit=("Repositório",))]
     blocks += _batch_lines(coverage)
+    if partial:
+        blocks.append(Line("A revisão leu só uma parte do escopo. Repita a auditoria para ler o próximo lote: o que já foi enviado fica para o fim.", "muted"))
     blocks += _forensic_blocks(result)
     if not findings:
         return blocks + [Line(""), Note("Nenhuma observação registrada. A ausência de observações não comprova "

@@ -158,3 +158,21 @@ def test_a_license_is_not_code(tmp_path):
 
 def test_a_word_is_not_a_part_of_another():
     assert review_order._score("a.java", b"opens com.google.gson;\nrunning = 'a' + b;\nwhereas = 1;\n" * 9)[1] < 1
+
+
+def test_the_report_says_that_a_part_was_read(monkeypatch):
+    from anaconda_harness import terminal_reports, theme
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    report = {"audit_id": "audit_1", "findings": [], "repository": "/r", "commit": "a" * 40, "scope": ".", "coverage": {"submitted": ["a.py", "b.py"]}}
+    text = lambda **more: theme.render_text(terminal_reports._report_blocks(report | more), theme.Mode(rich=False, width=200))
+    partial = text(eligible_count=9)
+    assert "2 enviados de 9 do escopo" in partial and "Repita a auditoria para ler o próximo lote" in partial
+    assert "enviados" not in text(eligible_count=2) and "próximo lote" not in text() and "próximo lote" not in text(eligible_count=9, coverage={"scanned": ["a.py"]})
+
+
+def test_the_next_review_reads_the_next_files(tmp_path):
+    fixture_repository(tmp_path / "repo", project() | {"app/z_rede.py": SHELL}, "Ordem")
+    index = snapshot.inventory(tmp_path / "repo", ".")
+    first = run(tmp_path)["selected"]
+    second = review_order.ordered(index, list(index.entries), {path: index.entries[path].oid for path in first}, {})
+    assert not set(second[:20]) & set(first) and set(second[-len(first):]) == set(first)

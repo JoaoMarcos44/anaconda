@@ -121,3 +121,11 @@ def test_long_questions_are_classified_fast(piece):
     started = time.monotonic()
     project_context.kind(piece * 30_000)
     assert time.monotonic() - started < 2
+
+
+def test_a_secret_does_not_block_a_general_question_about_a_part_of_the_scope(tmp_path):
+    secret = 'k = "ghp_' + "a1B2" * 9 + '"\n'
+    files = {f"loja/m{n}.py": code(n) * 3 for n in range(12)} | {"loja/a_rede.py": SHELL + secret, "loja/rede.py": SHELL}
+    found = asked(tmp_path, "tem algum bug?", files)
+    assert found.paths[0] == "loja/rede.py" and "ghp_" not in found.text and "loja/a_rede.py" not in found.paths
+    assert any("possível segredo: loja/a_rede.py" in note for note in found.notes)
