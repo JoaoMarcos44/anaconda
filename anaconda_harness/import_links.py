@@ -73,6 +73,9 @@ _TYPE_ONLY = re.compile(r"[ \t]*(?:import|export)[ \t]+type\b(?![ \t]*(?:from\b|
 _FROM = re.compile(r"\bfrom\b|;[ \t]*$")
 
 
+_MOST_NESTED = 24  # types or modules one inside the other
+
+
 class Links(NamedTuple):
     edges: dict[tuple[str, str], bool]  # (file, file or Go folder with a final "/") -> whether it is only a deferred import
     files: Counter  # suffix -> files that were read
@@ -366,7 +369,7 @@ def _rust(files, _tree):
 
     def module(root, names):
         """The file of the longest known module, as in `crate::routing::Router`."""
-        for end in range(len(names), 0, -1):
+        for end in range(min(len(names), _MOST_NESTED), 0, -1):
             base = posixpath.join(root, *names[:end])
             for option in (base + ".rs", base + "/mod.rs"):
                 if option in files:
@@ -382,21 +385,24 @@ def _rust(files, _tree):
                 target = next((o for o in (f"{folder}/{match[1]}.rs".lstrip("/"), f"{folder}/{match[1]}/mod.rs".lstrip("/")) if o in files), None)
                 if target:
                     yield path, target, False
-        inside = []  # the braces that are open, with the name of the ones of `mod name { }`
+        inside, held = [], []  # the braces that are open, and the names of the ones of `mod name { }`
         for match in _RUST_USE.finditer("\n".join(rows)):
             if match[1] is None:
                 if match[0] != "}":
                     inside.append(match[2])
-                elif inside:
-                    inside.pop()
+                    held += [match[2]] if match[2] else []
+                elif inside and inside.pop():
+                    held.pop()
                 continue
+            if len(held) > _MOST_NESTED:
+                continue  # text made to be slow
             for names in _use_tree(match[1]):
                 if names[0] == "crate" and root is not None:
                     yield path, module(root, names[1:]), False
                 elif names[0] in {"self", "super"} and root is not None:
                     up = sum(1 for name in names if name == "super")
                     rest = [name for name in names if name not in {"self", "super"}]
-                    now = [*here, *filter(None, inside)]
+                    now = [*here, *held]
                     yield path, module(root, [*now[:max(0, len(now) - up)], *rest]), False
                 elif names[0] in crates and crates[names[0]] != root:
                     yield path, module(crates[names[0]], names[1:]), False
@@ -490,7 +496,7 @@ def _declarations(suffix, rows):
             elif match[0] == "}":
                 if stack:
                     stack.pop()
-            else:
+            elif len(stack) <= _MOST_NESTED:
                 outer = ".".join(filter(None, stack))
                 if match[1] != "namespace":
                     pending = match[2]

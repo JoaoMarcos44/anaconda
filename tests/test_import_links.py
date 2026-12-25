@@ -121,7 +121,8 @@ def test_broken_files_make_no_error(suffix, text):
 
 
 @pytest.mark.parametrize("suffix", sorted(import_links.SUFFIXES))
-@pytest.mark.parametrize("piece", ["{", "a.", "use a::{", "import type ", "Aa::", "A\\", " ", "\n", "import a.b.", "class A ", "func (", "\t", "public static "])
+@pytest.mark.parametrize("piece", ["{", "a.", "use a::{", "import type ", "Aa::", "A\\", " ", "\n", "import a.b.", "class A ", "func (", "\t", "public static ", "mod t {\nuse super::a;\n",
+                                   "class A {\n", "namespace A {\n", "use a::b;\n", "package a\n", "type (\n", "require 'a/b'\n", "import './a';\n", "#include \"a.h\"\n"])
 def test_long_files_are_read_fast(suffix, piece):
     started = time.monotonic()
     import_links.link({f"a{suffix}": piece * (200_000 // len(piece)), f"b{suffix}": "class A {}\n"})
