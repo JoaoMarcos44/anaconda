@@ -349,7 +349,7 @@ def test_claude_code_reuses_conversation_transport(environment):
     repo, profile = environment
     calls = []
 
-    def complete(prompt, model, *, authorized=False):
+    def complete(prompt, model, *, authorized=False, retries=0):
         calls.append(authorized)
         return Reply(GOOD, None, {"requested_model": model, "reported_model": model})
 

@@ -225,3 +225,26 @@ def test_shortening_is_quick():
         start = time.perf_counter()
         error_text.shortened(text, 8_000)
         assert time.perf_counter() - start < 3.0, text[:20]
+
+
+@pytest.mark.parametrize("width", [40, 48, 60, 72, 80])
+@pytest.mark.parametrize("text, path, line", [
+    ('Traceback (most recent call last):\n  File "C:\\Users\\Ana Maria\\Documentos\\projetos\\loja\\src\\loja\\caixa.py", line 12, in fechar\n    z = x + 77\nTypeError: x', CAIXA, 12),
+    ("C:\\Users\\Ana Maria\\Documentos\\projetos\\loja\\Loja\\Venda.cs(8,13): error CS0103: The name 'x' does not exist in the current context", CS_PATH, 8),
+])
+def test_a_path_that_the_width_of_the_window_broke(project, text, path, line, width):
+    broken = "\n".join(part[start:start + width] for part in text.split("\n") for start in range(0, len(part), width))
+    found = prepared(project, broken)[2].sources
+    assert found.paths == (path,) and line in found.lines_by_path[0][1]
+
+
+def test_lines_that_only_share_a_width_stay_apart():
+    same = "src/loja/caixa.py:7: error: a coisa deu errado\n" * 3
+    assert [(place.path, place.line) for place in error_text.written(same)] == [("src/loja/caixa.py", 7)] * 3
+
+
+def test_wide_lines_are_joined_quickly():
+    for line in ("/" * 990, "C:\\" * 330, "a/b " * 240, "File \"" * 140, "(" * 990, "a:1,1" * 190):
+        start = time.perf_counter()
+        list(error_text.written("\n".join([line] * 400)))
+        assert time.perf_counter() - start < 3.0, line[:10]

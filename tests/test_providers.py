@@ -53,7 +53,7 @@ def test_claude_code_receives_the_consent_of_the_caller(monkeypatch, authorized)
     monkeypatch.setattr(claude_code, "complete", lambda prompt, model, **options: (
         seen.append((prompt, model, options)), Reply("answer", None, {"reported_model": "m"}))[1])
     reply = providers.get("claude-code").complete("question", "m", authorized=authorized, schema=Path("schema.json"))
-    assert seen == [("question", "m", {"authorized": authorized})]
+    assert seen == [("question", "m", {"authorized": authorized, "retries": 2})]
     assert reply.execution["identity_status"] == "matched"
 
 

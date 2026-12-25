@@ -260,7 +260,7 @@ def test_cache_duration_matches_simulated_receipt(tmp_path, monkeypatch, capsys,
         execution.update(elapsed_ms=37, provider_calls=0, simulated=True)
         return "Resposta local.", None
 
-    def claude(prompt, model, *, authorized):
+    def claude(prompt, model, *, authorized, retries=0):
         assert authorized
         return Reply("Resposta local.", None, {"elapsed_ms": 37, "provider_calls": 0, "simulated": True})
 

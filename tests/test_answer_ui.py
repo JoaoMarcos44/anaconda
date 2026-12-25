@@ -85,7 +85,7 @@ def test_the_cells_of_a_row(line, cells):
 def test_a_table_becomes_a_list_in_a_narrow_terminal():
     narrow = theme.Mode(rich=True, color=True, width=30)
     lines = shown("| Arquivo | Problema | Linha |\n|---|---|---|\n| src/loja.py | aceita desconto acima de cem | 12 |\n| b.py | | 3 |", narrow).splitlines()
-    assert lines == ["  src/loja.py", "    Problema: aceita desconto", "      acima de cem", "    Linha: 12", "", "  b.py", "    Linha: 3"]
+    assert lines == ["  Arquivo", "  src/loja.py", "    Problema: aceita desconto", "      acima de cem", "    Linha: 12", "", "  b.py", "    Linha: 3"]
 
 
 def test_every_word_of_a_wide_table_stays():

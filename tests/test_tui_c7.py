@@ -324,10 +324,9 @@ def test_login_check_timeout_is_neutral_with_its_own_deadline(monkeypatch):
 
 
 def test_rate_limit_and_failure_during_conversation():
-    raw = ("O Codex registrou uma falha durante a revisão. O provedor informou um limite de uso. "
-           "Confira a cota antes de repetir a auditoria.")
-    assert display.human_error(raw, console=True) == (
-        "Limite de uso do Codex atingido. Tente mais tarde ou use /provedor claude-code.")
+    raw = "Você atingiu o limite de uso do seu plano no Codex. Ele volta às 23:20. Para continuar agora, use /provedor claude-code."
+    assert display.human_error(raw, console=True) == raw
+    assert display.human_error(raw, console=False) == raw.replace("/provedor", "--provider")
     failure = "O Codex registrou uma falha durante a revisão. O provedor recusou a solicitação."
     shown = display.human_error(failure, console=True, conversation=True)
     assert "conversa" in shown and "revisão" not in shown and "auditoria" not in shown

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from anaconda_harness import claude_code, codex
+from anaconda_harness import claude_code, codex, codex_failures
 from anaconda_harness.circuit_breaker import CircuitBreaker
 from anaconda_harness.conversation import ChatSettings, Prompt
 from anaconda_harness.ledger import audit_attempt, recent_attempts
@@ -434,9 +434,9 @@ def test_privacy_gate_precedes_circuit_and_sends_nothing(client):
 
 
 def test_service_classification_preserves_specific_rejections():
-    assert codex._failure("error", "HTTP 503 Service Unavailable").kind == "service_unavailable"
-    assert codex._failure("error", "HTTP 401 Unauthorized").kind == "authentication_rejected"
-    assert codex._failure("error", "HTTP 400 Bad Request").kind == "provider_error"
+    assert codex_failures.of_message("HTTP 503 Service Unavailable", "error").kind == "service_unavailable"
+    assert codex_failures.of_message("HTTP 401 Unauthorized", "error").kind == "authentication_rejected"
+    assert codex_failures.of_message("HTTP 400 Bad Request", "error").kind == "provider_error"
     with pytest.raises(ProviderError) as exc:
         claude_code._refusal({"api_error_status": 503})
     assert exc.value.kind == "service_unavailable"

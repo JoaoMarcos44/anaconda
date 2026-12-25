@@ -84,7 +84,7 @@ def test_a_newer_codex_says_what_to_do(tmp_path, monkeypatch):
     with pytest.raises(ProviderError) as caught:
         codex.verified_binary()
     text, digest = str(caught.value), hashlib.sha256(b"MZ00nova").hexdigest()
-    assert text == ("Este ANACONDA ainda não reconhece a versão instalada de Codex. Use /update ou instale a versão 0.180.0. "
+    assert text == ("Este ANACONDA ainda não reconhece a versão instalada de Codex. Use /update ou rode npm install -g @openai/codex@0.180.0 em um terminal. "
                     f"Para usar a versão instalada, confira o SHA-256 {digest} na distribuição oficial e configure ANACONDA_CODEX_SHA256. Nada foi enviado.")
     assert "Use anaconda update ou" in display.human_error(text, console=False) and display.human_error(text, console=True) == text
     monkeypatch.setattr(executables, "os", SimpleNamespace(name="nt", environ={"ANACONDA_CODEX_SHA256": digest}))
@@ -93,6 +93,21 @@ def test_a_newer_codex_says_what_to_do(tmp_path, monkeypatch):
     with pytest.raises(ProviderError) as caught:
         codex.verified_binary()
     assert display.human_error(str(caught.value), console=True).endswith("Comum após atualizar o Codex. Nada foi enviado. Veja /diagnostico.")
+
+
+@pytest.mark.parametrize("system, command", [("nt", "rode setx ANACONDA_CLAUDE_CODE_SHA256 {} e abra o ANACONDA em um terminal novo"), ("posix", "rode export ANACONDA_CLAUDE_CODE_SHA256={} e abra o ANACONDA de novo")])
+@pytest.mark.parametrize("pin", [None, "x"])
+def test_a_client_without_a_known_checksum_says_how_to_check_it(tmp_path, monkeypatch, system, command, pin):
+    if system == "posix" and sys.platform != "linux":
+        pytest.skip("the header of a program depends on the system")
+    binary = tmp_path / "claude"
+    binary.write_bytes({"nt": b"MZ00", "posix": b"\x7fELF"}[system] + b"x")
+    monkeypatch.setattr(executables, "os", SimpleNamespace(name=system, environ={} if pin is None else {"ANACONDA_CLAUDE_CODE_SHA256": pin}))
+    with pytest.raises(ProviderError) as caught:
+        executables.verified(str(binary), "ANACONDA_CLAUDE_CODE_SHA256", "Claude Code")
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    assert command.format(digest) in str(caught.value)
+    assert "Compare este SHA-256 com o manifesto oficial" in str(caught.value) and caught.value.kind == "binary_integrity"
 
 
 def test_the_newest_release_is_in_the_list():
@@ -307,6 +322,12 @@ def test_a_folder_in_use_for_a_moment_does_not_lose_the_answer(tmp_path, monkeyp
     with processes.temporary_workdir(prefix="fixture-") as folder:
         assert folder == str(tmp_path)
     assert len(calls) == 5
+    calls, later, now = _held_folder(monkeypatch, tmp_path, [32] * 9), [], iter(range(100))
+    monkeypatch.setattr(processes, "atexit", SimpleNamespace(register=lambda *call, **_: later.append(call[1])))
+    monkeypatch.setattr(processes, "time", SimpleNamespace(monotonic=lambda: next(now), sleep=lambda _: None))
+    with processes.temporary_workdir(prefix="fixture-"):  # an antivirus holds it: the answer goes on, and the folder goes at the end
+        pass
+    assert later == [str(tmp_path)] and len(calls) < 5
     calls = _held_folder(monkeypatch, tmp_path, [2])
     with pytest.raises(PermissionError), processes.temporary_workdir(prefix="fixture-"):
         pass
