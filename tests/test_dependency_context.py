@@ -125,6 +125,18 @@ def test_the_links_of_a_folder(tmp_path):
     assert text == ["loja/", "Usada por", "app.py  (importa 2 arquivos)", "Usa de fora", "util/texto.py  (importado por 1 arquivo)", "Mais importados dentro dela", "loja/base.py  (importado por 1 arquivo)"]
 
 
+def test_the_folder_above_is_imported_without_its_name(tmp_path):
+    from anaconda_harness.project_graph import module_graph
+    files = {"index.js": "module.exports = require('./lib/loja');\n", "lib/loja.js": "exports.total = 1;\n", "lib/web/index.ts": "export const a = 1;\n", "lib/web/telas/b.ts": "// index\n\nimport { a } from '..';\nconst index = a;\n",
+             "exemplos/venda/index.js": "// index\nconst fs = require('fs');\nconst loja = require('../../');\nlet index = 0;\n", "test/loja.js": "const loja = require('..');\n", "test/outro.js": "const index = require('./loja');\n"}
+    fixture_repository(tmp_path / "repo", files, "Projeto")
+    links = dependency_context.both(tmp_path / "repo", ".", tmp_path / "p", "index.js")
+    assert links["importers"] == [("exemplos/venda/index.js", [3]), ("test/loja.js", [1])] and links["imports"] == ["lib/loja.js"]
+    assert dependency_context.both(tmp_path / "repo", ".", tmp_path / "p", "lib/web/index.ts")["importers"] == [("lib/web/telas/b.ts", [3])]
+    edges = module_graph(tmp_path / "repo", ".", tmp_path / "p")["other_languages"]["edges"]
+    assert sum(edge["target"] == "index.js" for edge in edges) == 2 and len(edges) == 5
+
+
 def test_a_name_of_a_file_is_not_of_a_folder_with_other_things(tmp_path, monkeypatch, capsys):
     from anaconda_harness.terminal import Session
     monkeypatch.setenv("ANACONDA_LANG", "pt")

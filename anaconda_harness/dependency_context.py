@@ -5,6 +5,7 @@ links come from the imports, as in `/arquitetura`, and the sources are the lines
 """
 from __future__ import annotations
 
+import posixpath
 import time
 from pathlib import PurePosixPath
 from typing import NamedTuple
@@ -303,10 +304,17 @@ def _edges(index, known, texts, names, paths):
     return edges
 
 
+def _folder_of(path, module, target):
+    """Whether an operand without a name, as `../..`, is the folder of the target, which is its `index`."""
+    return not module.strip("./") and PurePosixPath(target).stem == "index" and (
+        posixpath.normpath(posixpath.join(posixpath.dirname(path), module)) == (posixpath.dirname(target) or "."))
+
+
 def _evidence(path, source, target, declared, words):
     """The lines of a file that import the target or, in the languages where a name is enough, that use one of its types."""
     lines, title = physical_lines(source), re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(map(re.escape, sorted(words)))})(?![A-Za-z0-9])")
-    found = [number for number, module in _references(path, source) if number <= len(lines) and (title.search(module) or title.search(lines[number - 1]))]
+    found = [number for number, module in _references(path, source) if number <= len(lines) and (
+        title.search(module) or title.search(lines[number - 1]) or _folder_of(path, module, target))]
     if not found:
         names = _types(target, declared) or words
         used = re.compile(rf"(?<![\w$])(?:{'|'.join(map(re.escape, sorted(names, key=len, reverse=True)))})(?![\w$])")
