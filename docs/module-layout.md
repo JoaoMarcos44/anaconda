@@ -82,7 +82,9 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Recognize two ordinary words as functions, in a comparison or a patch request | `plain_names.py` |
 | Find what a short question such as `quem chama?` is about | `follow_up.py` |
 | Send the lines that a question cites | `line_context.py` |
-| Read the places of a pasted error in the way that each tool writes them | `error_places.py` |
+| Read the places, the code and the functions in the text of a pasted error, or shorten a long one | `error_text.py` |
+| Find the places of a pasted error in the commit and send the code around them | `error_places.py` |
+| Find the lines that give a value to a name, for `qual é a porta padrão?` | `value_lines.py` |
 | Say why a cited file is not in the sources | `cited_files.py` |
 | Take a finding of a saved review to a question or a patch request | `finding_request.py` |
 | Answer when or by whom a function or a file was changed | `name_history.py` |
@@ -145,6 +147,7 @@ Saving a completed audit still records its metrics in the same transaction as th
 | Show the excerpt of `/fatiar` | `terminal_slice.py` |
 | Draw the Markdown of an answer and number its code blocks | `answer_ui.py` |
 | Put text in the clipboard of Windows, macOS or Linux | `clipboard.py` |
+| Keep a pasted text in one piece in the Windows console | `windows_input.py` |
 | Inspect a prompt preview, a source confirmation or cache use | `terminal_chat.py` |
 | Change the provider, the model, the effort, the focus or the size limit | `review_options.py` |
 | Choose the interface language or translate a message | `i18n.py`, with the texts in `ui_pt.json` and `ui_en.json` |
