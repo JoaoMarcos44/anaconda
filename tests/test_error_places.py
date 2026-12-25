@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from anaconda_harness import error_places
+from anaconda_harness import error_places, error_text
 from anaconda_harness.cited_files import NotCommitted
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.experiment_data import fixture_repository
@@ -83,7 +83,7 @@ def test_another_error_brings_other_sources_and_a_question_about_it_keeps_them(p
     first = f"x\n    at resto ({ROOT}web\\total.js:7:15)\n    at abrir ({ROOT}src\\loja\\caixa.py:7:1)"
     assert prepared(project, first, chat)[2].sources.paths == (JS_PATH, CAIXA)
     assert prepared(project, "e como eu evito isso?", chat)[2].sources.paths == (JS_PATH, CAIXA)
-    other = prepared(project, first.replace("total.js:7", "total.js:2").replace("caixa.py:7", "caixa.py:12"), chat)[2].sources
+    other = prepared(project, first.replace("resto (", "soma (").replace("total.js:7", "total.js:2").replace("abrir (", "fechar (").replace("caixa.py:7", "caixa.py:12"), chat)[2].sources
     assert "a + b" in other.text and "x + 77" in other.text and "a % b" not in other.text
 
 
@@ -150,6 +150,78 @@ def test_a_question_stays_as_it_is(project, question):
 def test_a_long_text_is_quick():
     for text in ("a/" * 30_000, "C:\\" * 20_000, "a.b" * 20_000, "\n".join(["x" * 999 + ".py"] * 60), "at " * 20_000, " " * 60_000, "File \"" * 10_000, ("a.py:1:" * 140 + "\n") * 60, ("w." * 499 + "\n") * 60):
         start = time.perf_counter()
-        list(error_places._written(error_places.without_shell(text)))
-        error_places._MESSAGE.search(text), error_places._SETUP.search(text), error_places._ANY_FILE.sub("", text)
+        list(error_text.written(error_text.without_shell(text)))
+        error_text.MESSAGE.search(text), error_text.SETUP.search(text), error_text.ANY_FILE.sub("", text)
         assert time.perf_counter() - start < 2.0, text[:20]
+
+
+MOVED = [
+    ('Traceback (most recent call last):\n  File "{path}", line 19, in fechar\n    z = x + 77\nTypeError: x', CAIXA, 12, 19),
+    ('Traceback (most recent call last):\n  File "{path}", line 19, in fechar\nTypeError: x', CAIXA, 11, 19),
+    ("    def test_a():\n>       z = x + 77\nE       TypeError: x\n\n{path}:19: TypeError\n", CAIXA, 12, 19),
+    ("{path}:17\n  const sobra = a % b;\n        ^\n\nTypeError: x\n    at resto ({path}:17:15)", JS_PATH, 7, 17),
+    ("TypeError: x\n    at Object.resto ({path}:17:15)", JS_PATH, 6, 17),
+    ("{path}:17:5 - error TS2322: x\n\n17   const sobra = a % b;\n     ~~~~~", JS_PATH, 7, 17),
+    ("      16 |\n    > 17 |   const sobra = a % b;\n         |   ^\n\n      at resto ({path}:17:21)", JS_PATH, 7, 17),
+    ("{path}:19: error: cannot find symbol\n        return a % b;\n               ^", JAVA_PATH, 9, 19),
+    ("x\n\tat com.loja.Caixa.resto(Caixa.java:19)", JAVA_PATH, 8, 19),
+    ("Unhandled exception. x\n   at Loja.Venda.Resto(Int32 a, Int32 b) in {path}:line 88", CS_PATH, 7, 88),
+]
+
+
+@pytest.mark.parametrize("folder", ["", ROOT])
+@pytest.mark.parametrize("text, path, line, typed", MOVED)
+def test_the_code_of_the_error_finds_its_line_in_the_commit(project, text, path, line, typed, folder):
+    found = prepared(project, text.replace("{path}", folder + path.replace("/", "\\")))[2].sources
+    assert found.paths == (path,) and line in found.lines_by_path[0][1] and found.size_bytes < 1_200
+    assert f"linhas do erro que ficam em outro lugar no commit: {typed} → {path}:{line}" in found.notes
+
+
+def test_code_that_the_commit_does_not_have_is_said(project):
+    text = f'Traceback (most recent call last):\n  File "{ROOT}src\\loja\\caixa.py", line 12, in fechar\n    z = x + 99\nTypeError: x'
+    found = prepared(project, text)[2].sources
+    assert found.notes == ("linhas do erro colado: src/loja/caixa.py:12", "lugares em que o erro mostra um código que o commit não tem: src/loja/caixa.py:12") and "x + 77" in found.text
+
+
+@pytest.mark.parametrize("line, code, name, expected", [
+    ("\tat com.loja.Caixa.resto(Caixa.java:9)", "", "Caixa.resto", 9), ("    at async Caixa.fechar (C:\\loja\\web\\total.js:9:1)", "", "Caixa.fechar", 9), ("C:/loja/a.rb:9:in 'A::Caixa#fechar?': x", "", "Caixa.fechar?", 9),
+    ("C:/loja/a.rb:9:in `block in fechar'", "", "fechar", 9), ("main.go:9:2: undefined: x", "", "", 9), ("loja/pkg.(*Caixa).Fechar(0x1)\n\tC:/loja/a.go:9 +0x1a", "", "Caixa.Fechar", 9),
+    ('  File "a.py", line 9, in <module>\n    main()', "main()", "", 9), ('  File "a.py", line 9, in f\n  File "b.py", line 8, in g', "", "f", 9), ("a.rs:9:5\n  |\n9 |     let x = 1;\n  |  ^", "let x = 1;", "", 9),
+])
+def test_the_code_and_the_function_that_an_error_shows(line, code, name, expected):
+    place = next(error_text.written(line))
+    assert (place.line, place.code, place.name) == (expected, code, name)
+
+
+def recursion(times):
+    return "Traceback (most recent call last):\n" + f'  File "{ROOT}src\\loja\\caixa.py", line 7, in abrir\n    y = x + 11\n' * times + "RecursionError: maximum recursion depth exceeded"
+
+
+def test_a_long_error_keeps_its_start_its_end_and_each_kind():
+    kinds = [f"src\\a{n}.cs({n + 1},5): error CS{1000 + n}: x" for n in range(20)]
+    text = "o que houve?\n\n" + "\n".join(["Compilando..."] + [f"src\\b{n}.cs({n + 1},5): error CS0103: O nome 'x{n}' não existe" for n in range(700)] + kinds + ["COMPILAÇÃO COM FALHA.", "    720 Erro(s)"])
+    shorter, left_out = error_text.shortened(text, 8_000)
+    assert len(shorter.encode()) <= 8_000 and shorter.startswith("o que houve?\n\nCompilando...") and shorter.endswith("    720 Erro(s)") and all(kind in shorter for kind in kinds)
+    assert left_out > 600 and shorter.count("CS0103") == 11 and shorter.count("\n") + 1 + left_out == text.count("\n") + 1 + shorter.count("[… ")
+
+
+@pytest.mark.parametrize("text", ["def f():\n    return 1\n" * 4_000, "explique o que é uma falha " * 800, "ValueError: x\n" * 20, "", "ValueError: x"])
+def test_other_texts_are_not_shortened(text):
+    assert error_text.shortened(text, 8_000) == (text, 0)
+
+
+def test_a_line_without_end_is_cut():
+    shorter, left_out = error_text.shortened("C:\\loja\\a.min.js:1\n" + "x" * 500_000 + "\n   ^\nTypeError: x is not a function", 8_000)
+    assert left_out == 0 and len(shorter) < 1_200 and shorter.endswith("TypeError: x is not a function")
+
+
+def test_a_recursion_still_finds_its_function(project):
+    shorter, left_out = error_text.shortened(recursion(900), 8_000)
+    assert left_out > 1_700 and len(shorter) < 3_000 and prepared(project, shorter)[2].sources.paths == (CAIXA,)
+
+
+def test_shortening_is_quick():
+    for text in ("ValueError: x\n" + "a/b.py:1: " * 60_000, "ValueError: x\n" * 60_000, "ValueError: '" + "\"" * 300_000, "\n".join(f"E{n}rror: a.py:{n}" for n in range(40_000)) + "\nValueError: x"):
+        start = time.perf_counter()
+        error_text.shortened(text, 8_000)
+        assert time.perf_counter() - start < 3.0, text[:20]

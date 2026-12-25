@@ -66,3 +66,13 @@ def test_a_file_that_is_not_in_the_commit(console, request_text, message):
     with pytest.raises(ValueError, match=message):
         console.session.execute(request_text)
     assert not console.sent
+
+
+def test_a_long_error_goes_without_its_repetition(console, capsys):
+    console = console(["O nome mudou."])
+    failures = "".join(f"_____ test_{n} _____\n>       assert desconto(100, 10) == 80\nE       assert 90.0 == 80\n\ntests\\test_preco.py:5: AssertionError\n\n" for n in range(900))
+    console.session.execute("por que falhou?\n\n" + TRACE + "\n\n" + failures + "FAILED tests/test_preco.py::test_desconto - assert 90.0 == 80\n900 failed in 3.21s")
+    (prompt, patch), out = console.sent[0], capsys.readouterr().out
+    assert not patch and "por que falhou?" in prompt and "'NoneType' and 'int'" in prompt and "900 failed in 3.21s" in prompt and "@@ loja/preco.py" in prompt
+    assert len(prompt) < 12_000 and prompt.count("tests\\\\test_preco.py:5") < 30 and "lines left out …]" in prompt
+    assert "The pasted error has 5,411 lines." in out and "Raise /budget to send more" in out

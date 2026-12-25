@@ -72,6 +72,8 @@ def groups(question):
             continue
         root = _root(term, latin)
         names = {root, *words.short.get(root.removesuffix("+"), ()), *words.short.get(term, ())}
+        if term.endswith(("ies", "ied")) and len(term) > 5:
+            names.add(term[:-3] + "y")  # `retries` finds `retryCount`
         for size in range(len(term), 2, -1):
             if english := words.english.get(term[:size]):
                 # A short entry only matches a word of nearly its size: `cor` is not `corrigir`.
@@ -120,7 +122,7 @@ class Matcher:
 def _pattern(names):
     """`expir` in `expireKey`, `isExpired` and `KEY_EXPIRED`. A final `+` asks for one more letter: `them+` finds `theme`."""
     forms = []
-    for name in names:
+    for name in (*names, *(name[:-1] + "ie" for name in names if len(name) > 4 and name.endswith("y") and name[-2] not in "aeou")):  # and `retry` finds `MAX_RETRIES`
         if not name.islower():
             forms.append(name)
             continue
@@ -169,7 +171,7 @@ def _title(file):
 
 def ranked(index, known, question):
     """The files that a question is about. None when there is nothing to look for, or no time to read them."""
-    matcher, tests = Matcher(question), re.search(r"(?i)\b(?:tests?|testes?|testad\w+|testar|specs?|pruebas?)\b", question) is not None
+    matcher, tests = Matcher(question), re.search(r"(?i)(?<![/\w])(?:tests?|testes?|testad\w+|testar|specs?|pruebas?)\b", question) is not None
     if not matcher:
         return None
     own, deadline, used, entries = review_order._own_names(list(known)), time.monotonic() + _SECONDS, 0, {}

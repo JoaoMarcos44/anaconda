@@ -203,6 +203,19 @@ _MOST_NAMED = 6  # of a list in a note
 _LISTED = 5
 
 
+def without_repetition(session: Session, text: str) -> str:
+    """The text, or its start, its end and each kind of error when it is a long pasted error, so that the code also fits."""
+    budget = session.chat_settings().budget
+    if len(text) <= budget // 2:
+        return text
+    from . import error_text
+    shorter, left_out = error_text.shortened(text, budget // 4, lambda count: tr(f"[… {_count(count, 'line', 'lines')} left out …]"))
+    if left_out:
+        total = text.count("\n") + 1
+        emit(Note(f"The pasted error has {total:,} lines. {total - left_out:,} go: the start, the end and each kind of error. Raise /budget to send more.", "info"))
+    return shorter
+
+
 def uncommitted_note(root, commit, paths) -> list[Block]:
     """Sources come from the commit: say which of them were edited since, because the answer will not see that."""
     if not (changed := uncommitted(root, commit, paths)):

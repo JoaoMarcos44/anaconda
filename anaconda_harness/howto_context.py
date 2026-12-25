@@ -36,7 +36,7 @@ _TOPICS = {name: re.compile(rf"\b(?:{words})\b") for name, words in {
     "env": r"variave(?:l|is) (?:de |do )?ambiente|vars? de ambiente|environment(?:al)? variables?|env(?:ironment)?[ -]vars?|envs|variables? de entorno|entorno",
     "test": r"test(?:e|es|ar|o|s|ing|ed|am|amos|a)?|prueba\w*|probar|pruebo|unit tests?|coverage|cobertura",
     "build": r"compil\w*|build(?:ing|s|ar|o)?|constru(?:ir|o|cao)|empacot\w*|binario|binary|gerar (?:o )?(?:pacote|executavel)",
-    "install": r"instal\w*|setup|set up|setting up|requirements?|requisitos?|pre ?-?requisit\w*|prerequisites?|baix(?:ar|o)|download\w*|getting started|primeiros passos|quick ?start",
+    "install": r"versao (?:\w+ ){0,3}d[eoa] (?:python|node(?:\.?js)?|java|go|ruby|php|rust|dotnet|\.net|git|npm)|(?:python|node(?:\.?js)?|java|go|ruby|php|rust|\.net) versions?|instal\w*|setup|set up|setting up|requirements?|requisitos?|pre ?-?requisit\w*|prerequisites?|baix(?:ar|o)|download\w*|getting started|primeiros passos|quick ?start",
     "deploy": r"deploy\w*|implant\w*|publicar|publico|publish\w*|releas(?:e|es|ing)|hospedar|producao|production|desplegar",
     "deps": r"dependenc(?:ia|ias|y|ies)|bibliotecas|libraries|librerias|libs|third[ -]party|frameworks?|pacotes externos",
     "config": r"configur\w*|config|settings?|opcoes|options|ajustes|parametros|porta|port|puerto",
@@ -53,7 +53,7 @@ _OTHERS = frozenset("""comando comandos command commands local localmente locall
     integrados e2e ponta sozinho unico unica single only apenas versao version antes before depois after primeiro passo passos step steps preciso precisa need needs necessario necessaria necessarios
     necessarias required obrigatorias obrigatorios lidas lidos lida lido read aceita aceitas aceitos accepts accept suporta supports support disponiveis disponivel available externas externos
     externa externo external party third terceiros eu ele ela eles elas they them ligar executavel executable pacote pacotes package packages manual console linha cobertura coverage todas todos all
-    which where what how mostre mostra show explique explica explain diga tell cade donde cual cuales pra lista listar listed liste list correto correta certa jeito maneira forma way ways seria would docker compose container definir definidas definidos set sets setar passar pass defaults default padrao""".split())
+    which where what how mostre mostra show explique explica explain diga tell cade donde cual cuales pra lista listar listed liste list correto correta certa jeito maneira forma way ways seria would docker compose container definir definidas definidos set sets setar passar pass defaults default padrao versao minima minimo minimum suportada suportadas supported exigida exigido uso recommended recomendada python node nodejs java ruby php rust dotnet npm""".split())
 _FIRM = re.compile(r"\b(?:os|the|all|todos os|estos|los|seus|its|those|meus)\s+(?:\w+\s+)?(?:testes|tests|pruebas)\b|\b(?:o|the|este|esse|this|deste|do|el|meu|my|no|a|esta|essa)\s+(?:projeto|project|proyecto|servidor|server|"
                    r"aplicacao|aplicativo|app|application|sistema|system|programa|program|build|site|api)\b")
 # `como o servidor inicia?` asks what the code does. `como eu inicio o servidor?` and `como o projeto roda?` ask how to use it.

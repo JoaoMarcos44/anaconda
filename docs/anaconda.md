@@ -458,6 +458,8 @@ Uma pergunta sobre o projeto inteiro, como `o que este projeto faz?` ou `como el
 
 Uma pergunta sobre uma classe ou outro tipo, como em `o que é a classe Caixa?`, leva a declaração, os campos e os métodos curtos, em vez de arquivos inteiros. Se o tipo for longo, os métodos longos vão só com a assinatura, e o console avisa. Quando vários arquivos declaram o mesmo nome, cite um deles para escolher: `o que é a classe Caixa em src/loja.py?`.
 
+Uma pergunta sobre um valor, como `qual é a porta padrão?`, `quantas tentativas ele faz?` ou `o que acontece se o arquivo passar de 48 KB?`, leva primeiro as linhas que dão esse valor: constantes, opções, `#define` e variáveis de ambiente com um valor padrão. O aviso mostra o arquivo e a linha.
+
 Respostas soltas, como `sim` sem nenhuma confirmação aberta, e IDs copiados da tela não viram perguntas. O console explica o que são e indica o comando.
 
 Fora do console, `anaconda perguntar "explique total()"` envia só a pergunta e avisa quando ela trata do código. Para incluí-lo, use `anaconda --repo . --scope . --authorized perguntar "explique total()"`.
@@ -468,6 +470,8 @@ Se a pergunta diz para não enviar nada, ela não é enviada. Use `/buscar` ou `
 
 Cole a mensagem inteira na pergunta, com ou sem um texto antes, como em `por que dá esse erro?`. O console encontra os lugares do projeto e envia a função em volta de cada um, com um aviso que lista os arquivos e as linhas. Ele lê os formatos do Python, pytest, mypy, Ruff, Node.js, ESLint, TypeScript, Vite, Java, Maven, .NET, C e C++, Go, Rust, Ruby e PHP. O caminho pode ser o de outra pasta ou de outro computador, como `C:\Users\ana\loja\src\a.py`: basta que o fim dele aponte para um único arquivo do commit. As linhas que o PowerShell acrescenta, como `No linha:1 caractere:1` e `CategoryInfo`, não atrapalham a busca.
 
+- Se o programa rodou com edições sem commit, o número da linha pode ser outro. O console procura no commit o código e a função que o erro mostra, usa a linha certa e avisa qual era o número. Quando o commit não tem aquele código, o aviso diz isso.
+- Uma mensagem longa vai sem as repetições: o começo, o fim e cada tipo de erro. O corte acontece quando ela passa de metade de `/orcamento`, e o console mostra quantas linhas vão.
 - Escreva `corrija esse erro:` antes da mensagem para pedir um patch. Os arquivos do erro viram o alvo. Se só um teste aparece, o alvo é o código que ele importa.
 - Se a mensagem fala de um programa ou pacote que falta, como `No module named 'flask'` ou `não é reconhecido como nome de cmdlet`, a resposta usa as instruções de instalação do projeto, quando as fontes estão ligadas. Um pedido de correção também vai como pergunta, porque um patch não instala nada.
 - Um arquivo novo só entra depois do commit. O console avisa quando o arquivo citado está na pasta e ainda não tem commit.

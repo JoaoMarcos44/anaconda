@@ -11,12 +11,14 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from . import lazy_re as re
-from . import chat_context, dependency_context, envelope, file_overview, project_context, question_focus, scope_lookup, snapshot, word_ranking
+from . import chat_context, dependency_context, envelope, file_overview, project_context, question_focus, scope_lookup, snapshot, value_lines, word_ranking
 from .chat_context import SourceContext
 from .context_callers import _name_note, _without_secrets
+from .line_context import _headers
 from .name_definitions import readable
 from .partial_sources import _attach_citations
 from .privacy import display_path, privacy_flags
+from .slicing import physical_lines
 
 _FILES = 6
 _SHORT_FILES = 3
@@ -29,6 +31,7 @@ _OUTLINE = 0.3  # of the budget
 _MOST_DOC = 15  # lines of the comment above a function, from its beginning
 _AROUND = 6  # lines shown around a word, in a function that does not fit whole
 _ROLE = "trechos sobre a pergunta"
+VALUES = "linhas que dão um valor"
 NOWHERE = "nenhuma palavra da pergunta aparece nos arquivos do escopo"
 _ABSENT = "palavras da pergunta que não aparecem nos arquivos do escopo: "
 # Almost every file has these words, so the search leaves them out. The note must not say that they are absent.
@@ -62,17 +65,37 @@ def select(index, revision, budget, question, names=()):
         said = _name_note(looked, names)
     known = readable(index)
     ranked = word_ranking.ranked(index, known, question)
-    if ranked is None:
+    values = [] if names else value_lines.find(index, known, question)
+    if ranked is None and not values:
         return None
+    if ranked is None or values and not ranked.files:
+        ranked = word_ranking.Ranked([(value.path, 1.0) for value in values], {}, word_ranking.Matcher(question), {})
     if not ranked.files:
         # Any code would only cost tokens and suggest that it answers. What the project has says why it does not.
         note = _nowhere(question)
         overview = None if names else project_context.overview(index, revision, budget - len(note.encode("utf-8")) - 1, question)
         return overview and _attach_citations(overview, note, "", ())
     files, note = _read(index, known, ranked)
+    files, rows, where = _with_values(index, files, values)
     if not files:
         return None
-    return _compose(revision, budget, question, files, ranked, "\n".join(filter(None, (said, note))))
+    return _compose(revision, budget, question, files, ranked, "\n".join(filter(None, (said, where, note))), rows)
+
+
+def _with_values(index, files, values):
+    """(the files with the ones of the values first, {path: the lines of its values}, the line that names them)."""
+    found, rows, where, flagged = {}, {}, [], {}
+    for value in values:
+        if value.path not in found:
+            text = files[value.path][0] if value.path in files else _text(index, value.path)
+            if text is None or value.path not in files and privacy_flags({value.path: text}):
+                flagged |= {value.path: text} if text is not None else {}
+                continue
+            found[value.path], rows[value.path] = (text, files.get(value.path, ("", 0))[1]), set()
+        lines = physical_lines(found[value.path][0])
+        rows[value.path].update((*_headers(lines, value.lines[0]), *value.lines))
+        where.append(f"{envelope.escape(display_path(value.path))}:{value.lines[-1]}")
+    return found | {path: held for path, held in files.items() if path not in found}, rows, "\n".join(filter(None, (f"{VALUES}: {', '.join(where)}" if where else "", _without_secrets(flagged)[1])))
 
 
 def _nowhere(question):
@@ -115,6 +138,12 @@ def another_subject(index, revision, budget, question, previous):
     return select(index, revision, budget, question)
 
 
+def _text(index, path):
+    if path in index.entries:
+        return snapshot.read_inventory(index, [path]).files.get(path)
+    return snapshot.oversized_text(index, path, snapshot.MAX_EXCERPT_FILE_BYTES)[0]
+
+
 def _read(index, known, ranked):
     """({path: (text, share of the best score)}, a line naming the files that stayed out for a possible secret)."""
     enough, found, flagged = _RELEVANT * ranked.files[0][1], {}, {}
@@ -126,10 +155,7 @@ def _read(index, known, ranked):
             break
         if score < enough and path not in alone and sum(len(text) for text, _ in found.values()) >= _FEW:
             continue
-        if path in index.entries:
-            text = snapshot.read_inventory(index, [path]).files.get(path)
-        else:
-            text = snapshot.oversized_text(index, path, snapshot.MAX_EXCERPT_FILE_BYTES)[0]
+        text = _text(index, path)
         if text is not None:
             (flagged if privacy_flags({path: text}) else found)[path] = text, score / ranked.files[0][1]
     return found, _without_secrets({path: text for path, (text, _) in flagged.items()})[1]
@@ -150,23 +176,25 @@ def _parts(outline, ranked, share):
     return found
 
 
-def _compose(revision, budget, question, files, ranked, note):
+def _compose(revision, budget, question, files, ranked, note, values=None):
     terms = question_focus.focus_terms(question)
     outlines = file_overview.outlined({path: text for path, (text, _) in files.items()}, revision.root, terms)
     parts = sorted((part for outline in outlines for part in _parts(outline, ranked, files[outline.path][1])),
                    key=lambda part: (-part.score, part.path, part.lines))
-    parts = [part for part in parts if part.score >= _RELEVANT_PART * parts[0].score]
+    parts = [part for part in parts if part.score and part.score >= _RELEVANT_PART * parts[0].score]
     said = {outline.path: {n for n in outline.base if ranked.matcher.count(outline.lines[n - 1].encode("utf-8"))} for outline in outlines}
     size = {outline.path: [len(line.encode("utf-8")) + 7 for line in outline.lines] for outline in outlines}
-    rows = {outline.path: set() for outline in outlines}
+    rows = {outline.path: set((values or {}).get(outline.path, ())) for outline in outlines}
 
     def cost(path, numbers):
         return sum(size[path][n - 1] for n in numbers if n not in rows[path])
 
-    room = budget - 400 - sum(len(outline.path.encode("utf-8")) * 2 + 120 for outline in outlines)
+    room = budget - 400 - sum(len(outline.path.encode("utf-8")) * 2 + 120 + sum(size[outline.path][n - 1] for n in rows[outline.path]) for outline in outlines)
     # The signatures say what else a file has. The ones that share words with the question come first.
     spare = int(room * _OUTLINE)
     for position, outline in enumerate(outlines):
+        if not files[outline.path][1]:
+            continue  # only its value answers
         share = spare // (len(outlines) - position)
         for n in sorted(outline.base, key=lambda n: (n not in said[outline.path], n)):
             if (price := cost(outline.path, [n])) > share:
@@ -190,13 +218,13 @@ def _compose(revision, budget, question, files, ranked, note):
             rows[outline.path].update(outline.code)
             room -= price
     # Past the first two files, a few signatures alone say little.
-    chosen = {part.path for part in parts if rows[part.path].intersection(part.marks)} | {outline.path for outline in outlines[:2]}
+    chosen = {part.path for part in parts if rows[part.path].intersection(part.marks)} | {outline.path for outline in outlines[:2]} | {*(values or ())}
     if sum(size[path][n - 1] for path in chosen for n in rows[path]) >= _FEW:
         outlines = [outline for outline in outlines if outline.path in chosen]
     context = _context(revision, outlines, rows, note)
     if context is None or context.size_bytes > budget:
         return None
-    return replace(context, fit_factory=lambda limit: _compose(revision, limit, question, files, ranked, note))
+    return replace(context, fit_factory=lambda limit: _compose(revision, limit, question, files, ranked, note, values))
 
 
 def _around(part, room, cost):

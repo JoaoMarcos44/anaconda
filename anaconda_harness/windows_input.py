@@ -1,0 +1,85 @@
+"""Keys of the Windows console, with a pasted text in one piece.
+
+The console gives a paste as ordinary keys, up to 1,024 letters at a time. The line breaks of a long error then look like Enter when
+one of them comes alone, and half of the error would be sent. A person does not press the next key 25 milliseconds after Enter.
+"""
+from __future__ import annotations
+
+import time
+
+from prompt_toolkit.key_binding import KeyPress
+from prompt_toolkit.keys import Keys
+
+_GAP_MS = 25
+_LONGEST_SECONDS = 10.0
+_BREAKS = (Keys.ControlM, Keys.ControlJ)
+
+
+def _is_text(key: KeyPress) -> bool:
+    return not isinstance(key.key, Keys)
+
+
+def _pasted(keys: list[KeyPress]) -> list[KeyPress]:
+    """The keys with each run of letters and line breaks as one paste."""
+    found: list[KeyPress] = []
+    data: list[str] = []
+    for key in [*keys, None]:
+        if key is not None and (_is_text(key) or key.key in _BREAKS):
+            data.append(key.data)
+            continue
+        if data:
+            # The two halves of an emoji can come in different readings.
+            text = "".join(data).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+            found.append(KeyPress(Keys.BracketedPaste, text))
+            data = []
+        if key is not None:
+            found.append(key)
+    return found
+
+
+class PasteReader:
+    """Join the keys that come together. `read` gives the keys that wait, and `wait(ms)` tells whether something came."""
+
+    def __init__(self, read, wait, clock=time.monotonic):
+        self._read, self._wait, self._clock = read, wait, clock
+        self._last_paste = -1.0
+
+    def keys(self) -> list[KeyPress]:
+        keys = list(self._read())
+        started = last = self._clock()
+        after_paste = started - self._last_paste < 2 * _GAP_MS / 1000
+        if sum(map(_is_text, keys)) < 2 and not any(key.key in _BREAKS for key in keys) and not (after_paste and keys):
+            return keys  # one key that a person typed
+        while self._wait(_GAP_MS) and self._clock() - started < _LONGEST_SECONDS:
+            if more := list(self._read()):
+                keys += more
+                last = self._clock()
+            elif self._clock() - last > _GAP_MS / 1000:
+                break  # only the release of the keys, or the mouse
+        breaks, text = any(key.key in _BREAKS for key in keys), any(map(_is_text, keys))
+        if not breaks or not text and not after_paste:
+            return keys
+        self._last_paste = self._clock()
+        return _pasted(keys)
+
+
+def native_input():
+    """The console input of prompt_toolkit that reads key records, and never VT text, with the pastes joined."""
+    from prompt_toolkit.eventloop.win32 import wait_for_handles
+    from prompt_toolkit.input.win32 import ConsoleInputReader, Win32Input, _Win32InputBase
+
+    class _Reader(ConsoleInputReader):
+        def __init__(self) -> None:
+            super().__init__(recognize_paste=False)
+            self._joined = PasteReader(super().read, lambda ms: wait_for_handles([self.handle], timeout=ms) is not None)
+
+        def read(self):
+            return iter(self._joined.keys())
+
+    class _NativeWin32Input(Win32Input):
+        def __init__(self) -> None:
+            _Win32InputBase.__init__(self)  # skip Win32Input's VT probe and VT reader
+            self._use_virtual_terminal_input = False  # raw_mode must not enable VT input
+            self.console_input_reader = _Reader()
+
+    return _NativeWin32Input()

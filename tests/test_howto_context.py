@@ -186,3 +186,8 @@ def test_how_the_server_starts_sends_its_code(project, tmp_path):
     fixture_repository(tmp_path / "repo", files, "Projeto")
     found = asked(GitScope(tmp_path / "repo", ".", tmp_path / "p"), "como o servidor inicia?")
     assert found.paths[0] == "loja/servidor.py" and "abrir(porta)" in found.text
+
+
+@pytest.mark.parametrize("question", ["qual a versão mínima do python?", "which python version do I need?", "qual versão do node é suportada?", "what is the minimum java version?"])
+def test_the_version_of_the_language_is_a_question_about_the_installation(question):
+    assert howto_context.asked(question) == ("install",)
