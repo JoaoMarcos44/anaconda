@@ -8,7 +8,7 @@ import re
 import shlex
 import sys
 
-from . import console_ui, implementation, motion, providers, theme
+from . import console_ui, implementation, motion, patch_kind, providers, theme
 from .display import Cancelled, readable, safe_text as _safe
 from .i18n import tr
 from .ledger import patch_record, patches
@@ -130,13 +130,12 @@ def _rich_summary(session, preparation) -> None:
               Field("Model", _safe(session.model))]
     if not providers.get(session.provider).reports_model:
         blocks.append(Note("Codex does not report the effective model: the patch's model identity will be inconclusive.", "warn"))
-    tests = ", ".join(preparation.tests) or "only new tests from the patch"
     blocks += [Field("Repository", _safe(display_path(str(preparation.root)))),
                Field("Authorized directory", _safe(display_path(str(preparation.location)))),
                Field("Base commit", preparation.commit),
-               Field("Prompt", f"{preparation.bytes} bytes UTF-8"),
-               Field("Estimated cost", f"≈ {preparation.estimated_tokens} input tokens"),
-               Field("Tests", f"{_safe(tests)} · disposable worktree"),
+               Field("Prompt", f"{preparation.bytes:,} bytes UTF-8"),
+               Field("Estimated cost", f"≈ {preparation.estimated_tokens:,} input tokens"),
+               Field("Tests", _tests_field(preparation) if preparation.kind == patch_kind.DOCUMENTS else f"{_safe(_tests_field(preparation))} · disposable worktree"),
                Title("Target files", note=str(len(preparation.targets)), level=2)]
     blocks += [Item(_safe(path)) for path in preparation.targets]
     blocks += _context_blocks(preparation)
@@ -162,10 +161,9 @@ def _summary(session, preparation) -> None:
     mapped = [path for path in preparation.mapping if path not in preparation.targets and path not in preparation.neighbors]
     if mapped:
         blocks += [Line(f"Map to send (names only, {len(mapped)}):"), *_map_items(mapped)]
-    tests = ", ".join(preparation.tests) or "only new tests from the patch"
-    blocks += [Field("Prompt", f"{preparation.bytes} bytes UTF-8 · estimated cost ≈ {preparation.estimated_tokens} "
+    blocks += [Field("Prompt", f"{preparation.bytes:,} bytes UTF-8 · estimated cost ≈ {preparation.estimated_tokens:,} "
                                "input tokens"),
-               Field("Tests in disposable worktree", _safe(tests))]
+               Field("Tests in disposable worktree", _safe(_tests_field(preparation)))]
     emit(*blocks)
 
 
@@ -264,7 +262,7 @@ def _show_output(tests: dict, label: str) -> None:
         emit(*([Line(f"(last {_OUTPUT} characters)", "muted")] if clipped else []), Line(output, "muted"))
 
 
-def _show_result(result) -> None:
+def _show_result(result, kind: str = patch_kind.CHANGE) -> None:
     rich = _rich()
     if rich:
         blocks = _patch_title(result.patch_id, result.state)
@@ -285,7 +283,7 @@ def _show_result(result) -> None:
     if result.state == "VALIDADO":
         short = implementation.short_id(result.patch_id)
         emit(Note("Nothing was applied or executed. Review the diff above.", "warn"),
-             Line(f"Next: /test {short}, /apply {short} or /discard {short}", "muted"))
+             Line(f"Next: /apply {short} or /discard {short}" if kind == patch_kind.DOCUMENTS else f"Next: /test {short}, /apply {short} or /discard {short}", "muted"))
     elif result.state == "REJEITADO":
         emit(Line("Nothing was applied. Adjust the request and use /implement again.", "muted"))
 
@@ -323,7 +321,7 @@ def _create(session, arg: str, authorized: bool) -> None:
         if request:
             emit(Field("Requested model", _safe(session.model)), Field("File to edit", plan.target),
                  *(Field("New module in proposal", _safe(path)) for path in modules),
-                 Field("Request size", f"{len(prompt.encode('utf-8'))} bytes UTF-8"))
+                 Field("Request size", f"{len(prompt.encode('utf-8')):,} bytes UTF-8"))
             if session.effort:
                 emit(*effort_blocks(session.effort))
         emit(Note("Nothing was created, sent or executed.", "info"))
@@ -361,6 +359,9 @@ def _implement(session, options: _Request, authorized: bool, *,
 def offer_patch(session, preparation: implementation.Preparation, *,
                 authorized: bool = False) -> implementation.Result | None:
     """Show the exact prepared request and share the same consent gate for both entry points."""
+    testable = preparation.has_python or preparation.new_files or preparation.kind == patch_kind.DOCUMENTS
+    if not testable and not preparation.preview:
+        raise ValueError("A patch is tested with pytest, and this project has no Python files. Write the request without /implement to get the code in the chat. Nothing was sent.")
     if preparation.preview:
         emit(Title("Local implementation preview"))
     _summary(session, preparation)
@@ -372,6 +373,8 @@ def offer_patch(session, preparation: implementation.Preparation, *,
     if session.effort:
         emit(*effort_blocks(session.effort))
     if preparation.preview:
+        if not testable:
+            emit(Note("A patch is tested with pytest, and this project has no Python files. Write the request without /implement to get the code in the chat.", "warn"))
         if not preparation.policy.allow_send:
             emit(Note("Repository policy blocks sending to the provider.", "warn"))
         emit(Note("Nothing was sent, executed or applied.", "info"))
@@ -382,7 +385,7 @@ def offer_patch(session, preparation: implementation.Preparation, *,
         extra = {"effort": session.effort} if session.effort else {}
         result = implementation.implement(preparation, provider=session.provider, model=session.model,
                                            blue=session.blue, data_dir=session.data_dir, **extra)
-    _show_result(result)
+    _show_result(result, preparation.kind)
     if result.state == "VALIDADO" and preparation.location != session.repo:
         # Follow-up /test and /apply must review this checkout without enabling new chat sources.
         use_sources = session.use_sources
@@ -394,7 +397,15 @@ def offer_patch(session, preparation: implementation.Preparation, *,
     return result
 
 
-def _confirm_application(session, patch_id: str, *, test_only: bool = False) -> None:
+def _tests_field(preparation) -> str:
+    """What runs after the review. The new tests of a request that keeps the behavior have to pass before the patch too."""
+    if preparation.tests:
+        return ", ".join(preparation.tests)
+    return {patch_kind.TESTS: "new tests, which must pass on the current code", patch_kind.SAME: "new tests, which must pass before and after the patch",
+            patch_kind.DOCUMENTS: "none, because only documents change"}.get(preparation.kind, "only new tests from the patch")
+
+
+def _confirm_application(session, patch_id: str, *, test_only: bool = False, documents: bool = False) -> None:
     reviewed = getattr(session, "reviewed", None)
     if reviewed is not None:
         if reviewed != patch_id:
@@ -406,7 +417,8 @@ def _confirm_application(session, patch_id: str, *, test_only: bool = False) -> 
                          "Nothing was applied.")
     action = (" in a disposable copy without applying the patch" if test_only else
               " and, if they pass, apply the patch (without a commit)")
-    question = ("Review the diff above. Run the candidate tests with your local authority"
+    question = ("Review the diff above. Apply the patch (without a commit)? Type yes to continue (Enter cancels): " if documents else
+                "Review the diff above. Run the candidate tests with your local authority"
                 f"{action}? Type yes to continue (Enter cancels): ")
     if not console_ui.agreed(question):
         raise Cancelled("Cancelled. Nothing was applied.")
@@ -475,18 +487,24 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
     if test_only and "testes_solicitados" not in outcomes:
         emit(*blocks)
         raise ValueError("This patch does not contain a test plan from /implement. Nothing was executed.")
+    documents = outcomes.get("pedido") == patch_kind.DOCUMENTS and not outcomes.get("testes_solicitados") and not outcomes.get("arquivos_novos")
+    if test_only and documents:
+        emit(*blocks)
+        raise ValueError(f"This patch only changes documents, so there is no test to run. Use /apply {implementation.short_id(patch_id)} to review and apply it.")
     if check := outcomes.get("ultima_verificacao"):
         blocks += [_last_check(check), Note("Tests will be repeated after confirmation.", "info")]
     elif tests := outcomes.get("testes"):
         blocks.append(Field("Tests during validation", f"exit code {tests.get('codigo')} · "
                                                    f"{_safe(' '.join(tests.get('comando', [])[3:]))}"))
+    elif documents:
+        blocks.append(Note("Only documents change, so there is no test to run.", "info"))
     else:
         blocks.append(Note("Tests: awaiting diff review; no candidate code has been executed.", "info"))
     emit(*blocks)
     if _rich():
         emit(Line("  " + _diff_summary(_lines(diff)), "muted"))
     _show_diff(diff)
-    _confirm_application(session, patch_id, test_only=test_only)
+    _confirm_application(session, patch_id, test_only=test_only, **({"documents": True} if documents else {}))
     with _working("Running reviewed tests in the disposable worktree"):
         options = {"test_only": True} if test_only else {}
         reasons, verification = implementation.verify_after_review(session.data_dir, session.repo, patch_id, **options)
@@ -496,7 +514,7 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         elif verification.get("testes_base"):  # the new tests on the base commit (they must fail there)
             _show_output(verification["testes_base"], "New tests on the base")
         next_step = "/implement again, adjusting the request or --tests=PATH."
-        if implementation.failed_on_base_and_candidate(verification):
+        if implementation.failed_on_base_and_candidate({**outcomes, **verification}):
             command = "anaconda implement" if session.one_shot else "/implement"
             next_step = f"{command} --preview --repair={implementation.short_id(patch_id)} REQUEST."
         raise ValueError("Patch REJECTED after reviewed tests: " + "; ".join(map(tr, reasons))

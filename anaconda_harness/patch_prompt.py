@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 
-from . import review
+from . import patch_kind, review
 from .integrity import unique_object
 from .privacy import privacy_flags
 from .python_bindings import physical_lines
@@ -34,8 +34,6 @@ testes_novos, riscos and patch. Otherwise return one JSON object with justificat
 arquivos_tocados (changed paths), testes_novos (new tests) and riscos (risks). The last three are string arrays.
 Follow it with a line `<<<PATCH`, the diff and a final line `PATCH>>>`. Include nothing else.
 """
-RED_REQUIREMENT = ("Create a test_*.py file with a test that fails on the base commit (RED) and passes with "
-                   "the patch (GREEN). List its path in testes_novos.")
 
 
 @dataclass(frozen=True)
@@ -63,7 +61,7 @@ def _sections(title: str, files: dict[str, str], output_format) -> list[str]:
 
 
 def build_request(request: str, target_files: dict[str, str], neighbors: dict[str, str], mapping: str,
-                  required_tests: bool, *, new_files: tuple[str, ...] = (), repair_diff: str = "") -> str:
+                  required_tests: bool, *, new_files: tuple[str, ...] = (), repair_diff: str = "", kind: str = patch_kind.CHANGE) -> str:
     if not isinstance(request, str) or not request.strip():
         raise ValueError("O pedido está vazio.")
     if not isinstance(mapping, str):
@@ -86,7 +84,8 @@ def build_request(request: str, target_files: dict[str, str], neighbors: dict[st
         lines = (line[1:] if line.startswith(("+", "-", " ")) else line for line in repair_diff.splitlines())
         if privacy_flags({"proposta.txt": "\n".join(lines)}):
             raise ValueError("A verificação de privacidade bloqueou o envio do diff anterior.")
-        editing_scope = ("The new test failed on the base and the previous proposal also failed testing. "
+        editing_scope = (("The new tests pass on the base, and the previous proposal broke that behavior. " if patch_kind.keeps_behavior(kind) else
+                          "The new test failed on the base and the previous proposal also failed testing. ") +
                          "Return a complete replacement diff against the original base for exactly the listed targets "
                          "and production modules. ANACONDA restores the previous tests unchanged. "
                          "Omit all tests from the diff. Return an empty testes_novos list.")
@@ -95,7 +94,7 @@ def build_request(request: str, target_files: dict[str, str], neighbors: dict[st
                          "Any other new files must be tests." if new_files else
                          "Edit only the listed targets. Only tests may be created.")
     instructions = INSTRUCTIONS.format(editing_scope=editing_scope)
-    parts = [instructions + (RED_REQUIREMENT if required_tests and not repair_diff else ""), "Operator request:\n" + request]
+    parts = [instructions + (patch_kind.INSTRUCTIONS[kind] if required_tests and not repair_diff else ""), "Operator request:\n" + request]
     if target_files:
         parts.extend(["Target files (complete, numbered):", *_sections("TARGET", target_files, _numbered)])
     if neighbors:

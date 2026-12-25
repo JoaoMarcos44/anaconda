@@ -30,7 +30,7 @@ Session commands (see /help COMMAND for details):
 _GUIDE_COMMANDS = {cmd: args for cmd, (args, _) in ENGLISH_HELP.items() if cmd not in {"/window", "/skills", "/forensics"}}
 _OPAQUE_ARGUMENT = re.compile(r"\b(?:[A-Z]+_)?ID\b|JSON|\bFILE\b")
 _GUIDE += "\n".join(f"{cmd} {args}".rstrip() for cmd, args in _GUIDE_COMMANDS.items() if not _OPAQUE_ARGUMENT.search(args))
-_GUIDE += "\nWith local ID/JSON: " + " ".join(cmd for cmd, args in _GUIDE_COMMANDS.items() if _OPAQUE_ARGUMENT.search(args))
+_GUIDE += "\nWith ID/JSON: " + " ".join(cmd for cmd, args in _GUIDE_COMMANDS.items() if _OPAQUE_ARGUMENT.search(args))
 
 _JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
 _FULL_HEADER = "Fontes Git selecionadas em JSON (demais módulos omitidos)"

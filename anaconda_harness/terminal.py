@@ -53,7 +53,7 @@ from .terminal_views import (
 
 
 # Their paths are places of the computer, and not files of the commit.
-_OWN_PATHS = frozenset({"/repo", "/exportar", "/caso-exportar", "/caso-criar", "/benchmark", "/criar", "/update"})
+_OWN_PATHS = frozenset({"/repo", "/copiar", "/exportar", "/caso-exportar", "/caso-criar", "/benchmark", "/criar", "/update"})
 
 
 def interactive_console(commands):
@@ -117,6 +117,7 @@ class Session:
     last_ast_usage: dict | None = None
     one_shot: bool = False  # one command from the shell: hints name ``anaconda ...``, not session commands
     commands_run: int = 0
+    last_answer: str = field(default="", repr=False)  # for /copiar
     started: float = field(default_factory=time.monotonic)
     identity_warned: bool = False  # the inconclusive-identity warning was shown in full once
     effort: str | None = None
@@ -146,6 +147,8 @@ class Session:
         fields = Field("Chat destination", DESTINATIONS[self.provider]), Field("Model", _safe(self.model))
         if context is not None:
             terminal_chat.show_sources(self, context, fields)
+            if self.chat.history:
+                emit(Note(f"Previous questions and answers of this chat go too: {len(self.chat.history)}.", "info"))
         else:
             emit(*fields)
         question = ("Use these sources for this chat?" if context is not None
@@ -186,6 +189,7 @@ class Session:
             except ProviderError as exc:
                 exc.during_conversation = True  # shown as a conversation failure; the exception stays as raised
                 raise
+        self.last_answer = result["answer"]
         if chat is not self.chat:
             source_offer.accepted(self, chat, source)
         inconclusive = (result.get("provider_execution") or {}).get("evaluation_status") == "inconclusive"
@@ -656,6 +660,16 @@ class Session:
             self.commands_run += 1
         action = parsed[0] if parsed else "/perguntar"
         try:
+            if parsed is None and line:
+                from . import patch_follow_up
+                if patch_follow_up.asks(line):
+                    from .development_flow import continue_request
+                    action = "/implementar"
+                    if continue_request(self, line):
+                        return None
+                    action = "/perguntar"
+                if request_intent(line, parsed) is None:
+                    line = patch_follow_up.with_marked_names(self, line)
             if intent := request_intent(line, parsed):
                 from .development_flow import handle_request
                 action = "/implementar" if intent.action in {"implement", "preview"} else "/buscar"

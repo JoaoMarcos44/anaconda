@@ -245,7 +245,7 @@ def detect_intent(text: str) -> Intent | None:
         return None
 
     repository = _repository(stripped)
-    literal = (bool(re.search(r"\b\w+\(\)", normalized))
+    literal = (bool(re.search(r"\b\w+\(\)|`[a-z_][\w.]*`", normalized))
                or any(suffix in _SUFFIXES for suffix in re.findall(r"\.\w+", normalized)))
     technical = literal or bool(_DEVELOPMENT.search(normalized))
     if (_PREVIEW.search(normalized) and _PREVIEW_REQUEST.search(normalized)

@@ -1,20 +1,22 @@
 """Render prompt previews, confirmed source rows, chat answers and cache usage."""
 from __future__ import annotations
 
+from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 
-from . import answer_ui, theme
-from .commands import COMPACT_WORDS
+from . import answer_ui, clipboard, theme
+from .commands import COMPACT_WORDS, english_name, portuguese_name
 from .conversation import MAX_PAIRS, SourceContext
 from .display import safe_text as _safe
-from .i18n import tr, word
+from .i18n import language, tr, word
+from .inspection import write_markdown
 from .provider_usage import TOTAL_INPUT, token_counts
 from .snapshot import repository_root
 from .review import DESTINATIONS
 from .theme import Block, Field, Item, Line, Note, Spans, Title, emit
 
-from .terminal_views import _count, _path_label, _working
+from .terminal_views import _argument, _count, _path_label, _working
 from .worktree import uncommitted
 
 if TYPE_CHECKING:
@@ -40,7 +42,8 @@ def _answer_blocks(result: dict, provider: str, model: str, *, first: bool = Tru
     blocks: list = [Line(""), Spans((("muted", rule + " "), ("title", "Answer"),
                                      ("muted", f" {dot} {DESTINATIONS.get(provider, provider)} {dot} "
                                                f"{result.get('model') or model}")), hang=3)]
-    blocks += answer_ui.answer_blocks(result["answer"], m)
+    copy_command = portuguese_name("/copiar") if language() == "pt" else english_name("/copiar")
+    blocks += answer_ui.answer_blocks(result["answer"], m, copy_command=copy_command)
     cited = answer_ui.citation(result["answer"])
     blocks.append(Line(""))
     selected = result.get("selected") or []
@@ -56,6 +59,36 @@ def _answer_blocks(result: dict, provider: str, model: str, *, first: bool = Tru
     if first:  # the same hint under every answer is noise
         blocks.append(Line("  Ask another question or use /clear to start over.", "muted"))
     return blocks
+
+
+def copy_answer(session: Session, value: str) -> None:
+    """Put the last answer, or one code block of it, in the clipboard or in a new file."""
+    if not session.last_answer:
+        raise ValueError("There is no answer to copy in this session. Ask a question first.")
+    blocks = answer_ui.codes(session.last_answer)
+    first, _, path = value.strip().partition(" ")
+    number = 0
+    if first.casefold() in {"codigo", "código", "code"}:
+        number = 1 if len(blocks) == 1 else -1
+    elif first.isascii() and first.isdecimal():
+        number = int(first[:6])
+        number = number if 1 <= number <= len(blocks) else -1
+    else:
+        path = value
+    if number < 0:
+        raise ValueError(f"The last answer has {_count(len(blocks), 'code block', 'code blocks')}. Use /copy N with the number above the code." if blocks
+                         else "The last answer has no code block. Use /copy to copy the whole answer.")
+    text = clipboard.clean(blocks[number - 1] if number else session.last_answer)
+    if destination := _argument(path):
+        try:
+            emit(Note(f"Saved: {_path_label(write_markdown(text, Path(destination).expanduser()))}", "ok"))
+        except FileExistsError:
+            raise ValueError("The file already exists. Choose another name. Nothing was saved.") from None
+        return
+    if not clipboard.copy(text):
+        raise ValueError("The system did not accept the text in the clipboard. Save it to a file: /copy N FILE, or /copy FILE for the whole answer.")
+    size = _count(text.rstrip("\n").count("\n") + 1, "line", "lines")
+    emit(Note(f"Code block {number} copied to the clipboard: {size}." if number else f"Answer copied to the clipboard: {size}.", "ok"))
 
 
 def compact_chat(session: Session, value: str) -> None:

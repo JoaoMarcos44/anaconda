@@ -13,7 +13,7 @@ from typing import NamedTuple, TypedDict
 import unicodedata
 
 from . import lazy_re as re
-from . import engineering_context, name_definitions, plain_names, providers, question_focus, scope_lookup, snapshot, word_ranking
+from . import engineering_context, name_definitions, patch_kind, plain_names, providers, question_focus, scope_lookup, snapshot, word_ranking
 from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
 from .ledger_patches import record_verification
 from .locking import audit_lock
@@ -50,6 +50,7 @@ class Repair:
     modules: tuple[str, ...]
     new_tests: tuple[str, ...]
     extra_tests: tuple[str, ...]
+    kind: str = patch_kind.CHANGE
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,8 @@ class Preparation:
     new_project: bool = False
     repair: Repair | None = None
     withheld: tuple[str, ...] = ()  # files that stay out because they may hold a secret
+    kind: str = patch_kind.CHANGE  # what the new tests have to prove
+    has_python: bool = True  # the tests run with pytest, so a project without Python cannot have a patch
 
     @property
     def bytes(self) -> int:
@@ -277,8 +280,13 @@ def _include_documents(index: snapshot.Inventory, overall: snapshot.Inventory, l
 
 
 def failed_on_base_and_candidate(outcomes: dict) -> bool:
-    """Only pytest failures or collection errors qualify, never timeouts or interrupted commands."""
-    for key in ("testes_base", "testes"):
+    """Only pytest failures or collection errors qualify, never timeouts or interrupted commands.
+
+    When the request keeps the behavior, the new tests pass on the base, and a failure of the candidate alone is what to repair.
+    """
+    base = outcomes.get("testes_base")
+    passed = patch_kind.keeps_behavior(outcomes.get("pedido")) and isinstance(base, dict) and base.get("codigo") == 0 and base.get("estourou_prazo") is False
+    for key in ("testes",) if passed else ("testes_base", "testes"):
         run = outcomes.get(key)
         if (not isinstance(run, dict) or run.get("estourou_prazo") is not False
                 or type(run.get("codigo")) is not int or run["codigo"] not in (1, 2)):
@@ -314,7 +322,7 @@ def _repair_plan(data_dir: Path, reference: str, index: snapshot.Inventory, over
     tests = tuple(path for path in new if _new_test(path))
     if not tests or not (targets or modules) or list(new) != outcomes.get("arquivos_novos"):
         raise ValueError("O patch a corrigir precisa de código de produção e testes novos identificáveis.")
-    return (Repair(previous["id"], diff, targets, modules, tests, _test_targets(outcomes["testes_solicitados"])),
+    return (Repair(previous["id"], diff, targets, modules, tests, _test_targets(outcomes["testes_solicitados"]), outcomes.get("pedido") or patch_kind.CHANGE),
             index, overall)
 
 
@@ -333,8 +341,11 @@ def _about(index, paths: list[str], request: str) -> list[str]:
 
 def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
              include_config: bool = False, target_paths=(), new_files=(), preview: bool = False,
-             repair_id: str | None = None) -> Preparation:
-    """Build a prompt from authorized targets at HEAD without sending it."""
+             repair_id: str | None = None, kind: str | None = None) -> Preparation:
+    """Build a prompt from authorized targets at HEAD without sending it.
+
+    `kind` comes from the request, unless the caller added its own text to it or always needs a test that fails first.
+    """
     location = _repository_location(repo)
     root = repository_root(location)
     policy = policy_for(data_dir, root)
@@ -385,11 +396,12 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
         neighbors, suggestions = {}, ()
         # Keep the root-wide collision inventory local; only the selected directory may reach the provider.
         mapping = tuple(sorted(path for path in overall.entries if (root / path).is_relative_to(location)))
+    kind = repair.kind if repair else patch_kind.CHANGE if new_files else patch_kind.of(request, tuple(targets)) if kind is None else kind
     prompt = build_request(request, targets, neighbors, "\n".join(mapping), True, new_files=new_files,
-                           repair_diff=repair.diff if repair else "")
+                           repair_diff=repair.diff if repair else "", kind=kind)
     return Preparation(root, index.commit, request, prompt, tuple(sorted(targets)), frozenset(overall.entries),
                        policy, tests, location, mapping, new_files, tuple(sorted(neighbors)), suggestions, preview,
-                       repair=repair, withheld=withheld)
+                       repair=repair, withheld=withheld, kind=kind, has_python=any(path.casefold().endswith(".py") for path in overall.entries))
 
 
 def send(prompt: str, provider: str, model: str, blue: bool, *, effort: str | None = None,
@@ -458,8 +470,8 @@ def _blocks_of(diff: str, paths) -> str:
     return "".join(parts)
 
 
-def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str]) -> tuple[list[str], dict]:
-    """New tests alone must fail on the baseline (exit 1) or fail collection (exit 2)."""
+def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str], *, may_pass: bool = False) -> tuple[list[str], dict]:
+    """New tests alone must fail on the baseline (exit 1) or fail collection (exit 2), unless the request keeps the behavior."""
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *new_tests]
     with with_worktree(root, commit) as worktree:
         applied = apply_patch(worktree, _blocks_of(diff, new_tests))
@@ -470,7 +482,7 @@ def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str]) -> tu
     if base.timed_out:
         return [f"testes novos na base excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
     if base.code == 0:
-        return ["teste novo não falha na base (sem RED)"], extras
+        return ([] if may_pass else ["teste novo não falha na base (sem RED)"]), extras
     if base.code == UNFINISHED_CODE:
         return ["o processo dos testes novos na base terminou antes de o pytest concluir (sem RED)"], extras
     if base.code not in (1, 2):
@@ -486,14 +498,25 @@ def _verification_targets(tests, new: list[str]) -> tuple[list[str], list[str]]:
     return targets, new_tests
 
 
+def _only_documents(kind: str, files) -> bool:
+    return kind == patch_kind.DOCUMENTS and all(map(snapshot.is_document_path, files))
+
+
 def _verify_in_worktree(root: Path, commit: str, tests, diff: str,
-                            new: list[str]) -> tuple[list[str], dict]:
+                            new: list[str], kind: str = patch_kind.CHANGE) -> tuple[list[str], dict]:
     targets, new_tests = _verification_targets(tests, new)
     if not targets:
-        return ["nenhum teste para executar: o patch não traz teste novo e nenhum --testes foi indicado"], {}
+        if not _only_documents(kind, _diff_files(diff)):
+            return ["nenhum teste para executar: o patch não traz teste novo e nenhum --testes foi indicado"], {}
+        with with_worktree(root, commit) as worktree:
+            applied = apply_patch(worktree, diff)
+        return ["git apply --check falhou no worktree descartável"] if applied.code != 0 or applied.timed_out else [], {"aplicacao": _outcome(applied)}
     extras_base: dict = {}
-    if new_tests:
-        reasons, extras_base = _red_on_base(root, commit, diff, new_tests)
+    # Without a change in the code, the base commit and the candidate are the same.
+    only_tests = kind == patch_kind.TESTS and set(_diff_files(diff)) <= set(new_tests)
+    if new_tests and not only_tests:
+        options = {"may_pass": True} if kind == patch_kind.SAME else {}
+        reasons, extras_base = _red_on_base(root, commit, diff, new_tests, **options)
         if reasons:
             return reasons, extras_base
     reasons, extras = _green_on_candidate(root, commit, diff, targets, tuple(new_tests))
@@ -586,12 +609,13 @@ def _evaluate(preparation: Preparation, text: str) -> tuple[list[str], str, Patc
         return reasons, response.patch, response, {}
     new = [c for c in validation.files if c not in preparation.inventory]
     targets, _ = _verification_targets(preparation.tests, new)
-    if not targets:
+    if not targets and not _only_documents(preparation.kind, validation.files):
         return (["nenhum teste para executar: o patch não traz teste novo e nenhum --testes foi indicado"],
                 response.patch, response, {})
     return [], response.patch, response, {
         "testes_solicitados": list(preparation.tests),
         "arquivos_novos": new,
+        **({"pedido": preparation.kind} if preparation.kind else {}),
     }
 
 
@@ -649,12 +673,13 @@ def verify_after_review(data_dir: Path, repo: Path, patch_id: str, *, test_only:
         if (not isinstance(tests, list) or not all(isinstance(c, str) for c in tests)
                 or not isinstance(new, list) or not all(isinstance(c, str) for c in new)):
             raise ValueError("Falha de integridade: metadados de testes inválidos.")
-        reasons, extras = _verify_in_worktree(root, record["commit_base"], tests, diff, new)
+        kind = outcomes.get("pedido")
+        reasons, extras = _verify_in_worktree(root, record["commit_base"], tests, diff, new, *([kind] if kind else []))
         if reasons:
             updated = {**outcomes, **extras, "motivos": reasons}
             transition_patch(data_dir, patch_id, "REJEITADO", expected_state="VALIDADO",
                                outcomes=updated, reason="; ".join(reasons)[:2000])
-        elif test_only:
+        elif test_only and "testes" in extras:
             record_verification(data_dir, patch_id, record["selo"]["root"],
                                 base=extras.get("testes_base", {}).get("codigo"), candidate=extras["testes"]["codigo"])
         return reasons, extras

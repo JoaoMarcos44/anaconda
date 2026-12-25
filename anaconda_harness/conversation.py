@@ -529,8 +529,8 @@ class Conversation:
         about, last_subject, declared = None, self.subject, lambda name: plain_names.declared(_index(revision), name)
         if revision and revision.line is None:
             question = line_context.marked(question, self.context if self.binding == (settings, revision) else None)
-            if self.binding and self.binding[1] == revision and (whole := follow_up.completed(question, last_subject, declared)) != question:
-                question, about = whole, last_subject
+            if self.binding == (settings, revision) and (whole := follow_up.completed(question, last_subject, declared)) != question:
+                question, about, said = whole, last_subject, (self.history.copy(), self.excerpts)
             question = plain_names.quoted(question, lambda: _index(revision))
         target = _question_target(question, go_scope=revision.scope) if revision and revision.line is None else ((), ())
         if target[1] and _NEW_JAVA_METHOD_PREFIX.search(question) and any(
@@ -635,6 +635,9 @@ class Conversation:
             self.hits += 1
         if revision.line is None:
             _guard_java_signature(question, self.target[0], self.context.paths)
+            if about and not self.history:
+                # The same subject with other sources: what was said about it still goes, after a new confirmation.
+                self.history, self.excerpts = said
             self.subject = about or follow_up.subject(question, target, self.context, last_subject, rebuilt, declared)
             self._meant = dict([*self._meant.items(), (typed, question)][-MAX_PAIRS:])
 
