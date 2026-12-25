@@ -6,6 +6,7 @@ import unicodedata
 
 from ._syntax import module_refs
 from .i18n import language
+from .languages import language_for
 from .review import SKILLS
 
 
@@ -101,7 +102,11 @@ def search_selector(query: str) -> tuple[str | None, str, bool, str | None]:
     name = expression[:-1] if prefix else expression.removesuffix("()")
     if direction == "defs":
         # PowerShell verbs, web identifiers and Ruby predicate names are valid declarations.
+        if "." in name and not language_for("x." + name.rpartition(".")[2]):
+            name = name.replace(".", "::")  # `Type.method`, as `callers:` and a question accept it
         owner, qualifier, member = name.rpartition("::")
+        owner = owner.rpartition("::")[2]  # A namespace or a module may come first.
+        name = owner + qualifier + member
         if qualifier and not owner.replace("$", "_").isidentifier():
             raise ValueError("Use Tipo::método ou Tipo::* para listar os métodos.")
         identifier = member.removeprefix("#").removesuffix("?").removesuffix("!").replace("$", "_").replace("-", "_")

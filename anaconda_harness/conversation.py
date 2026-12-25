@@ -10,8 +10,8 @@ from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    changes_context, chat_context, chat_history, envelope, file_overview, java_context, privacy, providers, question_focus,
-    scope_lookup, snapshot as snapshots,
+    changes_context, chat_context, chat_history, envelope, file_overview, java_context, nested_functions, privacy,
+    providers, question_focus, scope_lookup, snapshot as snapshots,
 )
 from .display import Cancelled, activity
 from .ledger import conversation_receipt
@@ -191,6 +191,9 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         raise ValueError("O JDK 17 ou superior é necessário para localizar os métodos Java existentes.")
     files = {p: snapshot.files[p] for p in sorted(requested)}
     _refuse_secrets(files)
+    if (unresolved is not None or not java_methods and cited_suffix != ".py") and nested_functions.inside(files, functions) and (
+            context := _nested_context(index, revision, budget, functions, question, *files)) is not None:
+        return context, ()
     if (java_methods and not mixed and len(files) == len(functions) == 1
             and next(iter(files)).casefold().endswith(".java")
             and len(java_methods) > 1):
@@ -349,6 +352,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             for asked in dict.fromkeys(lookups):
                 if (context := _homonyms_context(index, revision, budget, asked, question)) is not None:
                     return context
+            if lookups and (context := _nested_context(index, revision, budget, functions, question)) is not None:
+                return context
             # Java and new-method proposals keep their hard errors: a missing name there may be a new method
             # only one cited Java file authorizes.
             if scoped_java or java or not functions or len(frames) != len(cited[0]) or _NEW_JAVA_METHOD_PREFIX.search(question):
@@ -369,7 +374,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if cited_paths and not index.entries.keys() - cited_paths:
         return SourceContext(revision, (), "")
     names = tuple(names) or question_focus.named_words(question, _SOURCE_SUFFIXES)
-    if not cited_paths and (context := _homonyms_context(index, revision, budget, names, question)) is not None:
+    if not cited_paths and (context := _homonyms_context(index, revision, budget, names, question)
+                            or _nested_context(index, revision, budget, names, question)) is not None:
         return context
     note = _oversized_note(index, names)
     order = [p for p in inventory_order(index.entries, {}) if p not in cited_paths and index.entries[p].size <= budget]
@@ -423,10 +429,22 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     return _attach_citations(context, notes, "", ()) if notes else context
 
 
-def _homonyms_context(index, revision, budget, names, question):
+def _nested_context(index, revision, budget, functions, question, path=None):
+    """The function that declares the asked one inside, or None when that is not the reason why the name is unknown."""
+    if len(functions) != 1:
+        return None
+    context = _homonyms_context(index, revision, budget, functions, question,
+                                lookup=lambda index, names: nested_functions.holder(index, names[0], path))
+    if context is None:
+        return None
+    noted = _attach_citations(context, f"função interna, declarada dentro de outra: {functions[0]}", "", ())
+    return noted if noted.size_bytes <= budget else context
+
+
+def _homonyms_context(index, revision, budget, names, question, *, lookup=_homonyms):
     """Each of the few definitions that share a name in a large scope, or None to keep the whole-file plan."""
     try:
-        found = _homonyms(index, names)
+        found = lookup(index, names)
     except Exception:  # noqa: BLE001 - a refinement over untrusted text: the whole-file plan answers instead
         return None
     if found is None:

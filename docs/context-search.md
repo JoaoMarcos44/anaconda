@@ -24,11 +24,15 @@ O nome e o caminho distinguem maiúsculas. Para `defs:`, Tab depois de `@` ofere
 
 Quando duas classes no mesmo arquivo declaram `calcular`, filtre pelo tipo com `defs:Conta::calcular`. Use `defs:Conta::*` para listar os métodos identificados em `Conta`. A busca considera o tipo declarado diretamente na fonte, sem inferir herança, despacho dinâmico ou tipos anônimos. Tipos homônimos em módulos diferentes podem aparecer juntos. Acrescente `@CAMINHO` para escolher o arquivo.
 
-A associação entre tipo e método usa a sintaxe de Python, Java, Rust, Go, JavaScript, TypeScript, C#, PHP, Kotlin, Swift, Scala, Ruby, C++, Objective-C, Dart, Groovy, Visual Basic, Haxe e CUDA. A cobertura varia com a construção. Por exemplo, uma implementação C++ escrita fora da classe ou um método Ruby declarado sobre outro objeto podem ficar sem associação.
+A associação entre tipo e método usa a sintaxe de Python, Java, Rust, Go, JavaScript, TypeScript, C#, PHP, Kotlin, Swift, Scala, Ruby, C++, Objective-C, Dart, Groovy, Visual Basic, Haxe e CUDA. A cobertura varia com a construção. Por exemplo, um método Ruby declarado sobre outro objeto pode ficar sem associação.
+
+`defs:Conta.calcular` equivale a `defs:Conta::calcular`, e um espaço de nomes pode vir antes, como em `defs:loja::Conta::calcular`.
 
 Em buscas com `::`, `coverage.methods_without_owner` conta métodos de nome compatível sem tipo identificado. Eles ficam fora dos resultados qualificados. Um arquivo sem estrutura disponível contribui para `coverage.definition_files_unavailable`. Tente `/buscar calcular` para localizar o texto, inclusive em comentários. A sessão pode reutilizar a estrutura do último lote após conferir a política, o commit, os arquivos e a privacidade. As relações de chamadas têm como destino funções de módulo Python.
 
-Em um escopo maior que uma captura, a busca lê primeiro os arquivos que escrevem o termo, com as declarações na frente, e informa quantos arquivos leu. Até quatro arquivos de 48 a 256 KiB que escrevem o termo também entram na busca. Para percorrer tudo, use `/buscar --lote=1 defs:Conta` e repita nos demais [lotes de fontes](investigacao.md#percorrer-repositórios-grandes). Para diferenciar um método privado JavaScript de um público, pesquise `defs:#refresh` ou `defs:refresh`. Para métodos com anotações, a busca usa a linha do identificador quando disponível.
+`defs:` percorre o escopo inteiro, com arquivos de até 1 MiB, e dispensa as gramáticas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift e Ruby. Em C e C++, encontra também `typedef` e `#define`. Nas outras linguagens, continua valendo o lote abaixo, e o aviso de busca parcial aparece quando um arquivo que escreve o nome ficou sem leitura.
+
+Nas demais buscas em um escopo maior que uma captura, o ANACONDA lê primeiro os arquivos que escrevem o termo, com as declarações na frente, e informa quantos arquivos leu. Até quatro arquivos de 48 a 256 KiB que escrevem o termo também entram. Para percorrer tudo, use `/buscar --lote=1 defs:Conta` e repita nos demais [lotes de fontes](investigacao.md#percorrer-repositórios-grandes). Para diferenciar um método privado JavaScript de um público, pesquise `defs:#refresh` ou `defs:refresh`. Para métodos com anotações, a busca usa a linha do identificador quando disponível.
 
 ## Importações declaradas
 

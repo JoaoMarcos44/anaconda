@@ -82,6 +82,12 @@ def inspect_saved(session: Session, command, arg):
         empty = command == "/findings" and not report.get("findings")
         if command == "/findings" and _rich():
             emit(*_findings_blocks(report, repository_report(session.data_dir, root, arg, directory=session.repo)))
+        elif _rich():
+            from . import evidence_views
+            if command == "/critico":
+                emit(*evidence_views.critic(report, repository_report(session.data_dir, root, arg, directory=session.repo)))
+            else:
+                emit(*(evidence_views.evidence if command == "/evidencias" else evidence_views.usage)(report))
         else:
             _fields({key: value for key, value in report.items()
                      if key != "kind" and not (empty and key == "findings")})

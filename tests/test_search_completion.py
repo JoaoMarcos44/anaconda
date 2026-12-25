@@ -84,7 +84,7 @@ def test_spaces_and_at_signs_in_literal_paths_are_preserved(completer, prefix, p
     "/buscar email pessoa@example.org", "/buscar pessoa@example.org", "search pessoa@example.org",
     "Explique defs:total@", "/perguntar defs:total@", "/ler defs:total@",
     "/buscar def:total@", "/buscar defs:@", "/buscar defs:*@", "/buscar defs:if@",
-    "/buscar calls:foo**@", "/buscar callers:foo(1)@", "/buscar defs:foo.bar@",
+    "/buscar calls:foo**@", "/buscar callers:foo(1)@", "/buscar defs:foo.py@",
     "/buscar defs:foo bar@", "/buscar defs:foo*@ src/x\\n",
 ])
 def test_questions_plain_text_email_and_invalid_names_get_no_paths(completer, line):

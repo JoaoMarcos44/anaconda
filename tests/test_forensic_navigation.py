@@ -89,12 +89,12 @@ def test_named_definitions_on_mixed_commit_are_not_call_relationships(tmp_path):
 
 def test_definition_search_does_not_guess_when_a_grammar_is_missing(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
-    fixture_repository(repo, {"src/a.rs": "fn soma() {}\n"}, "No grammar")
+    fixture_repository(repo, {"src/a.lua": "function soma() end\n"}, "No grammar")
     index = snapshot.inventory(repo, "src")
     monkeypatch.setattr(forensics, "_parser_path", lambda *_: None)
-    result = retrieval.search_index(index, "defs:soma@src/a.rs")
+    result = retrieval.search_index(index, "defs:soma@src/a.lua")
     assert not result["results"] and result["coverage"]["definition_files_unavailable"] == 1
-    assert retrieval.search_index(index, "soma")["results"][0]["path"] == "src/a.rs"
+    assert retrieval.search_index(index, "soma")["results"][0]["path"] == "src/a.lua"
 
 
 def test_overloads_aliases_and_script_names(tmp_path):
@@ -123,9 +123,9 @@ def test_absent_structural_support_is_visible_without_an_invented_hit(tmp_path, 
     from anaconda_harness import cli
 
     repo = tmp_path / "repo"
-    fixture_repository(repo, {"src/example.rs": "fn soma() {}\n"}, "No parser")
+    fixture_repository(repo, {"src/example.lua": "function soma() end\n"}, "No parser")
     monkeypatch.setattr(forensics, "_parser_path", lambda *_: None)
-    assert cli.main(["buscar", "defs:soma@src/example.rs", "--repo", str(repo),
+    assert cli.main(["buscar", "defs:soma@src/example.lua", "--repo", str(repo),
                      "--scope", "src", "--ledger-dir", str(tmp_path / "profile")]) == 0
     out = " ".join(capsys.readouterr().out.split())
-    assert "Partial search" in out and "structure" in out and "example.rs" not in out
+    assert "Partial search" in out and "structure" in out and "example.lua" not in out

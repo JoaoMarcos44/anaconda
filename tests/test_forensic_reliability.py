@@ -80,7 +80,7 @@ def test_many_python_files_cannot_hide_the_only_rust_declaration(tmp_path):
     fixture_repository(repo, files, "Language mix")
     report = retrieval.search_index(snapshot.inventory(repo, "src"), "defs:soma")
     assert [item["path"] for item in report["results"]] == ["src/z.rs"]
-    assert report["coverage"]["skipped"]["file_limit"] == 3
+    assert "file_limit" not in report["coverage"]["skipped"] and report["coverage"]["unread_files"] == 0
 
 
 def test_reuse_only_matching_cleared_syntax_and_drop_on_privacy_change(tmp_path, monkeypatch):
@@ -112,11 +112,11 @@ def test_reuse_only_matching_cleared_syntax_and_drop_on_privacy_change(tmp_path,
 
 def test_a_missing_grammar_is_not_cached_as_a_permanent_failure(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
-    fixture_repository(repo, {"src/lib.rs": "fn soma() {}\n"}, "Transient")
+    fixture_repository(repo, {"src/lib.lua": "function soma() end\n"}, "Transient")
     index = snapshot.inventory(repo, "src")
     cache = LookupCache()
     responses = iter([{"mode": "text", "reason": "parser_unavailable", "spans": []},
                       {"mode": "tree_sitter", "spans": [{"name": "soma", "kind": "function", "line": 1, "end_line": 1}]}])
-    monkeypatch.setattr(forensics, "outlines", lambda *_: {"src/lib.rs": next(responses)})
+    monkeypatch.setattr(forensics, "outlines", lambda *_: {"src/lib.lua": next(responses)})
     assert not retrieval.search_index(index, "defs:soma", cache=cache)["results"]
     assert retrieval.search_index(index, "defs:soma", cache=cache)["results"]
