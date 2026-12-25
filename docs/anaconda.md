@@ -267,8 +267,10 @@ Uma referência exibida por `/buscar`, como `src/total mensal.py:61`, pode ser u
 diretamente em `/ler`. Na CLI, use `anaconda ler "src/total mensal.py:61" --repo . --scope src`.
 No console, você também pode completar o caminho com Tab e acrescentar a linha depois das aspas, como em `/ler "src/total mensal.py":61`.
 Informe uma linha positiva que exista no arquivo. Ao indicar apenas o caminho, a leitura começa na linha 1.
-O mapa de `/arquitetura` é parcial: apenas um lote de Python é analisado, e imports
-dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
+`/arquitetura` lê todos os arquivos Python do escopo, de até 1 MiB cada. Em um projeto grande, a tela mostra os totais, os
+arquivos mais importados e os que mais importam. Use `/escopo PASTA` para ver as ligações uma por uma, ou envie a saída para um arquivo.
+Os ciclos que acontecem no carregamento aparecem com o caminho mais curto, separados dos que só existem por causa de um import
+dentro de uma função ou de `if TYPE_CHECKING`. Imports dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
 não uma garantia de que todos os problemas foram encontrados.
 
 `/doctor` consulta versões locais e executáveis no PATH sem testar autenticação. Para

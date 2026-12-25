@@ -23,7 +23,7 @@ from .terminal_views import _amount, _cli, _count, _fields, _heading, _none, _pa
 _SKIP_REASONS = {
     "privacy": "possível segredo", SECRET_NAME_SKIP: "possível segredo", "privacy_path": "caminho com possível segredo",
     "syntax_error": "erro de sintaxe", "review_budget": "limite de tamanho", "prompt_budget": "limite de tamanho do envio",
-    "file_size": "arquivo grande demais", "total_size": "limite total de leitura", "file_limit": "limite de arquivos",
+    "file_size": "arquivo grande demais", "time_limit": "limite de tempo", "total_size": "limite total de leitura", "file_limit": "limite de arquivos",
     "policy": "bloqueado pela política", "encoding": "codificação de texto não suportada",
     "path_encoding": "nome de arquivo ilegível", "path_length": "caminho longo demais", "invalid_path": "caminho inválido",
     "scope_absent": "pasta ou arquivo ausente do commit",
@@ -733,22 +733,6 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
                                Field("Calls shown", f"{shown} of {coverage['relations']}"),
                                Field(_unresolved_label(found), coverage["unresolved_calls"])], m)
     return fragments
-
-
-def _show_architecture(graph: dict) -> None:
-    """Rich /arquitetura: one title, a subtitle per section and the empty states in muted."""
-    arrow = "→" if theme.mode().unicode else "->"
-    blocks = [Title("Arquitetura", note=f"{_path_label(graph['scope'])} · {_safe(graph['commit'][:12])}"),
-              Title("Diretórios", level=2)]
-    blocks += [Item(f"{_path_label(item['path'])}  ({_count(item['direct_files'], 'arquivo direto', 'arquivos diretos')})")
-               for item in graph["directories"]] or [_none()]
-    blocks.append(Title("Dependências Python", level=2))
-    blocks += [Item(f"{_safe(edge['source'])} {arrow} {_safe(edge['target'])}") for edge in graph["edges"]] or [_none(True)]
-    blocks.append(Title("Componentes em ordem de dependência", level=2))
-    emit(*blocks)
-    _fields(graph["topology"]["dependency_order"], "  ")
-    emit(Title("Dependências circulares", level=2), *([] if graph["topology"]["cycles"] else [_none(True)]))
-    _fields(graph["topology"]["cycles"], "  ")
 
 
 def _metric(value: float | None) -> str:

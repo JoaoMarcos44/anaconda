@@ -31,7 +31,7 @@ from .validation import minimize, ochiai
 
 from .terminal_reports import (
     _batch_lines, _by_path, _more_results, _search_fragments, _search_function_hint, _search_hint, _search_location, _search_scope_hint, _snippet,
-    _short_audit, _show_architecture, _show_benchmark, _show_minimum, _show_program, _show_report, _skip_label,
+    _short_audit, _show_benchmark, _show_minimum, _show_program, _show_report, _skip_label,
     _unresolved_label,
 )
 from .terminal_views import (
@@ -195,20 +195,10 @@ def _search(session: Session, arg):
 
 
 def _architecture(session: Session):
-    graph = module_graph(session.repo, session.scope, session.data_dir)
-    if _rich():
-        _show_architecture(graph)
-    else:
-        print(f"\n{tr('Arquitetura')} · {_path_label(graph['scope'])} · {_safe(graph['commit'][:12])}")
-        for directory in graph["directories"]:
-            print(tr(f"  {_path_label(directory['path'])}  ({_count(directory['direct_files'], 'arquivo direto', 'arquivos diretos')})"))
-        print(tr("Dependências Python"))
-        for edge in graph["edges"]:
-            print(f"  {_safe(edge['source'])} → {_safe(edge['target'])}")
-        print(tr("Componentes em ordem de dependência"))
-        _fields(graph["topology"]["dependency_order"])
-        print(tr("Dependências circulares"))
-        _fields(graph["topology"]["cycles"])
+    with _working("Mapping the Python dependencies"):
+        graph = module_graph(session.repo, session.scope, session.data_dir)
+    from .architecture_view import blocks
+    emit(*blocks(graph, full=not _rich()))
     coverage = dict(graph["coverage"])
     coverage["skipped"] = ({_skip_label(reason): number for reason, number in coverage["skipped"].items()}
                            or word("nenhum")) if "skipped" in coverage else word("nenhum")
