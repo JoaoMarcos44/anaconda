@@ -6,21 +6,20 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from copy import copy
 from dataclasses import dataclass, field
-from functools import cached_property, partial
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    changes_context, chat_context, chat_history, dependency_context, document_context, file_overview, folder_context, git_cache, howto_context, java_context, nested_functions, privacy, project_context,
+    changes_context, chat_context, chat_history, dependency_context, document_context, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, privacy, project_context,
     providers, question_focus, scope_lookup, snapshot as snapshots, type_context, word_context,
 )
-from .display import Cancelled, activity
-from .ledger import conversation_receipt
+from .chat_prompt import Prompt, PromptPreview, _messages, _within_confirmed as _within_confirmed, source_budget
+from .display import Cancelled
 from .locking import audit_lock
 from .path_spelling import as_committed, in_scope as _in_scope
 from .planning import inventory_order, plan
 from .policy import ScopePolicy as ScopePolicy
 from .privacy import privacy_flags as privacy_flags
-from .provenance import require_identity
 from .review import DEFAULT_MODELS as DEFAULT_MODELS, MAX_REPLY_BYTES
 from .python_parsing import reuse_module_trees
 from .slicing import committed_slice
@@ -51,7 +50,7 @@ from .question_target import (
     _guard_java_signature, _question_frames, _question_target, _reordered_caller, _single_symbol,
     quote_paths, separate_scripts,
 )
-from .question_usage import asked_usage
+from .question_usage import usage_key
 from .target_context import (
     _UnresolvedName, _WholeFile, _covered_imports as _covered_imports, _cross_file_context,
     _dependency_payload as _dependency_payload, _java_excerpt as _java_excerpt, _java_reference_context,
@@ -237,6 +236,10 @@ def _with_cited_data(revision, budget, target, data_names, **options):
     raise ValueError("Os dados citados excedem o orçamento. Ajuste /orcamento.")
 
 
+def _index(revision):
+    return inventory(revision.location, revision.scope, permits=revision.policy.includes, include_config=revision.include_config)
+
+
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
                    question: str = "", previous: SourceContext | None = None,
                    plan_limit: int | None = None, cited_paths=(), names=(), other_subject=False) -> SourceContext:
@@ -261,6 +264,10 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
     filenames, question = as_committed(index.resolution_paths, filenames, question)
     target = filenames, functions
+    if not scoped_java and not cited_paths and (context := _history_context(index, revision, budget, question, filenames)) is not None:
+        return context
+    if question and not scoped_java and not cited_paths and (context := line_context.select(index, revision, budget, question)) is not None:
+        return context
     if index.scope in index.size_limits and (not filenames or scoped_java):
         asked = () if scoped_java else tuple(functions) or question_focus.named_words(question, _SOURCE_SUFFIXES)
         if asked and (context := _oversized_context(index, revision, budget, index.scope, asked)):
@@ -414,6 +421,13 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     return _attach_citations(context, notes, "", ()) if notes else context
 
 
+def _history_context(index, revision, budget, question, filenames):
+    try:
+        return name_history.select(index, revision, budget, question, filenames)
+    except Exception:  # noqa: BLE001 - a clone without history or a slow one: the usual routes answer instead
+        return None
+
+
 def _nested_context(index, revision, budget, functions, question, path=None):
     """The function that declares the asked one inside, or None when that is not the reason why the name is unknown."""
     if len(functions) != 1:
@@ -447,7 +461,8 @@ def _homonyms_context(index, revision, budget, names, question, *, lookup=_homon
         raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
     context = _with_companions(context, others, budget)
     if total:
-        noted = _attach_citations(context, _crowd_note(total, target.leaf), "", ())
+        counts = total if isinstance(total, dict) else {target.leaf: total}
+        noted = _attach_citations(context, "\n".join(_crowd_note(count, name) for name, count in counts.items()), "", ())
         return noted if noted.size_bytes <= budget else context
     definitions = [(d.path, d.leaf) for d in (target, *(d for d, *_ in others))]
     return _with_notes(context, index, names, definitions, budget)
@@ -462,134 +477,6 @@ def _unnamed_context(revision, budget, frames, question, cited_paths=(), names=(
         except ValueError:
             pass  # The frames alone do not fit or resolve: the question is answered as if it named nothing.
     return _build_context(revision, budget, ((), ()), question=question, cited_paths=cited_paths, names=names)
-
-
-def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
-    return [*chat_history.messages(history), {"role": "user", "content": question}]
-
-
-def _confirmed_rows(lines: tuple[int, ...], restorable: tuple[int, ...] | None) -> set[int]:
-    allowed = set(lines)
-    return allowed | set(restorable) if restorable else allowed
-
-
-def _within_confirmed(base: SourceContext, confirmed: SourceContext) -> bool:
-    """A fallback may only send files and lines the confirmed selection already covered (None = whole file)."""
-    lines, restorable = dict(confirmed.lines_by_path), dict(confirmed.restorable)
-    for path, rows in base.lines_by_path:
-        if path not in lines:
-            return False
-        if lines[path] is None:
-            continue
-        if rows is None or not _confirmed_rows(lines[path], restorable.get(path)).issuperset(rows):
-            return False
-    return True
-
-
-@dataclass
-class Prompt:
-    system: str
-    sources: SourceContext | None
-    messages: list[dict]
-    history_bytes: int = field(default=0, init=False)
-    excerpts: tuple[str, ...] = field(default=(), init=False, repr=False)
-
-    @cached_property
-    def text(self) -> str:
-        return self._render(chat_context._json(msg) for msg in self.messages)
-
-    def _render(self, lines) -> str:
-        parts = [self.system]
-        if self.sources:
-            parts.append(self.sources.text)
-        return "\n".join([*parts, *lines])
-
-    def size(self) -> int:
-        return len(self.text.encode("utf-8"))
-
-    def fit_history(self, history: list[tuple[str, str]], budget: int, *, excerpts: tuple[str, ...] = ()) -> int:
-        """Fit the required question and source first, then the newest whole turns."""
-        if not history and not self.sources and not excerpts:
-            return self.size()
-        lines = list(map(chat_context._json, self.messages))
-        start = 2 * len(history)
-        size = len(self.system.encode("utf-8"))
-        for line in lines[start:]:
-            size += 1 + len(line.encode("utf-8"))
-        if self.sources:
-            size += self.sources.size_bytes + 1
-            if size > budget and self.sources.fit_factory:
-                candidate = self.sources.fit_factory(budget - (size - self.sources.size_bytes))
-                if candidate and _within_confirmed(candidate, self.sources):
-                    size += candidate.size_bytes - self.sources.size_bytes
-                    self.sources = candidate
-            while size > budget and (base := self.sources.fallback_context):
-                if not _within_confirmed(base, self.sources):
-                    break
-                size += base.size_bytes - self.sources.size_bytes
-                self.sources = base
-
-        # Each JSON message includes a leading newline in the final wire text.
-        required = size
-        while start and size < budget:
-            pair_size = len(lines[start - 2].encode("utf-8")) + len(lines[start - 1].encode("utf-8")) + 2
-            if size + pair_size > budget:
-                break
-            size += pair_size
-            start -= 2
-        if start:
-            del history[:start // 2]
-            self.messages = self.messages[start:]
-            del lines[:start]
-        elif excerpts:
-            # Older excerpts are ordinary history data. The current question, sources and full turns go first.
-            self.excerpts = chat_history.fit_excerpts(excerpts, budget - size)
-            if self.excerpts:
-                message = chat_history.excerpt_message(self.excerpts)
-                self.messages.insert(0, message)
-                lines.insert(0, chat_context._json(message))
-                size += 1 + len(lines[0].encode("utf-8"))
-        self.history_bytes = size - required
-        self.text = self._render(lines)
-        return size
-
-    def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
-        provider = providers.get(settings.provider)
-        if provider.needs_consent and not authorized:
-            raise ValueError(f"Autorize explicitamente o envio da pergunta ao {provider.label}.")
-        revision = self.sources.revision if self.sources else None
-        profile = data_dir if data_dir is not None else revision.profile if revision else Path(".anaconda")
-        selection_id = self.sources.selection_id if self.sources else None
-        with conversation_receipt(profile, provider=provider.client, model=settings.model,
-                                  commit=revision.commit if revision else None, selection_id=selection_id) as (receipt_id, execution):
-            level = f" · {settings.effort}" if settings.effort else ""
-            from .motion import HINT
-            activity(f"Contacting {provider.destination} · {settings.model}{level} · {HINT}")
-            reply = provider.complete(self.text, settings.model, authorized=authorized, blue=settings.blue,
-                                      effort=settings.effort)
-            execution.update(reply.execution, usage=reply.usage)
-            if execution["identity_status"] == "mismatch":
-                require_identity(settings.model, execution)
-        return reply.text, reply.usage, {"attempt_id": receipt_id, "provider_execution": execution}
-
-
-def source_budget(settings: ChatSettings, question: str) -> int:
-    """Bytes left for source after instructions, the serialized question and one separator."""
-    return settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
-
-
-@dataclass(frozen=True)
-class PromptPreview:
-    """Local wire sizes and selected locations, without any message or file contents."""
-    prompt_bytes: int
-    source_bytes: int
-    history_bytes: int
-    turns: int
-    commit: str | None
-    lines_by_path: tuple[tuple[str, tuple[int, ...] | None], ...]
-    prompt_tokens: int | None = None
-    excerpts: int = 0
-    notes: tuple[str, ...] = ()
 
 
 @dataclass
@@ -608,7 +495,9 @@ class Conversation:
     last_elapsed_ms: int | None = None
     last_history_window: tuple[int, int] | None = None  # prior turns sent, prior turns available
     excerpts: tuple[str, ...] = field(default=(), repr=False)
+    subject: follow_up.Subject | None = field(default=None, repr=False)  # what `quem chama?` asks about
 
+    _meant: dict[str, str] = field(default_factory=dict, init=False, repr=False)  # the last questions, with the names that the search used
     _frames: tuple[_TraceFrame, ...] | None = field(default=None, init=False, repr=False)
 
     def compact(self, *, keep: int = 1, preview: bool = False) -> chat_history.Compaction:
@@ -619,7 +508,7 @@ class Conversation:
         return plan
 
     def clear(self, *, preserve_last_response: bool = False) -> None:
-        self._frames = None
+        self._frames = self.subject = None
         self.binding = None
         self.target = ((), ())
         self.context = None
@@ -637,6 +526,12 @@ class Conversation:
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
         typed, in_scope = question, partial(_in_scope, revision)
         question = separate_scripts(quote_paths(question, in_scope), in_scope)
+        about, last_subject, declared = None, self.subject, lambda name: plain_names.declared(_index(revision), name)
+        if revision and revision.line is None:
+            question = line_context.marked(question, self.context if self.binding == (settings, revision) else None)
+            if self.binding and self.binding[1] == revision and (whole := follow_up.completed(question, last_subject, declared)) != question:
+                question, about = whole, last_subject
+            question = plain_names.quoted(question, lambda: _index(revision))
         target = _question_target(question, go_scope=revision.scope) if revision and revision.line is None else ((), ())
         if target[1] and _NEW_JAVA_METHOD_PREFIX.search(question) and any(
             not path.casefold().endswith(".java") for path in target[0]
@@ -665,7 +560,10 @@ class Conversation:
         compare_traces = (self.approved and bool(frames) and bool(self._frames) and frames != self._frames
                           and not symbols and not self.target[1]
                           and all(isinstance(p, _Frame) for p in (*paths, *self.target[0])))
-        last_question = separate_scripts(quote_paths(self.history[-1][0], in_scope), in_scope) if self.history else ""
+        last_typed = self.history[-1][0] if self.history else ""
+        last_question = self._meant.get(last_typed) or separate_scripts(quote_paths(last_typed, in_scope), in_scope)
+        if revision and revision.line is None and last_typed not in self._meant:
+            last_question = plain_names.quoted(line_context.marked(last_question), lambda: _index(revision))
         # The adjacent name can be a definition in this file or a caller elsewhere.
         # Resolve again before retaining an approval for the same names and path.
         compare_caller = (
@@ -694,7 +592,7 @@ class Conversation:
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ) or revision.line is None and any(asked(question) not in (None, asked(last_question))
-                                           for asked in (asked_usage, asked_changes, type_context.asked_types, type_context.asked_bare, dependency_context.asked, folder_context.asked, howto_context.asked_firmly, document_context.asked)) or (
+                                           for asked in (usage_key, asked_changes, name_history.asked, type_context.asked_types, type_context.asked_bare, dependency_context.asked, folder_context.asked, howto_context.asked_firmly, document_context.asked)) or (
                 other_subject := not any(target) and not any(self.target)
                 and word_context.changes_subject(question, last_question, context.text)) or (
                 new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, context.text)):
@@ -709,6 +607,8 @@ class Conversation:
                     context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
                                              previous=self.context if reuse and not new_subject else None, plan_limit=remaining,
                                              other_subject=other_subject)
+                if about and context is not self.context:  # the history may not go with the new sources, and the question has no name
+                    context = _attach_citations(context, follow_up.note(about), "", ())
             except (Exception, KeyboardInterrupt):
                 # Keep approval only if the new selection proved equivalent.
                 if resolve_again and self.context is not None:
@@ -725,13 +625,16 @@ class Conversation:
         if self.context is None or resolve_again:
             self.target = target
             self._frames = frames
-        if self.context is None:
+        rebuilt = self.context is None
+        if rebuilt:
             self.context = context
             self.builds += 1
         else:
             self.hits += 1
         if revision.line is None:
             _guard_java_signature(question, self.target[0], self.context.paths)
+            self.subject = about or follow_up.subject(question, target, self.context, last_subject, rebuilt, declared)
+            self._meant = dict([*self._meant.items(), (typed, question)][-MAX_PAIRS:])
 
     def _prepare(self, question: str, settings: ChatSettings, source: GitScope | None):
         """Bind, fit and check the exact prompt before any confirmation or transport."""

@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import re
 import sys
-from collections import deque
 from contextlib import contextmanager
 from collections.abc import Iterable, Iterator
 from itertools import islice
@@ -17,7 +16,6 @@ from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.enums import DEFAULT_BUFFER
 from prompt_toolkit.filters import has_focus, is_done, to_filter
 from prompt_toolkit.formatted_text import FormattedText
-from prompt_toolkit.history import History
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
@@ -39,6 +37,7 @@ from .console_hints import (bar, basename, choice_toolbar, cut_right, developmen
 from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage, word
 from .languages import LANGUAGES, language_for
 from .model_ui import model_by_number
+from .console_history import CommandHistory
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -61,6 +60,7 @@ class _ConsoleCompleter(Completer):
                          for name, description in commands.items()}
         self.paths: tuple[str, ...] = ()
         self.load_paths = None  # reads the committed paths when a Tab needs them
+        self.load_names = None  # and the functions of one of them
         self.model_ids: tuple[str, ...] = ()
         self.model_efforts: dict[str, tuple[str, ...]] = {}
         self.current_model: str = ""
@@ -228,6 +228,9 @@ class _ConsoleCompleter(Completer):
             return
         if "/" + command not in _PATH_COMMANDS:
             return
+        if ":" in argument and (command == "ler" or command == "fatiar" and ".py" not in argument):
+            for name, start in path_completion.of_a_file(self.known_paths(), argument, self.load_names):
+                yield Completion(name, start_position=start, display=_safe(name))
         quote = argument[0] if argument.startswith(('"', "'")) else ""
         argument_path, suffix = argument, ":" if command == "fatiar" else ""
         if command in {"ler", "fatiar"}:
@@ -353,55 +356,6 @@ class _ConsoleCompleter(Completer):
         return self.paths
 
 
-# Commands whose arguments are paths, IDs or class names: their whole line returns with the arrows.
-# Never questions, searches, patches, decisions, login or anything else that may carry text or a secret.
-_HISTORY_WITH_ARGUMENTS = frozenset({
-    "/analisar", "/escopo", "/ler", "/lentes", "/investigar", "/ajuda", "/repo", "/relatorio", "/findings",
-    "/fatiar", "/indexar", "/plano", "/privacidade", "/arquitetura", "/historico"})
-_HISTORY_MAX_CHARS = 120
-
-
-def _history_line(string: str) -> str | None:
-    """The line kept in arrow history, or None: a command alone, or a safe command with its arguments."""
-    line = string.strip()
-    if not line or len(line) > _HISTORY_MAX_CHARS or "\n" in line or "\r" in line:
-        return None
-    words = line.split(maxsplit=1)
-    if len(words) == 1:
-        return explicit_command(line) if len(line) <= 40 and command_name(line) in COMMANDS else None
-    try:
-        parsed = parse_command(line)
-    except ValueError:
-        return None
-    return line if parsed is not None and parsed[0] in _HISTORY_WITH_ARGUMENTS else None
-
-
-class _CommandHistory(History):
-    """One bounded navigation buffer. Questions and arguments of other commands stay out of arrow history."""
-
-    def __init__(self):
-        super().__init__()
-        self._commands = deque(maxlen=64)
-
-    def store_string(self, string):
-        line = _history_line(string)
-        if line is not None and (not self._commands or self._commands[-1] != line):
-            self._commands.append(line)
-
-    def append_string(self, string):
-        self.store_string(string)
-
-    def get_strings(self):
-        return list(self._commands)
-
-    def load_history_strings(self):
-        return reversed(tuple(self._commands))
-
-    async def load(self):
-        for command in self.load_history_strings():
-            yield command
-
-
 CTRL_C_WINDOW = 2.0  # seconds between two Ctrl+C on an empty prompt that end the session
 _CTRL_C_HINT = "Press Ctrl+C again or Ctrl+D to exit."
 
@@ -482,7 +436,7 @@ class _ConsoleUI:
             message=self._message,
             completer=self._completer,
             complete_while_typing=False,
-            history=_CommandHistory(),
+            history=CommandHistory(),
             style=self._style,
             color_depth=self._color_depth,
             show_frame=~is_done,
@@ -821,14 +775,14 @@ class _ConsoleUI:
              sources: bool = False, blue: bool = False, scope_root: str = ".", model_ids: Iterable[str] = (),
              model_efforts: dict[str, tuple[str, ...]] | None = None, effort: str | None = None,
              context_indicator: str = "", skill: str | None = None, choosing_model: bool = False,
-             repository_choices: tuple[Path, ...] = (), load_paths=None) -> str:
+             repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None) -> str:
         label = f"{model} · {effort}" if effort else model
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources
         self._context_indicator = tr(context_indicator)
         self._skill = skill if skill in SKILLS else None
-        self._completer.paths, self._completer.load_paths = tuple(paths), load_paths
+        self._completer.paths, self._completer.load_paths, self._completer.load_names = tuple(paths), load_paths, load_names
         self._completer.model_ids = tuple(model_ids)
         self._choosing_model = choosing_model and bool(self._completer.model_ids)
         self._repository_choices = repository_choices
@@ -836,7 +790,13 @@ class _ConsoleUI:
         self._completer.current_model = model
         self._completer.scope_root = scope_root
         self._ctrl_c.disarm()
-        return self._session.prompt()
+        line = self._session.prompt()
+        self._session.history.again = ""
+        return line
+
+    def bring_back(self, line: str) -> bool:
+        """Offer a line that did not run to the up arrow of the next prompt, and say whether it needed that."""
+        return self._session.history.bring_back(line)
 
     def confirm(self, prompt: str) -> str:
         """A one-line answer read like the command prompt (native keys); Ctrl+C cancels with ``""``.
@@ -861,7 +821,7 @@ class _ConsoleUI:
             return ""
 
     def clear_history(self) -> None:
-        self._session.history = _CommandHistory()
+        self._session.history = CommandHistory()
         self._session.default_buffer.history = self._session.history
         self._session.default_buffer.reset()
 

@@ -56,6 +56,17 @@ def _public_preview(value):
     return value
 
 
+def _commit_paths(args) -> None:
+    """The paths of the options as the commit has them. Tab in PowerShell writes `.\\src\\a.py`, and an editor copies `C:\\loja\\src\\a.py`."""
+    from .path_spelling import typed_scope
+    where = args.repo if args.repo is not None else Path.cwd()
+    if args.scope:
+        args.scope = typed_scope(where, args.scope)
+    for name in ("target", "config_path", "allow_path", "deny_path"):
+        if paths := getattr(args, name, None):
+            setattr(args, name, [typed_scope(where, path) for path in paths])
+
+
 def _request(args) -> RepositoryRequest:
     """The one repository operation of the parsed options. Without a flag, it is an audit."""
     chosen = (("set_policy", args.set_policy), ("policy", args.policy), ("search", args.search is not None),
@@ -168,6 +179,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
                           args.report is not None, args.status is not None, args.transition is not None))
         if other_mode and args.repo is not None:
             raise ValueError("Escolha uma única operação. Este comando não aceita --repo.")
+        if not other_mode:
+            _commit_paths(args)
         positional = " ".join(args.words) if args.words else None
         if args.prompt is not None and positional is not None:
             raise ValueError("Use uma única pergunta e escolha uma operação por vez.")

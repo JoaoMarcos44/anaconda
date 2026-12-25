@@ -13,14 +13,14 @@ from typing import NamedTuple, TypedDict
 import unicodedata
 
 from . import lazy_re as re
-from . import engineering_context, providers, question_focus, scope_lookup, snapshot, word_ranking
+from . import engineering_context, name_definitions, plain_names, providers, question_focus, scope_lookup, snapshot, word_ranking
 from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
 from .ledger_patches import record_verification
 from .locking import audit_lock
 from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_request
 from .patching import Limits, Validation, _git_path, _invalid_path, _protected, applied_reasons, validate_patch
 from .policy import ScopePolicy, policy_for
-from .privacy import display_path
+from .privacy import display_path, privacy_flags
 from .provenance import Reply, require_identity
 from .review import validate_settings
 from .sandbox_git import (
@@ -70,6 +70,7 @@ class Preparation:
     preview: bool = False
     new_project: bool = False
     repair: Repair | None = None
+    withheld: tuple[str, ...] = ()  # files that stay out because they may hold a secret
 
     @property
     def bytes(self) -> int:
@@ -140,7 +141,7 @@ def _module_names(paths: tuple[str, ...], *, existing: tuple[str, ...] = (),
                 or any(part.startswith(".") for part in parts)
                 or not stem.isidentifier() or keyword.iskeyword(stem) or engineering_context.is_test_path(path)
                 or name.casefold() in {"test.py", "conftest.py"} or _protected(path)):
-            raise ValueError(f"Módulo novo inválido ou protegido: {path!r}.")
+            raise ValueError(f"Módulo novo inválido ou protegido: {path!r}. Ele deve ser um arquivo .py em uma pasta do projeto, como src/desconto.py, e não pode ser um teste.")
         key, upper = path.casefold(), path.upper()
         if key in folded or upper in uppercase:
             raise ValueError(f"Módulo novo já existe ou colide com outro caminho: {path!r}.")
@@ -186,13 +187,43 @@ def _new_modules(root: Path, location: Path, index: snapshot.Inventory, policy: 
     return tuple(sorted(paths))
 
 
+def _too_large(index, path: str) -> ValueError:
+    return ValueError(f"{display_path(path)} passa de {index.size_limits[path] // 1024} KiB, o limite de um arquivo no patch. "
+                      "Escolha um arquivo menor ou divida este antes.")
+
+
+def _refuse_large(index, request: str, about: list[str]) -> None:
+    """Stop when the request is about a file above the limit: any other one would not help."""
+    large = [path for path in index.oversized if path in index.size_limits]
+    written = [name.replace("\\", "/") for name in _WRITTEN_FILE.findall(request)]
+    for path in large:
+        if any(f"/{path}".endswith(f"/{name}") for name in written) and not any(f"/{known}".endswith(f"/{name}") for name in written for known in index.entries):
+            raise _too_large(index, path)
+    for name in question_focus.named_words(request)[:4]:
+        found = {path for path, _ in name_definitions.find(index, name.replace(".", "::")).locations}
+        if found and found.isdisjoint(index.entries) and found.isdisjoint(about):
+            raise _too_large(index, sorted(found, key=lambda path: (engineering_context.is_test_path(path), path))[0])
+
+
+def _secret_in(path: str, flags) -> ValueError:
+    lines = sorted({flag["line"] for flag in flags if flag["line"]})
+    place = f"{display_path(path)}:{lines[0]}" if lines else display_path(path)
+    return ValueError(f"A verificação de privacidade achou um possível segredo em {place}, então o arquivo não vai para o modelo. Troque o valor por uma variável de ambiente "
+                      "ou escolha outro arquivo com --alvo.")
+
+
+def _without_secrets(files: dict[str, str]) -> tuple[dict[str, str], dict[str, list]]:
+    """The files that can go, and the flags of the ones that stay out."""
+    flagged = {path: flags for path, source in files.items() if (flags := privacy_flags({path: source}))}
+    return {path: source for path, source in files.items() if path not in flagged}, flagged
+
+
 def _focused_sources(index: snapshot.Inventory, selected: tuple[str, ...]) -> tuple[dict[str, str], dict[str, str]]:
     for path in selected:
         if path in index.entries:
             continue
         if path in index.size_limits:
-            raise ValueError(f"{display_path(path)} passa de {index.size_limits[path] // 1024} KiB, o limite de um arquivo no patch. "
-                             "Escolha um arquivo menor ou divida este antes.")
+            raise _too_large(index, path)
         from .nearby import look_alike
         if similar := look_alike([*index.entries, *index.oversized], path):
             raise ValueError(f"Arquivo-alvo indisponível ou fora do escopo autorizado. Você quis dizer {similar}?")
@@ -207,6 +238,9 @@ def _focused_sources(index: snapshot.Inventory, selected: tuple[str, ...]) -> tu
     targets = read_inventory(index, list(selected)).files
     if set(targets) != set(selected):
         raise ValueError("Não foi possível ler todos os arquivos-alvo solicitados.")
+    for path, source in targets.items():
+        if flags := privacy_flags({path: source}):
+            raise _secret_in(path, flags)
     candidates = engineering_context.dependency_paths(targets, list(index.entries), index.scope)
     neighbors: list[str] = []
     for path in candidates:
@@ -217,7 +251,7 @@ def _focused_sources(index: snapshot.Inventory, selected: tuple[str, ...]) -> tu
             continue
         neighbors.append(path)
         size += entry.size
-    sources = read_inventory(index, neighbors).files if neighbors else {}
+    sources = _without_secrets(read_inventory(index, neighbors).files)[0] if neighbors else {}
     return targets, engineering_context.public_signatures(sources)
 
 
@@ -291,9 +325,10 @@ def _about(index, paths: list[str], request: str) -> list[str]:
              or path in request and re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", request)]  # one with spaces or accents
     about = scope_lookup.ranked(index, paths, request)
     # A name counts even in a language whose definitions this search does not know.
-    named = about.homes or question_focus.named_words(request) and not about.absent
-    words = None if cited or named else word_ranking.ranked(index, index.entries, request)
-    return [*cited, *([path for path, _ in words.files] if words else about.files)]
+    written = about.homes or question_focus.named_words(request) and not about.absent
+    words = None if cited or written else word_ranking.ranked(index, index.entries, request)
+    named = [path for path in about.files if path not in about.alike] if about.homes else about.files
+    return [*cited, *([path for path, _ in words.files] if words else named)]
 
 
 def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
@@ -316,7 +351,7 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
     overall = inventory(root, ".", permits=policy.includes, include_config=include_config)
     if overall.commit != index.commit:
         raise ValueError("O commit mudou durante a seleção. Repita o pedido.")
-    repair = None
+    repair, withheld = None, ()
     if repair_id is not None:
         if tests or target_paths or new_files:
             raise ValueError("--corrigir reutiliza os alvos e os testes. Não pode ser combinado com --alvo, --novo ou --testes.")
@@ -333,13 +368,20 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
         mapping: tuple[str, ...] = ()
         suggestions = engineering_context.suggested_tests((*target_paths, *new_files), list(index.entries))
     else:
-        paths = sorted(index.entries)
+        paths, about = sorted(index.entries), []
         if scope_lookup.exceeds_capture(index, paths):
             # One capture cannot hold the scope: the files the request is about take their place first.
-            paths = list(dict.fromkeys([*_about(index, paths, request), *paths]))
-        targets = read_inventory(index, paths).files
+            asked = plain_names.quoted_request(request, index)
+            about = _about(index, paths, asked)
+            _refuse_large(index, asked, about)
+            # Any other file would cost tokens, and the answer cannot change a file that is not a target.
+            paths = list(dict.fromkeys(about)) or paths
+        targets, flagged = _without_secrets(read_inventory(index, paths).files)
+        if about and about[0] in flagged:
+            raise _secret_in(about[0], flagged[about[0]])  # the request is about this file: the others would not help
+        withheld = tuple(sorted(flagged))
         if not targets:
-            raise ValueError("Nenhum arquivo legível no escopo autorizado.")
+            raise _secret_in(*next(iter(flagged.items()))) if flagged else ValueError("Nenhum arquivo legível no escopo autorizado.")
         neighbors, suggestions = {}, ()
         # Keep the root-wide collision inventory local; only the selected directory may reach the provider.
         mapping = tuple(sorted(path for path in overall.entries if (root / path).is_relative_to(location)))
@@ -347,7 +389,7 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
                            repair_diff=repair.diff if repair else "")
     return Preparation(root, index.commit, request, prompt, tuple(sorted(targets)), frozenset(overall.entries),
                        policy, tests, location, mapping, new_files, tuple(sorted(neighbors)), suggestions, preview,
-                       repair=repair)
+                       repair=repair, withheld=withheld)
 
 
 def send(prompt: str, provider: str, model: str, blue: bool, *, effort: str | None = None,

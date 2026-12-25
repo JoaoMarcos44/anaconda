@@ -24,6 +24,12 @@ _BEFORE_NAME = tuple(re.compile(pattern) for pattern in (
     r"chiamanti|aufrufer)\s+(?:a|de|do|da|para|of|to|for|del|di|von)\b",
     r"\b(?:quem|o que|what|que|quien)\s+(?:depende|depends)\s+(?:de|do|da|on)\b",
 ))
+# How to use it: the calls that the project already has are the best examples. An ordinary word here is more often a subject.
+_HOW_TO_USE = tuple(re.compile(pattern) for pattern in (
+    r"\b(?:exemplos?|ejemplos?|examples?)\s+(?:(?:de|do|of|on|for|how|como)\s+){0,2}(?:to\s+)?(?:uso|usar|chamada|chamar|using|usage|use|calling|call|llamar)\b",
+    r"^\W*(?:como|how)\s+(?:(?:eu|se|do|i|we|to|can|should|devo|posso)\s+){0,3}(?:uso|usar|usa|use|chamar|chamo|chama|call|utilizar|utilizo)\b",
+    r"\b(?:usage|use)\s+examples?\s+(?:of|for)\b",
+))
 # The name can sit anywhere: "onde total() é usada", "se eu mudar total() o que quebra".
 _AROUND_NAME = tuple(re.compile(pattern) for pattern in (
     rf"\b(?:onde|aonde|donde|em que lugar(?:es)?|em quais lugares|where|dove)\b[^.;\n]{{0,120}}?{_VERB}",
@@ -91,7 +97,9 @@ def _folded(question):
 
 
 _COMPARES = re.compile(r"\b(?:compar\w*|diferenc\w*|difference|differ\w*|diferenci\w*|versus|vs|vergleich\w*|unterschied\w*|"
-                       r"confront\w*|equivalentes?|equivalent|semelhan\w*|parecid\w*)\b")
+                       r"confront\w*|equivalentes?|equivalent|semelhan\w*|parecid\w*)\b|\bqual\s+(?:\w+\s+)?(?:usar|uso|escolher|preferir)\b|"
+                       r"\bem\s+vez\s+d[eoa]\b|\bao\s+inves\s+d[eoa]\b|\b(?:instead\s+of|rather\s+than)\b|\bwhich\s+(?:one\s+)?(?:should|to\s+use|is\s+better)\b|"
+                       r"\bmesma\s+coisa\b|\bsame\s+thing\b")
 
 
 def asks_comparison(question):
@@ -116,20 +124,26 @@ def asks_about_tests(question):
     return any(pattern.search(folded) for pattern in _ABOUT_TESTS) or any(_plain_marks(folded, _TESTS_OF_PLAIN))
 
 
+def usage_key(question):
+    """What makes two questions about uses need different sources: the name and whether only the tests matter. None for any other question."""
+    return (*found, asks_about_tests(question)) if (found := asked_usage(question)) else None
+
+
 def asked_usage(question):
     """(name, whether the question writes it as code) of what it asks the uses of, or None."""
     folded = _folded(question)
-    marks = [match for pattern in _BEFORE_NAME if (match := pattern.search(folded))]
+    marks, using = ([match for pattern in patterns if (match := pattern.search(folded))] for patterns in (_BEFORE_NAME, _HOW_TO_USE))
     names = [(start, f"{owner}.{leaf}" if owner else leaf) for start, owner, leaf, _ in _mentions(question, _DEFINITION_SUFFIXES)]
     leaves = {name.rpartition(".")[2] for _, name in names}
     names += [(match.start(), match.group(1)) for match in _CALLED.finditer(question) if match.group(1) not in leaves]
     names.sort()
-    for mark in sorted(marks, key=lambda match: match.start()):
+    for mark in sorted((*marks, *using), key=lambda match: match.start()):
         if after := next((name for start, name in names if start >= mark.end() - 1), None):
             return after, True
     if names and any(pattern.search(folded) for pattern in (*_AROUND_NAME, *_ABOUT_TESTS)):
         return names[0][1], True
     plain = [(match, 0) for mark in marks if (match := _PLAIN.match(folded, mark.end()))]
+    plain += [(match, 0) for mark in using if (match := _PLAIN.match(folded, mark.end())) and question[match.start(1)].isupper()]
     for match, offset in (*plain, *_plain_marks(folded, (*_AROUND_PLAIN, *_TESTS_OF_PLAIN))):
         if match[1] not in _NO_NAME:
             start, end = match.start(1) + offset, match.end(1) + offset

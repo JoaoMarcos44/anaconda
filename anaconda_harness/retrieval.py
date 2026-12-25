@@ -379,7 +379,24 @@ def _whole_scope_callers(index, paths, query, prefix, requested_path, *, outgoin
 
 
 _UNRELATED = 0
-_PATH_OF = itemgetter(4)  # of a ranked result
+_PATH_OF = itemgetter(5)  # of a ranked result
+_DECLARATION = re.compile(r"[ \t]*(?:(?:export|default|public|private|protected|internal|static|final|abstract|async|override|virtual|open|suspend|inline|unsafe|extern|const|"
+                          r"pub(?:\([^()]*\))?|partial|sealed|data|readonly|declare|#\[[^\]]*\]|@[\w.]+(?:\([^()]*\))?)[ \t]+)*"
+                          r"(?:def|class|func|function\*?|fn|fun|struct|interface|enum|trait|type|record|object|module|protocol|namespace|macro_rules!|#[ \t]*define)[ \t]+"
+                          r"(?:\([^()]*\)[ \t]*|<[^<>]*>[ \t]*|[\w$]+[.:]+)?([A-Za-z_$][\w$]*)")
+
+
+def _declares(line, name):
+    """Whether a line declares the name after a word such as `def`, `func` or `class`, or is a method or a C function with that name."""
+    if len(line) > MAX_SNIPPET_CHARS * 4:
+        return False
+    if match := _DECLARATION.match(line):
+        return match[1] == name
+    head, opened, rest = line.partition("(")
+    words = head.split()
+    # `public static Total of(int value) {` and `int total(int value)`: a type before the name, and a body or nothing after it.
+    return bool(opened and len(words) > 1 and words[-1].lstrip("*&") == name and not re.search(r"[=.;:\"'?+\-/|!]|\b(?:return|new|throw|else|await|yield|case|in|not|and|or|if|while|for)\b", head)
+                and re.search(r"\)[^;()]*\{?[ \t]*$|,[ \t]*$|\([ \t]*$", line) and not line.rstrip().endswith(";") and rest is not None)
 
 
 def _caller_bodies(calls):
@@ -609,6 +626,7 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
 
     words = _IDENTIFIER.findall(query)
     word = words[0].casefold() if len(words) == 1 else None
+    typed = words[0] if word and not direction else ""
     # `fix test_get_version`: the line with this name comes before the lines with `get` and `version`, also in a test.
     compound = {name.casefold() for name in words if len(_tokens(name)) > 1} if position and not direction and not word else set()
     ranked = []
@@ -625,7 +643,9 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         tier = 0 if exact or (direction in {"defs", "imports"} and not prefix) else 1 if names_it or value.get("named") else 2
         # In a scope larger than one capture, the code comes before its tests, and the files about the query first.
         later = (is_test(path), position.get(path, len(position))) if position and not direction else (False, 0)
-        ranked.append((tier, later[0], -score, later[1], path, line, exact))
+        # Who searches for a name most often wants the place that declares it.
+        declares = bool(exact and typed) and _declares(lines_by_path[path][line - 1], typed)
+        ranked.append((tier, later[0], not declares, -score, later[1], path, line, exact))
 
     # Path and line uniquely identify a candidate. Materialize only the visible snippets.
     ranked.sort()
@@ -633,11 +653,11 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     omitted_relations = relation_count
     first = text_search.spread(ranked, MAX_RESULTS, _PATH_OF) if position and not direction else ranked[:MAX_RESULTS]
     if page > 1:
-        taken = {item[4:6] for item in first}
-        ranked = first + [item for item in ranked if item[4:6] not in taken]
+        taken = {item[5:7] for item in first}
+        ranked = first + [item for item in ranked if item[5:7] not in taken]
     before = (page - 1) * MAX_RESULTS
     shown = ranked[before:before + MAX_RESULTS] if page > 1 else first
-    for tier, _, negative_score, _, path, line, exact in shown:
+    for tier, _, uses, negative_score, _, path, line, exact in shown:
         value = candidates[path, line]
         relations = _ordered(value["relations"], value.get("named"))[:MAX_RELATIONS_PER_RESULT]
         omitted_relations -= len(relations)
@@ -652,6 +672,7 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
             "snippet_truncated": len(source_line) > MAX_SNIPPET_CHARS,
             "exact_match": tier == 0,
             **({"called_by_match": True} if tier == 1 else {}),
+            **({} if uses else {"declares": True}),
             "score": -negative_score,
             "signals": {"lexical": value["lexical"], "structural": len(value["relations"])},
             "relations": [{"kind": "calls", "source_path": src, "source_line": src_line,

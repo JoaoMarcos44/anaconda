@@ -7,8 +7,8 @@ from pathlib import PurePosixPath
 from . import dependency_context, envelope, file_overview, question_focus, scope_lookup, snapshot as snapshots, usage_context
 from .chat_context import _refuse_secrets
 from .context_callers import (
-    _INFERENCE_SUFFIXES, _MAX_OVERLOADS, _companions_named, _definition_alone, _definition_rows, _files_naming, _named, _with_called,
-    _oversized_definitions, _oversized_note, _read_all, _same_name_note, _with_companions,
+    _INFERENCE_SUFFIXES, _MAX_OVERLOADS, _companions_named, _crowd_note, _definition_alone, _definition_rows, _files_naming, _first_of_many, _named,
+    _oversized_definitions, _oversized_note, _read_all, _same_name_note, _with_called, _with_companions,
 )
 from .context_files import _cited_path
 from .other_definitions import ALONE_SUFFIXES
@@ -125,7 +125,14 @@ def _with_compared(context, index, question, resolved, budget):
     paths = [path for path in index.entries if path.casefold().endswith(_INFERENCE_SUFFIXES)]
     files = (_files_naming if scope_lookup.exceeds_capture(index, paths) else lambda *found: _read_all(*found[:2]))(
         index, paths, others) or {}
-    return _with_companions(context, _companions_named(files, others), budget)
+    companions = _companions_named(files, others)
+    noted = context
+    for name in others if not companions else ():
+        # Too many places declare this name to send them all: the first ones, and the count.
+        if found := _first_of_many(files, name):
+            companions += found[0]
+            noted = _attach_citations(noted, _crowd_note(found[1], name), "", ())
+    return _with_companions(noted if noted.size_bytes <= budget else context, companions, budget)
 
 
 def _with_oversized(context, index, names, known, budget):

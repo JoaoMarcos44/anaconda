@@ -55,6 +55,20 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
             yield path, ""
 
 
+def of_a_file(paths: Iterable[str], argument: str, names) -> Iterator[tuple[str, int]]:
+    """(name, how far back it starts) for `src/a.py:tot` in /ler and /fatiar. `names(path)` reads the functions of a file."""
+    written, colon, typed = argument.rpartition(":")
+    path = written.strip("\"'").replace("\\", "/").removeprefix("./").casefold()
+    if not colon or not path or names is None or typed[:1].isdecimal():
+        return
+    if (real := next((known for known in paths if known.casefold() == path), None)) is None:
+        return
+    typed = typed.replace("::", ".").casefold()
+    for name in names(real):
+        if name.casefold().startswith(typed) or name.rpartition(".")[2].casefold().startswith(typed):
+            yield name, -len(argument.rpartition(":")[2])
+
+
 def in_question(paths: Iterable[str], text: str) -> Iterator[tuple[str, int]]:
     """(path, how far back it starts) for the last word of a question."""
     if (word := _LAST_WORD.search(text[-512:])) is None:
@@ -90,6 +104,28 @@ def load(session) -> tuple[str, ...]:
         return ()
     session.indexed_directory, session.tab_paths, session.tab_state = index.scope, tuple(sorted(readable(index))), state
     return session.tab_paths
+
+
+_MOST_NAMES = 200
+
+
+def function_names(session, path: str) -> tuple[str, ...]:
+    """The functions and types that a file of the commit declares, for `/ler src/a.py:`. A file with a possible secret gives none."""
+    from . import snapshot
+    from .policy import policy_for
+    from .privacy import privacy_flags
+    from .question_focus import definitions
+    try:
+        location = session.lookup_repository(announce=False)
+        index = snapshot.inventory(location, path, permits=policy_for(session.data_dir, location).includes, include_config=session.include_config)
+        text = snapshot.read_inventory(index, [path]).files.get(path) if path in index.entries else snapshot.oversized_text(
+            index, path, snapshot.MAX_EXCERPT_FILE_BYTES)[0]
+        if text is None or privacy_flags({path: text}):
+            return ()
+        found = [(item.first, name) for item in definitions(path, text) for name in (item.owner, item.name) if name]
+    except Exception:  # noqa: BLE001 - as in `load`: no error interrupts the typing
+        return ()
+    return tuple(dict.fromkeys(name for _, name in sorted(found) if _shown(name) and ":" not in name))[:_MOST_NAMES]
 
 
 def kept(session) -> tuple[str, ...]:

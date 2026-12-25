@@ -217,6 +217,7 @@ class Ranking(NamedTuple):
     files: list[str]  # the ones that share words with the question, best first
     homes: int = 0  # how many declare a name exactly as the question writes it
     absent: bool = False  # no file writes any of the names
+    alike: frozenset = frozenset()  # declare only another spelling of a name, such as `default` for `Default`
 
 
 def ranked(index, paths, question, names=(), *, relevant=_RELEVANT):
@@ -251,4 +252,5 @@ def ranked(index, paths, question, names=(), *, relevant=_RELEVANT):
     enough = relevant * max(scores.values(), default=0)
     best = [path for path, score in scores.items() if path in declared or score > 0 and score >= enough]
     best.sort(key=lambda path: (declared.get(path, 2), -scores[path]))  # ties keep the given order
-    return Ranking(best, sum(not loose for loose in declared.values()), absent)
+    alike = frozenset(path for path, loose in declared.items() if loose)
+    return Ranking(best, sum(not loose for loose in declared.values()), absent, alike)

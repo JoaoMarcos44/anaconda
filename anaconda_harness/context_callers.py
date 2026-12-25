@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from bisect import bisect_right
+from collections import Counter
 from dataclasses import replace
 from functools import cache
 from itertools import chain
@@ -26,6 +27,7 @@ _INFERENCE_MAX_FILES = 128
 _INFERENCE_MAX_BYTES = 4 * MAX_TOTAL_BYTES
 _COMPANION_LINES = 40
 _MAX_HOMONYMS = 6
+_PLACES_EACH = 3  # of each name, when a question has several with many definitions
 _MAX_OVERLOADS = 24
 _MAX_SIGNATURES = 30
 _CROWD_FILES = 64
@@ -126,16 +128,22 @@ def _called(index, functions, question, *, required):
 
 
 def _chosen(found, files, names):
-    chosen = []
+    chosen, crowded, total = [], False, 0
     for name in names:
         same = [d for d in _named(found, name) if d not in chosen]
         if not _too_many([*chosen, *same]):
             chosen += same
+        else:
+            crowded = True
+    if crowded and len(names) > 1:
+        # Together they are too many to send. Each name keeps its first places, so none of them is silently left out.
+        chosen = list(dict.fromkeys(d for name in names for d in _first_places(_named(found, name))))
+        total = {scope_lookup.split(name)[1]: count for name in names if (count := len(_named(found, name))) > _PLACES_EACH}
     if not chosen:
         return _crowd(found, files, names)
     blocked = {d.path for d in chosen if privacy.privacy_flags({d.path: files[d.path]})}
     target, *others = sorted(chosen, key=lambda d: d.path in blocked)
-    return target, files[target.path], _as_companions(others, files), 0
+    return target, files[target.path], _as_companions(others, files), total
 
 
 def _crowd(found, files, names):
@@ -153,6 +161,19 @@ def _crowd(found, files, names):
     whole = [(d, _definition_rows(files[d.path], d), files[d.path]) for d in others[:_MAX_HOMONYMS - 1]]
     signatures = [(d, _definition_rows(files[d.path], d, 0), files[d.path]) for d in others[_MAX_HOMONYMS - 1:_MAX_SIGNATURES]]
     return target, files[target.path], [*whole, *signatures], len(same)
+
+
+def _first_places(definitions):
+    """A few definitions of one name: outside the tests, from the file with more of them, which is where it belongs."""
+    from .usage_context import _is_test
+    here = Counter(d.path for d in definitions)
+    return sorted(definitions, key=lambda d: (_is_test(d.path), -here[d.path], d.path.count("/"), d.path, d.first))[:_PLACES_EACH]
+
+
+def _first_of_many(files, name):
+    """(the first definitions of a name with many, outside the tests, and how many there are) or None."""
+    same = [d for d in _named(_definitions(files), name, exact=True) if not privacy.privacy_flags({d.path: files[d.path]})]
+    return (_as_companions(_first_places(same), files), len(same)) if same else None
 
 
 def _too_many(definitions):
