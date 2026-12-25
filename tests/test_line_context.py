@@ -73,6 +73,22 @@ def test_a_follow_up_about_a_line(project):
     assert 700 in conversation._prepare("e a linha 700?", ChatSettings(), scope)[2].sources.lines_by_path[0][1]
 
 
+@pytest.mark.parametrize("place", ["src/a.py:12:5", "src/a.py:12:5: E501 longa", "src/a.py:12:in fechar", "src/a.py:12.5", "src/a.py:12-13:5", "src/a.py:123456789"])
+def test_a_line_with_a_column_never_loses_a_digit(place):
+    assert line_context._cited(f"erro em {place}", ("src/a.py",)) == [] == line_context._cited(f"erro ({place})", ("src/a.py",))
+
+
+@pytest.mark.parametrize("place", ["src/a.py:12:5: TypeError: x", "at fechar (src/a.py:12:5)", "src/a.py:13:9"])
+def test_the_error_of_a_compiler_brings_the_function_of_its_line(project, place):
+    found = sources(project, f"erro em {place}")
+    assert "x + 77" in found.text and "linhas citadas" not in found.text and "import os" not in found.text
+
+
+@pytest.mark.parametrize("question, cited", [("explique src/a.py:12", (12, None)), ("explique src/a.py:12.", (12, None)), ("src/a.py:12: o que é?", (12, None)), ("src/a.py:12-20, por quê?", (12, 20)), ("`src/a.py`:12-20", (12, 20))])
+def test_the_whole_number_is_read(question, cited):
+    assert line_context._cited(question, ("src/a.py",)) == [("src/a.py", *cited)]
+
+
 def test_long_text_is_left_alone():
     for text in ("linha " * 20_000, "a.b" * 30_000, "linhas 1 a " * 10_000):
         assert line_context.marked(text) == text and line_context._cited(text, ()) == []
