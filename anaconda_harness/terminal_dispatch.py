@@ -201,7 +201,14 @@ def _search(session: Session, arg, page=1, commit=None):
     emit(*blocks)
 
 
-def _architecture(session: Session):
+def _architecture(session: Session, path: str = ""):
+    if path:
+        from .architecture_view import file_blocks
+        from .dependency_context import both
+        with _working("Mapping the dependencies"):
+            links = both(session.repo, session.scope, session.data_dir, path)
+        emit(*file_blocks(links))
+        return
     with _working("Mapping the dependencies"):
         graph = module_graph(session.repo, session.scope, session.data_dir)
     from .architecture_view import blocks
@@ -321,7 +328,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         session.chat.excerpts = ()
         emit(Note(f"Kept {len(history)} of {before} full turn{'s' if before != 1 else ''}. Git context preserved.", "ok"))
         return
-    if command in {"/checkpoint", "/indexar"}:
+    if command in {"/checkpoint", "/indexar", "/arquitetura"}:
         param = shown_param(command)
     if value and not param and command != "/update":
         if command == "/context-window":
@@ -492,7 +499,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         else:
             _fields(graph["report_integrity"] if command == "/integridade" else graph)
     elif command == "/arquitetura":
-        _architecture(session)
+        _architecture(session, arg)
     elif command == "/checkpoint":
         _checkpoint(session, command, arg)
     elif command == "/retomar":

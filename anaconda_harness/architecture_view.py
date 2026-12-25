@@ -34,6 +34,18 @@ def blocks(graph: dict, *, full: bool = False) -> list:
             *_cycles(graph, arrow, full), *_missing(others["missing"], arrow, full), *_order(graph, limit)]
 
 
+def file_blocks(links: dict) -> list:
+    """Who imports one file and what it imports. `/ler` opens each line shown."""
+    importers, imports = links["importers"], links["imports"]
+    result = [Title(_path_label(links["path"]))]
+    if importers or not links["path"].endswith("/"):
+        result.append(Title("Importado por", level=2, note=_count(len(importers), "arquivo", "arquivos")))
+        result += [Item(_path_label(path) + (f":{lines[0]}" if lines else "")) for path, lines in importers] or [_none()]
+    if not links["path"].endswith("/"):
+        result += [Title("Importa", level=2, note=_count(len(imports), "arquivo", "arquivos")), *([Item(_path_label(path)) for path in imports] or [_none()])]
+    return result
+
+
 def _none(feminine: bool = False) -> Line:
     return Line("nenhuma" if feminine else "nenhum", "muted")
 

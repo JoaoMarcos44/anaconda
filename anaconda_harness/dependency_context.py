@@ -14,6 +14,7 @@ from . import architecture, chat_context, envelope, import_links, name_imports, 
 from .chat_context import SourceContext
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES
 from .name_definitions import readable
+from .policy import policy_for
 from .privacy import display_path, privacy_flags
 from .question_usage import _folded
 from .slicing import physical_lines
@@ -73,7 +74,10 @@ def asked(question, cited=""):
                 return Asked(kind, cited)
         return None
     match = _NAME.search(folded) or _PACKAGE.search(folded)
-    return Asked("importers", question[match.start(1):match.end(1)]) if match else None
+    if match is None:
+        return None
+    folder = re.search(r"\b(?:pacote|package|pasta|folder|paquete|carpeta)\s+[`\"']?$", folded[:match.start(1)])
+    return Asked("importers", question[match.start(1):match.end(1)] + ("/" if folder else ""))
 
 
 def select(index, revision, budget, question, cited=""):
@@ -96,8 +100,7 @@ def select(index, revision, budget, question, cited=""):
         return None
     edges = _edges(index, known, texts, names, paths)
     if found.kind == "importers":
-        folder = f"{PurePosixPath(target).parent}/" if target.endswith(".go") and not target.endswith("_test.go") else target
-        chosen = sorted({source for source, to in edges if to in {target, folder} and source != target}, key=lambda path: (review_order.is_test(path), path))
+        chosen = _importers(edges, target)
         note = f"arquivos do escopo que importam ou usam {_shown(target)}: {len(chosen)}"
         rows = [(path, _evidence(path, texts[path], target, texts.get(target, ""), _words(target, names))) for path in chosen]
         return _compose(revision, budget, rows, texts, note if chosen else f"nenhum arquivo do escopo importa {_shown(target)}", ROLES[0])
@@ -109,6 +112,43 @@ def select(index, revision, budget, question, cited=""):
     note = f"arquivos do escopo que {_shown(target)} importa ou usa: {', '.join(map(_shown, chosen[:_NAMED]))}{more}" if chosen else (
         f"{_shown(target)} não importa outro arquivo do escopo")
     return _compose(revision, budget, [(target, sorted(lines))], texts, note, ROLES[1])
+
+
+def both(repo, scope, data_dir, name) -> dict:
+    """The two directions of one file, for the screen: {path, importers: [(path, lines)], imports: [path]}."""
+    root = snapshot.repository_root(repo)
+    policy = policy_for(data_dir, root)
+    if not policy.includes(snapshot._scope(scope)):
+        raise ValueError("O escopo solicitado está fora da política deste repositório.")
+    index = snapshot.inventory(repo, scope, permits=policy.includes)
+    known = readable(index)
+    found = [path for path in _candidates(known, name) if _family(path)]
+    if len(found) > 1:
+        shown = ", ".join(map(_shown, found[:_CYCLES])) + (f" e mais {len(found) - _CYCLES}" if len(found) > _CYCLES else "")
+        raise ValueError(f"Mais de um arquivo corresponde a {_shown(name)}: {shown}. Informe o caminho a partir da raiz.")
+    if not found:
+        raise ValueError(f"Nenhum arquivo de código do escopo corresponde a {_shown(name)}. Informe o caminho a partir da raiz, como src/loja.py.")
+    target = found[0]
+    paths, manifests = snapshot.project_files(index, import_links.MANIFESTS, policy.includes)
+    names, result = import_links.module_names(manifests), {"path": target}
+    for kind in ("importers", "imports"):
+        if kind == "imports" and target.endswith("/"):
+            result[kind] = []
+            continue
+        texts = _texts(index, known, target, names, incoming=kind == "importers")
+        if texts is None:
+            raise ValueError("A leitura do escopo passou do tempo limite. Escolha uma pasta menor com /escopo.")
+        edges = _edges(index, known, texts, names, paths)
+        if kind == "importers":
+            result[kind] = [(path, _evidence(path, texts[path], target, texts.get(target, ""), _words(target, names))) for path in _importers(edges, target)]
+        else:
+            result[kind] = sorted({to for source, to in edges if source == target and to != target})
+    return result
+
+
+def _importers(edges, target):
+    folder = f"{PurePosixPath(target).parent}/" if target.endswith(".go") and not target.endswith("_test.go") else target
+    return sorted({source for source, to in edges if to in {target, folder} and source != target}, key=lambda path: (review_order.is_test(path), path))
 
 
 def _circular(index, revision, budget, known, target):
@@ -150,16 +190,21 @@ def _shown(path):
 
 def _target(known, name):
     """The file or the Go folder that a name means, or None when none or many have it."""
-    name = name.strip("/").removeprefix("./")
+    found = _candidates(known, name)
+    return found[0] if len(found) == 1 else None
+
+
+def _candidates(known, name):
+    folder, name = name.endswith("/"), name.strip("/").removeprefix("./")
     exact = [path for path in known if path == name] or [path for path in known if f"/{path}".endswith("/" + name)]
     if not exact and "/" not in name:
         exact = [path for path in known if name in {_title(path), PurePosixPath(path).stem} and PurePosixPath(path).suffix.casefold() in {".py", *import_links.SUFFIXES}]
         exact = [path for path in exact if not review_order.is_test(path)] or exact
     folders = {f"{PurePosixPath(path).parent}/" for path in known if path.endswith(".go")}
     packages = [folder for folder in folders if f"/{folder}".endswith(f"/{name}/")]
-    if len(packages) == 1 and (not exact or all(path.startswith(packages[0]) for path in exact)):
-        return packages[0]
-    return exact[0] if len(exact) == 1 else None
+    if len(packages) == 1 and (folder or not exact or all(path.startswith(packages[0]) for path in exact)):
+        return packages
+    return exact
 
 
 def _title(path):
