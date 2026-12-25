@@ -268,3 +268,29 @@ def test_a_small_graph_lists_everything(monkeypatch):
     monkeypatch.setenv("ANACONDA_LANG", "pt")
     text = _text(architecture_view.blocks(_graph([("a.py", "b.py")])))
     assert "a.py" in text and "nenhuma" in text.split("Dependências circulares")[1] and "ligações" not in text
+
+
+def test_a_package_that_imports_its_modules_is_no_cycle(repo, tmp_path):
+    write(repo, "src/pkg/__init__.py", "from . import a, json\nfrom pkg import typing\n")
+    write(repo, "src/pkg/a.py", "from .b import x\n")
+    write(repo, "src/pkg/b.py", "from .a import y\nfrom . import json\nimport json as library\n")
+    write(repo, "src/pkg/json.py", "import json\nimport logging\n")
+    write(repo, "src/pkg/typing.py", "import typing\n")
+    commit(repo)
+    for scope in ("src", "src/pkg"):
+        result = architecture.module_graph(repo, scope, tmp_path / "ledger")
+        edges = {(edge["source"], edge["target"]) for edge in result["edges"]}
+        assert ("src/pkg/__init__.py", "src/pkg/json.py") in edges and ("src/pkg/b.py", "src/pkg/json.py") in edges
+        assert not any(source == target for source, target in edges)
+        # The group has the package too: it loads `a`, and `from . import` in `b` asks the package back.
+        assert result["import_cycles"] == {"loading": [{"path": ["src/pkg/a.py", "src/pkg/b.py"], "files": 3}], "deferred": 0}
+
+
+def test_a_file_that_imports_itself_is_a_cycle(repo, tmp_path):
+    write(repo, "src/pkg/__init__.py", "from . import a, total\ntotal = 1\n")  # `total` is no file: the package asks itself
+    write(repo, "src/pkg/a.py", "import pkg.a\n")
+    write(repo, "src/random.py", "import random\n")  # `src` is a source root: this file hides the one of the library
+    commit(repo)
+    result = architecture.module_graph(repo, "src", tmp_path / "ledger")
+    assert sorted(item["path"] for item in result["import_cycles"]["loading"]) == [
+        ["src/pkg/__init__.py"], ["src/pkg/a.py"], ["src/random.py"]]
