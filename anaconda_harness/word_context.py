@@ -11,14 +11,15 @@ from bisect import bisect_right
 from dataclasses import replace
 from typing import NamedTuple
 
-from . import chat_context, envelope, file_overview, project_context, question_focus, snapshot, word_ranking
+from . import chat_context, envelope, file_overview, project_context, question_focus, scope_lookup, snapshot, word_ranking
 from .chat_context import SourceContext
-from .context_callers import _without_secrets
+from .context_callers import _name_note, _without_secrets
 from .name_definitions import readable
+from .partial_sources import _attach_citations
 from .privacy import display_path, privacy_flags
-from .scope_lookup import MAX_EXCERPT_FILE_BYTES
 
 _FILES = 6
+_SHORT_FILES = 3
 _RELEVANT = 0.25  # of the score of the best file
 _RELEVANT_PART = 0.2  # of the score of the best function
 _LONG_PART = 1_500
@@ -26,6 +27,8 @@ _FEW = 6_000  # characters: short files leave room for less likely ones
 _OUTLINE = 0.3  # of the budget
 _AROUND = 6  # lines shown around a word, in a function that does not fit whole
 _ROLE = "trechos sobre a pergunta"
+_NOWHERE = "nenhuma palavra da pergunta aparece nos arquivos do escopo"
+_SHORT = 2_500  # bytes: a short file goes whole
 _QUESTION = re.compile(r"(?i)\W*(?:como|onde|quando|quem|qual|quais|por ?que|o que|how|where|when|who|which|what|why|c[oó]mo|d[oó]nde|cu[aá]ndo|qui[eé]n|cu[aá]l)\b")
 _FOLLOWS = re.compile(r"(?i)\b(?:isso|isto|esse|essa|esses|essas|este|esta|nesse|nessa|nisso|disso|dele|dela|deles|delas|ele|ela|eles|elas|aqui|aí|mesmo|mesma|tamb[eé]m|ent[aã]o"
                       r"|it|its|this|that|these|those|they|them|here|there|same|also|then|instead|eso|esto|ese|ella|ellos|all[ií]|aqu[ií]|tambi[eé]n|entonces)\b")
@@ -38,16 +41,29 @@ class _Part(NamedTuple):
     marks: tuple[int, ...]  # the lines with words of the question
 
 
-def select(index, revision, budget, question):
-    """The parts of the best files, or None when the words of the question lead nowhere."""
+def select(index, revision, budget, question, names=()):
+    """The parts of the best files, or None when the words of the question lead nowhere.
+
+    `names` are written as code in the question, such as `PubSub`. Without a definition, a name is a word like the others.
+    """
+    said = ""
+    if names:
+        looked = scope_lookup.ranked(index, list(index.entries), question, names)
+        if looked.homes or not scope_lookup._scannable(index.entries):
+            return None
+        said = _name_note(looked, names)
     known = readable(index)
     ranked = word_ranking.ranked(index, known, question)
-    if ranked is None or not ranked.files:
+    if ranked is None:
         return None
+    if not ranked.files:
+        # Any code would only cost tokens and suggest that it answers. What the project has says why it does not.
+        overview = None if names else project_context.overview(index, revision, budget - len(_NOWHERE.encode("utf-8")) - 1, question)
+        return overview and _attach_citations(overview, _NOWHERE, "", ())
     files, note = _read(index, known, ranked)
     if not files:
         return None
-    return _compose(revision, budget, question, files, ranked, note)
+    return _compose(revision, budget, question, files, ranked, "\n".join(filter(None, (said, note))))
 
 
 def changes_subject(question, last_question, text):
@@ -75,7 +91,7 @@ def another_subject(index, revision, budget, question):
 def _read(index, known, ranked):
     """({path: (text, share of the best score)}, a line naming the files that stayed out for a possible secret)."""
     enough, found, flagged = _RELEVANT * ranked.files[0][1], {}, {}
-    within = [(path, score) for path, score in ranked.files if known[path].size <= MAX_EXCERPT_FILE_BYTES]
+    within = [(path, score) for path, score in ranked.files if known[path].size <= snapshot.MAX_EXCERPT_FILE_BYTES]
     # The best file for a word that no better one has, as in "o cache e o login".
     alone = {next((path for path, _ in within if root in ranked.words[path]), None) for root in ranked.weight}
     for path, score in within:
@@ -86,7 +102,7 @@ def _read(index, known, ranked):
         if path in index.entries:
             text = snapshot.read_inventory(index, [path]).files.get(path)
         else:
-            text = snapshot.oversized_text(index, path, MAX_EXCERPT_FILE_BYTES)[0]
+            text = snapshot.oversized_text(index, path, snapshot.MAX_EXCERPT_FILE_BYTES)[0]
         if text is not None:
             (flagged if privacy_flags({path: text}) else found)[path] = text, score / ranked.files[0][1]
     return found, _without_secrets({path: text for path, (text, _) in flagged.items()})[1]
@@ -139,6 +155,10 @@ def _compose(revision, budget, question, files, ranked, note):
         room -= price
         if room < 200:
             break
+    for outline in outlines[:_SHORT_FILES]:
+        if (price := cost(outline.path, outline.code)) <= min(room, _SHORT - sum(size[outline.path][n - 1] for n in rows[outline.path])):
+            rows[outline.path].update(outline.code)
+            room -= price
     # Past the first two files, a few signatures alone say little.
     chosen = {part.path for part in parts if rows[part.path].intersection(part.marks)} | {outline.path for outline in outlines[:2]}
     if sum(size[path][n - 1] for path in chosen for n in rows[path]) >= _FEW:
@@ -157,7 +177,7 @@ def _around(part, room, cost):
 
 
 def _context(revision, outlines, rows, note):
-    blocks, by_path, notes = [], [], [note] if note else []
+    blocks, by_path, notes = [], [], note.splitlines()
     for outline in outlines:
         numbers = sorted(n for n in rows[outline.path] if outline.lines[n - 1].strip())
         if not numbers:

@@ -349,8 +349,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     general = project_context.kind(question) if question and not names and not cited_paths and not project_context.small(index, budget) else None
     if general == "overview" and (context := project_context.overview(index, revision, budget, question)):
         return context
-    if (general is None and question and not names and not cited_paths and not project_context.small(index, budget)
-            and (context := word_context.select(index, revision, budget, question))):
+    if (general is None and question and not cited_paths and not project_context.small(index, budget)
+            and (context := word_context.select(index, revision, budget, question, names))):
         return context
     note = _oversized_note(index, names)
     order = [p for p in inventory_order(index.entries, {}) if p not in cited_paths and index.entries[p].size <= budget]

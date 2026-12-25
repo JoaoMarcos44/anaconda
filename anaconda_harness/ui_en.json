@@ -1097,6 +1097,7 @@
  "nenhum uso encontrado no escopo: {}": "no use found in the scope: {0}",
  "nenhuma decisão registrada": "no decision recorded",
  "nenhuma linha mudada usa o nome: {}": "no changed line uses the name: {0}",
+ "nenhuma palavra da pergunta aparece nos arquivos do escopo": "no word of the question appears in the files of the scope",
  "nenhuma registrada": "none recorded",
  "nome com pelo menos {} definições, aqui só as primeiras e a assinatura de outras (cite o arquivo): {}": "name with at least {0} definitions, here only the first ones and the signature of others (cite the file): {1}",
  "nome com {} definições, aqui só as primeiras e a assinatura de outras (cite o arquivo): {}": "name with {0} definitions, here only the first ones and the signature of others (cite the file): {1}",

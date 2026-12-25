@@ -62,6 +62,7 @@ def groups(question):
     """The words of a question that say what it is about, each with the beginnings of names that match it."""
     found, words, latin = {}, _words(), len(_LATIN_WORDS.findall(question)) > 1
     keywords = _CONTENT.intersection(re.findall(r"\w+", question.casefold()))
+    written = {word for word in re.findall(r"[A-Za-z]\w{2,}", question) if re.search(r"[a-z][A-Z]", word)}  # `PubSub`
     for term in sorted(question_focus.focus_terms(question) - words.noise | keywords):
         if not term.isascii() or len(term) < 3:
             continue
@@ -73,6 +74,7 @@ def groups(question):
                 if len(term) - size <= 2 * size - 4:
                     names.update(english)
                 break
+        names.update(word for word in written if word.casefold() == term)
         found.setdefault(root, tuple(sorted(names)))
     return dict(list(found.items())[:_MOST_TERMS])
 
@@ -83,7 +85,7 @@ class Matcher:
     def __init__(self, question):
         self.names = groups(question)
         self.patterns = {root: re.compile(_pattern(names)) for root, names in self.names.items()}
-        self.plain = {root: tuple(name.removesuffix("+").encode() for name in names) for root, names in self.names.items()}
+        self.plain = {root: tuple(name.removesuffix("+").lower().encode() for name in names) for root, names in self.names.items()}
 
     def __bool__(self):
         return bool(self.names)
@@ -99,6 +101,9 @@ def _pattern(names):
     """`expir` in `expireKey`, `isExpired` and `KEY_EXPIRED`. A final `+` asks for one more letter: `them+` finds `theme`."""
     forms = []
     for name in names:
+        if not name.islower():
+            forms.append(name)
+            continue
         name, more = name.removesuffix("+"), "(?=[A-Za-z])" if name.endswith("+") else ""
         forms += [rf"(?<![A-Za-z]){name}{more}", name.capitalize() + more, rf"(?<![A-Z]){name.upper()}{more}"]
     return "|".join(forms).encode()

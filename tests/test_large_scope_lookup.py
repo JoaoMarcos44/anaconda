@@ -83,9 +83,10 @@ def test_general_question_reads_the_files_that_share_its_words_first(large):
     assert _paths(_sources(large, "Como o tempo limite do cache expira?"))[0] == "web/cache.py"
 
 
-def test_question_that_matches_nothing_keeps_the_general_selection(large):
-    paths = _paths(_sources(large, "Descreva zigurate"))
-    assert paths and all(path.startswith("auto/") for path in paths)
+def test_question_that_matches_nothing_shows_what_the_scope_has(large):
+    sources = _sources(large, "Descreva zigurate")
+    assert sources.notes[0] == "nenhuma palavra da pergunta aparece nos arquivos do escopo" and sources.notes[1].startswith("pastas do escopo")
+    assert _paths(sources)
 
 
 @pytest.mark.parametrize("question", [
