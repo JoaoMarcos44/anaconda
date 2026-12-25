@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import Counter
 
 from . import theme
+from .i18n import word
 from .terminal_views import _count, _path_label
 from .theme import Item, Line, Title
 
@@ -66,7 +67,7 @@ def folder_blocks(links: dict, lines: dict | None = None, *, full: bool = False)
 
 
 def _none(feminine: bool = False) -> Line:
-    return Line("nenhuma" if feminine else "nenhum", "muted")
+    return Line(word("nenhuma" if feminine else "nenhum"), "muted")
 
 
 def _more(number: int) -> Line:

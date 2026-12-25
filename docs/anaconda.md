@@ -88,6 +88,9 @@ Se abrir o console em uma subpasta Git, o escopo inicial é essa subpasta e as f
 da conversa continuam desativadas. Escreva os caminhos a partir da raiz Git.
 Tab sugere arquivos e pastas do commit, também em `/escopo`, `/fatiar` e dentro de uma pergunta. O primeiro
 Tab lê os caminhos, sem enviar nada. Basta o começo do nome: `/ler Logg` encontra `src/loja/Logger.py`.
+No Windows, Tab também aceita `src\loja\Log` e completa depois de `--alvo ` com espaço.
+`/ler Logger.py` abre o arquivo mesmo sem a pasta, quando só um tem esse nome. `/ler Pedido.salvar` e `/ler src/a.py:salvar`
+vão direto à função. Um nome com erro de digitação recebe a sugestão do arquivo mais parecido.
 Em um repositório grande, `/indexar` mostra as pastas e quantos arquivos cada uma tem.
 Para limitar essas sugestões ao primeiro lote Java e Rust, use
 `/indexar --linguagem=Java,Rust --lote=1`. Digite `/indexar --linguagem=` e
@@ -95,7 +98,7 @@ pressione Tab para ver as opções. Use `/indexar` sem filtros para voltar à li
 Repita os filtros em `/buscar` e `/forense` para examinar o mesmo lote.
 As aspas preservam os espaços do nome. Por exemplo, `/ler "src/total mensal.py":12`
 abre a linha 12. Para um nome que começa com aspas ou apóstrofo, use o prefixo
-`./`, como em `/ler ./'vendas.py`. Depois de um commit, execute `/indexar` para atualizar as sugestões. Use `/orcamento prever TEXTO` para conferir a próxima pergunta
+`./`, como em `/ler ./'vendas.py`. Depois de um commit, o próximo Tab já mostra os arquivos novos. Use `/orcamento prever TEXTO` para conferir a próxima pergunta
 sem enviá-la.
 
 Em um terminal remoto, use `/login dispositivo` ou `anaconda login dispositivo`.
@@ -126,7 +129,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
 | `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. Mesmo desligado, um arquivo de dados citado por caminho na pergunta pode ir; arquivos citados só por literal no código e caminhos ocultos exigem `/config on`. |
 | `/analisar [CAMINHO ou BYTES]` ou `/forense` | Examinar o código de `HEAD` no escopo atual e executar as regras locais nos arquivos Python. `/forense --linguagem=Java,Rust src` restringe a leitura às linguagens e à pasta indicadas. |
-| `/fatiar CAMINHO:LINHA` | Selecionar o arquivo e mostrar a declaração ou a janela de texto em torno da linha. `/fatiar off` encerra o recorte. |
+| `/fatiar CAMINHO:LINHA` | Selecionar o arquivo e mostrar a declaração ou a janela de texto em torno da linha. Fora do Python, aceita o nome da função, como em `/fatiar gin.go:Default`. `/fatiar off` encerra o recorte. |
 | `/cache` | Mostrar os bytes do último prompt, do contexto e do histórico, as reutilizações locais e os tokens informados pelo provedor na última resposta. |
 | `/limpar [manter N]` | Sem argumentos, descartar a conversa, o histórico da barra de entrada e as fontes aprovadas. Com `manter N`, conservar as fontes e os N turnos mais recentes. |
 | `/login [codex\|claude-code]` | Consultar a autenticação do provedor selecionado ou do provedor indicado. `codex login status` sempre consulta o Codex. |
@@ -146,10 +149,10 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em bytes UTF-8. |
 | `/orcamento prever TEXTO` | Medir o prompt e conferir as fontes que caberiam na próxima pergunta, sem envio. |
 | `/indexar [--linguagem=NOME] [--lote=N]` | Listar os arquivos elegíveis e atualizar os caminhos sugeridos pelo Tab. |
-| `/arquitetura [CAMINHO]` | Mapear diretórios e dependências entre os arquivos por análise estática. Com um arquivo, mostrar quem o importa e o que ele importa. Com uma pasta, mostrar o que a usa, o que ela usa de fora e os arquivos dela mais importados. Se `auth` é um arquivo e também uma pasta, `auth/` escolhe a pasta. |
+| `/arquitetura [CAMINHO]` | Mapear diretórios e dependências entre os arquivos por análise estática. Com um arquivo, mostrar quem o importa e o que ele importa. Com uma pasta, mostrar o que a usa, o que ela usa de fora e os arquivos dela mais importados. O mapa cobre o escopo atual e avisa quando ele não é o projeto inteiro. Se `auth` é um arquivo e também uma pasta, `auth/` escolhe a pasta. |
 | `/buscar CONSULTA` | Buscar texto ou localizar declarações com `defs:NOME`. Use `/buscar --linguagem=Rust defs:calcular` para focar em uma linguagem. |
 | `/search defs:NAME` · `/search calls:NAME` · `/search callers:NAME` | Find named declarations across languages or follow Python module calls. Use `*` for a prefix and `@src/price.py` to pick a file. |
-| `/ler CAMINHO`, `/ler CAMINHO:LINHA`, `/ler CAMINHO:10-20` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica, ver só um intervalo ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
+| `/ler CAMINHO`, `/ler CAMINHO:LINHA`, `/ler CAMINHO:10-20`, `/ler FUNÇÃO` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica, ver só um intervalo, abrir uma função pelo nome ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
 | `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
 | `/tentativas [ID]` | Listar as tentativas de auditoria e de conversa do perfil, uma por linha, ou abrir o recibo de um ID, aceito também no formato abreviado da lista. Na CLI, use `--attempts [ID]`. |
@@ -248,6 +251,9 @@ Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura
 - Uma pergunta sem nome de código, como `como as chaves expiram?`, vai com as funções dos arquivos que tratam do assunto, mesmo quando o arquivo passa do orçamento. As terminações das palavras não importam, e os termos comuns de programação em português e espanhol também procuram o nome em inglês: `senha` acha `check_password`.
 - A pergunta seguinte continua com as mesmas fontes. Quando ela é outra pergunta completa e outro arquivo trata bem mais do assunto, a seleção muda e a confirmação volta a aparecer. Uma função que você citou pelo nome continua sendo o assunto até você citar outra ou usar `/limpar`.
 - Perguntas sobre as ligações, como `quem importa src/loja.py?`, `o que src/loja.py importa?` e `existe dependência circular?`, levam só as linhas dos imports e a contagem do escopo inteiro. Para ver o mesmo sem enviar nada, use `/arquitetura src/loja.py`.
+- O nome de uma função não precisa de parênteses nem de crases quando o projeto declara a função: `o que faz Default?`, `parse pode falhar?`, `qual a complexidade de route?`, `alguém usa New?` e `posso apagar Default?` levam a definição ou os usos dela. Se a palavra não for o nome de uma função, a pergunta segue como antes.
+- Na conversa, `e o que faz New?` ou `agora explique parse` troca as fontes para a função citada, com uma nova confirmação. `por que erro é nil?` e `explique melhor` continuam com as fontes que já estão lá.
+- Com um escopo menor que o projeto, a resposta sobre quem usa ou importa algo recebe o aviso de que o resto não foi lido. Use `/escopo .` para incluir tudo.
 - Perguntas que citam uma pasta, como `o que faz a pasta src/web?`, só veem os arquivos dela: a lista, com o esqueleto dos principais, ou as funções de que a pergunta trata.
 - Perguntas de uso, como `como eu rodo os testes?`, `quais variáveis de ambiente existem?` e `quais são as dependências?`, levam as partes do README sobre isso, os arquivos de build e as linhas do código que respondem. Um arquivo de dados, como `package.json`, só vai quando a pergunta cita o nome dele, e um aviso diz quais existem.
 - Uma pergunta que cita o `README.md` ou um `.md` da pasta `docs` leva o documento. Se ele não couber, vão as partes sobre o assunto e o começo.

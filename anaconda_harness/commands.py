@@ -25,7 +25,7 @@ COMMANDS = {
     "/escopo": ("CAMINHO", "selecionar uma pasta ou arquivo no repositório"),
     "/indexar": ("", "listar arquivos elegíveis e completar seus caminhos com Tab"),
     "/buscar": ("CONSULTA", "buscar texto e chamadas a funções no commit do escopo"),
-    "/ler": ("CAMINHO", "ler um arquivo do commit HEAD desde o início ou a partir de CAMINHO:LINHA"),
+    "/ler": ("CAMINHO", "ler um arquivo do commit HEAD desde o início, a partir de CAMINHO:LINHA ou pelo nome de uma função"),
     "/mais": ("", "ver a próxima página do arquivo ou da busca"),
     "/regras": ("", "listar as regras AST locais"),
     "/analisar": ("[CAMINHO ou BYTES]", "examinar fontes locais por linguagem e aplicar regras Python"),
@@ -140,7 +140,7 @@ _SHOWN_DESCRIPTIONS = {
     "/buscar": "buscar texto, defs:NOME, defs:Tipo::método ou imports:MÓDULO. Use --lote=N para paginar. "
                "Para chamadas Python, use calls:NOME ou callers:NOME "
                "(aceita prefixo* e @CAMINHO)",
-    "/ler": "ler o arquivo em HEAD ou ir direto a CAMINHO:LINHA",
+    "/ler": "ler o arquivo em HEAD ou ir direto a CAMINHO:LINHA ou a uma função",
     "/limpar": "limpar a conversa ou manter os N turnos mais recentes com o contexto (0 mantém só as fontes)",
     "/minimizar": "mostrar a menor reprodução registrada e as remoções pendentes de verificação",
     "/criar": "criar um projeto Python com Git e testes em uma pasta nova. Antes do nome, use --previa para "
@@ -293,7 +293,7 @@ ENGLISH_COMMANDS = {
     "/clear": ("/limpar", "[keep N]", "Clear the chat. In a session, /clear keep N retains the latest N turns and the context."),
     "/scope": ("/escopo", "PATH", "Select a file or directory in the repository."),
     "/index": ("/indexar", "[--language=NAME] [--batch=N]", "List eligible files and enable path completion."),
-    "/read": ("/ler", "PATH[:LINE]", "Read a file at HEAD, optionally starting at a line."),
+    "/read": ("/ler", "PATH[:LINE]", "Read a file at HEAD, optionally starting at a line or at a function name."),
     "/more": ("/mais", "", "Show the next page of the current file or search."),
     "/rules": ("/regras", "", "List local Python rules."),
     "/analyze": ("/analisar", "[PATH|BYTES]", "Inspect committed sources locally and run Python rules."),

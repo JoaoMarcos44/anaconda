@@ -74,7 +74,8 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Answer how to run, test, build, install or configure the project, and list the environment variables that it reads | `howto_context.py` |
 | Name the packages from outside that the code imports | `external_imports.py` |
 | Send the documents that a question names | `document_context.py` |
-| Keep what a console session already read from Git, so each command starts fewer programs | `git_cache.py` |
+| Keep what a console session already read from Git and what the parsers answered, so each command starts fewer programs | `git_cache.py` |
+| Suggest the file for a name without its folder, a typo or a function name | `nearby.py` |
 | Compile a regular expression when it is first used, to open the program faster | `lazy_re.py` |
 | Turn paths typed as in Windows, or with other letter case, into the ones of the commit | `path_spelling.py`, `question_target.posix_paths` |
 | Recognize a question about who uses a name | `question_usage.py` |

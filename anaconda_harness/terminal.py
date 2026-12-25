@@ -13,7 +13,7 @@ from pathlib import Path
 from review_ledger.models import LedgerError
 
 from . import (
-    git_cache, motion, path_completion, providers, repository_actions, source_offer, stray_input, terminal_chat, terminal_dispatch,
+    git_cache, motion, nearby, path_completion, providers, repository_actions, source_offer, stray_input, terminal_chat, terminal_dispatch,
     terminal_history, theme,
 )
 from .commands import first_steps, parse_command
@@ -58,13 +58,9 @@ def interactive_console(commands):
     return start(commands)
 
 
-def _ask(prompt: str) -> str:
-    from . import console_ui
-    return console_ui.ask(prompt)
-
-
 def _confirm_send() -> bool:
-    return _ask(_SEND_PROMPT).strip().casefold() in {"yes", "sim", "enviar"}
+    from . import console_ui
+    return console_ui.agreed(_SEND_PROMPT, "enviar")
 
 
 def _client_present(provider: str) -> bool:
@@ -92,6 +88,8 @@ class Session:
     budget: int = 32_000
     data_dir: Path = field(default_factory=lambda: Path.cwd() / ".anaconda")
     paths: tuple[str, ...] = ()
+    tab_paths: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
+    tab_state: tuple | None = field(default=None, init=False, repr=False, compare=False)
     indexed_directory: str = field(default=".", init=False)
     page: dict | None = None
     audit_id: str | None = None
@@ -228,7 +226,7 @@ class Session:
                 "lenses": self.lenses, "blue": self.blue, "case_id": self.investigation_id}
 
     def clear_index(self):
-        self.paths = ()
+        self.paths = self.tab_paths = ()
         self.indexed_directory = "."
 
     def clear_navigation(self):
@@ -284,6 +282,10 @@ class Session:
             self.page = None
             emit(Note("O commit mudou. Use /ler CAMINHO para recomeçar a leitura.", "warn"))
             return
+        except ValueError as error:
+            if previous or expected_commit or not nearby.absent(error):
+                raise
+            return self.read_page(nearby.to_read(self, location, path, requested_line, last))
         if requested_line is not None and not result["withheld"] and requested_line > result["total_lines"]:
             raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
         rich = _rich()
@@ -499,7 +501,7 @@ class Session:
                 emit(Note("Source slicing is off.", "ok"))
                 return
             usage = "Use /fatiar LINHA, /fatiar CAMINHO:LINHA ou /fatiar off em um arquivo de código-fonte."
-            path, colon, line = arg.rpartition(":")
+            path, colon, line = (arg := nearby.with_line(self, arg)).rpartition(":")
             scope = self.scope
             if colon and path:  # /fatiar CAMINHO:LINHA = /escopo CAMINHO + /fatiar LINHA, only if the slice works
                 if not language_for(path):
@@ -546,7 +548,10 @@ class Session:
         with _working(label) as waiting:
             if not getattr(waiting, "active", False):  # the progress line already shows the operation
                 activity(f"Analyzing {display_path(scope)} at the local commit…")
-            result = self.repository_action("analyze", scope=scope, case_id=self.investigation_id, **values)
+            try:
+                result = self.repository_action("analyze", scope=scope, case_id=self.investigation_id, **values)
+            except ValueError as error:
+                raise (nearby.not_found(self, scope) if nearby.absent(error) else error) from None
         if result is not None:
             self.audit_id = result["audit_id"]
             self.last_ast_usage = result["resource_usage"]
@@ -597,8 +602,7 @@ class Session:
         if not (root / scope).is_relative_to(self.repo.resolve()):
             raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
         if head_kind(root, scope) is None:  # absent paths have no type to name
-            raise ValueError(f"Path {_path_label(scope)} was not found in the latest commit. "
-                             "Use /index to list files.")
+            raise nearby.not_found(self, scope)
         return scope
 
     def apply_scope(self, scope: str) -> None:
@@ -654,7 +658,7 @@ class Session:
     def execute(self, line: str):
         """Run one line. Ctrl+C cancels the running command, never the session."""
         with git_cache.during(self.git_cache):
-            return self._execute(line.strip())
+            return self._execute(stray_input.whole_characters(line).strip())
 
     def _execute(self, line: str):
         if self.repository_choices and line.isdecimal():
@@ -843,7 +847,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
             while True:
                 meter = indicator(state)
                 focus = " | " + tr(f"Focus {state.skill}") if state.skill in SKILLS else ""
-                line = (console.read(state.repo, state.scope, state.model, paths=state.paths,
+                line = (console.read(state.repo, state.scope, state.model, paths=path_completion.kept(state),
                                      provider=state.provider, sources=state.use_sources, blue=state.blue,
                                      scope_root=state.indexed_directory, model_ids=state.model_ids,
                                      model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
