@@ -149,3 +149,17 @@ def test_long_blanks_and_long_lines_stay_fast(path, text):
     started = time.monotonic()
     lenses.select({path: text}, seconds=6.0)
     assert time.monotonic() - started < 12
+
+
+@pytest.mark.parametrize("head", ["", "import pickle\n", "from jinja2 import Template\npassword = x\n"])
+@pytest.mark.parametrize("path", ["a.py", "a.ts", "A.java", "a.go", "a.rs"])
+def test_thousands_of_blank_lines_are_read_once(path, head):
+    import time
+    started = time.monotonic()
+    lenses.select({path: head + "x = 1\n" + "\n" * 60_000 + "eval(b)\n" + " \n" * 60_000}, seconds=6.0)
+    assert time.monotonic() - started < 8
+
+
+def test_an_indented_import_after_blank_lines_still_counts():
+    texts = {"a.py": "try:\n\n\n    from jinja2 import Template\nexcept ImportError:\n    pass\n\n\ndef f(x):\n    return Template(x).render()\n"}
+    assert any(signal.role == "sink" and signal.line == 10 for found in lenses.select(texts).signals_by_lens.values() for signal in found)

@@ -94,12 +94,12 @@ def _qualifier(context: _Context, name: str) -> bool:
         text = "\n".join(file.lines)
         lang = context.language
         if lang == "go":
-            for m in re.finditer(r"^\s*(?:import\s+)?(?:(?P<a>[A-Za-z_]\w*)\s+)?\"(?P<p>[\w./-]+)\"\s*$", text, re.M):
+            for m in re.finditer(r"^[^\S\n]*(?:import\s+)?(?:(?P<a>[A-Za-z_]\w*)\s+)?\"(?P<p>[\w./-]+)\"\s*$", text, re.M):
                 names.add(m.group("a") or m.group("p").rsplit("/", 1)[-1])
         elif lang == "python":
-            for m in re.finditer(r"^\s*import\s+([\w., ]+?)(?:\s+as\s+(\w+))?\s*$", text, re.M):
+            for m in re.finditer(r"^[^\S\n]*import\s+([\w., ]+?)(?:\s+as\s+(\w+))?\s*$", text, re.M):
                 names.update([m.group(2)] if m.group(2) else [x.strip().split(".")[0] for x in m.group(1).split(",")])
-            for m in re.finditer(r"^\s*from\s+[\w.]+\s+import\s+\(?([\w, \n]+?)\)?\s*$", text, re.M):
+            for m in re.finditer(r"^[^\S\n]*from\s+[\w.]+\s+import\s+\(?([\w, \n]+?)\)?\s*$", text, re.M):
                 for part in m.group(1).split(","):
                     parts = part.split()
                     if parts:
@@ -110,7 +110,7 @@ def _qualifier(context: _Context, name: str) -> bool:
                 names.update(re.findall(r"(?:\*\s*as\s+|\bas\s+)?([A-Za-z_$][\w$]*)", re.sub(r"\b(?:\w+\s+as)\b", " ", m.group(1))))
         elif lang == "java":
             names |= _JAVA_LANG
-            names.update(re.findall(r"^\s*import\s+(?:static\s+)?[\w.]*\.([A-Z]\w*)\s*;", text, re.M))
+            names.update(re.findall(r"^[^\S\n]*import\s+(?:static\s+)?[\w.]*\.([A-Z]\w*)\s*;", text, re.M))
         file._texts[key] = " ".join(sorted(names))
     return name in file._texts[key].split()
 
