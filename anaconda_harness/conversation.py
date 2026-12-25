@@ -10,12 +10,13 @@ from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    changes_context, chat_context, chat_history, dependency_context, file_overview, java_context, nested_functions, privacy, project_context,
+    changes_context, chat_context, chat_history, dependency_context, document_context, file_overview, folder_context, howto_context, java_context, nested_functions, privacy, project_context,
     providers, question_focus, scope_lookup, snapshot as snapshots, type_context, word_context,
 )
 from .display import Cancelled, activity
 from .ledger import conversation_receipt
 from .locking import audit_lock
+from .path_spelling import as_committed, in_scope as _in_scope
 from .planning import inventory_order, plan
 from .policy import ScopePolicy as ScopePolicy
 from .privacy import privacy_flags as privacy_flags
@@ -258,6 +259,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
                       include_config=revision.include_config, exact_python=exact_python, exact_java=exact_java)
     if (index.repo, index.commit) != (revision.root, revision.commit):
         raise ValueError("O commit mudou durante a preparação. Repita a pergunta.")
+    filenames, question = as_committed(index.resolution_paths, filenames, question)
+    target = filenames, functions
     if index.scope in index.size_limits and (not filenames or scoped_java):
         asked = () if scoped_java else tuple(functions) or question_focus.named_words(question, _SOURCE_SUFFIXES)
         if asked and (context := _oversized_context(index, revision, budget, index.scope, asked)):
@@ -271,6 +274,9 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     if scoped_java and index.scope not in index.entries:
         raise ValueError("O arquivo Java selecionado está ausente ou fora dos limites de captura.")
     if not scoped_java and (context := _usage_context(index, revision, budget, filenames, question)) is not None:
+        return context
+    if question and not scoped_java and not any(target) and (
+            context := document_context.select(revision, budget, question) or folder_context.select(index, revision, budget, question) or howto_context.select(index, revision, budget, question)):
         return context
     if question and not scoped_java and not functions and len(filenames) < 2 and not any(isinstance(name, _Frame) for name in filenames):
         cited = [path for path in index.resolution_paths if filenames and f"/{path}".endswith("/" + _cited_path(filenames[0]))]
@@ -566,18 +572,6 @@ class Prompt:
         return reply.text, reply.usage, {"attempt_id": receipt_id, "provider_execution": execution}
 
 
-def _scoped_file(revision: Revision | None, name: str) -> bool:
-    """Whether the scope has a file with this name. Only asked about a name that mixes scripts or has odd characters."""
-    if revision is None:
-        return False
-    try:
-        paths = inventory(revision.location, revision.scope, permits=revision.policy.includes).resolution_paths
-    except Exception:  # noqa: BLE001 - building the context reports the same failure with its next step
-        return False
-    name = name.replace("\\", "/")
-    return any(path == name or path.endswith("/" + name) for path in paths)
-
-
 def source_budget(settings: ChatSettings, question: str) -> int:
     """Bytes left for source after instructions, the serialized question and one separator."""
     return settings.budget - Prompt(settings.instructions, None, _messages([], question)).size() - 1
@@ -640,7 +634,7 @@ class Conversation:
         self.approved = False
 
     def _bind(self, settings: ChatSettings, revision: Revision | None, question: str) -> None:
-        typed, in_scope = question, partial(_scoped_file, revision)
+        typed, in_scope = question, partial(_in_scope, revision)
         question = separate_scripts(quote_paths(question, in_scope), in_scope)
         target = _question_target(question, go_scope=revision.scope) if revision and revision.line is None else ((), ())
         if target[1] and _NEW_JAVA_METHOD_PREFIX.search(question) and any(
@@ -699,7 +693,7 @@ class Conversation:
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ) or revision.line is None and any(asked(question) not in (None, asked(last_question))
-                                           for asked in (asked_usage, asked_changes, type_context.asked_types, dependency_context.asked)) or (
+                                           for asked in (asked_usage, asked_changes, type_context.asked_types, dependency_context.asked, folder_context.asked, howto_context.asked_firmly, document_context.asked)) or (
                 other_subject := not any(target) and not any(self.target)
                 and word_context.changes_subject(question, last_question, context.text)) or (
                 new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, context.text)):

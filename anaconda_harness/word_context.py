@@ -29,8 +29,10 @@ _OUTLINE = 0.3  # of the budget
 _MOST_DOC = 15  # lines of the comment above a function, from its beginning
 _AROUND = 6  # lines shown around a word, in a function that does not fit whole
 _ROLE = "trechos sobre a pergunta"
-_NOWHERE = "nenhuma palavra da pergunta aparece nos arquivos do escopo"
+NOWHERE = "nenhuma palavra da pergunta aparece nos arquivos do escopo"
 _SHORT = 2_500  # bytes: a short file goes whole
+# What the sources found without a name in the question have: the ones of a word, a link or a folder.
+_BY_WORDS = (*(f"({role})" for role in (_ROLE, *dependency_context.ROLES)), "\narquivos de código da pasta ")
 _QUESTION = re.compile(r"(?i)\W*(?:como|onde|quando|quem|qual|quais|por ?que|o que|how|where|when|who|which|what|why|c[oó]mo|d[oó]nde|cu[aá]ndo|qui[eé]n|cu[aá]l)\b")
 _FOLLOWS = re.compile(r"(?i)\b(?:casos? de borda|(?:edge|corner) cases?|exemplos?|examples?|complexidade|complexity|desempenho|performance|vantage(?:m|ns)|isso|isto|esse|essa|esses|essas|este|esta|nesse|nessa|nisso|disso|dele|dela|deles|delas|ele|ela|eles|elas|aqui|aí|mesmo|mesma|tamb[eé]m|ent[aã]o"
                       r"|it|its|this|that|these|those|they|them|here|there|same|also|then|instead|eso|esto|ese|ella|ellos|all[ií]|aqu[ií]|tambi[eé]n|entonces)\b")
@@ -61,8 +63,8 @@ def select(index, revision, budget, question, names=()):
         return None
     if not ranked.files:
         # Any code would only cost tokens and suggest that it answers. What the project has says why it does not.
-        overview = None if names else project_context.overview(index, revision, budget - len(_NOWHERE.encode("utf-8")) - 1, question)
-        return overview and _attach_citations(overview, _NOWHERE, "", ())
+        overview = None if names else project_context.overview(index, revision, budget - len(NOWHERE.encode("utf-8")) - 1, question)
+        return overview and _attach_citations(overview, NOWHERE, "", ())
     files, note = _read(index, known, ranked)
     if not files:
         return None
@@ -80,7 +82,7 @@ def changes_subject(question, _last_question, text):
         return False
     if project_context.subject(text):
         return project_context.kind(question) is None
-    return any(f"({role})" in text for role in (_ROLE, *dependency_context.ROLES)) and _QUESTION.match(question) is not None
+    return any(mark in text for mark in _BY_WORDS) and _QUESTION.match(question) is not None
 
 
 def another_subject(index, revision, budget, question, previous):
@@ -202,6 +204,6 @@ def _context(revision, outlines, rows, note):
     if not blocks:
         return None
     if partial:
-        notes.append(f"só uma parte das linhas destes arquivos: {', '.join(partial)}")
+        notes.append(f"{file_overview.PARTIAL}: {', '.join(partial)}")
     return SourceContext(revision, tuple(path for path, _ in by_path), "\n".join((*notes, *blocks)),
                          by_path[0][1] if len(by_path) == 1 else (), lines_by_path=tuple(by_path), notes=tuple(notes))

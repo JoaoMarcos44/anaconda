@@ -1,6 +1,7 @@
 """Render prompt previews, confirmed source rows, chat answers and cache usage."""
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from . import answer_ui, theme
@@ -128,7 +129,8 @@ def preview_prompt(session: Session, question: str, *, include_tokens: bool = Fa
     emit(*blocks, Note("No data was sent.", "info"))
 
 
-_MAX_RANGES = 24
+_MAX_RANGES = 8
+_MOST_NAMED = 6  # of a list in a note
 _LISTED = 5
 
 
@@ -136,15 +138,23 @@ def uncommitted_note(root, commit, paths) -> list[Block]:
     """Sources come from the commit: say which of them were edited since, because the answer will not see that."""
     if not (changed := uncommitted(root, commit, paths)):
         return []
-    named = ", ".join(map(_path_label, changed[:_LISTED])) + (f" and {len(changed) - _LISTED} more" if len(changed) > _LISTED else "")
+    named = ", ".join(map(_path_label, changed[:_LISTED])) + (tr(f" and {len(changed) - _LISTED} more") if len(changed) > _LISTED else "")
     return [Note(f"Changes without a commit in {_count(len(changed), 'file', 'files')} are not sent: {named}. "
                  "Commit them to include them.", "warn")]
 
 
-def _source_notes(notes) -> list[Block]:
-    """What the sources leave out, in the words the model reads."""
+def _source_notes(notes, whole=True) -> list[Block]:
+    """What the sources leave out, in the words the model reads. A long list is cut on the confirmation, which says where to see it."""
     shown = (tr(_safe(note)) for note in notes)
-    return [Note(text[:1].upper() + text[1:] + ".", "warn") for text in shown if text]
+    return [Note(text[:1].upper() + text[1:] + ".", "warn") for text in (shown if whole else map(_shortened, shown)) if text]
+
+
+def _shortened(note: str) -> str:
+    title, colon, listed = note.partition(": ")
+    names = re.split(r", (?![^(]*\))", listed)
+    if len(names) <= _MOST_NAMED + 1:
+        return note
+    return f"{title}{colon}{', '.join(names[:_MOST_NAMED])}{tr(f' and {len(names) - _MOST_NAMED} more')}"
 
 
 def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ...] = ()) -> None:
@@ -180,9 +190,10 @@ def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ..
     for path, lines in context.restorable:
         blocks.append(Note(f"Imports in {_path_label(path)} covered by dependencies may be sent if a dependency "
                            "is omitted. Lines: " + ", ".join(map(str, lines)), "info"))
-    if summarized:
-        blocks.append(Line("Run /budget preview QUESTION to list every line.", "muted"))
-    blocks += _source_notes(context.notes)
+    notes = _source_notes(context.notes, whole=not theme.mode().rich)
+    if summarized or notes != _source_notes(context.notes):
+        blocks.append(Line("Run /budget preview QUESTION to list every line and name.", "muted"))
+    blocks += notes
     blocks += uncommitted_note(revision.root, revision.commit, context.paths)
     if context.may_reduce:
         subset = "these lines" if excerpts else ("these files" if len(context.paths) > 1 else "this file")

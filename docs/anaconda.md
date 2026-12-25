@@ -110,8 +110,10 @@ As boas-vindas acompanham o provedor selecionado: `/login entrar` inicia o login
 abre o navegador para você entrar. Consulte a sessão com `anaconda codex login status`.
 No Windows, o ANACONDA reconhece os executáveis oficiais do Codex
 [0.174.0](https://github.com/openai/codex/releases/tag/rust-v0.174.0),
-[0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) e
-[0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) para x86-64 e ARM64.
+[0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4),
+[0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) e
+[0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) para x86-64 e ARM64,
+instalados pelo pacote oficial ou com `npm install -g @openai/codex`.
 Para outras versões ou plataformas, configure `ANACONDA_CODEX_SHA256` após verificar
 o executável. Um checksum configurado explicitamente tem prioridade.
 
@@ -246,6 +248,9 @@ Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura
 - Uma pergunta sem nome de código, como `como as chaves expiram?`, vai com as funções dos arquivos que tratam do assunto, mesmo quando o arquivo passa do orçamento. As terminações das palavras não importam, e os termos comuns de programação em português e espanhol também procuram o nome em inglês: `senha` acha `check_password`.
 - A pergunta seguinte continua com as mesmas fontes. Quando ela é outra pergunta completa e outro arquivo trata bem mais do assunto, a seleção muda e a confirmação volta a aparecer. Uma função que você citou pelo nome continua sendo o assunto até você citar outra ou usar `/limpar`.
 - Perguntas sobre as ligações, como `quem importa src/loja.py?`, `o que src/loja.py importa?` e `existe dependência circular?`, levam só as linhas dos imports e a contagem do escopo inteiro. Para ver o mesmo sem enviar nada, use `/arquitetura src/loja.py`.
+- Perguntas que citam uma pasta, como `o que faz a pasta src/web?`, só veem os arquivos dela: a lista, com o esqueleto dos principais, ou as funções de que a pergunta trata.
+- Perguntas de uso, como `como eu rodo os testes?`, `quais variáveis de ambiente existem?` e `quais são as dependências?`, levam as partes do README sobre isso, os arquivos de build e as linhas do código que respondem. Um arquivo de dados, como `package.json`, só vai quando a pergunta cita o nome dele, e um aviso diz quais existem.
+- Uma pergunta que cita o `README.md` ou um `.md` da pasta `docs` leva o documento. Se ele não couber, vão as partes sobre o assunto e o começo.
 - Quando nenhuma palavra da pergunta aparece no escopo, vão o README e o esqueleto do projeto, com um aviso.
 - Se nenhum arquivo do escopo escreve o nome, só esse aviso segue para o modelo.
 - Um pedido de `/implementar` sem `--alvo` usa a mesma ordem para escolher os arquivos.
@@ -282,14 +287,14 @@ não uma garantia de que todos os problemas foram encontrados.
 exercitar o benchmark sem modelo, abra a sessão na raiz do checkout e use
 `/benchmark benchmarks/synthetic.json`.
 
-Abra o PowerShell na pasta `ANACONDA`. O uso direto pelo checkout requer Python 3.12 a 3.14 e Git. Para revisar com Codex, a CLI oficial precisa estar no PATH com o login feito pelo operador. No Windows o adaptador usa `codex.exe`. O provedor opcional `claude-code` usa a CLI nativa instalada pelo operador. [Claude Code e sua autenticação](claude-code.md)
+Abra o PowerShell na pasta `ANACONDA`. O uso direto pelo checkout requer Python 3.12 a 3.14 e Git. Para revisar com Codex, a CLI oficial precisa estar no PATH com o login feito pelo operador. No Windows o adaptador usa `codex.exe`, também quando ele foi instalado pelo npm. Se o Git disser que a pasta pertence a outro usuário do computador, o ANACONDA mostra o comando para confiar nela. O provedor opcional `claude-code` usa a CLI nativa instalada pelo operador. [Claude Code e sua autenticação](claude-code.md)
 
 ```powershell
 python harness.py --help
 python harness.py --repo C:\lab\meu-projeto --scope src --plan --budget-bytes 32000 --authorized
 ```
 
-Substitua o caminho pelo de um repositório autorizado com pelo menos um commit. O escopo é um arquivo ou diretório relativo à raiz, com barras `/`. Use `.` para a raiz. O JSON do plano mostra o commit, os módulos, a prioridade, a seleção e as omissões. Essa operação pode ser feita sem conta de modelo.
+Substitua o caminho pelo de um repositório autorizado com pelo menos um commit. O escopo é um arquivo ou diretório relativo à raiz. No Windows, `src\web` e `src/web` são o mesmo caminho, e a diferença entre maiúsculas e minúsculas só importa quando dois arquivos têm o mesmo nome. Use `.` para a raiz. O JSON do plano mostra o commit, os módulos, a prioridade, a seleção e as omissões. Essa operação pode ser feita sem conta de modelo.
 
 O índice enumera o escopo autorizado em um commit de `HEAD` e consulta caminho, identificador Git e tamanho dos candidatos. A enumeração é limitada a 50.000 entradas e 16 MiB de listagem. Exceder esses limites interrompe a operação. O índice pode ter mais de 32 entradas. A leitura posterior aceita até 32 arquivos, 48 KiB por arquivo e 96 KiB por lote. Edições sem commit ficam fora da revisão.
 

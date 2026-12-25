@@ -57,7 +57,7 @@ def _skip_label(reason) -> str:
 
 def _listed(paths) -> str:
     shown = ", ".join(_path_label(path) for path in paths[:_LISTED])
-    return shown + (f" and {len(paths) - _LISTED} more" if len(paths) > _LISTED else "")
+    return shown + (tr(f" and {len(paths) - _LISTED} more") if len(paths) > _LISTED else "")
 
 
 def _nothing_analyzed(result: dict, one_shot: bool = False) -> Note | None:
