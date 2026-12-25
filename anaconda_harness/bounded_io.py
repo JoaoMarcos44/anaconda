@@ -1,5 +1,6 @@
-"""Bound regular-file reads on the open descriptor, including files that grow after stat."""
+"""Bound regular-file reads on the open descriptor, including files that grow after stat, and publish files that are new."""
 from contextlib import contextmanager
+import errno
 import os
 from pathlib import Path
 import stat
@@ -30,6 +31,31 @@ def regular_input(path: str | Path, *, byte_limit: int | None = None, follow_sym
     finally:
         if descriptor is not None:
             os.close(descriptor)
+
+
+# What exFAT, FAT32, ReFS and some network folders answer to a hard link: Windows gives EINVAL, Linux EPERM.
+_WITHOUT_LINKS = {errno.EINVAL, errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
+def publish_new(temporary: Path, target: Path) -> None:
+    """Give a complete temporary file its name, or raise FileExistsError. The caller removes the temporary name."""
+    try:
+        os.link(temporary, target)
+    except OSError as error:
+        if error.errno not in _WITHOUT_LINKS:
+            raise
+        if os.name == "nt":
+            os.rename(temporary, target)  # Windows never replaces with it
+            return
+        with target.open("xb") as stream:
+            try:
+                stream.write(temporary.read_bytes())
+                stream.flush()
+                os.fsync(stream.fileno())
+            except BaseException:
+                stream.close()
+                target.unlink(missing_ok=True)
+                raise
 
 
 def read_limited(path: str | Path, limit: int, *, follow_symlinks: bool = True) -> bytes:

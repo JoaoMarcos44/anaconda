@@ -82,6 +82,7 @@ class JavaScope {
         var names = new HashSet<String>();
         var decoder = Base64.getDecoder();
         boolean compactImports = "1".equals(System.getenv("ANACONDA_JAVA_IMPORTS"));
+        boolean alsoClosure = "1".equals(System.getenv("ANACONDA_JAVA_CLOSURE"));
         boolean allMethods = args.length == 1 && args[0].equals("--all-methods");
         boolean includeHelpers = args.length == 2 && args[0].equals("+");
         for (int i = includeHelpers ? 1 : 0; !allMethods && i < args.length; i++) {
@@ -173,11 +174,29 @@ class JavaScope {
                             output.printf("%d\t%s\t%d\t%d%n", index, span.name(), span.first(), span.last());
                         }
                     }
+                    if (alsoClosure && index == 0 && names.size() == 1) {
+                        closureAfterMethods(unit, source, positions, names.iterator().next(), output);
+                    }
                 } else {
                     output.printf("%d\t!\t0\t0%n", index);
                 }
                 index++;
             }
+        }
+    }
+
+    // The answer that `--closure-deps` would give to the same source and name, after a row with only the mark `>`.
+    private static void closureAfterMethods(CompilationUnitTree unit, String source, SourcePositions positions, String name,
+                                            PrintWriter output) {
+        List<String> rows;
+        try {
+            rows = Closure.dependencies(unit, source, positions, name);
+        } catch (RuntimeException | StackOverflowError failure) {
+            return; // The methods are already written, and the caller asks for the closure alone.
+        }
+        output.printf(">%n");
+        for (String row : rows) {
+            output.printf("0\t%s%n", row);
         }
     }
 

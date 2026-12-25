@@ -96,15 +96,41 @@ def rust_excerpt(source, symbol, repo):
     return rows
 
 
+def _interpreter():
+    """The base Python on Windows, where the one of a virtual environment is a program that starts it."""
+    executable = getattr(sys, "_base_executable", None) if os.name == "nt" else sys.executable
+    if not executable or not Path(executable).is_absolute():
+        raise OSError("Interpretador Python não localizado.")
+    return executable
+
+
 _NATIVE_PARSERS = {".go": ("Go", "tree_sitter_go"), ".rs": ("Rust", "tree_sitter_rust")}
 
 
+def _excerpt_key(suffix, data, symbol, parser_path, relevant):
+    from hashlib import sha256
+    return "excerpt", suffix, sha256(data).hexdigest(), symbol, parser_path, relevant
+
+
+def _dependency_key(suffix, data, name, members, parser_path):
+    from hashlib import sha256
+    return "dependencies", suffix, sha256(data).hexdigest(), name, members, parser_path
+
+
+def _keep_dependencies(cache, key, found):
+    rows, unresolved = found
+    cache.keep_answer(key, (tuple(rows), unresolved), len(rows) + 3 * len(unresolved) + 1)
+
+
 def _excerpt_variants(source, suffix, symbol, repo, *, relevant=False):
+    """The console also asks for the names that the target leaves open, its next request for the same source."""
+    from .git_cache import current
     from .processes import capture, temporary_workdir
     from .review import ProviderError
     from .slicing import physical_lines
     from .snapshot import MAX_FILE_BYTES
 
+    cache = current()
     count = 3 if relevant else 2
     empty = tuple({} for _ in range(count))
     data = source.encode("utf-8")
@@ -112,11 +138,19 @@ def _excerpt_variants(source, suffix, symbol, repo, *, relevant=False):
         return empty
     lines = physical_lines(source)
 
-    def read(stream):
+    def kept(variants):
+        return tuple({line: lines[line - 1] for line in numbers} for numbers in variants)
+
+    def read(stream, paired):
         # Compact JSON needs at most six bytes per line index, plus list delimiters.
-        limit = count * (6 * MAX_FILE_BYTES + 3)
+        limit = count * (6 * MAX_FILE_BYTES + 3) + paired * _dependency_limit(len(data))
         raw = stream.read(limit + 1)
         variants = json.loads(raw) if len(raw) <= limit else None
+        dependencies = None
+        if paired:
+            if not isinstance(variants, list) or len(variants) != 2:
+                raise ValueError("Linhas do recorte inválidas.")
+            variants, dependencies = variants
         if not isinstance(variants, list) or len(variants) != count or any(
             not isinstance(numbers, list) or any(type(line) is not int or not 1 <= line <= len(lines) for line in numbers)
             for numbers in variants
@@ -128,19 +162,37 @@ def _excerpt_variants(source, suffix, symbol, repo, *, relevant=False):
             larger and not smaller <= larger for smaller, larger in zip(numbered, numbered[1:])
         ):
             raise ValueError("Linhas do recorte inválidas.")
-        return tuple({line: lines[line - 1] for line in sorted(numbers)} for numbers in numbered)
+        found = tuple(tuple(sorted(numbers)) for numbers in numbered)
+        return found, None if dependencies is None else _dependency_result(dependencies, lines)
 
     try:
         label, grammar = _NATIVE_PARSERS.get(suffix, ("TypeScript", None))
         parser_path = _parser_path(repo, grammar) if grammar else _parser_path(repo)
         if not parser_path:
             return empty
+        key = _excerpt_key(suffix, data, symbol, parser_path, relevant)
+        if cache is not None and (variants := cache.answer(key)) is not None:
+            return kept(variants)
         env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
-        argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), suffix, symbol, parser_path]
+        argv = [_interpreter(), "-I", "-S", "-B", str(Path(__file__).resolve()), suffix, symbol, parser_path]
         if relevant:
             argv.append("--relevant")
-        with temporary_workdir(prefix=f"anaconda-{label.lower()}-") as work:
-            return capture(argv, work, data, read, time.monotonic() + 5, label=label, env=env)
+
+        def ask(paired):
+            with temporary_workdir(prefix=f"anaconda-{label.lower()}-") as work:
+                return capture([*argv, "--with-deps"] if paired else argv, work, data, lambda stream: read(stream, paired),
+                               time.monotonic() + 5, label=label, env=env)
+
+        if cache is None:
+            return kept(ask(False)[0])
+        try:
+            variants, dependencies = ask(True)
+        except (OSError, ProviderError, ValueError, RecursionError):
+            variants, dependencies = ask(False)  # The second answer never costs the first one.
+        cache.keep_answer(key, variants, sum(map(len, variants)) + 1)
+        if dependencies is not None:
+            _keep_dependencies(cache, _dependency_key(suffix, data, symbol, (), parser_path), dependencies)
+        return kept(variants)
     except (OSError, ProviderError, ValueError, RecursionError):
         return empty
 
@@ -155,6 +207,10 @@ def _dependency_suffix(path):
     if suffix in _GRAMMARS:
         return suffix
     return ".ts" if suffix in (".mts", ".cts") else ".tsx"  # Any JavaScript file may hold JSX.
+
+
+def _dependency_limit(size):
+    return 64 * size + 4096
 
 
 def _dependency_result(result, lines):
@@ -183,27 +239,37 @@ def resolve_batch(entries, *, repo=None, deadline=float("inf")):
 
     Raises when the process itself fails, so the caller can tell that from targets the parser could not prove.
     """
+    from .git_cache import current
     from .processes import capture, temporary_workdir
     from .slicing import physical_lines
     from .snapshot import MAX_FILE_BYTES
 
+    cache, keys = current(), {}
     entries = [_dependency_entry(entry) for entry in entries]
     results = [({}, ())] * len(entries)
     repo = Path(__file__).resolve().parents[1] if repo is None else Path(repo)
     paths = {grammar: _parser_path(repo, grammar) for grammar in {_GRAMMARS[entry[0]] for entry in entries}}
     accepted = [index for index, (suffix, source, _, _) in enumerate(entries)
                 if paths[_GRAMMARS[suffix]] and len(source.encode("utf-8")) <= MAX_FILE_BYTES]
+    lines = {entries[index][:2]: physical_lines(entries[index][1]) for index in accepted}
+    if cache is not None:
+        for index in accepted:
+            suffix, source, name, members = entries[index]
+            keys[index] = _dependency_key(suffix, source.encode("utf-8"), name, members, paths[_GRAMMARS[suffix]])
+            if (kept := cache.answer(keys[index])) is not None:
+                results[index] = {line: lines[suffix, source][line - 1] for line in kept[0]}, kept[1]
+                del keys[index]
+        accepted = list(keys)
     if not accepted:
         return results
     groups = {}
     for index in accepted:
         groups.setdefault(entries[index][:2], []).append(index)
-    lines = {key: physical_lines(key[1]) for key in groups}
     payload = json.dumps([[suffix, source, [[entries[index][2], list(entries[index][3])] for index in indices]]
                           for (suffix, source), indices in groups.items()]).encode("utf-8")
 
     def read(stream):
-        limit = 64 * len(payload) * max(map(len, groups.values())) + 4096
+        limit = _dependency_limit(len(payload) * max(map(len, groups.values())))
         raw = stream.read(limit + 1)
         decoded = json.loads(raw) if len(raw) <= limit else None
         if not isinstance(decoded, list) or len(decoded) != len(groups) or any(
@@ -215,11 +281,13 @@ def resolve_batch(entries, *, repo=None, deadline=float("inf")):
                 for (key, indices), found in zip(groups.items(), decoded) for index, result in zip(indices, found)}
 
     env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
-    argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), "--deps-batch",
+    argv = [_interpreter(), "-I", "-S", "-B", str(Path(__file__).resolve()), "--deps-batch",
             *sorted({path for path in paths.values() if path})]
     with temporary_workdir(prefix="anaconda-dependencias-") as work:
         found = capture(argv, work, payload, read, min(deadline, time.monotonic() + 5 + len(accepted)),
                         label="Dependências", env=env)
+    for index, key in keys.items():
+        _keep_dependencies(cache, key, found[index])
     return [found.get(index, result) for index, result in enumerate(results)]
 
 

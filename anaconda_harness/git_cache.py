@@ -3,6 +3,9 @@
 Starting `git` takes about 3 ms on Linux and from 30 to 100 ms on Windows, and a question about the code used to start it up
 to 23 times. The names and sizes of a commit never change, so they stay for the session. The contents only stay until the
 command ends or the prompt is ready. A read outside the console starts Git as before.
+
+The parsers of the other languages are programs too. What they answered about a source, line numbers and names by the hash of
+that source, also stays for the session.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ _MOST_TREES, _MOST_TREE_BYTES = 6, 32 * 1024 * 1024
 _MOST_SIZES = 400_000
 _MOST_TEXT_BYTES, _LONGEST_TEXT = 64 * 1024 * 1024, 1024 * 1024
 _MOST_HEADS = 16
+_MOST_ANSWERS, _MOST_ANSWER_ITEMS = 2_000, 1_000_000
 # A file written in the same instant as the reading keeps its date, so a date this recent proves nothing. Git has the same rule.
 _SETTLED_NS = 2_000_000_000
 
@@ -30,6 +34,8 @@ class GitCache:
         self.text_bytes = 0
         self.heads: OrderedDict[str, tuple] = OrderedDict()
         self.untracked: dict[tuple[str, str], tuple] = {}  # a path that neither the index nor the commit has
+        self.answers: OrderedDict[tuple, tuple] = OrderedDict()  # of a parser, never the text of a source
+        self.answer_items = 0
         self.programs: dict[tuple, str] = {}  # where `git` is for a repository, with this PATH and folder
 
     # ---------------------------------------------------------------- names and sizes, by the identity of the commit
@@ -64,6 +70,24 @@ class GitCache:
     def forget_texts(self):
         self.texts.clear()
         self.text_bytes = 0
+
+    # ---------------------------------------------------------------- what a parser answered, by the hash of the source
+
+    def answer(self, key):
+        """The kept answer, a tuple that never changes, or None."""
+        if (kept := self.answers.get(key)) is None:
+            return None
+        self.answers.move_to_end(key)
+        return kept[0]
+
+    def keep_answer(self, key, answer: tuple, items: int):
+        """`items` is how many lines and names the answer has."""
+        if key in self.answers or items > _MOST_ANSWER_ITEMS:
+            return
+        self.answers[key] = answer, items
+        self.answer_items += items
+        while len(self.answers) > _MOST_ANSWERS or self.answer_items > _MOST_ANSWER_ITEMS:
+            self.answer_items -= self.answers.popitem(last=False)[1][1]
 
     # ---------------------------------------------------------------- the current commit, while the files that name it are the same
 

@@ -164,9 +164,11 @@ def minimal_environment(origin: Mapping[str, str], temporary: str) -> dict[str, 
 def _git(repo: Path, args: list[str], stdin: bytes | None = None) -> Outcome:
     start = time.monotonic()
     executable = _PINNED_GIT.get() or _git_executable(repo)
+    # The copy adds about 80 characters to each path, and Windows stops at 260 without this.
+    long_paths = ["-c", "core.longpaths=true"] if os.name == "nt" else []
     try:
         result = subprocess.run(
-            [executable, "-c", "core.hooksPath=", "-C", str(repo), *args],
+            [executable, "-c", "core.hooksPath=", *long_paths, "-C", str(repo), *args],
             input=stdin, env=_environment(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             timeout=GIT_TIMEOUT_S,
         )

@@ -19,6 +19,13 @@ _ANSWERS = frozenset({"sim", "s", "yes", "y", "não", "nao", "n", "no", "ok", "s
 _ID = re.compile(r"(?:(patch|audit|finding|attempt|chat)_)?([0-9a-f]{8,64})(?:…|\.{3})?")
 
 
+def whole_characters(line: str) -> str:
+    """The console of Windows can deliver an emoji as two halves. A half without the other becomes `\ufffd`, as in any other program."""
+    if line.isascii() or not re.search("[\ud800-\udfff]", line):
+        return line
+    return line.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 def _patch(session, digits: str) -> str:
     """The short ID of the only patch that starts with these digits."""
     found = {short_id(record["id"]) for record in patches(session.data_dir, 1000) if record["id"].startswith(f"patch_{digits}")}

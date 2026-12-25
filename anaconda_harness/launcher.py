@@ -19,6 +19,15 @@ def utf8_for_msys(*streams) -> None:
             continue
 
 
+def replace_what_the_encoding_lacks(stream) -> None:
+    """A file or a pipe with an old code page chosen by the person gets `\\u2713` instead of an error in the middle of the text."""
+    try:
+        if not stream.isatty() and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def reader_left(*, failed: bool = True) -> bool:
     """Whether the program that read the output has closed it, as `| head` does. The rest of the output is dropped.
 

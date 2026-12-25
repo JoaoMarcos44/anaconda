@@ -127,8 +127,9 @@ def _patch_command(args, command):
 
 def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     if argv is None:  # Configure Windows and MSYS pipes only at a real CLI entry point.
-        from .launcher import utf8_for_msys
+        from .launcher import replace_what_the_encoding_lacks, utf8_for_msys
         utf8_for_msys()
+        replace_what_the_encoding_lacks(sys.stdout)
         argv = sys.argv[1:]
     if not argv:
         from .terminal import session

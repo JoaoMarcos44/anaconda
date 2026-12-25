@@ -1,6 +1,7 @@
 """Resolve named Java declarations using the JDK's syntax parser."""
 from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
+from contextlib import suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
 from io import BytesIO
@@ -12,7 +13,7 @@ import time
 from unicodedata import category
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
-from . import lazy_re as re
+from . import git_cache, lazy_re as re
 from .executables import select
 from .processes import capture, temporary_workdir
 from .review import ProviderError
@@ -20,6 +21,7 @@ from .review import ProviderError
 
 _PARSER = Path(__file__).resolve().with_name("JavaScope.java")
 _JAVA_BUNDLE_LIMIT = 256 * 1024
+_MOST_OUTPUT = 96 * 1024
 _CLASS_NAME = r"JavaScope(?:\$[A-Za-z0-9_$]+)?\.class"
 _JAVA_BUNDLE_MANIFEST = "META-INF/anaconda-java.json"
 _IDENTIFIER_START = {"Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Sc", "Pc"}
@@ -103,13 +105,51 @@ def _method_arguments(paths, original_names, all_methods):
     return encoded, include_helpers
 
 
+def _digest(source):
+    return sha256(source.encode("utf-8")).hexdigest()
+
+
+def _keep_methods(cache, key, matches):
+    kept, items = [], 1
+    for methods in matches.values():
+        spans = None if methods is None else tuple((name, tuple(found)) for name, found in methods.items())
+        items += sum(1 + len(found) for _, found in spans or ())
+        kept.append((spans, tuple(getattr(methods, "compact_imports", ())), getattr(methods, "compact_proven", None)))
+    cache.keep_answer(key, tuple(kept), items)
+
+
+def _kept_methods(kept, paths):
+    """A new copy for each question, because the caller owns the lists."""
+    matches = {}
+    for path, (spans, compact_imports, compact_proven) in zip(paths, kept, strict=True):
+        methods = None if spans is None else {} if compact_proven is None else _MethodSpans()
+        if methods is not None:
+            methods.update((name, list(found)) for name, found in spans)
+        if isinstance(methods, _MethodSpans):
+            methods.compact_imports, methods.compact_proven = list(compact_imports), compact_proven
+        matches[path] = methods
+    return matches
+
+
+def _closure_key(java, source, name, require_bundle):
+    return "java-closure", java, _digest(source), name, require_bundle
+
+
+def _keep_closure(cache, key, closure):
+    cache.keep_answer(key, (tuple(closure.rows), closure.unresolved), len(closure.rows) + 3 * len(closure.unresolved) + 1)
+
+
 def find_methods(sources, names, repo, *, require_bundle=False, all_methods=False):
     """Return spans by path, or None when the selected Java launcher fails."""
     windows = os.name == "nt"
     java = select("java.exe" if windows else "java", native_windows=windows, excluded_roots=(repo,))
     if java is None:
         return None
-    paths = list(sources)
+    paths, names = list(sources), tuple(names)
+    cache = git_cache.current()
+    key = ("java-methods", java, tuple(_digest(sources[path]) for path in paths), names, all_methods, require_bundle)
+    if cache is not None and (kept := cache.answer(key)) is not None:
+        return _kept_methods(kept, paths)
     payload = b"".join(b64encode(sources[path].removeprefix("\ufeff").encode("utf-8")) + b"\n" for path in paths)
     original_names = {}
     for name in names:
@@ -122,16 +162,28 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
     compact_imports = not all_methods and len(paths) == len(original_names) == 1
     if compact_imports:
         env["ANACONDA_JAVA_IMPORTS"] = "1"
+    # The closure of the same target is the next request of a question. The console asks both of one JVM.
+    paired = cache is not None and compact_imports and list(original_names) == list(names)
+    if paired:
+        env["ANACONDA_JAVA_CLOSURE"] = "1"
     matches = {path: _MethodSpans() if compact_imports else {} for path in paths}
     from .slicing import physical_lines
 
     line_counts = {path: len(physical_lines(sources[path])) for path in paths}
 
     def read(stream):
-        raw = stream.read(96 * 1024 + 1)
-        if len(raw) > 96 * 1024:
+        limit = (1 + paired) * _MOST_OUTPUT
+        raw = stream.read(limit + 1)
+        # The mark is a whole line, the first one when no method was found. Windows ends the lines with CRLF.
+        rows, mark, closure = (b"\n" + raw.replace(b"\r\n", b"\n")).partition(b"\n>\n") if paired else (raw, b"", b"")
+        if len(raw) > limit or len(rows) > _MOST_OUTPUT:
             raise ValueError("A análise Java excedeu o limite de resultados.")
-        for row in raw.decode("utf-8").splitlines():
+        if mark:
+            source, name = sources[paths[0]], names[0]
+            with suppress(ValueError, UnicodeDecodeError, Base64Error):
+                found, = _closure_reader([(source, name)])(BytesIO(closure))
+                _keep_closure(cache, _closure_key(java, source, name, require_bundle), found)
+        for row in rows.decode("utf-8").strip().splitlines():
             index, symbol, start, end = row.split("\t")
             offset = int(index)
             first, last = int(start), int(end)
@@ -166,7 +218,10 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
             if launcher is None:
                 return None
             argv = [java, *_JVM, *launcher, *encoded_names]
-            return capture(argv, work, payload, read, time.monotonic() + 20, label="Java", env=env)
+            found = capture(argv, work, payload, read, time.monotonic() + 20, label="Java", env=env)
+        if cache is not None:
+            _keep_methods(cache, key, found)
+        return found
     except (OSError, ProviderError, ValueError):
         return None
 
@@ -247,8 +302,8 @@ def _decoded(text):
 
 def _closure_reader(entries):
     def read(stream):
-        raw = stream.read(96 * 1024 + 1)
-        if len(raw) > 96 * 1024:
+        raw = stream.read(_MOST_OUTPUT + 1)
+        if len(raw) > _MOST_OUTPUT:
             raise ValueError("A análise Java excedeu o limite de resultados.")
         spans = [[] for _ in entries]
         unresolved = [[] for _ in entries]
@@ -298,6 +353,19 @@ def find_closures(entries, repo=None, *, require_bundle=False):
                   excluded_roots=(repo,) if repo is not None else ())
     if java is None:
         return empty
+    cache, results = git_cache.current(), list(empty)
+    keys = [_closure_key(java, *entry, require_bundle) for entry in entries] if cache is not None else []
+    pending = []
+    for number, entry in enumerate(entries):
+        if cache is None or (kept := cache.answer(keys[number])) is None:
+            pending.append(number)
+            continue
+        from .slicing import physical_lines
+        lines = physical_lines(entry[0])
+        results[number] = ClosureResult({line: lines[line - 1] for line in kept[0]}, kept[1])
+    if not pending:
+        return results
+    entries = [entries[number] for number in pending]
     payload = b"".join(
         b64encode(source.removeprefix("\ufeff").encode("utf-8")) + b"\t" + b64encode(name.encode("utf-8")) + b"\n"
         for source, name in entries)
@@ -308,7 +376,12 @@ def find_closures(entries, repo=None, *, require_bundle=False):
             if launcher is None:
                 return empty
             argv = [java, *_JVM, *launcher, "--closure-deps"]
-            return capture(argv, work, payload, _closure_reader(entries), time.monotonic() + 20,
-                           label="Java", env=env)
+            found = capture(argv, work, payload, _closure_reader(entries), time.monotonic() + 20,
+                            label="Java", env=env)
     except (OSError, ProviderError, ValueError, UnicodeDecodeError, Base64Error):
         return empty
+    for number, closure in zip(pending, found, strict=True):
+        results[number] = closure
+        if cache is not None:
+            _keep_closure(cache, keys[number], closure)
+    return results

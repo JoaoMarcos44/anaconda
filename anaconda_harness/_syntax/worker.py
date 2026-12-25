@@ -40,6 +40,14 @@ def _dependencies(source, suffix, symbol, members=()):
     return _target_dependencies(source, suffix, root, starts, symbol, members, (rows, unresolved))
 
 
+def _optional_dependencies(source, suffix, symbol):
+    """What `--deps-batch` would answer for the same target, or None when only that part fails."""
+    try:
+        return _dependencies(source, suffix, symbol)
+    except (ValueError, RecursionError):
+        return None
+
+
 _EMPTY_DEPENDENCIES = {"rows": [], "unresolved": []}
 
 
@@ -76,6 +84,8 @@ def main():
         print(json.dumps(_dependency_batch(json.loads(sys.stdin.buffer.read())), separators=(",", ":")))
     else:
         suffix, symbol, parser_path, *mode = sys.argv[1:]
+        paired = mode[-1:] == ["--with-deps"]
+        mode = mode[:-1] if paired else mode
         sys.path.append(parser_path)
         data, name = sys.stdin.buffer.read(), symbol.encode("utf-8")
         if mode == ["--deps"]:
@@ -89,4 +99,6 @@ def main():
         else:
             from .typescript import _selected_lines
             rows = _selected_lines(data, name, suffix == ".tsx", relevant=mode == ["--relevant"])
+        if paired:
+            rows = [rows, _optional_dependencies(data, suffix, name)]
         print(json.dumps(rows, separators=(",", ":")))

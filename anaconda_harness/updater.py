@@ -407,7 +407,8 @@ def update_package(channel: str = "stable") -> int:
     checkout = _editable_checkout(direct)
     env = _environment()
     git = _git_executable()
-    with tempfile.TemporaryDirectory(prefix="anaconda-update-") as temporary:
+    # On Windows an antivirus can still read the files. The update is what matters, not the copy that it leaves.
+    with tempfile.TemporaryDirectory(prefix="anaconda-update-", ignore_cleanup_errors=True) as temporary:
         scratch = Path(temporary)
         commit = _upstream(git, scratch, env, channel)
         if checkout is not None:
