@@ -36,7 +36,7 @@ def lines(found, path):
 def test_the_function_that_answers_goes_from_a_file_larger_than_the_budget(tmp_path, question):
     found = asked(tmp_path, question)
     assert found.paths[0] == "loja/expire.py" and set(range(6, 9)) <= set(lines(found, "loja/expire.py")) and "del db[key]" in found.text
-    assert found.size_bytes <= 16_000 and found.notes[0].startswith("só uma parte do arquivo, ") and found.notes[0].endswith("loja/expire.py")
+    assert found.size_bytes <= 16_000 and found.notes[0].startswith("só uma parte das linhas destes arquivos: loja/expire.py (")
 
 
 def test_a_portuguese_question_finds_the_english_name(tmp_path):
@@ -48,14 +48,11 @@ def test_a_question_about_tests_reads_them(tmp_path):
     assert asked(tmp_path, "o que os testes de expiração conferem?").paths[0] == "tests/test_expire.py"
 
 
-def test_words_that_nothing_has_keep_the_previous_route(tmp_path):
-    assert asked(tmp_path, "como o zebralino funciona?").paths
-
 
 def test_a_follow_up_with_another_subject_changes_the_sources(tmp_path):
     first, second = "como as chaves expiram?", "onde a senha é validada?"
     assert asked(tmp_path, first, second).paths[0] == "loja/auth.py"
-    for question in ("e se a senha for vazia?", "isso é seguro?", "onde o zebralino fica?", "explique melhor", "por que isso usa password?"):
+    for question in ("e se a senha for vazia?", "isso é seguro?", "quais os casos de borda?", "como a chave é apagada?", "onde o zebralino fica?", "explique melhor", "por que isso usa password?"):
         assert asked(tmp_path, first, question).paths[0] == "loja/expire.py", question
     # A function that the question names stays the subject.
     for named in ("explique `expire_key`", "o que faz expire_key()?"):
@@ -133,6 +130,53 @@ def test_a_change_request_reads_the_files_it_is_about(tmp_path):
     index = snapshot.inventory(tmp_path / "repo", ".")
     order = [path for path, _ in word_ranking.ranked(index, index.entries, "melhore a validação da senha").files]
     assert order[0] == "loja/auth.py" and scope_lookup.exceeds_capture(index, list(index.entries))
+
+
+@pytest.mark.parametrize("question", ["how does KeyExpiry drop a key?", "como o `KeyExpiry` remove a chave?", "how does EXPIRY of keys work?"])
+def test_a_name_without_a_definition_is_a_word_like_the_others(tmp_path, question):
+    files = project()
+    files["loja/expire.py"] = files["loja/expire.py"].replace('"""Drop the key."""', '"""Drop the key. See KeyExpiry and EXPIRY."""')
+    found = asked(tmp_path, question, files=files)
+    assert found.paths[0] == "loja/expire.py" and "del db[key]" in found.text and not any("não encontrado" in note for note in found.notes)
+
+
+def test_an_absent_name_is_told_with_the_files_of_the_other_words(tmp_path):
+    found = asked(tmp_path, "por que KeyExpiry não remove a chave expirada?")
+    assert found.paths[0] == "loja/expire.py" and found.notes[0] == "nome não encontrado nos arquivos do escopo: KeyExpiry"
+
+
+def test_words_that_nothing_has_show_what_the_project_has(tmp_path):
+    found = asked(tmp_path, "como o zebralino funciona?")
+    assert found.notes[0] == "nenhuma palavra da pergunta aparece nos arquivos do escopo" and found.notes[1].startswith("pastas do escopo")
+
+
+def test_a_short_file_goes_whole(tmp_path):
+    files = project() | {"loja/auth.py": "A = 1\n# nota\nB = 2\n\n\nclass Login:\n    def check_password(self, password):\n        return password == self.password\n\n    def x(self):\n        return A\n"}
+    assert lines(asked(tmp_path, "onde a senha é validada?", files=files), "loja/auth.py") == (1, 3, 6, 7, 8, 10, 11)
+
+
+def test_an_acronym_is_a_subject_unless_the_code_declares_it(tmp_path):
+    files = project() | {"loja/rede.py": "# DNS lookup\ndef resolve(host):\n    return cache.dns(host)\n", "loja/cache.py": "class Cache:\n    def dns(self, host):\n        return host\n" * 1}
+    found = asked(tmp_path, "how does DNS resolve a host?", files=files)
+    assert {"loja/rede.py", "loja/cache.py"} <= set(found.paths) and "trechos sobre a pergunta" in found.text
+
+
+@pytest.mark.parametrize("query, names", [("senha", "password"), ("chaves expiram", "key expire"), ("conexão", "connection"), ("total", None), ("session expire", None), ("src/a.py", None),
+                                          ("password", None), ("", None), ("cor", "color"), ("corrigir", None), ("usuário total", "user total"), ("busca de usuário", "search user")])
+def test_the_names_in_english_of_a_query(query, names):
+    assert word_ranking.in_english(query) == names
+
+
+def test_an_empty_search_offers_the_names_in_english(tmp_path, monkeypatch, capsys):
+    from anaconda_harness.terminal import Session
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    fixture_repository(tmp_path / "repo", project(), "Projeto")
+    session = Session(repo=tmp_path / "repo", data_dir=tmp_path / "p")
+    session.execute("/buscar senha")
+    assert "Com os nomes em inglês há 2 resultados: /buscar password" in " ".join(capsys.readouterr().out.split())
+    for query in ("password", "zebralino", "defs:senha"):
+        session.execute(f"/buscar {query}")
+        assert "nomes em inglês" not in capsys.readouterr().out, query
 
 
 NOISE = "".join(f"\nTYPE passo{n}(int itens) {{\n" + f"    itens = itens + {n};\n" * 12 + "}\n" for n in range(60))

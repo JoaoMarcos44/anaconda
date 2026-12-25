@@ -21,8 +21,8 @@ from .name_imports import references
 from .slicing import physical_lines
 from .source_layout import _masked
 
-_TYPED = frozenset({".java", ".kt", ".kts", ".cs", ".php", ".swift"})
-SUFFIXES = frozenset({*SCRIPT_SUFFIXES, *C_SUFFIXES, *_TYPED, ".go", ".rs", ".rb"})
+TYPED = frozenset({".java", ".kt", ".kts", ".cs", ".php", ".swift"})
+SUFFIXES = frozenset({*SCRIPT_SUFFIXES, *C_SUFFIXES, *TYPED, ".go", ".rs", ".rb"})
 # These files load or expand in the order of the imports, so a cycle among them can fail. The others only name types.
 ORDERED = frozenset({*SCRIPT_SUFFIXES, *C_SUFFIXES, ".rb"})
 _TYPED_SCRIPT = (".ts", ".tsx", ".d.ts", ".mts", ".cts")
@@ -252,18 +252,15 @@ def _common(first, second):
 def _ruby(files, tree):
     ends = _by_suffix(files)
     for path, source in files.items():
-        lines, rows = physical_lines(source), _masked(".rb", source) or ()
-        for line, row in zip(lines, rows):
-            if (match := _RUBY.match(row)) is None or (operand := _RUBY_FILE.match(line, match.end())) is None:
-                continue
-            name = operand[1] if operand[1].endswith(".rb") else operand[1] + ".rb"
-            deferred = match[1] == "autoload" or re.match(r"[ \t]{4}", line) is not None
-            if match[1] == "require_relative" or name.startswith("."):
+        for _, word, operand, inside in ruby_operands(source):
+            name = operand if operand.endswith(".rb") else operand + ".rb"
+            deferred = word == "autoload" or inside
+            if word == "require_relative" or name.startswith("."):
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(path), name))
                 if target in files:
                     yield path, target, deferred
                 elif target not in tree.paths and not any(f"{target.removesuffix('.rb')}{other}" in tree.paths for other in (".c", ".so", ".rb.erb")):
-                    yield path, None, operand[1]
+                    yield path, None, operand
             else:
                 options = {option for option in ends.get(name, ()) if "/" in name or _on_load_path(option, name, path)}
                 if target := _nearest(path, options):
@@ -271,6 +268,13 @@ def _ruby(files, tree):
 
 
     yield from _ruby_constants(files)
+
+
+def ruby_operands(source):
+    """(line, `require` or a word like it, the file that it names, whether it is inside a method)."""
+    for number, (line, row) in enumerate(zip(physical_lines(source), _masked(".rb", source) or ()), 1):
+        if (match := _RUBY.match(row)) and (operand := _RUBY_FILE.match(line, match.end())):
+            yield number, match[1], operand[1], re.match(r"[ \t]{4}", line) is not None
 
 
 def _ruby_constants(files):

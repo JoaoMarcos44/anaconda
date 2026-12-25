@@ -36,7 +36,8 @@ _KIND = (r"(?:classes?|class|structs?|estruturas?|tipos?|types?|interfaces?|enum
          r"protocolos?|protocols?|unions?|typedefs?|clase|classe|klasse|Klasse|estructura|structure|enumera[cç][aã]o)")
 _AFTER_KIND = re.compile(rf"(?i:\b{_KIND})[ \t]+`?([A-Za-z_]\w*)(?:::|\.)?([A-Za-z_]\w*)?`?")
 _BEFORE_KIND = re.compile(r"\b(_*[A-Z]\w+)[ \t]+(?:class|struct|type|interface|enum|trait|record)\b")
-_CAPITAL = re.compile(r"(?<=[\w,;:)`\"'][ \t])(_*[A-Z][A-Za-z0-9_]{2,})(?![\w(]|\.\w|::)")
+# After an acronym, a capitalized word ends a longer noun: `JSON Schema`.
+_CAPITAL = re.compile(r"(?<=[\w,;:)`\"'][ \t])(?<![A-Z]{2}[ \t])(_*[A-Z][A-Za-z0-9_]{2,})(?![\w(]|\.\w|::)")
 # `para que serve config?` names something without saying what it is. It counts only when the scope declares it. After an
 # article the word is an ordinary one: `how does the session expire?` does not ask for a function called `session`. In
 # Portuguese and Spanish the article also goes before a name (`como funciona o fechar?`), so there the word must end the phrase.
@@ -96,6 +97,8 @@ def implied_function(index, _names, question):
     """
     words = implied(question)
     found = words and (_homonyms(index, words) or _called(index, words, " ".join(f"`{word}`" for word in words), required=False)) or None
+    if found is not None and all(word.isupper() for word in words) and found[0].leaf not in words:
+        return None  # `how does DNS work?` is about a subject, unless the code declares the name like that
     if found is None or not _after_article(question):
         return found
     target, _source, others, crowd = found

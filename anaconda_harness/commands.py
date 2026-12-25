@@ -84,7 +84,7 @@ COMMANDS = {
 }
 
 
-SOURCE_PATH_COMMANDS = frozenset({"/repo", "/ler", "/escopo", "/analisar", "/fatiar"})
+SOURCE_PATH_COMMANDS = frozenset({"/repo", "/ler", "/escopo", "/analisar", "/fatiar", "/arquitetura"})
 MAX_QUERY_CHARS = 512
 
 
@@ -127,6 +127,7 @@ _SHOWN_PARAMS = {
     "/limpar": "[manter N]",
     "/investigar": "CLASSE [criar|detalhes]",
     "/fatiar": "[CAMINHO:]LINHA|off",
+    "/arquitetura": "[CAMINHO]",
     "/login": "[entrar|dispositivo|codex [entrar|dispositivo]|claude-code]",
 }
 
@@ -153,6 +154,7 @@ _SHOWN_DESCRIPTIONS = {
     "/checkpoint": "salvar escopo, modelo e limite de tamanho, com objetivo local opcional para /retomar",
     "/estado": "estado de um achado: decisões e próximos estados possíveis (aceita o ID curto, 8+ caracteres)",
     "/fatiar": "ver o contexto de uma linha de código e usá-lo na conversa após confirmação",
+    "/arquitetura": "mapear diretórios e dependências entre os arquivos. Com um CAMINHO, mostrar quem importa esse arquivo e o que ele importa",
     "/login": "consultar a sessão ou entrar com ChatGPT pelo Codex no navegador ou com código de dispositivo",
     "/decidir": "registrar uma decisão humana com justificativa (aceita o ID curto, 8+ caracteres, e o estado "
                 "em português, ex.: em-revisao)",
@@ -186,6 +188,7 @@ COMMAND_EXAMPLES = {
                      'anaconda implementar --previa --repo . --scope src --alvo src/loja.py "Corrija o total"'),
     "/orcamento": ("/orcamento prever Como funciona a soma?", 'anaconda orcamento prever "Como funciona a soma?"'),
     "/analisar": ("/analisar --linguagem=Rust,Java src", "anaconda analisar src --linguagem Rust,Java"),
+    "/arquitetura": ("/arquitetura src/loja.py", "anaconda arquitetura src/loja.py --repo ."),
     "/lentes": ("/lentes auto", "anaconda lentes auto"),
     "/investigar": ("/investigar CWE-89", "anaconda investigar CWE-89"),
     "/plano": ("/plano", "anaconda plano --repo . --scope src"),
@@ -306,7 +309,7 @@ ENGLISH_COMMANDS = {
     "/links": ("/vinculos", "[AUDIT_ID]", "Show the evidence and decisions behind a review."),
     "/link": ("/vincular", "JSON_FILE", "Record evidence links for the selected review."),
     "/integrity": ("/integridade", "[AUDIT_ID]", "Verify the evidence seal."),
-    "/architecture": ("/arquitetura", "", "Map directories and the dependencies between files."),
+    "/architecture": ("/arquitetura", "", "Map directories and the dependencies between files. Use /architecture PATH to see who imports one file."),
     "/coverage": ("/cobertura", "", "Show files sent and changes since the last submission."),
     "/provider": ("/provedor", "[codex|claude-code]", "Show or select the provider."),
     "/models": ("/modelos", "", "List Codex models and choose one by number."),

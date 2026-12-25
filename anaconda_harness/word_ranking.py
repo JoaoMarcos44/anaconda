@@ -20,7 +20,7 @@ from . import question_focus, review_order, snapshot
 _SECONDS = 4.0
 _MOST_BYTES = 64 * 1024 * 1024
 _MOST_TERMS = 12
-_LONG = 20_000  # bytes: a word says less in a file longer than this
+LONG = 20_000  # bytes: a word says less in a file longer than this
 _TIMES_LONGER = 5
 _MOST_SEEN = 40
 _PARTS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
@@ -30,6 +30,10 @@ _ENGLISH_ENDINGS = "ations ation itions ition ions ion ings ing ed ments ment it
 _LATIN_ENDINGS, _ENDINGS = (tuple(sorted(found, key=len, reverse=True)) for found in (_LATIN, _ENGLISH_ENDINGS))
 _LATIN_WORDS = re.compile(r"(?i)\b(?:como|onde|quando|qual|quais|quem|que|por|para|de|do|da|dos|das|os|as|um|uma|el|los|las|una|del|donde|cuando|cual|quien|se|na|no|em|en)\b|[ãõçáéíóúâêô]")
 _CONTENT = frozenset({"loop", "import", "package", "async", "match", "type", "union", "module", "yield"})  # keywords that a question can be about
+
+
+# The beginnings in the table that lost their last letter, for a query that a person reads.
+_CUT = frozenset("authoriz combin compar compil decid decod duplicat encod expir generat pars restor rotat sampl schedul translat".split())
 
 
 class _Words(NamedTuple):
@@ -62,6 +66,7 @@ def groups(question):
     """The words of a question that say what it is about, each with the beginnings of names that match it."""
     found, words, latin = {}, _words(), len(_LATIN_WORDS.findall(question)) > 1
     keywords = _CONTENT.intersection(re.findall(r"\w+", question.casefold()))
+    written = {word for word in re.findall(r"[A-Za-z]\w{2,}", question) if re.search(r"[a-z][A-Z]", word)}  # `PubSub`
     for term in sorted(question_focus.focus_terms(question) - words.noise | keywords):
         if not term.isascii() or len(term) < 3:
             continue
@@ -73,8 +78,25 @@ def groups(question):
                 if len(term) - size <= 2 * size - 4:
                     names.update(english)
                 break
+        names.update(word for word in written if word.casefold() == term)
         found.setdefault(root, tuple(sorted(names)))
     return dict(list(found.items())[:_MOST_TERMS])
+
+
+def in_english(query):
+    """The query with the usual names in English in place of the words in Portuguese or Spanish, or None without any."""
+    words, table, found, changed = query.split(), _words(), [], False
+    for word in words:
+        folded = question_focus._ascii(word).casefold()
+        size = next((size for size in range(len(folded), 2, -1) if folded[:size] in table.english), 0)
+        if size and len(folded) - size <= 2 * size - 4:
+            name = table.english[folded[:size]][0]
+            name = "notify" if name == "notif" else name + "e" if name in _CUT else name
+            found.append(name)
+            changed = changed or name != folded
+        elif folded not in question_focus._FOCUS_STOPWORDS and len(folded) > 2 or len(words) == 1:
+            found.append(word)
+    return " ".join(found) if changed and all(word.isidentifier() for word in words) else None
 
 
 class Matcher:
@@ -83,7 +105,7 @@ class Matcher:
     def __init__(self, question):
         self.names = groups(question)
         self.patterns = {root: re.compile(_pattern(names)) for root, names in self.names.items()}
-        self.plain = {root: tuple(name.removesuffix("+").encode() for name in names) for root, names in self.names.items()}
+        self.plain = {root: tuple(name.removesuffix("+").lower().encode() for name in names) for root, names in self.names.items()}
 
     def __bool__(self):
         return bool(self.names)
@@ -99,6 +121,9 @@ def _pattern(names):
     """`expir` in `expireKey`, `isExpired` and `KEY_EXPIRED`. A final `+` asks for one more letter: `them+` finds `theme`."""
     forms = []
     for name in names:
+        if not name.islower():
+            forms.append(name)
+            continue
         name, more = name.removesuffix("+"), "(?=[A-Za-z])" if name.endswith("+") else ""
         forms += [rf"(?<![A-Za-z]){name}{more}", name.capitalize() + more, rf"(?<![A-Z]){name.upper()}{more}"]
     return "|".join(forms).encode()
@@ -166,7 +191,7 @@ def ranked(index, known, question):
     weight, scores = _weights(frequency, len(entries)), {}
     total = sum(weight.values()) or 1
     for path, (seen, titled, around, size) in counts.items():
-        score = relevance(seen, weight, size, _LONG) + 1.5 * named(matcher, weight, _title(PurePosixPath(path)))
+        score = relevance(seen, weight, size, LONG) + 1.5 * named(matcher, weight, _title(PurePosixPath(path)))
         score += 0.4 * sum(weight.get(root, 0) for root in around)
         covered = sum(weight.get(root, 0) for root in seen.keys() | titled.keys()) / total
         scores[path] = score * covered ** 0.25 * (1 if tests else (1, 0.6, 0.35, 0.35)[group[path]])

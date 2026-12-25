@@ -681,12 +681,11 @@ def _search_function_hint(found: dict, query: str, one_shot: bool) -> Line | Non
         return Line("No matching module function was identified in this batch.", "muted")
     selector = query.partition(":")[2].strip()
     if count > 1 and not selector.endswith("*") and "@" not in selector:
-        action = "anaconda search" if one_shot else "/search"
         name = _safe(selector.removesuffix("()"))
         if found.get("direction") == "defs":
             return Line("Append @PATH to the name to filter by file.", "muted")
-        lookup = f"Use {action} defs:{name} to list the files. "
-        return Line(f"{lookup}Append @PATH.py to the name to choose a definition.", "muted")
+        return Line(f"Use anaconda search defs:{name} to list the files. Append @PATH.py to the name to choose a definition." if one_shot
+                    else f"Use /search defs:{name} to list the files. Append @PATH.py to the name to choose a definition.", "muted")
     return None
 
 
@@ -736,8 +735,7 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
     if hint := _search_scope_hint(coverage, one_shot):
         fragments += theme.render([hint], m)
     if not found["results"] and not found.get("direction"):
-        action = "anaconda analyze" if one_shot else "/analyze"
-        fragments += theme.render([Line(f"  No matches. Try a different term or run {action}.", "muted")], m)
+        fragments += theme.render([Line(_cli("  No matches. Try a different term or run /analyze.", one_shot), "muted")], m)
     if function_hint := _search_function_hint(found, query, one_shot):
         fragments += theme.render([function_hint], m)
     if found.get("direction") == "imports":

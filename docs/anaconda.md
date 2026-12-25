@@ -144,7 +144,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em bytes UTF-8. |
 | `/orcamento prever TEXTO` | Medir o prompt e conferir as fontes que caberiam na próxima pergunta, sem envio. |
 | `/indexar [--linguagem=NOME] [--lote=N]` | Listar os arquivos elegíveis e atualizar os caminhos sugeridos pelo Tab. |
-| `/arquitetura` | Mapear diretórios e dependências entre os arquivos por análise estática. |
+| `/arquitetura [CAMINHO]` | Mapear diretórios e dependências entre os arquivos por análise estática. Com um caminho, mostrar quem importa o arquivo e o que ele importa. |
 | `/buscar CONSULTA` | Buscar texto ou localizar declarações com `defs:NOME`. Use `/buscar --linguagem=Rust defs:calcular` para focar em uma linguagem. |
 | `/search defs:NAME` · `/search calls:NAME` · `/search callers:NAME` | Find named declarations across languages or follow Python module calls. Use `*` for a prefix and `@src/price.py` to pick a file. |
 | `/ler CAMINHO`, `/ler CAMINHO:LINHA` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
@@ -244,7 +244,9 @@ Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura
 
 - Um nome como `total()` ou `Conta.total` leva ao arquivo que o declara. Se até seis definições têm o mesmo nome, cada uma vai com o seu caminho.
 - Uma pergunta sem nome de código, como `como as chaves expiram?`, vai com as funções dos arquivos que tratam do assunto, mesmo quando o arquivo passa do orçamento. As terminações das palavras não importam, e os termos comuns de programação em português e espanhol também procuram o nome em inglês: `senha` acha `check_password`.
-- A pergunta seguinte continua com as mesmas fontes. Quando ela é outra pergunta completa e nenhuma das palavras dela está nas fontes, a seleção muda de assunto. Uma função que você citou pelo nome continua sendo o assunto até você citar outra ou usar `/limpar`.
+- A pergunta seguinte continua com as mesmas fontes. Quando ela é outra pergunta completa e outro arquivo trata bem mais do assunto, a seleção muda e a confirmação volta a aparecer. Uma função que você citou pelo nome continua sendo o assunto até você citar outra ou usar `/limpar`.
+- Perguntas sobre as ligações, como `quem importa src/loja.py?`, `o que src/loja.py importa?` e `existe dependência circular?`, levam só as linhas dos imports e a contagem do escopo inteiro. Para ver o mesmo sem enviar nada, use `/arquitetura src/loja.py`.
+- Quando nenhuma palavra da pergunta aparece no escopo, vão o README e o esqueleto do projeto, com um aviso.
 - Se nenhum arquivo do escopo escreve o nome, só esse aviso segue para o modelo.
 - Um pedido de `/implementar` sem `--alvo` usa a mesma ordem para escolher os arquivos.
 
@@ -414,7 +416,7 @@ Confira [como ler as linhas selecionadas](context-search.md#linhas-do-prompt) e 
 
 ### Incluir o código em uma pergunta
 
-O console abre com as fontes Git desligadas. Ao perguntar por uma função, um arquivo ou uma mudança deste repositório, como em `explique total()` ou `revise o último commit`, o console mostra as fontes e pede confirmação. Digite `sim` para enviar. Com Enter, nada vai: repita a pergunta para enviar só o texto, sem o código. Depois de um `/contexto off`, o console não oferece as fontes até `/contexto on` ou `/limpar`.
+O console abre com as fontes Git desligadas. Ao perguntar por uma função, um arquivo ou uma mudança deste repositório, como em `explique total()` ou `revise o último commit`, ou por um assunto que o código trata, como em `onde a senha é validada?`, o console mostra as fontes e pede confirmação. Digite `sim` para enviar. Com Enter, nada vai: repita a pergunta para enviar só o texto, sem o código. Depois de um `/contexto off`, o console não oferece as fontes até `/contexto on` ou `/limpar`.
 
 Quando a pergunta cita outro repositório, como em `explique total() no repositório loja`, o console procura uma cópia local com esse nome e oferece o código dela, com o caminho na confirmação. Se outras fontes já estão ligadas, ele indica o `/repo CAMINHO` em vez de responder com o código errado. Para só ver um arquivo, escreva `abra src/loja.py`: a leitura é local e nada é enviado.
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import PurePosixPath
 
-from . import envelope, file_overview, question_focus, scope_lookup, snapshot as snapshots, usage_context
+from . import dependency_context, envelope, file_overview, question_focus, scope_lookup, snapshot as snapshots, usage_context
 from .chat_context import _refuse_secrets
 from .context_callers import (
     _INFERENCE_SUFFIXES, _MAX_OVERLOADS, _companions_named, _definition_alone, _definition_rows, _files_naming, _named, _with_called,
@@ -56,6 +56,13 @@ def _overview(index, revision, budget, paths, question):
 
 def _usage_context(index, revision, budget, filenames, question):
     """The places that use a name, when the question asks for them and the scope answers; None keeps the usual routes."""
+    if len(filenames) < 2 and not any(isinstance(f, _Frame) for f in filenames):
+        try:
+            context = dependency_context.select(index, revision, budget, question, *filenames)
+        except Exception:  # noqa: BLE001 - as below
+            context = None
+        if context is not None:
+            return context
     if (asked := asked_usage(question)) is None or len(filenames) > 1 or any(isinstance(f, _Frame) for f in filenames):
         return None
     name, written_as_code = asked

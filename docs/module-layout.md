@@ -69,6 +69,7 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Rank files by the words of a question that names no code | `word_ranking.py`, with the words in `question_words.json` |
 | Send the functions of those files, or tell a follow-up from another subject | `word_context.py` |
 | Answer a question about the whole project | `project_context.py` |
+| Answer who imports a file, what it imports and which imports are circular | `dependency_context.py` |
 | Recognize a question about who uses a name | `question_usage.py` |
 | Select the places that use a name | `usage_context.py` |
 | Outline a file that does not fit the budget | `file_overview.py` |

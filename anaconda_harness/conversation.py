@@ -10,7 +10,7 @@ from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    changes_context, chat_context, chat_history, file_overview, java_context, nested_functions, privacy, project_context,
+    changes_context, chat_context, chat_history, dependency_context, file_overview, java_context, nested_functions, privacy, project_context,
     providers, question_focus, scope_lookup, snapshot as snapshots, type_context, word_context,
 )
 from .display import Cancelled, activity
@@ -299,7 +299,7 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
         # An unproven follow-up must not widen the selection to the entire scope. A name with a definition is proven.
         asked = () if filenames or cited_paths else question_focus.named_words(question, _SOURCE_SUFFIXES)
         return (asked and _homonyms_context(index, revision, budget, asked, question)
-                or other_subject and word_context.another_subject(index, revision, budget, question) or previous)
+                or other_subject and word_context.another_subject(index, revision, budget, question, previous) or previous)
     cited = target
     target = _without_frames(target, index.resolution_paths)
     if any(target):
@@ -349,8 +349,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     general = project_context.kind(question) if question and not names and not cited_paths and not project_context.small(index, budget) else None
     if general == "overview" and (context := project_context.overview(index, revision, budget, question)):
         return context
-    if (general is None and question and not names and not cited_paths and not project_context.small(index, budget)
-            and (context := word_context.select(index, revision, budget, question))):
+    if (general is None and question and not cited_paths and not project_context.small(index, budget)
+            and (context := word_context.select(index, revision, budget, question, names))):
         return context
     note = _oversized_note(index, names)
     order = [p for p in inventory_order(index.entries, {}) if p not in cited_paths and index.entries[p].size <= budget]
@@ -699,7 +699,7 @@ class Conversation:
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ) or revision.line is None and any(asked(question) not in (None, asked(last_question))
-                                           for asked in (asked_usage, asked_changes, type_context.asked_types)) or (
+                                           for asked in (asked_usage, asked_changes, type_context.asked_types, dependency_context.asked)) or (
                 other_subject := not any(target) and not any(self.target)
                 and word_context.changes_subject(question, last_question, context.text)) or (
                 new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, context.text)):

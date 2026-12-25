@@ -7,6 +7,7 @@ from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 import ntpath
 import os
 from os.path import abspath
@@ -361,14 +362,16 @@ def tree_paths(root: Path, commit: str, *, include_directories: bool = False) ->
 
 
 def _secret(parts: list[str]) -> bool:
-    for part in parts:
-        name = part.casefold()
-        stem = name.rsplit(".", 1)[0]
-        if name in _SECRET_NAMES or stem in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES):
-            return True
-        if any(name.startswith(prefix + ".") for prefix in _SECRET_NAMES):
-            return True
-    return False
+    return any(map(_secret_part, parts))
+
+
+@lru_cache(maxsize=65_536)
+def _secret_part(part: str) -> bool:
+    """Whether a file or folder is named after a credential, alone or before any of its extensions."""
+    name = part.casefold()
+    if name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES):
+        return True
+    return any(name[:position] in _SECRET_NAMES for position, char in enumerate(name) if char == ".")
 
 
 def secret_name(path: str) -> bool:
