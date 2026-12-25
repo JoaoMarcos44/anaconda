@@ -11,7 +11,7 @@ from .slicing import parse_source
 from .source_layout import _PARSE_ERRORS, _layout, _masked, _normalized, lean_rows
 from .caller_evidence import CallSite as CallSite, PythonTargets as PythonTargets, call_rows as call_rows
 from .question_mentions import (
-    Definition as Definition, _ascii, changed_mentions as changed_mentions, definitions as definitions,
+    Definition as Definition, _ascii, as_written as as_written, changed_mentions as changed_mentions, definitions as definitions,
     enclosing as enclosing, mentions_code as mentions_code, named_definitions as named_definitions,
     named_words as named_words, same_name as same_name,
 )

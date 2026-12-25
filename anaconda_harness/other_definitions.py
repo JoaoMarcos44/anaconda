@@ -1,4 +1,4 @@
-"""Functions and methods of C#, PHP and Kotlin, found in the masked text of a file.
+"""Functions and methods of C#, PHP, Kotlin and Swift, found in the masked text of a file.
 
 Each declaration ends in a body in braces or, in C# and Kotlin, in one expression. A signature without a body defines nothing.
 """
@@ -6,9 +6,12 @@ from __future__ import annotations
 
 import re
 
+from .languages import C_SUFFIXES
 from .script_definitions import _CONTINUES, _expression_end, _next_code, bracket_pairs
 
-SUFFIXES = frozenset({".cs", ".php", ".kt", ".kts"})
+SUFFIXES = frozenset({".cs", ".php", ".kt", ".kts", ".swift"})
+# A question about a function of these files sends the definition alone, without its dependencies.
+ALONE_SUFFIXES = frozenset({*SUFFIXES, *C_SUFFIXES, ".rb"})
 _MAX_LINE = 2000
 _MAX_SIGNATURE = 120  # lines without brackets, and bracketed parts
 _MAX_STATEMENT = 400  # lines
@@ -29,13 +32,17 @@ _PHP_TYPE = re.compile(rf"[ \t]*(?:(?:abstract|final|readonly)[ \t]+)*(?:class|i
 _PHP_FUNCTION = re.compile(rf"[ \t]*(?:(?:public|private|protected|static|final|abstract)[ \t]+)*function[ \t]+&?[ \t]*(?P<name>{_NAME})[ \t]*(?=\()",
                            re.IGNORECASE)
 
+_SWIFT_TYPE = re.compile(rf"[ \t]*(?:(?:{_NAME})(?:\([^()]*\))?[ \t]+)*?(?:class|struct|enum|extension|protocol|actor)[ \t]+(?!(?:func|var|let|subscript|init)\b)(?:{_NAME}\.)*(?P<name>{_NAME})\b(?![ \t]*[(=])")
+_SWIFT_FUNCTION = re.compile(rf"[ \t]*(?:(?:{_NAME})(?:\([^()]*\))?[ \t]+)*?(?:func[ \t]+(?:(?P<name>{_NAME})|`(?P<quoted>[^`]+)`|(?P<operator>[^\w\s(<]+(?:<(?=[ \t]*\())?))|(?P<init>init|subscript)[?!]?)"
+                             r"(?=[ \t]*[(<])")
+
 _KT_ANNOTATION = re.compile(r"@(?:\w+:)?[\w.]+(?:\([^()]*\))?")
 _KT_TYPE = re.compile(rf"[ \t]*(?:(?:{_NAME})[ \t]+)*?(?:class|interface|object)[ \t]+(?P<name>{_NAME}|`[^`]+`)")
 _KT_FUNCTION = re.compile(rf"[ \t]*(?:(?:{_NAME})[ \t]+)*?fun[ \t]+(?P<rest>.*)")
 _KT_NAME = re.compile(rf"(?:[^()`]*\.)?[ \t]*(?:(?P<name>{_NAME})|`(?P<quoted>[^`]+)`)[ \t]*(?=\()")
-_KT_GOES_ON = re.compile(r"[ \t]*(?:where\b|[:={(,<])")
+_KT_GOES_ON = re.compile(r"[ \t]*(?:where\b|[:={(,<]|->|async\b|throws\b|rethrows\b)")
 _KT_CONSTRUCTOR = re.compile(r"[ \t]*(?:(?:@[\w.]+|public|private|protected|internal)[ \t]+)*constructor\b")
-_KT_OPEN = re.compile(r"[:,=<]\s*$|\bwhere\s*$")
+_KT_OPEN = re.compile(r"[:,=<]\s*$|->\s*$|\bwhere\s*$")
 
 
 def _statement_end(masked, pairs, line, column):
@@ -70,6 +77,9 @@ def _signature(masked, pairs, line, column, *, expression, line_ends):
         char, place = mark[0], (line, mark.start())
         if char in ";})]":
             return None
+        if char == "=" and text.startswith("==", place[1]):  # `where A.Index == Int`
+            column = place[1] + 2
+            continue
         if char == "=":
             arrow = text.startswith("=>", place[1])
             if not parameters or expression != ("=>" if arrow else "="):
@@ -102,7 +112,7 @@ def _signature(masked, pairs, line, column, *, expression, line_ends):
 
 def _container(suffix, masked, pairs, number, text):
     """(name, last line) of the type whose body starts here, or None."""
-    pattern = {".cs": _CS_TYPE, ".php": _PHP_TYPE}.get(suffix, _KT_TYPE)
+    pattern = {".cs": _CS_TYPE, ".php": _PHP_TYPE, ".swift": _SWIFT_TYPE}.get(suffix, _KT_TYPE)
     if (found := pattern.match(text)) is None or suffix == ".php" and found["name"].casefold() in ("extends", "implements"):
         return None
     line, column = number, found.end()
@@ -166,6 +176,10 @@ def _declared(suffix, masked, pairs, number, text, owner):
         column = text.index("(", named[1])
         span = _signature(masked, pairs, number, column, expression="=>", line_ends=False)
         return (named[0], span) if span else None
+    if suffix == ".swift":
+        found = _SWIFT_FUNCTION.match(text)
+        span = found and _signature(masked, pairs, number, found.end(), expression="", line_ends=True)
+        return (found["name"] or found["quoted"] or found["operator"] or found["init"], span) if span else None
     if (found := _KT_FUNCTION.match(text)) is None:
         return None
     start = found.start("rest")

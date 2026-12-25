@@ -179,6 +179,9 @@ Depois de `/analisar src/total.py`, use `/comparar` para conferir as citações 
 arquivo no commit atual. A comparação respeita o escopo da sessão e independe das
 lentes selecionadas para a próxima revisão.
 
+`/investigar` e `--lente` aceitam o nome comum da falha, em português ou inglês, como `/investigar sql injection`,
+`/investigar injeção` ou `--lente ssrf`. Também valem `CWE-89`, `89`, `CAPEC-66` e as famílias do catálogo.
+
 Para localizar [importações declaradas](context-search.md#importações-declaradas), use `/buscar imports:java.util.*` ou `/buscar --linguagem=Rust imports:std::*`. A consulta não carrega dependências.
 
 No console visual, `/historico` destaca as seleções parciais. A saída em texto simples
@@ -243,7 +246,7 @@ Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura
 Um arquivo maior que o limite de leitura ou que o orçamento também pode responder:
 
 - A pergunta sobre uma função envia só o recorte dela, em arquivos de até 256 KiB. O arquivo inteiro é analisado localmente e continua fora do prompt.
-- As funções são reconhecidas em Python, JavaScript, TypeScript, Java, Go, Rust, C#, PHP e Kotlin. Em C#, PHP e Kotlin vão a definição inteira e as sobrecargas do arquivo citado, sem análise de dependências. Nas demais linguagens, a pergunta usa os arquivos inteiros que couberem.
+- As funções são reconhecidas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift e Ruby. Em C, C++, C#, PHP, Kotlin, Swift e Ruby vão a definição inteira e as sobrecargas do arquivo citado, sem análise de dependências. Nas demais linguagens, a pergunta usa os arquivos inteiros que couberem.
 - A pergunta sobre o arquivo, como `Explique src/loja.py`, envia uma visão geral: imports, constantes, cabeçalhos de classe e todas as assinaturas. As funções ligadas à pergunta e as mais curtas entram inteiras enquanto couberem.
 - Um arquivo escolhido em `/escopo` usa o orçamento inteiro, como um arquivo citado na pergunta.
 

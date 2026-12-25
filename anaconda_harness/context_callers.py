@@ -11,7 +11,7 @@ from itertools import chain
 
 from . import chat_context, cross_file, envelope, privacy, question_focus, scope_lookup, snapshot as snapshots
 from .languages import SCRIPT_SUFFIXES
-from .other_definitions import SUFFIXES as OTHER_SUFFIXES
+from .other_definitions import ALONE_SUFFIXES
 from .planning import inventory_order
 from .slicing import physical_lines
 from .snapshot import MAX_FILES, MAX_TOTAL_BYTES
@@ -20,7 +20,7 @@ from .chat_context import SourceContext, _merged_block
 from .context_files import _check_deadline
 from .question_target import _Frame, _SOURCE_SUFFIXES, _frame_match, _question_frames
 
-_INFERENCE_SUFFIXES = (".py", ".java", ".go", ".rs", *SCRIPT_SUFFIXES, *sorted(OTHER_SUFFIXES))
+_INFERENCE_SUFFIXES = (".py", ".java", ".go", ".rs", *SCRIPT_SUFFIXES, *sorted(ALONE_SUFFIXES))
 _INFERENCE_MAX_FILES = 128
 _INFERENCE_MAX_BYTES = 4 * MAX_TOTAL_BYTES
 _COMPANION_LINES = 40
@@ -128,14 +128,18 @@ def _oversized_definitions(index, path, names):
     return chosen[0], files[path], _as_companions(chosen[1:], files)
 
 
+_TYPE_WORDS = "class|struct|union|interface|enum|trait|object|record|module|extension|protocol|actor"
+
+
 def _definition_alone(revision, definition, source, budget):
     """The definition itself when its dependencies cannot be proven and the whole file cannot go."""
     chat_context._refuse_secrets({definition.path: source})
     lines = physical_lines(source)
     header = {}
-    if definition.owner:
+    outside = re.compile(rf"::\s*~?\s*{re.escape(definition.leaf)}(?!\w)")  # C++ writes the class in the name itself.
+    if definition.owner and not any(outside.search(line) for line in lines[definition.first - 1:definition.signature_end]):
         owner = re.escape(definition.owner)
-        opening = re.compile(rf"\b(?:class|struct|interface|enum|trait|object|record)\s+`?{owner}\b|\bimpl\b.*\b{owner}\b")
+        opening = re.compile(rf"\b(?:{_TYPE_WORDS})\s+(?:\w+(?:::|\.))*`?{owner}\b(?!::)|\bimpl\b.*\b{owner}\b")
         above = next((n for n in range(definition.first - 1, 0, -1) if opening.search(lines[n - 1])), None)
         header = {above: lines[above - 1]} if above is not None else {}
     body = sorted({**header, **_definition_rows(source, definition, len(lines) + 1)}.items())

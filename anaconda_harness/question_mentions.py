@@ -9,8 +9,8 @@ from functools import lru_cache
 from operator import eq
 from pathlib import PurePosixPath
 
-from . import other_definitions, script_definitions
-from .languages import SCRIPT_SUFFIXES
+from . import c_definitions, other_definitions, ruby_definitions, script_definitions
+from .languages import C_SUFFIXES, SCRIPT_SUFFIXES
 from .slicing import parse_source
 from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized
 
@@ -19,7 +19,7 @@ def _ascii(text):
     return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
 
 
-_DEFINITION_SUFFIXES = frozenset({".py", ".java", ".go", ".rs", *SCRIPT_SUFFIXES, *other_definitions.SUFFIXES})
+_DEFINITION_SUFFIXES = frozenset({".py", ".java", ".go", ".rs", *SCRIPT_SUFFIXES, *C_SUFFIXES, ".rb", *other_definitions.SUFFIXES})
 _HEADER_LINES = 60
 _HEADER_MARK = re.compile(r"[(\[{;]")
 _GO_FUNC = re.compile(r"[ \t]*func\b[ \t]*(?:\([ \t]*(?:[\w$]+[ \t]+)?(?:\*[ \t]*)?([A-Za-z_]\w*)[ \t]*"
@@ -184,6 +184,8 @@ def _c_like_definitions(path, suffix, source):
     masked = _masked(suffix, source)
     if masked is None:
         return ()
+    if suffix in C_SUFFIXES:
+        return tuple(Definition(path, f"{owner}.{leaf}" if owner else leaf, owner, leaf, *lines) for owner, leaf, *lines in c_definitions.find(masked))
     if suffix in other_definitions.SUFFIXES:
         return tuple(Definition(path, f"{owner}.{leaf}" if owner else leaf, owner, leaf, *lines)
                      for owner, leaf, *lines in other_definitions.find(suffix, masked))
@@ -229,6 +231,9 @@ def definitions(path, source):
     suffix = PurePosixPath(path).suffix.casefold()
     if suffix == ".py":
         return _python_definitions(path, source)
+    if suffix == ".rb":
+        return [Definition(path, f"{owner}.{leaf}" if owner else leaf, owner, leaf, *lines)
+                for owner, leaf, *lines in ruby_definitions.find(_normalized(source).split("\n"))]
     return list(_c_like_definitions(path, suffix, source)) if suffix in _DEFINITION_SUFFIXES else []
 
 
@@ -277,7 +282,9 @@ def _near(left, right):
 
 # Keep a spaced dot inside quoted code. Elsewhere a period followed by a space ends the sentence.
 _SENTENCE_DOT = re.compile(r"`[A-Za-z_$][\w$]*\.\s+[A-Za-z_$][\w$]*(?:\(\))?`|(?<=[\w$`])\.(?=\s)")
-_QUALIFIED_MENTION = re.compile(r"(?<![\w$.:/\\])([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)(?![\w$])"
+# A namespace may come first: `leveldb::DBImpl::Get`, `Jekyll::Site.process`, `App\Models\User::save`.
+_NAMESPACE = r"(?:(?:[A-Za-z_]\w*\\)+(?=[A-Za-z_]\w*::)|(?:[A-Za-z_$][\w$]*::)*)"
+_QUALIFIED_MENTION = re.compile(rf"(?<![\w$.:/\\]){_NAMESPACE}" r"([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)(?![\w$])"
                                 r"(?!\s*(?:\.|::)\s*[A-Za-z_$])(?![/\\])")
 _PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]{2,})`?(?![\w$.:/\\])")
 _CAMEL_TRANSITION = re.compile(r"[a-z][A-Z]")
@@ -328,6 +335,15 @@ def named_words(question, suffixes=_DEFINITION_SUFFIXES):
     leaves = {name.rpartition(".")[2] for name in names}
     called = (match.group(1) for match in _CALLED.finditer(question))
     return tuple(dict.fromkeys([*names, *(name for name in called if name not in leaves)]))
+
+
+def as_written(question, names):
+    """The names with the class that the question writes before them: `DBImpl.Get` for `Get` in `DBImpl::Get()`."""
+    owners = {}
+    for _, owner, leaf, _ in _mentions(question, _DEFINITION_SUFFIXES):
+        if owner:
+            owners.setdefault(leaf, set()).add(owner)
+    return tuple(f"{next(iter(owners[name]))}.{name}" if len(owners.get(name, ())) == 1 else name for name in names)
 
 
 def mentioned_locals(question, function):

@@ -343,9 +343,12 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
             frames = tuple(name for name in cited[0] if isinstance(name, _Frame))
             java = any(path.casefold().endswith(".java") for path in index.entries)
             new_method = java and _NEW_JAVA_METHOD_PREFIX.search(question)
-            if not scoped_java and not filenames and not new_method and (
-                    context := _homonyms_context(index, revision, budget, functions, question)) is not None:
-                return context
+            # The class that the question writes tells `DBImpl::Get()` from the other methods called `Get`.
+            lookups = () if scoped_java or filenames or new_method else (
+                question_focus.as_written(question, functions), functions)
+            for asked in dict.fromkeys(lookups):
+                if (context := _homonyms_context(index, revision, budget, asked, question)) is not None:
+                    return context
             # Java and new-method proposals keep their hard errors: a missing name there may be a new method
             # only one cited Java file authorizes.
             if scoped_java or java or not functions or len(frames) != len(cited[0]) or _NEW_JAVA_METHOD_PREFIX.search(question):

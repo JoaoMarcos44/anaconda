@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
 
-from .languages import SCRIPT_SUFFIXES
+from . import ruby_definitions
+from .languages import C_SUFFIXES, SCRIPT_SUFFIXES
 from .python_parsing import parse_module
 
 # CPython reports an exhausted parser stack, such as thousands of `elif`, as MemoryError.
@@ -30,7 +31,7 @@ _GO_IMPORT = re.compile(r'^\s*(?:import\s+)?(?:([\w.]+)\s+)?"([^"]+)"\s*$')
 _RUST_RAW = re.compile(r'b?r(#*)"')
 _CHAR = re.compile(r"'(?:\\[^']*|[^\\'\n])'")
 _IDENTIFIER = re.compile(r"^[A-Za-z_$][\w$]*$")
-_C_LIKE = {".java", ".go", ".rs", ".cs", ".php", ".kt", ".kts", *SCRIPT_SUFFIXES}
+_C_LIKE = {".java", ".go", ".rs", ".cs", ".php", ".kt", ".kts", ".swift", *C_SUFFIXES, *SCRIPT_SUFFIXES}
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,26 @@ _REGEX = re.compile(r"/(?![*/ ])(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.){0,500}+\]){1,1
 _BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{;+*%~^-]|=>|\b(?:return|typeof|case|in|of|delete|void|throw|new|do|else|yield|await))\s*$")
 
 
+def _swift_string_end(line, index):
+    """The end of a string on its line. `"\\(names["a"] ?? "")"` holds other strings inside its code."""
+    nesting = ['"']
+    while index < len(line) and nesting:
+        char = line[index]
+        if nesting[-1] == '"':
+            if char == "\\":
+                if line.startswith("(", index + 1):
+                    nesting.append("(")
+                index += 1
+            elif char == '"':
+                nesting.pop()
+        elif char == ")":
+            nesting.pop()
+        elif char in '"(':
+            nesting.append(char)
+        index += 1
+    return min(index, len(line))
+
+
 def _regex_end(line, index):
     """The end of the regular expression of a script that starts here, or None: a `/` after a value divides.
 
@@ -139,15 +160,22 @@ def _regex_end(line, index):
 
 # Text where no literal or comment can start, passed over at once. A raw string of Rust starts with r or b.
 _PLAIN, _PLAIN_RUST, _PLAIN_PHP = (re.compile(text) for text in (r"[^\"'`/]+", r"[^\"'`/rb]+", r"[^\"'`/#<?]+"))
-_CS_DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(\w+)")
+_DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(\w+)[ \t]*(.*)")
+_NOT_CODE = re.compile(r"\"(?:\\.|[^\"\\])*+\"|'(?:\\.|[^'\\])*+'|//.*|/\*.*?\*/|[^{}\"'/]+")
+_CPP_RAW = re.compile(r'(?<![\w])(?:u8|[uUL])?R"([^()\\ ]{0,16})\(')
 _MULTILINE = {".rs", ".php"}  # An ordinary string may hold a line break.
 
 
 def _open_literal(line, index, suffix):
     if line[index] == "/" and suffix in SCRIPT_SUFFIXES and (end := _regex_end(line, index)):
         return end, None
-    if suffix in (".java", ".kt", ".kts") and line.startswith('"""', index):
-        return index + 3, ('"""', suffix == ".java")
+    if (suffix in (".java", ".kt", ".kts") or suffix == ".swift" and line[index - 1:index] != "#") and line.startswith('"""', index):
+        return index + 3, ('"""', suffix in (".java", ".swift"))
+    if suffix == ".swift" and line[index] == '"' and line[index - 1:index] == "#":  # `#"a "quoted" word"#`
+        hashes = index - len(line[max(0, index - 8):index].rstrip("#")) - max(0, index - 8)
+        return index + (3 if line.startswith('"""', index) else 1), (('"""' if line.startswith('"""', index) else '"') + "#" * hashes, False)
+    if suffix == ".swift" and line[index] == '"' and not line.startswith('"""', index):
+        return _swift_string_end(line, index + 1), None
     if suffix in (".kt", ".kts") and line[index] == '"':
         return index + 1, ('"', ('"',))
     if suffix == ".cs" and line[index] == '"':
@@ -155,13 +183,15 @@ def _open_literal(line, index, suffix):
             return index + 1, ('"', _DOUBLED)
         if quotes := re.compile(r'"{3,}').match(line, index):
             return quotes.end(), (quotes[0], False)
+    if suffix in C_SUFFIXES and line[index] == '"' and (raw := _CPP_RAW.search(line, max(0, index - 3), index + 20)) and raw.end() > index:
+        return raw.end(), (f'){raw[1]}"', False)
     if suffix == ".php" and (found := _PHP_HEREDOC.match(line, index)):
         return found.end(), (found[2], _HEREDOC)
     raw = _RUST_RAW.match(line, index) if suffix == ".rs" else None
     if raw and (index == 0 or not (line[index - 1].isalnum() or line[index - 1] == "_")):
         return raw.end(), ('"' + raw.group(1), False)
     char = line[index]
-    if (char == '"' or char == "`" and suffix not in (".rs", ".cs", ".kt", ".kts")
+    if (char == '"' or char == "`" and suffix not in (".rs", ".cs", ".kt", ".kts", ".swift", *C_SUFFIXES)
             or char == "'" and (suffix in SCRIPT_SUFFIXES or suffix == ".php")):
         return index + 1, (char, not (char == "`" and suffix == ".go"))
     if char == "'":
@@ -170,19 +200,54 @@ def _open_literal(line, index, suffix):
     return index + 1, None
 
 
+def _left_out(lines):
+    """The lines of `#else` branches whose braces do not pair up on their own, so only the first branch counts.
+
+    `#if A` / `void f() {` / `#else` / `void f(int x) {` / `#endif` opens one function, not two.
+    """
+    groups, left_out = [], set()
+
+    def end(number):
+        group = groups.pop()
+        group[-1][1] = number
+        chosen = group[1] if group[0][4] and len(group) > 1 else group[0]
+        if any(net or low < 0 for _, _, net, low, _ in group):
+            left_out.update(n for branch in group if branch is not chosen for n in range(branch[0], branch[1]))
+            if groups:
+                outer = groups[-1][-1]
+                outer[3] = min(outer[3], outer[2] + chosen[3])
+                outer[2] += chosen[2]
+
+    for number, line in enumerate(lines, 1):
+        if directive := _DIRECTIVE.match(line):
+            word = directive[1]
+            if word in ("if", "ifdef", "ifndef"):
+                never = word == "if" and directive[2].strip() in ("0", "false")
+                groups.append([[number + 1, 0, 0, 0, never]])  # first line, end, braces left open, lowest depth, never compiled
+            elif word in ("else", "elif", "elifdef", "elifndef") and groups:
+                groups[-1][-1][1] = number
+                groups[-1].append([number + 1, 0, 0, 0, False])
+            elif word == "endif" and groups:
+                end(number)
+        elif groups and ("{" in line or "}" in line):
+            branch = groups[-1][-1]
+            for char in _NOT_CODE.sub("", line):
+                branch[2] += (char == "{") - (char == "}")
+                branch[3] = min(branch[3], branch[2])
+    return frozenset(left_out)
+
+
 def _spans(source, suffix):
     """For each line, (state before it, state after it, [(start, end, kind)]) with kind "code", "text" or "comment"."""
     state = "html" if suffix == ".php" else None
-    skipped = 0  # C#: `#else` branches inside others; only the first branch counts, so the braces stay in pairs
+    preprocessed = suffix == ".cs" or suffix in C_SUFFIXES
+    left_out, continued = _left_out(_normalized(source).split("\n")) if preprocessed else frozenset(), False
     plain = {".rs": _PLAIN_RUST, ".php": _PLAIN_PHP}.get(suffix, _PLAIN)
-    for line in _normalized(source).split("\n"):
+    for number, line in enumerate(_normalized(source).split("\n"), 1):
         before, index, spans = state, 0, []
-        directive = _CS_DIRECTIVE.match(line) if suffix == ".cs" and state is None else None
-        if directive or skipped:
-            if directive and directive[1] in ("else", "elif"):
-                skipped = max(skipped, 1)
-            elif directive and skipped and directive[1] in ("if", "endif"):
-                skipped += 1 if directive[1] == "if" else -1
+        directive = _DIRECTIVE.match(line) if preprocessed and state is None else None
+        if directive or continued or number in left_out and state is None:
+            continued = (directive is not None or continued) and suffix != ".cs" and line.endswith("\\")
             yield None, None, [(0, len(line), "comment")]
             continue
         while index < len(line):
@@ -537,6 +602,8 @@ def _c_like_masked(source, suffix):
 def _masked(suffix, source):
     if suffix == ".py":
         masked = _python_masked(source)
+    elif suffix == ".rb":
+        masked = ruby_definitions.masked(_normalized(source).split("\n"))
     else:
         masked = _c_like_masked(source, suffix) if suffix in _C_LIKE else None
     return None if masked is None else tuple(masked)

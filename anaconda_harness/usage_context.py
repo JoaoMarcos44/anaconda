@@ -19,7 +19,7 @@ from .context_callers import (
     _definition_rows, _named, _oversized_note, _shown, _with_companions, _without_secrets,
 )
 from .engineering_context import is_test_path
-from .languages import SCRIPT_SUFFIXES, language_for
+from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, language_for
 from .slicing import physical_lines
 from .source_layout import _masked
 
@@ -32,7 +32,7 @@ _IMPORT = re.compile(r"\s*(?:from\s+[\w.]+\s+import\b|import\b|use\s|using\s|exp
 _EXPORTED = re.compile(r"(?m)^[ \t]*(?:(?:module\.)?exports[ \t]*=[ \t]*\{[\w$\s,:]*\}|export[ \t]*\{[\w$\s,]*\}(?![ \t]*from\b)|"
                        r"(?:module\.)?exports(?:\.[\w$]+)?[ \t]*=[ \t]*[\w$]+[ \t]*;?[ \t]*$|export[ \t]+default[ \t]+[\w$]+[ \t]*;?[ \t]*$)")
 _LISTED = 12
-_TEST_FILE = re.compile(r"(?:^|/)(?:__tests__|specs?)/|[._-](?:test|spec)\.\w+$|_test\.go$|Tests?\.(?:java|kt|cs|php|scala)$")
+_TEST_FILE = re.compile(r"(?:^|/)(?:__tests__|specs?)/|[._-](?:test|spec)\.\w+$|_test\.go$|Tests?\.(?:java|kt|cs|php|scala|swift)$|_unittest\.\w+$")
 
 
 class _Site(NamedTuple):
@@ -103,6 +103,8 @@ def _reaches(index, path, source, target):
     if caller in SCRIPT_SUFFIXES and called in SCRIPT_SUFFIXES:
         return path == target.path or cross_file.script_links(
             path, source, target.owner or target.leaf, target.path, index.entries, index.scope)
+    if caller in C_SUFFIXES and called in C_SUFFIXES:
+        return True  # C++ calls C, and a header can hold either.
     return language_for(path) == language_for(target.path)
 
 
