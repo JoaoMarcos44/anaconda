@@ -5,11 +5,11 @@ authorized files that write the module, without a grammar. Nothing is resolved, 
 """
 from __future__ import annotations
 
-import re
 import time
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
+from . import lazy_re as re
 from . import forensics, name_definitions, snapshot
 from ._syntax.module_refs import module_name
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES

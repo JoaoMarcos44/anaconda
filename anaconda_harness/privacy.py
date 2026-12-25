@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import json
-import re
 import tomllib
 
+from . import lazy_re as re
 from .integrity import unique_object
 from .languages import language_for
 

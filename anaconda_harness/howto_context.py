@@ -6,11 +6,11 @@ only goes when a question names it, so a note says which ones talk about the sub
 """
 from __future__ import annotations
 
-import re
 import time
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
+from . import lazy_re as re
 from . import chat_context, envelope, external_imports, file_overview, project_context, question_focus, review_order, snapshot, word_context, word_ranking
 from .name_definitions import readable
 from .partial_sources import _attach_citations
@@ -217,12 +217,14 @@ def _scanned(index, known, topics, own):
     if not {"env", "config", "run"} & {*topics}:
         return {}
     pattern, found, entries, used = _ENV if {"env", "config"} & {*topics} else _MAIN, {}, {}, 0
+    written = (b"env", b"ENV", b"Env") if pattern is _ENV else (b"main", b"Main", b"createRoot", b"listen", b"WebApplication")
     for path in sorted(known, key=lambda path: (review_order._group(path, own), path)):
         if (used := used + known[path].size) > _MOST_BYTES:
             break
         entries[path] = known[path]
     for path, contents in snapshot.scan(index, entries, time.monotonic() + _SECONDS):
-        if pattern.search(contents):
+        # Looking for the word first takes a tenth of the time: most files do not have it.
+        if any(word in contents for word in written) and pattern.search(contents):
             found[path] = contents
     return found
 

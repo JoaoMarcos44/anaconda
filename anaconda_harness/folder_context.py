@@ -6,10 +6,10 @@ about something in there, the functions about that.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from . import envelope, file_overview, project_context, snapshot, word_context
 from .languages import language_for
 from .name_definitions import readable
@@ -45,18 +45,34 @@ def asked(question):
     return tuple(name for name in names if PurePosixPath(name).suffix.casefold() not in _SOURCE_SUFFIXES) or None
 
 
+def _folders(paths):
+    return {"/".join(parts[:end]) for path in paths if (parts := path.split("/")[:-1]) for end in range(1, len(parts) + 1)}
+
+
+def matching(paths, known, name):
+    """The folders with this name or this end, among the `known` ones that hold these paths."""
+    found = [name] if name in known else ([path for path in known if f"/{path}".endswith(f"/{name}")]
+                                          or [path for path in known if f"/{path}".casefold().endswith(f"/{name.casefold()}")])
+    if len(found) > 1:  # Java keeps the same package in `src/main` and `src/test`
+        found = [path for path in found if any(file.startswith(path + "/") and not is_test(file) for file in paths)] or found
+    # `converters` is also in `converters/markdown/converters`: the outer one holds the others.
+    return [path for path in found if not any(path.startswith(other + "/") for other in found)]
+
+
+def named(paths, name):
+    """The one folder that a command names, or "" for a file, for none and for many."""
+    name = name.replace("\\", "/").removeprefix("./").strip("/")
+    found = matching(paths, _folders(paths), name) if name and not any(f"/{path}".casefold().endswith(f"/{name.casefold()}") for path in paths) else []
+    return found[0] if len(found) == 1 else ""
+
+
 def folders(paths, question):
     """([the folders that a question names], the question without them). A name that none or many folders have does not count."""
     names = asked(question) or ()
-    known = {"/".join(parts[:end]) for path in paths if (parts := path.split("/")[:-1]) for end in range(1, len(parts) + 1)} if names else ()
+    known = _folders(paths) if names else ()
     result, rest = [], question
     for name in names:
-        found = [name] if name in known else ([path for path in known if f"/{path}".endswith(f"/{name}")]
-                                              or [path for path in known if f"/{path}".casefold().endswith(f"/{name.casefold()}")])
-        if len(found) > 1:  # Java keeps the same package in `src/main` and `src/test`
-            found = [path for path in found if any(file.startswith(path + "/") and not is_test(file) for file in paths)] or found
-        # `converters` is also in `converters/markdown/converters`: the outer one holds the others.
-        found = [path for path in found if not any(path.startswith(other + "/") for other in found)]
+        found = matching(paths, known, name)
         if len(found) != 1 or any(f"/{path}".casefold().endswith(f"/{name.casefold()}") for path in paths):
             continue
         if found[0] not in result:

@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import json
 import posixpath
-import re
 from collections import Counter, defaultdict
 from functools import cached_property
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
+from . import lazy_re as re
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES
 from .name_imports import references
 from .slicing import physical_lines

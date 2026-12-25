@@ -4,8 +4,8 @@ The same documents that `/ler` opens: `README.md` and the `.md` files under `doc
 """
 from __future__ import annotations
 
-import re
 
+from . import lazy_re as re
 from . import chat_context, envelope, howto_context, path_spelling, snapshot, word_ranking
 from .chat_context import SourceContext, _refuse_secrets
 from .privacy import display_path

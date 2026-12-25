@@ -157,10 +157,10 @@ def code_fragments(lines, indent: int = 0) -> list:
     return out
 
 
-def _numbered_fragments(rows, mark: int | None = None) -> list:
+def _numbered_fragments(rows, mark: int | None = None, last: int | None = None) -> list:
     """Rich only: source lines with a muted number gutter; continuations get the ``┆`` marker.
 
-    The ``mark`` line gets ``▸`` in the gutter, in accent.
+    The ``mark`` line, or each one from it to ``last``, gets ``▸`` in the gutter, in accent.
     """
     m = theme.mode()
     bar, cont = ("│" if m.unicode else "|"), theme.glyph("cont", m)
@@ -169,7 +169,7 @@ def _numbered_fragments(rows, mark: int | None = None) -> list:
         for index, part in enumerate(theme.wrap(_safe(content), max(1, m.width - 8), hard=True)):
             gutter = f"{number:>5} {bar}" if index == 0 else f"{'':>5} {cont}"
             style = "class:muted"
-            if index == 0 and number == mark:
+            if index == 0 and mark is not None and mark <= number <= (last or mark):
                 gutter, style = theme.glyph("marker", m) + f"{number:>4} {bar}", "class:accent"
             out += [(style, gutter + " "), ("", part)] if part else [(style, gutter)]
             out.append(("", "\n"))

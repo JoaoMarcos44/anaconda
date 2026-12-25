@@ -146,10 +146,10 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/orcamento [N]` | Consultar ou definir o limite do prompt local em bytes UTF-8. |
 | `/orcamento prever TEXTO` | Medir o prompt e conferir as fontes que caberiam na próxima pergunta, sem envio. |
 | `/indexar [--linguagem=NOME] [--lote=N]` | Listar os arquivos elegíveis e atualizar os caminhos sugeridos pelo Tab. |
-| `/arquitetura [CAMINHO]` | Mapear diretórios e dependências entre os arquivos por análise estática. Com um caminho, mostrar quem importa o arquivo e o que ele importa. |
+| `/arquitetura [CAMINHO]` | Mapear diretórios e dependências entre os arquivos por análise estática. Com um arquivo, mostrar quem o importa e o que ele importa. Com uma pasta, mostrar o que a usa, o que ela usa de fora e os arquivos dela mais importados. |
 | `/buscar CONSULTA` | Buscar texto ou localizar declarações com `defs:NOME`. Use `/buscar --linguagem=Rust defs:calcular` para focar em uma linguagem. |
 | `/search defs:NAME` · `/search calls:NAME` · `/search callers:NAME` | Find named declarations across languages or follow Python module calls. Use `*` for a prefix and `@src/price.py` to pick a file. |
-| `/ler CAMINHO`, `/ler CAMINHO:LINHA` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
+| `/ler CAMINHO`, `/ler CAMINHO:LINHA`, `/ler CAMINHO:10-20` e `/mais` | Ler uma página de um arquivo em `HEAD`, começar em uma linha específica, ver só um intervalo ou continuar a leitura. O caminho é relativo à raiz Git e precisa estar no escopo ativo. |
 | `/plano`, `/politica` e `/privacidade` | Ver a seleção, a política e os sinais de privacidade sem enviar código. |
 | `/auditar` | Conferir destino, commit e arquivos e confirmar o envio ao provedor escolhido. |
 | `/tentativas [ID]` | Listar as tentativas de auditoria e de conversa do perfil, uma por linha, ou abrir o recibo de um ID, aceito também no formato abreviado da lista. Na CLI, use `--attempts [ID]`. |
@@ -354,7 +354,7 @@ anaconda implementar --previa --repo . --scope . --alvo src/loja.py --novo src/d
 | `--testes` ou `--tests` | Incluir um alvo pytest adicional após a revisão. Por exemplo, `--testes=tests/test_loja.py`. |
 | `--corrigir` ou `--repair` | Partir de uma proposta reprovada nos testes. A seleção vem da proposta anterior. Use sem `--alvo`, `--novo` e `--testes`. |
 
-No console, use `=` nas opções com caminho e coloque as opções antes do texto do pedido. Pressione Tab em `/implementar --alvo=src/` ou `/implementar --testes=tests/` para completar caminhos. Use aspas em um alvo com espaços, como `--alvo="src/loja antiga.py"`. Os alvos adicionais de pytest aceitam caminhos relativos em ASCII sem espaços e seletores como `tests/test_loja.py::test_total`.
+No console, separe a opção do caminho com `=` ou espaço e coloque as opções antes do texto do pedido. No Windows, o patch segue os fins de linha de cada arquivo: quem está em CRLF continua em CRLF, no commit ou só na pasta. Pressione Tab em `/implementar --alvo=src/` ou `/implementar --testes=tests/` para completar caminhos. Use aspas em um alvo com espaços, como `--alvo="src/loja antiga.py"`. Os alvos adicionais de pytest aceitam caminhos relativos em ASCII sem espaços e seletores como `tests/test_loja.py::test_total`.
 
 As dependências de leitura são limitadas a oito arquivos e a 8 KiB de assinaturas, sem corpos nem valores de parâmetros. A sugestão de até oito testes usa os nomes dos módulos no inventário do escopo. Ela não seleciona testes automaticamente. Sem `--alvo` ou `--novo`, o ANACONDA usa a seleção habitual do escopo.
 

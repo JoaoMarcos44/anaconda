@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import time
 from collections import Counter
 from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
+from . import lazy_re as re
 from . import question_focus, review_order, snapshot
 
 _SECONDS = 4.0

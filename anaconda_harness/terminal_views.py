@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +25,24 @@ def _path_label(path) -> str:
     return _safe(display_path(str(path)))
 
 
+_LINES = re.compile(r"([0-9]+)(?:-([0-9]+))?")
+
+
+def _read_reference(value: str) -> tuple[str, int | None, int | None]:
+    """(path, line, last line) of `src/a.py`, `src/a.py:10` or `src/a.py:10-20`, as an answer cites them."""
+    path, separator, lines = value.rpartition(":")
+    if not separator or len(path) < 2 or not (match := _LINES.fullmatch(lines)):
+        return value, None, None
+    if any(len(number) > len(str(sys.maxsize)) or int(number) > sys.maxsize for number in match.groups("0")):
+        raise ValueError("Número de linha inválido.")
+    first, last = int(match[1]), int(match[2]) if match[2] else None
+    if first == 0:
+        raise ValueError("Paginação inválida. A numeração começa em 1.")
+    if last is not None and last < first:
+        raise ValueError("A última linha do intervalo vem antes da primeira.")
+    return path, first, last
+
+
 def _argument(value: str, *, with_line: bool = False, preserve_spaces: bool = False) -> str | None:
     value = value.strip()
     if not value:
@@ -32,7 +51,7 @@ def _argument(value: str, *, with_line: bool = False, preserve_spaces: bool = Fa
         suffix = ""
         if with_line:
             path, colon, line = value.rpartition(":")
-            if colon and path.endswith(value[0]) and line.isascii() and line.isdecimal():
+            if colon and path.endswith(value[0]) and _LINES.fullmatch(line):
                 value, suffix = path, colon + line
         if len(value) < 2 or value[-1] != value[0]:
             raise ValueError("Feche as aspas do argumento e tente novamente.")

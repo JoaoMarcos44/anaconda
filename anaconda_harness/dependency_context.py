@@ -5,11 +5,11 @@ links come from the imports, as in `/arquitetura`, and the sources are the lines
 """
 from __future__ import annotations
 
-import re
 import time
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
+from . import lazy_re as re
 from . import architecture, chat_context, envelope, import_links, name_imports, project_graph, review_order, snapshot
 from .chat_context import SourceContext
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES

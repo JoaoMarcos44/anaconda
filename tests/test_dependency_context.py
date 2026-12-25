@@ -108,3 +108,18 @@ def test_the_command_shows_both_directions_of_one_file(tmp_path, monkeypatch, ca
     for name, message in (("total", "Mais de um arquivo corresponde a total"), ("nada.ts", "Nenhum arquivo de código do escopo corresponde a nada.ts"), ("a.sql", "Nenhum arquivo de código")):
         with pytest.raises(ValueError, match=message):
             session.execute(f"/arquitetura {name}")
+
+
+def test_the_links_of_a_folder(tmp_path):
+    from anaconda_harness.architecture_view import folder_blocks
+    from anaconda_harness.project_graph import folder_links
+    files = {"loja/__init__.py": "", "loja/base.py": "A = 1\n", "loja/caixa.py": "from loja.base import A\nfrom util.texto import B\n", "util/texto.py": "B = 1\n", "app.py": "from loja.caixa import A\nfrom loja.base import A\n",
+             "web/a.ts": "import { b } from './b';\n", "web/b.ts": "export const b = 1;\n", "main.ts": "import { b } from './web/b';\n"}
+    fixture_repository(tmp_path / "repo", files, "Projeto")
+    links = folder_links(tmp_path / "repo", ".", tmp_path / "p", "loja")
+    assert links == {"path": "loja/", "files": 3, "users": {"app.py": 2}, "used": {"util/texto.py": 1}, "inside": {"loja/base.py": 1}, "package": False}
+    assert folder_links(tmp_path / "repo", ".", tmp_path / "p", "WEB\\") == {"path": "web/", "files": 2, "users": {"main.ts": 1}, "used": {}, "inside": {"web/b.ts": 1}, "package": False}
+    for name in ("loja/base.py", "base", "nada", "", "."):
+        assert folder_links(tmp_path / "repo", ".", tmp_path / "p", name) is None
+    text = [getattr(block, "text", "") for block in folder_blocks(links)]
+    assert text == ["loja/", "Usada por", "app.py  (importa 2 arquivos)", "Usa de fora", "util/texto.py  (importado por 1 arquivo)", "Mais importados dentro dela", "loja/base.py  (importado por 1 arquivo)"]

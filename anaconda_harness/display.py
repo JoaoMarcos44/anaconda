@@ -1,10 +1,10 @@
 """Render untrusted text in a terminal."""
 from dataclasses import dataclass
 import errno
-import re
 import sys
 import unicodedata
 
+from . import lazy_re as re
 from .i18n import tr
 
 

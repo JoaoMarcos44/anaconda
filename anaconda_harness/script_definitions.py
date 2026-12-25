@@ -5,8 +5,8 @@ and a function inside `memo(...)`. The text comes masked, without comments and s
 """
 from __future__ import annotations
 
-import re
 
+from . import lazy_re as re
 from .languages import SCRIPT_SUFFIXES
 
 _NAME = r"[A-Za-z_$][\w$]*"

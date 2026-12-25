@@ -7,13 +7,13 @@ only gives the numbers of the changed lines. No diff program or text conversion 
 from __future__ import annotations
 
 import hashlib
-import re
 import time
 from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
+from . import lazy_re as re
 from . import changes_impact, envelope, privacy, snapshot as snapshots
 from .chat_context import SourceContext
 from .context_callers import _shown

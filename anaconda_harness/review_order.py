@@ -8,13 +8,13 @@ operations first, then the other code, examples, tests and the files with next t
 from __future__ import annotations
 
 import math
-import re
 import time
 from collections import Counter
 from dataclasses import replace
 from itertools import islice
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from . import snapshot
 from .planning import CRITICAL_WORDS, history_rank
 from .privacy import privacy_flags

@@ -1,7 +1,8 @@
 """Methods of Ruby, found by the indentation of `def` and its `end`, as every style guide writes them."""
 from __future__ import annotations
 
-import re
+from . import lazy_re as re
+
 
 _DEF = re.compile(r"([ \t]*)(?:(?:private|protected|public|private_class_method|public_class_method|module_function|memoize|helper_method)[ \t(]+)?"
                   r"def[ \t]+(?:[A-Za-z_]\w*\.)?(?P<name>[A-Za-z_]\w*[?!=]?|\[\]=?|[-+*/%<>=!~^&|]{1,3}@?|`)(?P<rest>.*)")

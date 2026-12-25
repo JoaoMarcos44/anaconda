@@ -1,7 +1,6 @@
 """Resolve inferred declarations and the callers relevant to the question."""
 from __future__ import annotations
 
-import re
 import time
 from bisect import bisect_right
 from dataclasses import replace
@@ -9,6 +8,7 @@ from functools import cache
 from itertools import chain
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from . import chat_context, cross_file, envelope, privacy, question_focus, scope_lookup, snapshot as snapshots
 from .languages import SCRIPT_SUFFIXES
 from .other_definitions import ALONE_SUFFIXES

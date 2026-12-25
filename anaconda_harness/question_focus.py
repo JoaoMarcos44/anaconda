@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import ast
-import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from .slicing import parse_source
 from .source_layout import _PARSE_ERRORS, _layout, _masked, _normalized, lean_rows
 from .caller_evidence import CallSite as CallSite, PythonTargets as PythonTargets, call_rows as call_rows

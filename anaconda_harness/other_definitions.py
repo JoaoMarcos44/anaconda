@@ -4,8 +4,8 @@ Each declaration ends in a body in braces or, in C# and Kotlin, in one expressio
 """
 from __future__ import annotations
 
-import re
 
+from . import lazy_re as re
 from .languages import C_SUFFIXES
 from .script_definitions import _CONTINUES, _expression_end, _next_code, bracket_pairs
 

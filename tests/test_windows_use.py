@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from anaconda_harness import codex, display, executables, patch_ui, path_spelling, snapshot, theme
+from anaconda_harness import codex, display, executables, patch_ui, path_spelling, sandbox_git, snapshot, theme
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.dependency_context import both
 from anaconda_harness.experiment_data import fixture_repository
@@ -225,3 +225,10 @@ def test_a_long_question_with_bars_is_read_quickly(unit):
     started = time.perf_counter()
     posix_paths((unit * 20_000)[:20_000], lambda name: False)
     assert time.perf_counter() - started < 2
+
+
+def test_the_output_of_the_tests_keeps_its_accents(monkeypatch):
+    monkeypatch.setattr(sandbox_git.locale, "getencoding", lambda: "cp1252")
+    raw = "falhou: ação\r\n".encode("cp1252") + "ok: ação ✓\n".encode() + "cortado: é".encode()[:-1]
+    assert sandbox_git._output_text(raw, windows=True) == "falhou: ação\r\nok: ação ✓\ncortado: Ã"
+    assert sandbox_git._output_text("ação ✓".encode(), windows=False) == "ação ✓"

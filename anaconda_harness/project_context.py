@@ -7,11 +7,11 @@ most. A question about bugs or risks carries the code that a review would read f
 from __future__ import annotations
 
 import math
-import re
 import time
 from collections import Counter
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from . import chat_context, envelope, file_overview, import_links, question_focus, review_order, snapshot
 from .languages import language_for
 from .name_definitions import readable

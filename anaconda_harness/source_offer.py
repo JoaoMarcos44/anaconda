@@ -5,9 +5,9 @@ could only guess. The usual confirmation still decides: it lists what goes, and 
 """
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
+from . import lazy_re as re
 from . import dependency_context, document_context, folder_context, howto_context, project_context, repository_discovery, scope_lookup, snapshot, word_ranking
 from .conversation import GitScope
 from .development_intent import named_repository

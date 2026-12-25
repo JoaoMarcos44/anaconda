@@ -66,13 +66,37 @@ def _lookup_module(targets: dict[str, set[str]], name: str, *, relative: bool = 
     return (next(iter(matches)), False) if len(matches) == 1 else (None, len(matches) > 1)
 
 
-def _imports(path: str, module: str | None, tree: ast.AST,
+_BLOCKS = ("body", "orelse", "finalbody", "handlers", "cases")
+_SIMPLE = (ast.Expr, ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Return, ast.Raise, ast.Assert, ast.Pass, ast.Delete, ast.Global, ast.Nonlocal, ast.Break, ast.Continue)
+
+
+def import_statements(tree: ast.AST, *, loading: bool = False) -> list[ast.Import | ast.ImportFrom]:
+    """The imports of a module. Only statements hold them, and visiting each expression takes ten times as long.
+
+    With `loading`, only the ones that run while the module loads: outside functions and `if TYPE_CHECKING`.
+    """
+    if isinstance(tree, (ast.Import, ast.ImportFrom)):
+        return [tree]
+    found, pending = [], [tree]
+    while pending:
+        node = pending.pop()
+        blocks = ("orelse",) if loading and isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test) else _BLOCKS
+        for name in blocks:
+            for child in getattr(node, name, ()):
+                if isinstance(child, (ast.Import, ast.ImportFrom)):
+                    found.append(child)
+                elif not isinstance(child, _SIMPLE) and not (loading and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                    pending.append(child)
+    return found
+
+
+def _imports(path: str, module: str | None, tree: ast.AST | list,
              targets: dict[str, set[str]]) -> tuple[set[tuple[str, str]], int, int]:
     edges = set()
     unresolved = 0
     ambiguous = 0
 
-    for node in ast.walk(tree):
+    for node in tree if isinstance(tree, list) else import_statements(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 target, is_ambiguous = _lookup_module(targets, alias.name)
@@ -147,10 +171,12 @@ def analyze_imports(paths: list[str], files: dict[str, str], scope: str, *, tree
             else:
                 state = "parsed"
                 analyzed += 1
-                found, missing, collisions = _imports(path, name, tree, targets)
+                nodes = import_statements(tree) if "import" in files[path] else []
+                found, missing, collisions = _imports(path, name, nodes, targets)
                 edges.update(found)
-                if deferred:
-                    loading.update(_imports(path, name, _loading(tree), targets)[0])
+                if deferred and nodes:
+                    first = import_statements(tree, loading=True)
+                    loading.update(found if len(first) == len(nodes) else _imports(path, name, first, targets)[0])
                 unresolved += missing
                 ambiguous += collisions
         modules.append({"path": path, "module": name, "status": state})
@@ -167,17 +193,3 @@ def analyze_imports(paths: list[str], files: dict[str, str], scope: str, *, tree
             "unresolved_imports": unresolved, "ambiguous_imports": ambiguous,
         },
     }
-
-
-def _loading(tree: ast.AST) -> ast.Module:
-    """Only the imports that run while the module loads: outside functions and `if TYPE_CHECKING`."""
-    found, pending = [], [tree]
-    while pending:
-        for node in ast.iter_child_nodes(pending.pop()):
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                found.append(node)
-            elif isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test):
-                pending.append(ast.Module(node.orelse, []))
-            elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.expr)):
-                pending.append(node)
-    return ast.Module(found, [])

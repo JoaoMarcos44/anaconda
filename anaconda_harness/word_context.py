@@ -6,11 +6,11 @@ question go first, each with its lines. The imports, the class headers and the o
 """
 from __future__ import annotations
 
-import re
 from bisect import bisect_right
 from dataclasses import replace
 from typing import NamedTuple
 
+from . import lazy_re as re
 from . import chat_context, dependency_context, envelope, file_overview, project_context, question_focus, scope_lookup, snapshot, word_ranking
 from .chat_context import SourceContext
 from .context_callers import _name_note, _without_secrets

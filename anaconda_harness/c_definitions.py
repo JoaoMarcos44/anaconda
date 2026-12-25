@@ -6,8 +6,9 @@ read once, token by token.
 """
 from __future__ import annotations
 
-import re
 from bisect import bisect_right
+
+from . import lazy_re as re
 
 _TOKEN = re.compile(r"[A-Za-z_]\w*|::|->|\S")
 _BRACKET = re.compile(r"[(){}\[\]]")

@@ -1,9 +1,9 @@
 """Tell when a question is about what changed: a commit, the last ones, the branch, or edits without a commit."""
 from __future__ import annotations
 
-import re
 from typing import NamedTuple
 
+from . import lazy_re as re
 from .question_usage import _folded
 
 

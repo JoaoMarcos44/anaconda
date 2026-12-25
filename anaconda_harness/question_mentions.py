@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import ast
-import re
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 from operator import eq
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from . import c_definitions, other_definitions, ruby_definitions, script_definitions
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES
 from .slicing import parse_source
