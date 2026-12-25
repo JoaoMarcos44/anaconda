@@ -12,6 +12,7 @@ import sys
 import textwrap
 import unicodedata
 
+from .python_parsing import parse_text
 from .snapshot import _secret
 
 _NULL = "/dev/null"
@@ -347,7 +348,7 @@ def _node_names(node: ast.AST, aliases: dict[str, str]) -> list[str]:
 def _ast_reasons(path: str, text: str, lines: frozenset[int] | None, strict: bool) -> list[str]:
     """Resolve aliases across the file and report nodes touching the requested lines, or all nodes for None."""
     try:
-        tree = ast.parse(text)
+        tree = parse_text(text)
     except (SyntaxError, ValueError):
         return [f"arquivo .py não parseia: {path}"] if strict else []
     aliases, findings = _aliases(tree), set()

@@ -474,8 +474,9 @@ def _parameter_identifiers(file: _Context) -> frozenset[str]:
             closure[stack.pop()] = k
     end_line = [m.start() for m in re.finditer("\n", text)] + [len(text)]
     opening_positions = []  # merged spans of lists still open after 80 lines
-    next_item = re.compile(r"\s*(?:->\s*[^{\n]{1,150}?)?(?::\s*[^{;=\n]{0,200}?)?(?:\bthrows\b[^{;\n]{1,200}?)?"
-                          r"\s*(?:\{|=>|->)")
+    # The blanks never backtrack: a blanked comment is a run of thousands of them, and trying each split took minutes.
+    next_item = re.compile(r"\s*+(?:->\s*+[^{\n]{1,150}?)?(?::\s*+[^{;=\n]{0,200}?)?(?:\bthrows\b[^{;\n]{1,200}?)?"
+                          r"\s*+(?:\{|=>|->)")
     for m in re.finditer(r"\(", text):
         p = m.start()
         before = text[max(0, p - 120):p]

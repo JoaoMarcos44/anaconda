@@ -44,11 +44,12 @@ def test_code_comes_before_its_tests_and_time_runs_out_honestly(tmp_path, monkey
     calls = []
     original = lenses.select
 
-    def select(texts):
+    def select(texts, **options):
         calls.append(sorted(texts))
+        found = original(texts, **options)
         if len(calls) == 2:
             monkeypatch.setattr(lens_scope.time, "monotonic", lambda: float("inf"))
-        return original(texts)
+        return found
 
     monkeypatch.setattr(lenses, "select", select)
     found = run(tmp_path, "lenses")
@@ -71,7 +72,7 @@ def test_a_failed_read_is_partial(tmp_path, monkeypatch):
 def test_an_exhausted_batch_names_only_real_signals(tmp_path, monkeypatch):
     monkeypatch.setattr(lenses, "WORK_BUDGET", 1)
     found = run(tmp_path, "lenses", {"a.py": SINK, "b.py": PLAIN})
-    assert not found["completo"] and all(item["sinais"] for item in found["lentes"])
+    assert not found["completo"] and found["arquivos"] == {"total": 2, "lidos": 0} and all(item["sinais"] for item in found["lentes"])
 
 
 def test_large_and_binary_files(tmp_path):
@@ -112,3 +113,39 @@ def test_a_partial_search_says_how_to_see_the_rest(one_shot, words):
     found = {"lentes": [], "arquivos": {"total": 90, "lidos": 40}, "completo": False, "sem_lente": {}}
     note, = lens_ui._coverage_notes(found, one_shot)
     assert "40 de 90 arquivos lidos" in note.text and words in note.text and note.kind == "warn"
+
+
+@pytest.mark.parametrize("text", ["`${" * 3_000 + "\n", "`${" * 3_000 + "}`" * 3_000 + "\neval(x)\n", ("`${" * 300 + "\n") * 80])
+def test_nested_templates_do_not_exhaust_the_scan(tmp_path, text):
+    import time
+    started = time.monotonic()
+    found = run(tmp_path, "lenses", {"a.js": text, "b.py": SINK})
+    assert found["arquivos"]["lidos"] == 2 and any("b.py:5 (sink)" in item["sinais"] for item in found["lentes"])
+    assert time.monotonic() - started < 15
+
+
+def test_one_slow_batch_leaves_time_for_the_others(tmp_path, monkeypatch):
+    fixture_repository(tmp_path / "repo", {f"a/f{n:02}.py": PLAIN for n in range(32)} | {"b/z.py": SINK}, "Lentes")
+    budgets, original = [], lenses.select
+
+    def select(texts, *, seconds):
+        budgets.append(seconds)
+        return original(texts, seconds=0.0 if len(budgets) == 1 else seconds)
+
+    monkeypatch.setattr(lenses, "select", select)
+    found = run(tmp_path, "lenses")
+    assert len(budgets) == 2 and all(0 < seconds <= lens_scope._BATCH_SECONDS for seconds in budgets)
+    assert found["arquivos"] == {"total": 33, "lidos": 1} and not found["completo"] and found["lentes"][0]["sinais"] == ["b/z.py:5 (sink)"]
+
+
+@pytest.mark.parametrize("path, text", [
+    ("a.ts", ("import os\nfetch(url)\n/*\nimport d1.m2\n/*\n" + "`${" * 300 + "\n") * 250),  # blanked, it is a long run of spaces
+    ("a.js", ("child_process.exec('ls '+a)\n/*\nfetch(url)\n" + "{" * 5_000 + "\n") * 49),
+    ("A.java", "class A {\n  void f(String a) {\n" + "    Runtime.getRuntime().exec(a);\n" * 40 + "/*" + " \n" * 100_000 + "*/ }\n}\n"),
+    ("a.py", ("import os\nos.system(b)\nx = " + "a." * 4_000 + "b\n") * 31),
+])
+def test_long_blanks_and_long_lines_stay_fast(path, text):
+    import time
+    started = time.monotonic()
+    lenses.select({path: text}, seconds=6.0)
+    assert time.monotonic() - started < 12

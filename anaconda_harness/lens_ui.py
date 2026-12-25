@@ -10,6 +10,7 @@ from .i18n import language, tr, word
 from .inspection import require_finding_directory
 from .ledger import classify_finding
 from .snapshot import repository_root
+from .terminal_views import _path_label
 from .theme import Field, Line, Note, Spans, Title, emit
 from .workflow import resolve_finding_id
 
@@ -128,7 +129,7 @@ def _signal(text: str) -> str:
     finding = _SIGNAL.fullmatch(text)
     if finding is None:
         return _safe(text)
-    return f"{_safe(finding['caminho'])}:{finding['linha']} ({_role(finding['papel'])})"
+    return f"{_path_label(finding['caminho'])}:{finding['linha']} ({_role(finding['papel'])})"
 
 
 def _by_file(signals) -> dict[str, tuple[list[int], list[str]]]:
@@ -228,7 +229,7 @@ def _rich_auto(found: dict) -> None:
             rest = f" … +{len(lines) - _LINES}" if len(lines) > _LINES else ""
             where = tr(f"linha {lines[0]}" if len(lines) == 1 else "linhas " + ", ".join(map(str, lines[:_LINES]))) + rest if lines else ""
             blocks.append(Spans((("", "  "), ("muted", theme.glyph("bullet", theme.mode()) + " "),
-                                 ("accent", _safe(path)), ("", f"  {where}" if where else ""),
+                                 ("accent", _path_label(path)), ("", f"  {where}" if where else ""),
                                  ("muted", f"  ({', '.join(roles)})" if roles else "")), hang=4))
         if len(groups) > _FILES:
             remaining = len(groups) - _FILES

@@ -14,6 +14,7 @@ from .engineering_context import is_test_path
 from .scope_lookup import MAX_EXCERPT_FILE_BYTES
 
 _SECONDS = 20.0
+_BATCH_SECONDS = 6.0  # one slow batch leaves time for the others
 
 
 def scan(index) -> dict:
@@ -32,9 +33,12 @@ def scan(index) -> dict:
         except (ValueError, OSError):
             complete = False
             break
-        choice = lenses.select({path: text for path, text in texts.items() if text is not None})
-        complete = complete and not choice.exhausted
-        read += len(texts)
+        choice = lenses.select({path: text for path, text in texts.items() if text is not None},
+                               seconds=min(_BATCH_SECONDS, max(0.0, deadline - time.monotonic())))
+        if choice.exhausted:  # some signals of these files may be missing
+            complete = False
+        else:
+            read += len(texts)
         for ident, found in choice.signals_by_lens.items():
             sinks = {signal.path for signal in found if signal.role == "sink"}
             signals.setdefault(ident, []).extend(signal for signal in found if signal.path in sinks)

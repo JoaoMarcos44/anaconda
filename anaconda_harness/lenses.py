@@ -74,7 +74,7 @@ def supports(path: str) -> bool:
 WORK_BUDGET = 1_000_000
 
 
-def select(texts_by_path: dict[str, str]) -> Selection:
+def select(texts_by_path: dict[str, str], *, seconds: float = TIME_BUDGET_SECONDS) -> Selection:
     """Select lenses whose sink signals occur in already-authorized, in-memory source text."""
     if not isinstance(texts_by_path, dict) or not all(
             isinstance(c, str) and isinstance(t, str) for c, t in texts_by_path.items()):
@@ -87,7 +87,7 @@ def select(texts_by_path: dict[str, str]) -> Selection:
             continue
         files[path] = (language, _scan_lines(language, texts_by_path[path]))
     exhausted = False
-    index = _Index(files, time.monotonic() + TIME_BUDGET_SECONDS, WORK_BUDGET)
+    index = _Index(files, time.monotonic() + seconds, WORK_BUDGET)
     for path, (language, lines) in files.items():
         logical = [_logic(lines, i) for i in range(len(lines))]
         for item in all_items:

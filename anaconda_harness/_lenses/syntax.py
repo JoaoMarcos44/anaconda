@@ -288,8 +288,13 @@ _BEFORE_OF_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%<>~^]|\b(?:return|typeof
 _REGEX_TS = re.compile(r"/(?![*/])(?:[^\\/\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
 
 
-def _end_template(text: str, p: int) -> tuple[int, bool] | None:
+_MAX_TEMPLATES = 32  # one inside another. Deeper text is not code that a person wrote.
+
+
+def _end_template(text: str, p: int, depth: int = 0) -> tuple[int, bool] | None:
     """End (after the closing backtick) of the template literal starting at p, and whether it has `${`."""
+    if depth > _MAX_TEMPLATES:
+        return None
     k, n, expr = p + 1, len(text), False
     while k < n:
         c = text[k]
@@ -308,7 +313,7 @@ def _end_template(text: str, p: int) -> tuple[int, bool] | None:
                     k = m.end()
                     continue
                 if c == "\x60":
-                    end = _end_template(text, k)
+                    end = _end_template(text, k, depth + 1)
                     if end is None:
                         return None
                     k = end[0]
