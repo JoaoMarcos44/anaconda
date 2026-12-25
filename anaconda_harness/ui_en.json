@@ -1145,6 +1145,7 @@
  "testes_exigidos deve ser um booleano.": "testes_exigidos must be a boolean.",
  "tipo de arquivo não analisado": "file type not analyzed",
  "tipo especial do Git": "special Git entry",
+ "tipo longo, métodos fora das fontes ou só pela assinatura: {}": "long type, methods left out or sent as signatures only: {0}",
  "tokens de saída": "output tokens",
  "tokens gravados no cache": "tokens written to cache",
  "tokens lidos do cache": "tokens read from cache",

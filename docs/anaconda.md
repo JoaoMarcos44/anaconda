@@ -411,6 +411,8 @@ O console abre com as fontes Git desligadas. Ao perguntar por uma função, um a
 
 Quando a pergunta cita outro repositório, como em `explique total() no repositório loja`, o console procura uma cópia local com esse nome e oferece o código dela, com o caminho na confirmação. Se outras fontes já estão ligadas, ele indica o `/repo CAMINHO` em vez de responder com o código errado. Para só ver um arquivo, escreva `abra src/loja.py`: a leitura é local e nada é enviado.
 
+Uma pergunta sobre uma classe ou outro tipo, como em `o que é a classe Caixa?`, leva a declaração, os campos e os métodos curtos, em vez de arquivos inteiros. Se o tipo for longo, os métodos longos vão só com a assinatura, e o console avisa. Quando vários arquivos declaram o mesmo nome, cite um deles para escolher: `o que é a classe Caixa em src/loja.py?`.
+
 Respostas soltas, como `sim` sem nenhuma confirmação aberta, e IDs copiados da tela não viram perguntas. O console explica o que são e indica o comando.
 
 Fora do console, `anaconda perguntar "explique total()"` envia só a pergunta e avisa quando ela trata do código. Para incluí-lo, use `anaconda --repo . --scope . --authorized perguntar "explique total()"`.
