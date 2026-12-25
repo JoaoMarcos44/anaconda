@@ -15,7 +15,7 @@ import unicodedata
 from review_ledger.models import LedgerError
 from review_ledger.storage import MIN_SQLITE_VERSION
 
-from . import ledger_schema
+from . import git_cache, ledger_schema
 from .ledger import _store
 from .ledger_store import damaged_database
 from .snapshot import MAX_TREE_BYTES, MAX_TREE_ENTRIES, _environment, _git_executable, _scope
@@ -152,6 +152,16 @@ def _ensure_untracked(store, repository: str) -> None:
     except ValueError:
         return
 
+    cache = git_cache.current()
+    if cache is not None and cache.is_untracked(repository, path):
+        return
+    state = git_cache.head_state(Path(repository), index=True) if cache is not None else None
+    _check_untracked(repository, path)
+    if cache is not None:
+        cache.keep_untracked(repository, path, state)
+
+
+def _check_untracked(repository: str, path: str) -> None:
     env = _environment()
 
     def git(*args: str) -> subprocess.CompletedProcess:
