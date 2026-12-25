@@ -702,7 +702,7 @@ class Conversation:
                                            for asked in (asked_usage, asked_changes, type_context.asked_types)) or (
                 other_subject := not any(target) and not any(self.target)
                 and word_context.changes_subject(question, last_question, context.text)) or (
-                new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, last_question)):
+                new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, context.text)):
             remaining = source_budget(settings, typed)
             # Keep the usual half-budget ceiling for untargeted sources.
             # A file chosen as the scope is a target, and so are the changes of a commit.

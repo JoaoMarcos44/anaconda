@@ -52,7 +52,7 @@ def select(index, revision, budget, question):
     return _compose(revision, budget, question, files, ranked, note)
 
 
-def changes_subject(question, last_question, text):
+def changes_subject(question, _last_question, text):
     """Whether a follow-up asks about something else than `text`, the sources of the conversation.
 
     `e se a entrada for vazia?` goes on with the subject. `onde a senha é validada?` after the cache is another one, when
@@ -61,7 +61,7 @@ def changes_subject(question, last_question, text):
     """
     if _FOLLOWS.search(question) or not (matcher := word_ranking.Matcher(question)):
         return False
-    if project_context.kind(last_question):
+    if project_context.subject(text):
         return project_context.kind(question) is None
     return f"({_ROLE})" in text and _QUESTION.match(question) is not None and not matcher.count(text.encode("utf-8"))
 
