@@ -578,6 +578,11 @@ def _more_results(found: dict, one_shot: bool) -> list:
     shown = found["coverage"]["returned_results"]
     if not found["coverage"].get("omitted_results"):
         return []
+    if more := found.get("more_results"):
+        files = ", ".join(f"{_path_label(path)} ({count})" for path, count in more["files"].items())
+        others = tr(f" and {_count(more['other_files'], 'other file', 'other files')}") if more["other_files"] else ""
+        action = "anaconda search with --scope PATH" if one_shot else "/scope PATH and repeat /search"
+        return [Note(f"Showing the first {shown}. The rest is in {files}{others}. Use {action} to see one of them.", "info")]
     return [Note(f"Showing the first {shown}. Use --scope PATH to focus on one directory." if one_shot
                  else f"Showing the first {shown}. Use /scope PATH to focus on one directory.", "info")]
 
@@ -599,7 +604,7 @@ def _search_scope_hint(coverage: dict, one_shot: bool) -> Note | None:
     narrow = bool(reasons)
     if count := skipped.get("file_size"):
         reasons.append(f"per-file size limit exceeded in {_count(count, 'file', 'files')}")
-    if (count := coverage.get("withheld_files")) and "unrelated_calls" in coverage:
+    if (count := coverage.get("withheld_files")) and ("unrelated_calls" in coverage or not coverage.keys() & {"matched_functions", "matched_imports"}):
         reasons.append(f"privacy checks withheld {_count(count, 'file', 'files')}")
     if count := coverage.get("python_syntax_errors"):
         reasons.append(f"syntax error in {_count(count, 'Python file', 'Python files')}")
@@ -626,7 +631,11 @@ def _search_function_hint(found: dict, query: str, one_shot: bool) -> Line | Non
         return None
     count = coverage.get("matched_declarations", coverage.get("matched_functions"))
     if count is None:
-        return None
+        if coverage.get("relation_files") is None or not coverage["seeded_functions"]:
+            return None
+        files = _count(coverage["relation_files"], "Python file", "Python files")
+        return Line(f"Calls were checked in {files}. Use anaconda search callers:NAME for the whole project." if one_shot
+                    else f"Calls were checked in {files}. Use /search callers:NAME for the whole project.", "muted")
     if not count:
         if methods := coverage.get("qualified_methods"):
             listed, first = ", ".join(map(_safe, methods[:_LISTED])), _safe(methods[0])
@@ -693,7 +702,7 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
     fragments += theme.render(_more_results(found, one_shot), m)
     if hint := _search_scope_hint(coverage, one_shot):
         fragments += theme.render([hint], m)
-    elif not found["results"] and not found.get("direction"):
+    if not found["results"] and not found.get("direction"):
         action = "anaconda analyze" if one_shot else "/analyze"
         fragments += theme.render([Line(f"  No matches. Try a different term or run {action}.", "muted")], m)
     if function_hint := _search_function_hint(found, query, one_shot):

@@ -371,10 +371,10 @@ def test_non_python_syntax_errors_and_limits_are_honestly_counted(repo):
     coverage = result["coverage"]
     assert coverage["python_syntax_errors"] == 1
     assert coverage["skipped"]["binary"] == 1
-    assert coverage["skipped"]["file_size"] == 1
-    assert coverage["skipped"]["file_limit"] > 0
-    assert coverage["eligible_files"] == 38
-    assert coverage["unread_files"] == 38 - coverage["read_files"]
+    # A text search reads the whole scope, also the files above the limit of a capture.
+    assert coverage["skipped"] == {"binary": 1}
+    assert coverage["eligible_files"] == 39 and coverage["read_files"] == 38
+    assert coverage["unread_files"] == 0 and coverage["candidate_results"] == 37
     assert coverage["returned_results"] == len(result["results"])
     assert coverage["omitted_results"] == coverage["candidate_results"] - len(result["results"])
     assert len(result["results"]) <= result["limits"]["results"]
