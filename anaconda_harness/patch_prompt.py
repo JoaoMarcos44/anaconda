@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 from pathlib import Path
 
 from . import patch_kind, review
-from .integrity import unique_object
+from .review_answer import parsed, strictly_parsed
 from .privacy import privacy_flags
 from .python_bindings import physical_lines
 
@@ -110,9 +109,9 @@ def build_request(request: str, target_files: dict[str, str], neighbors: dict[st
     return text
 
 
-def _json(text: str) -> dict:
+def _json(text: str, read) -> dict:
     try:
-        value = json.loads(text, object_pairs_hook=unique_object)
+        value = read(text)
     except (ValueError, RecursionError):
         raise ValueError("A resposta não contém JSON válido.") from None
     if not isinstance(value, dict):
@@ -125,7 +124,7 @@ def _block(text: str) -> dict:
     patch, separator, final = rest.partition("\n" + END)
     if not separator or END in final or final.strip():
         raise ValueError("Bloco de patch malformado ou com texto após o fim.")
-    fields = _json(header)
+    fields = _json(header, strictly_parsed)
     if set(fields) != _HEADER:
         raise ValueError("O cabeçalho do bloco tem campos diferentes do contrato.")
     return {**fields, "patch": patch + "\n"}
@@ -158,4 +157,4 @@ def extract_response(text: str) -> PatchResponse:
     starts = text.count(START)
     if starts > 1:
         raise ValueError("A resposta é ambígua: mais de um bloco de patch.")
-    return _validate(_block(text) if starts else _json(text))
+    return _validate(_block(text) if starts else _json(text, parsed))

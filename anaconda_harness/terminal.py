@@ -14,8 +14,8 @@ from pathlib import Path
 from review_ledger.models import LedgerError
 
 from . import (
-    git_cache, motion, nearby, path_completion, providers, repository_actions, source_offer, stray_input, terminal_chat, terminal_dispatch,
-    terminal_history, terminal_slice, theme,
+    git_cache, motion, nearby, path_completion, providers, repository_actions, retry_line, source_offer, stray_input, terminal_chat,
+    terminal_dispatch, terminal_history, terminal_slice, theme,
 )
 from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
@@ -45,7 +45,7 @@ from .terminal_reports import (
     _batch_hint, _show_policy, _show_privacy, _show_report, _skipped_notes, code_fragments as code_fragments,
 )
 from .terminal_views import (
-    _CANCELLED, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NEXT_CODEX, _NOTHING_SENT,
+    _CANCELLED, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NEXT_CODEX, _NOTHING_FOUND, _NOTHING_SENT,
     _NOT_KEPT, _SEND_PROMPT, _argument, _count, _doctor_screen, _doctor_verdict, _error_blocks, _fields,
     _help as _help, _numbered, _path_label, _read_reference,
     _rich, _size, _usage as _usage, _when as _when, _working, client_missing, completion_commands, restart_chat,
@@ -94,6 +94,8 @@ class Session:
     paths: tuple[str, ...] = ()
     tab_paths: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
     told_again: bool = field(default=False, init=False, repr=False, compare=False)
+    failed_line: str = field(default="", init=False, repr=False, compare=False)  # what "tente de novo" repeats
+    cancelled: bool = field(default=False, init=False, repr=False, compare=False)  # Ctrl+C stopped the present line
     tab_state: tuple | None = field(default=None, init=False, repr=False, compare=False)
     tab_filter: tuple[tuple[str, ...], tuple | None] = field(default=((), None), init=False, repr=False, compare=False)
     indexed_directory: str = field(default=".", init=False)
@@ -209,6 +211,8 @@ class Session:
             emit(*_answer_blocks(result, self.provider, self.model, first=len(self.chat.history) <= 1))
             if result.get("selected") and not confirmed and self.chat.context:  # the confirmation has already said it
                 emit(*terminal_chat.uncommitted_note(self.chat.context.revision.root, result["commit"], result["selected"]))
+        if reason := (result.get("provider_execution") or {}).get("receipt_error"):
+            emit(Note(f"A resposta está completa, mas o recibo dela não foi gravado: {reason}.", "warn"))
         self.identity_warned = self.identity_warned or inconclusive
         if privacy_flags({"answer": result["answer"]}):  # the conversation keeps no turn with a possible secret
             emit(Note(_NOT_KEPT, "info"))
@@ -425,6 +429,7 @@ class Session:
                 result = self.repository_action("audit", **settings, expected_selection=preview["selection_id"])
             self.audit_id = result.get("audit_id")
             _show_report(result, self.data_dir, self.one_shot)
+            return None if result.get("findings") else "clean"
 
     def _plan_secrets(self, settings: dict) -> None:
         """After /plano: name the planned files a possible secret would block (the local /privacidade check)."""
@@ -571,8 +576,20 @@ class Session:
 
     def execute(self, line: str):
         """Run one line. Ctrl+C cancels the running command, never the session."""
+        line = stray_input.whole_characters(line).strip()
+        if self.failed_line and retry_line.asked(line):
+            line = self.failed_line
+            emit(Line(f"Repeating: {_safe(retry_line.shown(line))}", "muted"))
+        pending = self.failed_line
+        if not (pending and line.startswith("/login")):  # a login that fails is a step of the question that waits for it
+            self.failed_line = line
         with git_cache.during(self.git_cache):
-            return self._execute(stray_input.whole_characters(line).strip())
+            result = self._execute(line)
+        if not self.cancelled:
+            # A command between the failure and the new try, such as /login, does not lose the question.
+            self.failed_line = pending if line.startswith("/") and line != pending else ""
+        self.cancelled = False
+        return result
 
     def _execute(self, line: str):
         if self.repository_choices and line.isdecimal():
@@ -621,11 +638,14 @@ class Session:
             following = (_NEXT_CODEX if self.provider == "codex" else {}).get(parsed[0], _NEXT.get(parsed[0]))
             if parsed[0] in {"/repo", "/escopo"} and not parsed[1]:
                 following = None  # It only showed the current place, with its own next step.
+            if parsed[0] == "/auditar" and result == "clean":
+                following = _NOTHING_FOUND
             if result is not False and _rich() and following:
                 emit(Line(following, "muted"))
             return result
         except KeyboardInterrupt:
             emit(Note(_CANCELLED.get(action, "Command cancelled."), "warn"))
+            self.cancelled = True
             return None
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
@@ -794,7 +814,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                         console.mark_error(not isinstance(exc, Cancelled))
                         if console.bring_back(line) and _rich() and (isinstance(exc, Cancelled) or not state.told_again):
                             state.told_again = True
-                            emit(Line("Press the up arrow to bring this text back.", "muted"))
+                            emit(Line("Press the up arrow to bring this text back." if line.startswith("/") else
+                                      "Type try again to repeat this, or press the up arrow to edit it.", "muted"))
         except EOFError:
             emit(Line("\nSession closed.", "muted"))
             return 0

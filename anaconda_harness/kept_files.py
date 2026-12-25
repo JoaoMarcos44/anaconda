@@ -1,0 +1,62 @@
+"""Keep the files of the project as they are while a patch is written, so that a failure or Ctrl+C never leaves half of it."""
+from __future__ import annotations
+
+from contextlib import suppress
+import os
+from pathlib import Path
+import time
+from typing import NamedTuple
+
+_LATE_WRITE = 0.3
+_TRIES = 5  # on Windows an antivirus or an editor can hold a file for a moment
+
+
+class _File(NamedTuple):
+    contents: bytes
+    mode: int
+
+
+class Kept:
+    def __init__(self, root: Path, changed: list[str], new: list[str]):
+        self.files = {root / path: _File((root / path).read_bytes(), (root / path).stat().st_mode) for path in changed}
+        self.new = [root / path for path in new]
+        folders = {folder for path in self.new for folder in path.parents if folder != root and folder.is_relative_to(root) and not folder.exists()}
+        self.folders = sorted(folders, key=lambda folder: len(folder.parts), reverse=True)
+        self.root = root
+
+    def put_back(self) -> list[str]:
+        """Leave each file as it was and return the paths where it was not possible. A second Ctrl+C does not stop it."""
+        for _ in range(_TRIES):
+            with suppress(KeyboardInterrupt):
+                failed = self._put_back()
+                if os.name == "nt":  # git.exe starts another program there, which can write for a moment after git.exe ended
+                    time.sleep(_LATE_WRITE)
+                    failed = self._put_back()
+                return failed
+        return self._put_back()
+
+    def _put_back(self) -> list[str]:
+        failed = [path for path, before in self.files.items() if not _tried(path, lambda path=path, before=before: _write(path, before))]
+        failed += [path for path in self.new if not _tried(path, lambda path=path: path.unlink(missing_ok=True))]
+        for folder in self.folders:
+            with suppress(OSError):
+                folder.rmdir()  # only an empty one, which the patch created
+        return [path.relative_to(self.root).as_posix() for path in failed]
+
+
+def _write(path: Path, before: _File) -> None:
+    with suppress(FileNotFoundError):
+        if path.read_bytes() == before.contents:
+            return
+    path.write_bytes(before.contents)
+    path.chmod(before.mode)
+
+
+def _tried(path: Path, action) -> bool:
+    for attempt in range(_TRIES):
+        try:
+            action()
+            return True
+        except OSError:
+            time.sleep(0.05 * (attempt + 1))
+    return False

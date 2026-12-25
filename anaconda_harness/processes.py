@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import errno
 import math
 import os
+from pathlib import Path
+import re
 import shutil
 import signal
 from queue import Empty, Queue
@@ -20,6 +22,61 @@ from .review import ProviderError
 # Windows: access denied to an entry that is being deleted, file in use, locked file, and folder that still has such an entry.
 _BUSY_FOLDER = (5, 32, 33, 145)
 _DIAGNOSTIC_BYTES = 16 * 1024
+_FOLDER = re.compile(r"anaconda-.{1,60}-p(\d{1,10})-\w{1,20}")
+_ABANDONED_SECONDS = 6 * 3600
+_swept = False
+
+
+def process_alive(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        if sys.platform.startswith("linux"):
+            try:
+                # A zombie still responds to kill(pid, 0) even though it has released the worktree.
+                state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2]
+                return not state.startswith((b"Z ", b"X "))
+            except OSError:
+                pass  # The host may not expose /proc.
+        return True
+    # Avoid os.kill(pid, 0) on Windows because it terminates the process.
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() != 87  # An invalid parameter means the process exited. Access denied implies it is alive.
+    try:
+        code = wintypes.DWORD()
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True
+        return code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _sweep() -> None:
+    """Remove the folders of a program that was killed, or whose window was closed. They can hold source code."""
+    global _swept
+    if _swept:
+        return
+    _swept, left = True, []
+    with suppress(OSError), os.scandir(tempfile.gettempdir()) as entries:
+        for entry in entries:
+            if entry.name.startswith("anaconda-") and (owner := _FOLDER.fullmatch(entry.name)) and entry.is_dir(follow_symlinks=False):
+                # A program in a container has numbers of its own, so a recent folder can have an owner that this one cannot see.
+                if time.time() - entry.stat(follow_symlinks=False).st_mtime > _ABANDONED_SECONDS and not process_alive(int(owner[1])):
+                    left.append(entry.path)
+    for path in left:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 @contextmanager
@@ -29,7 +86,8 @@ def temporary_workdir(*, prefix):
     A client that just ended or an antivirus can hold the folder for a moment, and the answer is already here. When it holds
     the folder for longer, the answer still goes on, and the folder is removed when the program ends.
     """
-    directory = tempfile.TemporaryDirectory(prefix=prefix)
+    _sweep()
+    directory = tempfile.TemporaryDirectory(prefix=f"{prefix}p{os.getpid()}-")
     try:
         yield directory.name
     finally:

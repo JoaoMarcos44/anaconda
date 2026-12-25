@@ -37,6 +37,8 @@ _NAMES = {
 _MAX_TEXT = 2000  # longer texts are answers, code or test output, never a message of ours
 _MAX_DEPTH = 3
 _GROUPED = re.compile(r"\d{1,3}(?:,\d{3})+")
+_DECIMAL = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2}")  # in a numeric hole only: elsewhere it can be a version
+_SWAPPED = str.maketrans(",.", ".,")
 _NUMBER = re.compile(r"\d[\d.,]*")
 _HOLE = re.compile(r"\{#?\}")
 _SENTENCE = re.compile(r"(?<=[.?!]) (?=\S)")
@@ -146,12 +148,13 @@ def _translated(text: str, target: str, depth: int = 0) -> str:
     if text in exact:
         return exact[text]
     if depth and target == "pt" and _GROUPED.fullmatch(text):
-        return text.replace(",", ".")
+        return text.translate(_SWAPPED)
     if depth >= _MAX_DEPTH:
         return text
     for template in templates:
         if (holes := template.holes(text)) is not None:
-            return template.target.format(*(_translated(hole, target, depth + 1) for hole in holes))
+            return template.target.format(*(hole.translate(_SWAPPED) if number and target == "pt" and _DECIMAL.fullmatch(hole) else _translated(hole, target, depth + 1)
+                                            for number, hole in zip(template.numeric, holes)))
     return text
 
 

@@ -1,12 +1,14 @@
 """Record patch states, validate transitions and verify stored patch history."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hmac
 import json
 import ntpath
 from pathlib import Path
 from uuid import uuid4
+
+from review_ledger.models import LedgerError
 
 from .integrity import merkle
 from .ledger_store import _create_tables, _has_table, _json, _missing, _now, _store
@@ -185,8 +187,9 @@ def patch_attempt(data_dir: Path, *, commit_base: str, request_sha256: str, diff
     try:
         yield patch_id
     except BaseException as exc:
-        transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO",
-                           reason=f"erro: {type(exc).__name__}")
+        with suppress(LedgerError, OSError):  # the first failure tells the person more
+            transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO",
+                             reason=f"erro: {type(exc).__name__}")
         raise
     if transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO",
                           reason="tentativa encerrada sem desfecho") is not None:

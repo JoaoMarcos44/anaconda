@@ -1,7 +1,7 @@
 """Prepare and validate a patch, then apply it after human review."""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, replace
 import hashlib
 import keyword
@@ -14,8 +14,10 @@ import unicodedata
 
 from . import lazy_re as re
 from . import engineering_context, name_definitions, patch_kind, plain_names, providers, question_focus, scope_lookup, snapshot, word_ranking
+from .kept_files import Kept
 from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
 from .ledger_patches import record_verification
+from .ledger_store import patiently
 from .locking import audit_lock
 from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_request
 from .patching import Limits, Validation, _git_path, _invalid_path, _protected, applied_reasons, validate_patch
@@ -652,8 +654,8 @@ def _implement_locked(preparation: Preparation, provider: str, model: str, blue:
         fields = {"diff_sha256": _sha(diff)} if diff else {}
         if state == "VALIDADO":
             fields["files"] = _diff_files(diff)
-        transition_patch(data_dir, patch_id, state, provider_receipt=reply.execution, outcomes=outcomes,
-                           reason="; ".join(reasons)[:2000] or None, **fields)
+        patiently(lambda: transition_patch(data_dir, patch_id, state, provider_receipt=reply.execution, outcomes=outcomes,
+                                           reason="; ".join(reasons)[:2000] or None, **fields))
     return Result(patch_id, state, tuple(reasons), diff, response, extras.get("testes"))
 
 
@@ -709,12 +711,22 @@ def _head(root: Path) -> str:
     return result.output.strip()
 
 
+def _closed(patch_id: str, state: str) -> str:
+    """Why a patch that is not waiting for a decision cannot be tested, applied or discarded."""
+    if state == "APLICADO":
+        return "Este patch já foi aplicado ao projeto. Confira com git diff."
+    if state == "DESCARTADO":
+        return "Este patch já foi descartado. Peça outro com /implementar."
+    return f"Este patch foi rejeitado e não pode ser aplicado. Veja o motivo com /patches {short_id(patch_id)}." if state == "REJEITADO" else (
+        "Este patch não recebeu uma resposta do modelo. Peça outro com /implementar.")
+
+
 def validated_diff(data_dir: Path, patch_id: str) -> tuple[dict, str]:
     """Recheck the record seal and diff SHA-256 for a validated patch."""
     record = patch_record(data_dir, patch_id)
     verify_patch(record)
     if record["estado"] != "VALIDADO":
-        raise ValueError(f"Só patches VALIDADO podem ser aplicados; este está {record['estado']}.")
+        raise ValueError(_closed(patch_id, record["estado"]))
     diff = (record["desfechos"] or {}).get("diff")
     if not isinstance(diff, str) or not diff or _sha(diff) != record["diff_sha256"]:
         raise ValueError("Falha de integridade: o diff registrado diverge do sha256 validado.")
@@ -764,11 +776,8 @@ def _parts(root: Path, files: list[str], existing: list[str], diff: str) -> list
 _APPLY = ("apply", "--whitespace=nowarn")
 
 
-def _undone(root: Path, parts: list[_Part]) -> bool:
-    return all([_git(root, [*part.options, *_APPLY, "-R", "-"], part.diff.encode("utf-8")).code == 0 for part in parts])
-
-
-def _check_tree(root: Path, extra: list[str], existing: list[str]) -> None:
+def _check_tree(root: Path, extra: list[str], existing: list[str]) -> list[str]:
+    """Return the files with local changes. Refuse the ones whose changes Git does not report."""
     if existing:
         # Git reports no change in a file with these flags, so its local edits would mix with the patch.
         flags = _git(root, ["ls-files", "-v", "-z", "--", *existing])
@@ -780,10 +789,49 @@ def _check_tree(root: Path, extra: list[str], existing: list[str]) -> None:
                              "Nada foi aplicado.")
         clean = _git(root, [*extra, "diff", "--quiet", "HEAD", "--", *existing])
         if clean.code == 1:
-            raise ValueError("Arquivos tocados pelo patch têm alterações locais; faça commit ou stash antes. "
-                             "Nada foi aplicado.")
+            names = set(_git(root, [*extra, "diff", "--name-only", "-z", "HEAD", "--", *existing]).output.split("\0")) - {""}
+            # With a warning of Git in the output, all of them count as changed.
+            return [path for path in existing if path in names] if names and names <= set(existing) else existing
         if clean.code != 0 or clean.timed_out:
             raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
+    return []
+
+
+def _written_by_patch(root: Path, commit: str, diff: str, paths: list[str]) -> bool:
+    """Whether these files are exactly what the patch writes: an earlier application ended before its record."""
+    def contents(path: Path) -> bytes:
+        return path.read_bytes().replace(b"\r\n", b"\n")
+
+    for path in paths:  # the usual case is an edit of the person, and it does not need a copy of the project
+        added = {line[1:].rstrip("\r").encode("utf-8") for line in _blocks_of(diff, [path]).split("\n") if line.startswith("+") and not line.startswith("+++ ")}
+        try:
+            if not added <= set(contents(root / path).split(b"\n")):
+                return False
+        except OSError:
+            return False
+    with with_worktree(root, commit) as worktree:
+        applied = apply_patch(worktree, _blocks_of(diff, paths))
+        return applied.code == 0 and not applied.timed_out and all(contents(root / path) == contents(worktree / path) for path in paths)
+
+
+def _named(paths: list[str]) -> str:
+    return ", ".join([*paths[:5], *(["…"] if len(paths) > 5 else [])])
+
+
+def files_to_write(root: Path, record: dict, diff: str) -> tuple[list[str], list[str]]:
+    """The files of the patch that exist and the new ones, without those that an interrupted application already wrote.
+
+    Refuse a project whose files have other local changes.
+    """
+    files = list(record["arquivos"])
+    existing = _existing_in_head(root, files)
+    changed = [path for part in _parts(root, files, existing, diff) for path in _check_tree(root, part.options, part.existing)]
+    present = [path for path in files if path not in existing and (root / path).exists()]
+    if (written := [*changed, *present]) and not _written_by_patch(root, record["commit_base"], diff, written):
+        if changed:
+            raise ValueError(f"O patch muda arquivos com alterações locais suas: {_named(changed)}. Faça commit ou stash antes. Nada foi aplicado.")
+        raise ValueError(f"O patch cria arquivos que já existem no projeto: {_named(present)}. Mova ou remova antes. Nada foi aplicado.")
+    return [path for path in existing if path not in written], [path for path in files if path not in existing and path not in written]
 
 
 def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | None = None) -> dict:
@@ -793,34 +841,29 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
         root = repository_root(repo)
         if _head(root) != record["commit_base"]:
             raise ValueError("O HEAD mudou desde a validação. Revalide com /implementar antes de aplicar.")
-        files = list(record["arquivos"])
-        existing = _existing_in_head(root, files)
-        parts = _parts(root, files, existing, diff)
-        for part in parts:
-            _check_tree(root, part.options, part.existing)
-        if any((root / c).exists() for c in files if c not in existing):
-            raise ValueError("Arquivos novos do patch já existem na árvore; mova-os ou remova-os antes. "
-                             "Nada foi aplicado.")
-        for check in (["--check"], []):
-            for number, part in enumerate(parts):
-                done = _git(root, [*part.options, *_APPLY, *check, "-"], part.diff.encode("utf-8"))
-                if done.code != 0 or done.timed_out:
-                    if not check and not _undone(root, parts[:number]):
-                        raise ValueError("git apply parou no meio e desfazer a primeira parte falhou; revise com git diff.")
-                    raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
+        existing, new = files_to_write(root, record, diff)
+        files = [*existing, *new]
+        parts = _parts(root, files, existing, _blocks_of(diff, files)) if files else []
+        fields = {"outcomes": {**(record["desfechos"] or {}), **verification}} if verification else {}
+        kept = Kept(root, existing, new)
         try:
-            fields = ({"outcomes": {**(record["desfechos"] or {}), **verification}}
-                      if verification else {})
-            record = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
+            for check in (["--check"], []):
+                for part in parts:
+                    done = _git(root, [*part.options, *_APPLY, *check, "-"], part.diff.encode("utf-8"))
+                    if done.code != 0 or done.timed_out:
+                        raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
+            applied = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
+            if applied is None:
+                raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
         except BaseException as exc:
-            if not _undone(root, parts):
-                exc.add_note("A aplicação não pôde ser desfeita automaticamente; revise com git diff.")
+            if isinstance(exc, KeyboardInterrupt):
+                with suppress(Exception, KeyboardInterrupt):
+                    if (complete := patch_record(data_dir, patch_id))["estado"] == "APLICADO":
+                        return complete  # Ctrl+C came when everything was already done
+            if failed := kept.put_back():
+                raise ValueError(f"A aplicação parou no meio e estes arquivos não voltaram ao que eram: {', '.join(failed)}. Revise com git diff.") from exc
             raise
-        if record is None:
-            if not _undone(root, parts):
-                raise ValueError("O estado do patch mudou durante a aplicação e desfazê-la falhou; revise com git diff.")
-            raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
-        return record
+        return applied
 
 
 def discard(data_dir: Path, patch_id: str) -> dict:
@@ -828,5 +871,5 @@ def discard(data_dir: Path, patch_id: str) -> dict:
         record = transition_patch(data_dir, patch_id, "DESCARTADO", expected_state="VALIDADO")
         if record is None:
             state = patch_record(data_dir, patch_id)["estado"]
-            raise ValueError(f"Só patches VALIDADO podem ser descartados; este está {state}.")
+            raise ValueError(_closed(patch_id, state))
     return record

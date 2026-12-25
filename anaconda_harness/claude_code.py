@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 import time
 
-from .executables import install_command, select, verified
+from . import motion
+from .executables import crashed, install_command, select, verified
 from .circuit_breaker import CircuitBreaker
 from .provenance import Reply, begin, finish, session
 from .privacy import display_path
@@ -74,7 +75,7 @@ def _model(reply, value, requested, *, observed=True):
     if value != requested:
         if observed:
             reply.execution["identity_status"] = "mismatch"
-        raise ProviderError("model_mismatch", "O modelo informado pelo Claude Code difere do solicitado. Revisão interrompida.")
+        raise ProviderError("model_mismatch", f"O Claude Code respondeu com o modelo {value}, e não com o que você pediu. A resposta foi descartada. Use /modelo {value} para aceitar esse modelo.")
 
 
 def _back_at(info) -> str:
@@ -107,7 +108,7 @@ def _refusal(event):
             or event.get("type") in ("model_refusal_no_fallback", "model_refusal_fallback")):
         raise ProviderError("provider_refusal", "O Claude Code informou uma recusa de conteúdo.")
     if code == 401 or kind in ("authentication_failed", "authentication_error", "cloud_credential_error"):
-        raise ProviderError("authentication_rejected", "O Claude Code recusou a autenticação. Confira claude auth status.")
+        raise ProviderError("authentication_rejected", "O Claude recusou a autenticação. Rode claude auth login em um terminal e tente de novo.")
     if code == 403 or kind in ("oauth_org_not_allowed", "model_not_found", "account_on_hold", "permission_error"):
         raise ProviderError("access_rejected", "A conta do Claude não tem acesso a este modelo ou recurso. Use /modelos para escolher outro.")
     if kind == "billing_error":
@@ -209,6 +210,9 @@ def _read_events(stream, requested, reply, *, retries=0):
                 raise _limited(_back_at(info))
             continue
         if retries and kind == "system" and event.get("subtype") == "api_retry" and event.get("error_status") not in (401, 403):
+            attempt, attempts = event.get("attempt"), event.get("max_retries")
+            if type(attempt) is int and type(attempts) is int and 0 < attempt <= attempts < 100:
+                motion.reconnecting("Claude Code", attempt, attempts)
             continue  # the client waits and asks again by itself. The result tells whether it worked.
         if kind in ("system", "model_refusal_no_fallback", "model_refusal_fallback"):
             _refusal(event)
@@ -227,6 +231,7 @@ def _read_events(stream, requested, reply, *, retries=0):
                 reply.execution["reported_model"] = last_model if last_text is not None else None
             completed = True
         elif kind == "assistant":
+            motion.reconnecting("Claude Code")
             message = event.get("message")
             if isinstance(message, dict):
                 _usage(reply, message.get("usage"), "assistant_message")
@@ -280,7 +285,18 @@ def _read_events(stream, requested, reply, *, retries=0):
         elif kind != "system":
             raise ProviderError("invalid_response", "Evento fora da revisão textual do Claude Code.")
     if not completed:
-        raise ProviderError("incomplete_response", "O Claude Code encerrou sem um resultado final.")
+        raise _Unfinished("incomplete_response", "O Claude Code encerrou sem um resultado final.")
+
+
+class _Unfinished(ProviderError):
+    """The events ended without a result. The exit code and what the client wrote for the terminal can say why."""
+
+
+def _read_or_ask_why(stream, requested, reply, retries):
+    try:
+        _read_events(stream, requested, reply, retries=retries)
+    except _Unfinished as error:
+        return error
 
 
 def _version(stream):
@@ -337,7 +353,7 @@ def _auth_metadata(stream):
 
 def _status_error(code):
     if code == 1:
-        return ProviderError("authentication_rejected", "O Claude Code não confirmou o login. Use claude auth status.")
+        return ProviderError("authentication_rejected", "O Claude Code está sem login. Rode claude auth login em um terminal e tente de novo.")
     return ProviderError("provider_error", "O cliente não conseguiu consultar a autenticação local.")
 
 
@@ -355,8 +371,20 @@ def _check_auth(argv, cwd, deadline, execution, *, enforce=True):
             or any(name.upper() in _ROUTE_NAMES for name in os.environ))
     execution["auth_route_compatible"] = not incompatible and execution["auth_method"] != "none"
     if incompatible and enforce:
-        raise ProviderError("access_rejected", "O cliente não confirmou uma assinatura pessoal compatível. "
-                            "Consulte anaconda login claude-code para conferir a modalidade e o plano informados.")
+        raise ProviderError("access_rejected", _incompatible(execution))
+
+
+def _incompatible(execution) -> str:
+    """What stops the personal subscription. Only the name of a variable is shown."""
+    if route := next((name for name in os.environ if name.upper() in _ROUTE_NAMES), ""):
+        removal = f"Remove-Item Env:{route}" if os.name == "nt" else f"unset {route}"
+        return (f"A variável {route} deste terminal desvia o Claude Code da sua assinatura pessoal. Nada foi enviado. Feche o ANACONDA, rode {removal} e abra de novo. "
+                "Se você quer usar uma chave ou conta comercial, defina ANACONDA_CLAUDE_AUTH_MODE=client.")
+    if execution.get("logged_in") is not True or execution["auth_method"] != "claude.ai" or execution.get("auth_provider") != "firstParty":
+        return "O Claude Code não está usando o login da sua assinatura pessoal. Nada foi enviado. Rode claude auth login em um terminal e tente de novo."
+    if plan := execution.get("observed_plan"):
+        return f"O Claude Code informou o plano {plan}, e o ANACONDA espera uma assinatura pessoal Pro, Max ou Ultra. Nada foi enviado. Para usar uma conta comercial, defina ANACONDA_CLAUDE_AUTH_MODE=client."
+    return "O Claude Code não informou o plano da sua assinatura pessoal. Nada foi enviado. Confira com claude auth status em um terminal."
 
 
 def authentication_status():
@@ -374,7 +402,7 @@ def _exit_error(code: int, output: str) -> ProviderError:
     """The error for a client that ended before any answer, from what it wrote for the terminal. The text is not kept."""
     if re.search(r"(?i)unknown option|unknown command|invalid value", output):
         return ProviderError("client_outdated", f"Esta versão do Claude Code não aceita uma opção que o ANACONDA usa. Rode {install_command('Claude Code')} em um terminal e tente de novo.")
-    return ProviderError("provider_error", f"Claude Code terminou com código {code} ou com entrada interrompida.")
+    return crashed("Claude Code", code) or ProviderError("provider_error", f"Claude Code terminou com código {code} ou com entrada interrompida.")
 
 
 def complete(prompt: str, model: str, *, authorized: bool = False, retries: int = 0) -> Reply:
@@ -406,7 +434,9 @@ def complete(prompt: str, model: str, *, authorized: bool = False, retries: int 
                 raise ProviderError("timeout", "Claude Code excedeu o limite de execução.")
             with _BREAKER.call():
                 reply.execution["provider_calls"] = 1
-                _capture(args, cwd, data, lambda stream: _read_events(stream, model, reply, retries=retries), deadline, env=_isolated_env(), diagnose=_exit_error)
+                unfinished = _capture(args, cwd, data, lambda stream: _read_or_ask_why(stream, model, reply, retries), deadline, env=_isolated_env(), diagnose=_exit_error)
+                if unfinished is not None:
+                    raise unfinished
                 return finish(reply, model)
     except OSError:
         error = ProviderError("transport_error", "Falha local ao acessar o cliente Claude Code ou a sua saída.")

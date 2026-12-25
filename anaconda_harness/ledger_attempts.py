@@ -10,7 +10,7 @@ from uuid import uuid4
 from review_ledger.models import LedgerError
 
 from .integrity import merkle
-from .ledger_store import _create_tables, _has_table, _json, _missing, _object, _store
+from .ledger_store import _create_tables, _has_table, _json, _missing, _object, _store, patiently
 from .privacy import display_path
 from .provenance import failure_category, identity
 from .review import ProviderError
@@ -116,9 +116,17 @@ def conversation_receipt(data_dir, *, provider, model, commit, selection_id):
         if record["state"] != "started":
             record.update(provider_execution=execution, finished_at=datetime.now(timezone.utc).isoformat())
             record["receipt_seal"] = _receipt_seal(receipt_id, record, record)
-            with store.connect() as conn, store.transaction(conn):
-                store._checked_version(conn)
-                conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?", (_json(record), receipt_id))
+            contents = _json(record)
+
+            def save_receipt():
+                with store.connect() as conn, store.transaction(conn):
+                    store._checked_version(conn)
+                    conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?", (contents, receipt_id))
+            try:
+                patiently(save_receipt)
+            except (LedgerError, OSError, KeyboardInterrupt) as failure:
+                # The answer, or the failure of the provider, is worth more than its receipt, which stays open in the history.
+                execution["receipt_error"] = getattr(failure, "reason", "o histórico local não respondeu")
 
 
 @contextmanager
@@ -143,6 +151,8 @@ def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: s
             _finish_open_attempt(store, attempt_id, started_at, execution, started, state, exc,
                                  unknown_elapsed=isinstance(exc, (SystemExit, GeneratorExit)))
         except (OSError, LedgerError) as journal_error:
+            if isinstance(exc, (ProviderError, KeyboardInterrupt)) or getattr(exc, "code", "") in ("storage_busy", "storage_error"):
+                raise exc from None  # it tells the person more than the history that did not respond
             raise RuntimeError("O desfecho da tentativa não pôde ser gravado. Consulte --attempts.") from journal_error
         raise
     else:

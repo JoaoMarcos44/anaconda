@@ -361,6 +361,8 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
                     print("ANACONDA: " + tr(f"alterações sem commit que não foram enviadas: {', '.join(map(display_path, changed[:5]))}"),
                           file=sys.stderr)
             print_answer(result["answer"])
+            if reason := result.get("provider_execution", {}).get("receipt_error"):
+                print("ANACONDA: " + tr(f"A resposta está completa, mas o recibo dela não foi gravado: {reason}."), file=sys.stderr)
             if question is not None and args.repo is None and source_offer.about_the_code(
                     GitScope(Path.cwd(), ".", args.ledger_dir), question):
                 print("ANACONDA: " + tr("O código não foi com a pergunta. Para incluí-lo, acrescente --repo . --scope . --authorized."),

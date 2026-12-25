@@ -7,13 +7,13 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import claude_code, cli_views, codex, motion, terminal_history, theme
+from . import claude_code, cli_views, codex, motion, retry_line, terminal_history, theme
 from .project_graph import module_graph
 from .claims import claim_graph
 from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_param
 from .conversation import Conversation, MAX_PAIRS
 from .display import repository_hint, safe_text as _safe
-from .i18n import ENVIRONMENT, choose, language, say, word
+from .i18n import ENVIRONMENT, choose, language, say, usage, word
 from .inspection import repository_report
 from .languages import filter_argument
 from .ledger import recent_attempts
@@ -47,11 +47,13 @@ def _codex_login_ready(session: Session) -> None:
     if session.one_shot:
         command = "anaconda --console models"
     elif session.provider == "codex":
-        command = "/models"
+        command = usage("/models")
     else:
         command = "/provider codex and then /models"
     emit(Note("Codex confirmed the local ChatGPT login.", "ok"),
          Line(f"To choose an OpenAI model, use {command}.", "muted"))
+    if session.failed_line and not session.failed_line.startswith("/login"):
+        emit(Line(f"Type try again to repeat: {_safe(retry_line.shown(session.failed_line))}", "muted"))
 
 
 def _login(session: Session, arg):
@@ -509,7 +511,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     elif command == "/buscar":
         _search(session, arg)
     elif command in {"/plano", "/auditar", "/comparar"}:
-        session.audit(command, arg, authorized=authorized)
+        return session.audit(command, arg, authorized=authorized)
     elif command in {"/analisar", "/fatiar"}:
         if analysis := session.local_analysis(command, arg):
             from .rule_scope import show

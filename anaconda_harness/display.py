@@ -5,7 +5,7 @@ import sys
 import unicodedata
 
 from . import lazy_re as re
-from .i18n import tr
+from .i18n import language, tr
 
 
 def safe_text(value: object, *, keep_newlines: bool = False) -> str:
@@ -30,10 +30,11 @@ def readable(value: object) -> str:
 
 
 def kilobytes(number: int) -> str:
-    """``4,2 KB`` (``32 KB`` when round); below 1000, ``N bytes``."""
+    """``4,2 KB``, ``4.2 KB`` in English (``32 KB`` when round); below 1000, ``N bytes``."""
     if number < 1000:
         return f"{number} bytes"
-    return f"{number / 1000:.1f}".removesuffix(".0").replace(".", ",") + " KB"
+    shown = f"{number / 1000:.1f}".removesuffix(".0")
+    return f"{shown if language() == 'en' else shown.replace('.', ',')} KB"
 
 
 _GIT_ERRORS = {
@@ -124,8 +125,10 @@ _NO_WHOLE_ANSWER = {
                      "O Claude Code encerrou sem um resultado final.", "O Claude Code não concluiu a revisão textual."), "Claude Code"),
 }
 # What a failure of the client suggests in the console, and the same step in the shell.
-_IN_SHELL = (("use /provedor claude-code.", "use --provider claude-code."), ("Use /modelos para", "Use anaconda modelos para"),
-             ("Use /limpar para recomeçar a conversa ou diminua /orcamento.", "Diminua --budget-bytes."))
+_IN_SHELL = (("Use /modelo ", "Use --model "), ("use /provedor claude-code.", "use --provider claude-code."), ("Use /modelos para", "Use anaconda modelos para"),
+             ("Use /limpar para recomeçar a conversa ou diminua /orcamento.", "Diminua --budget-bytes."),
+             ("Use /login sign-in to try again.", "Run anaconda login sign-in again."), ("Use /login device to try again.", "Run anaconda login device again."),
+             ("Try again with /login sign-in, or use /login device to sign in with a code.", "Run anaconda login sign-in again, or anaconda login device to sign in with a code."))
 _LOGIN_HINT = re.compile(r"Use /login entrar[^.]*\.")
 _CHECKSUM = "O executável de Codex difere do checksum esperado."
 _CHECKSUM_NOTE = " Comum após atualizar o Codex. Nada foi enviado."
@@ -199,7 +202,9 @@ def repository_hint(repo, *, console: bool) -> str | None:
 
 _FILE_ERROR = re.compile(r"""\[(?:Errno|WinError) (\d+)\] ([^:]+): (?:'|")(.+)(?:'|")""")
 _FILE_ERRORS = {errno.ENOENT: "File not found", errno.EACCES: "Permission denied", errno.EISDIR: "This is a folder, not a file",
-                errno.ENOTDIR: "A part of this path is not a folder"}
+                errno.ENOTDIR: "A part of this path is not a folder", errno.ENOSPC: "The disk is full", errno.EROFS: "The disk is read-only"}
+_WINDOWS_ERRORS = {2: "File not found", 3: "File not found", 5: "Permission denied", 19: "The disk is read-only", 32: "Another program is using this file",
+                   33: "Another program is using this file", 39: "The disk is full", 112: "The disk is full", 206: "This path is too long for Windows"}
 
 
 def human_error(text: str, **options) -> str:
@@ -240,8 +245,8 @@ def source_error(text: str, *, console: bool, repo=None, conversation: bool = Fa
         from .snapshot import MAX_TREE_BYTES, MAX_TREE_ENTRIES
         limit = MAX_TREE_ENTRIES if text.endswith("entry limit") else f"{MAX_TREE_BYTES // (1024 * 1024)} MB de nomes"
         return _TOO_MANY.format(limit=limit, scope="/escopo" if console else "--scope")
-    if (match := _FILE_ERROR.fullmatch(text)) and int(match[1]) in _FILE_ERRORS:
-        return f"{_FILE_ERRORS[int(match[1])]}: {match[3]}"
+    if (match := _FILE_ERROR.fullmatch(text)) and (known := (_WINDOWS_ERRORS if text.startswith("[Win") else _FILE_ERRORS).get(int(match[1]))):
+        return f"{known}: {match[3]}"
     text = _SCOPE_HINT[console] if text in _SCOPE_ERRORS else _GIT_ERRORS.get(text, text)
     text = _provider_error(text, console=console, context=context)
     if not console and text == "Unknown command. Use /help to see commands.":
