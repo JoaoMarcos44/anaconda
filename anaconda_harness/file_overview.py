@@ -123,6 +123,11 @@ def _outline(path, source, spans, terms):
     return _Outline(path, lines, sorted(base), bodies, code)
 
 
+# (whole functions or lines in the sources / all of them) follows each file.
+SIGNATURES = "nem todas as funções destes arquivos vão inteiras, e das outras vai só a assinatura"
+PARTIAL = "só uma parte das linhas destes arquivos"
+
+
 def select(revision, files, budget, question):
     """The outline of the files with the whole functions that fit, or None when not even the outline does."""
     if budget < _MIN_BUDGET or not files:
@@ -160,7 +165,7 @@ def select(revision, files, budget, question):
 
 def _notes(found, whole, rows):
     """What each file leaves out, for the model and for the confirmation."""
-    lines = []
+    signatures, parts = [], []
     for outline in found:
         shown = envelope.escape(display_path(outline.path))
         functions = sum(body.function for body in outline.bodies)
@@ -168,9 +173,14 @@ def _notes(found, whole, rows):
         code = len(rows[outline.path] & outline.code)
         outside = {n for body in outline.bodies if not body.function for n in body.lines} | {*outline.base}
         if sent < functions and rows[outline.path].issuperset(outside):
-            lines.append(f"arquivo maior que o orçamento, {sent} de {functions} funções inteiras e as outras só "
-                         f"pela assinatura: {shown}")
+            signatures.append((shown, sent, functions))
         elif code < len(outline.code):
-            lines.append(f"arquivo maior que o orçamento, {code} de {len(outline.code)} linhas nas fontes: {shown}")
-    return "\n".join(lines)
+            parts.append((shown, code, len(outline.code)))
+    if len(found) == 1:
+        return "\n".join([f"arquivo maior que o orçamento, {sent} de {functions} funções inteiras e as outras só pela assinatura: {shown}"
+                          for shown, sent, functions in signatures]
+                         + [f"arquivo maior que o orçamento, {code} de {total} linhas nas fontes: {shown}" for shown, code, total in parts])
+    # A line for each of many files takes room from the code, and hides the rest of the confirmation.
+    return "\n".join(f"{title}: {', '.join(f'{shown} ({sent}/{total})' for shown, sent, total in rows)}"
+                     for title, rows in ((SIGNATURES, signatures), (PARTIAL, parts)) if rows)
 

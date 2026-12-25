@@ -8,13 +8,14 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import dependency_context, project_context, repository_discovery, scope_lookup, snapshot, word_ranking
+from . import dependency_context, document_context, folder_context, howto_context, project_context, repository_discovery, scope_lookup, snapshot, word_ranking
 from .conversation import GitScope
 from .development_intent import named_repository
 from .name_definitions import readable
+from .path_spelling import in_scope
 from .question_changes import asked_changes
 from .question_focus import named_words
-from .question_target import _SOURCE_SUFFIXES, _question_target
+from .question_target import _SOURCE_SUFFIXES, _question_target, posix_paths
 from .question_usage import _folded, asked_usage
 from .theme import Line
 
@@ -80,23 +81,27 @@ def _declared(index, names) -> bool:
 
 def about_the_code(source: GitScope, question: str) -> bool:
     """Whether the question asks about changes, a file or a name that this repository has."""
+    if "\\" in question:
+        question = posix_paths(question, lambda name: in_scope(source.revision(), name))
     changes, usage = asked_changes(question), asked_usage(question)
     try:
         paths, functions = _question_target(question)
         names = tuple(functions) or named_words(question, _SOURCE_SUFFIXES) or ((usage[0],) if usage else ())
-        whole = changes or not (paths or names) and (_THE_PROJECT.search(_folded(question)) or _about_the_project(question))
-        links = dependency_context.asked(question, next(iter(paths), ""))
-        if not (whole or paths or names or links or _ASKS.match(_folded(question))):
+        whole = changes or not (paths or names) and (
+            _THE_PROJECT.search(_folded(question)) or _about_the_project(question) or howto_context.asked_firmly(question))
+        links, folders = dependency_context.asked(question, next(iter(paths), "")), folder_context.asked(question)
+        documents = document_context.asked(question)
+        if not (whole or paths or names or links or folders or documents or _ASKS.match(_folded(question))):
             return False
         revision = source.revision()
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
             return False
-        if whole or links and links.kind == "cycles":
+        if whole or links and links.kind == "cycles" or documents and document_context.paths(revision, question):
             return True
         index = snapshot.inventory(revision.location, revision.scope, permits=revision.policy.includes)
         cited = [str(path).replace("\\", "/").removeprefix("./") for path in paths]
         return (any(path == name or path.endswith("/" + name) for name in cited for path in index.resolution_paths)
-                or _declared(index, names) or not (paths or functions) and _by_words(index, question))
+                or folders and bool(folder_context.folders(readable(index), question)[0]) or _declared(index, names) or not (paths or functions) and _by_words(index, question))
     except (ValueError, OSError):
         return False  # Outside a repository, or a question that the usual route refuses with its own message.
 

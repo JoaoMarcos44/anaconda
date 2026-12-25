@@ -145,7 +145,7 @@ def _module_name(path):
     return file.parent.name if file.stem in {"__init__", "index", "mod", "lib"} and file.parent.name else file.stem
 
 
-def _key_files(index, known, permits):
+def key_files(index, known, permits):
     """The entry points and the files that most others import or that join the most of them, the shallow ones first."""
     signals = _signals(index, known, permits)
 
@@ -176,8 +176,8 @@ def _folders(paths):
     return f"{_FOLDERS_NOTE}{', '.join(rows)}{more}"
 
 
-def _readme(revision, limit):
-    """(path, {line: text}) with the beginning of the README of the project, when the policy allows it."""
+def _readme(revision, limit, first=()):
+    """(path, {line: text}) with these lines and the beginning of the README of the project, when the policy allows it."""
     path = "README.md"
     if revision.scope not in {".", ""} or not revision.policy.includes(path):
         return None
@@ -188,8 +188,9 @@ def _readme(revision, limit):
         return None
     if source is None or privacy_flags({path: source}):
         return None
-    rows, used = {}, 0
-    for number, line in enumerate(physical_lines(source), 1):
+    rows, used, lines = {}, 0, physical_lines(source)
+    for number in dict.fromkeys([*first, *range(1, len(lines) + 1)]):
+        line = lines[number - 1]
         text = line.strip()
         if not text or len(line) > _MAX_LINE or re.match(r"(?:\[?!\[|<(?:img|a|p|div|picture|source|br|/)|\[[^\]]+\]:)", text):
             continue  # badges, pictures and link targets
@@ -197,7 +198,7 @@ def _readme(revision, limit):
         if used > limit:
             break
         rows[number] = line
-    return (path, rows) if rows else None
+    return (path, dict(sorted(rows.items()))) if rows else None
 
 
 def review_files(index, paths):
@@ -211,17 +212,17 @@ def small(index, budget):
     return len(index.entries) < _FEW or not index.size_limits and sum(entry.size for entry in index.entries.values()) <= budget
 
 
-def overview(index, revision, budget, question):
-    """The README, the folders and the outline of the key files, or None when they cannot be read."""
+def overview(index, revision, budget, question, *, first=()):
+    """The README, the folders and the outline of the key files, or None when they cannot be read. `first` has lines of the README."""
     known = readable(index)
     paths = list(known)
     try:
-        note, readme = _folders(paths), _readme(revision, int(budget * _README_SHARE))
+        note, readme = _folders(paths), _readme(revision, int(budget * _README_SHARE), first)
         data, rows = "", ()
         if readme:
             data = chat_context._numbered_source("documento do projeto", {"path": readme[0], "lines": sorted(readme[1].items())})
             rows = ((readme[0], tuple(sorted(readme[1]))),)
-        files, chosen = {}, _key_files(index, known, revision.policy.includes)[:4 * _KEY_FILES]
+        files, chosen = {}, key_files(index, known, revision.policy.includes)[:4 * _KEY_FILES]
         if large := [path for path in chosen[:_KEY_FILES] if known[path].size > MAX_EXCERPT_FILE_BYTES]:
             note += f"\narquivos centrais grandes demais para as fontes: {', '.join(map(envelope.escape, large))}"
         room = budget - len(note.encode("utf-8")) - len(data.encode("utf-8")) - 2

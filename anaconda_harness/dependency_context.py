@@ -122,6 +122,7 @@ def select(index, revision, budget, question, cited=""):
 
 def both(repo, scope, data_dir, name) -> dict:
     """The two directions of one file, for the screen: {path, importers: [(path, lines)], imports: [path]}."""
+    name = name.replace("\\", "/")
     root = snapshot.repository_root(repo)
     policy = policy_for(data_dir, root)
     if not policy.includes(snapshot._scope(scope)):
@@ -202,7 +203,8 @@ def _target(known, name):
 
 def _candidates(known, name):
     folder, name = name.endswith("/"), name.strip("/").removeprefix("./")
-    exact = [path for path in known if path == name] or [path for path in known if f"/{path}".endswith("/" + name)]
+    exact = [path for path in known if path == name] or [path for path in known if f"/{path}".endswith("/" + name)] or (
+        [path for path in known if f"/{path}".casefold().endswith("/" + name.casefold())] if PurePosixPath(name).suffix else [])
     if not exact and "/" not in name:
         exact = [path for path in known if name in {_title(path), PurePosixPath(path).stem} and PurePosixPath(path).suffix.casefold() in {".py", *import_links.SUFFIXES}]
         exact = [path for path in exact if not review_order.is_test(path)] or exact

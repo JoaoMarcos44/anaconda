@@ -139,11 +139,53 @@ def _odd_word(question, position, end):
     return next((word for word in _WORD.finditer(question, position, end) if _ODD.search(word[0])), None)
 
 
+# `src\\web\\a.py`, between spaces, quotes or the end of the sentence. `C:\\x.py`, `a\\b.py:10` and `a.py,b.py` have rules of their own.
+_WINDOWS_PATH = re.compile(r"(?<![\w\\/:.,$%?*<>|&=~@+-])(?:\.{1,2}\\)*[\w@.+-]*\w(?:\\[\w@.+-]+)*\\?(?=[.?!)]*(?:[,;:]?\s|$|[`\"']))")
+_FOLDER_WORD = re.compile(r"(?i)(?:\b(?:pasta|diret[oó]rio|pacote|m[oó]dulo|folder|directory|package|module|carpeta|paquete)s?[ \t]+[`\"']?|\\)$")
+
+
+def posix_paths(question, exists):
+    """The question with `/` in the paths written as in Windows. Only the selection of the sources reads this copy.
+
+    A regular expression, a namespace of PHP and `a\\nb` also have a backslash, so only the path of a source, a folder
+    of the scope and what the question calls a folder change.
+    """
+    if "\\" not in question:
+        return question
+
+    def changed(match):
+        path = match[0].replace("\\", "/")
+        if "/" not in path:
+            return match[0]
+        if re.search(r"[@+]", path) and not exists(path.removeprefix("./")):
+            return match[0]  # with one of these characters, only the whole name of a file or folder counts
+        known = PurePosixPath(path.rstrip("./")).suffix.casefold() in _SOURCE_SUFFIXES or path.endswith("/")
+        return path if known or _FOLDER_WORD.search(match.string, 0, match.start()) or exists(f"{path.rstrip('/').removeprefix('./')}/") else match[0]
+
+    def quoted(match):
+        text = next(part for part in match.groups() if part)
+        path = text.replace("\\", "/")
+        if path == text or re.match(r"[A-Za-z]:|/|.*:\d+$", path, re.DOTALL):
+            return match[0]
+        return match[0].replace(text, path) if PurePosixPath(path).suffix.casefold() in _SOURCE_SUFFIXES or exists(path.rstrip("/") + "/") else match[0]
+
+    parts, position = [], 0
+    for reference in (*_QUOTED_REFERENCE.finditer(question), None):
+        end = reference.start() if reference else len(question)
+        text = question[position:end]
+        # A quote that nothing closes has an error of its own.
+        parts += [text if '"' in text or "`" in text else _WINDOWS_PATH.sub(changed, text), quoted(reference) if reference else ""]
+        position = reference.end() if reference else end
+    return "".join(parts)
+
+
 def quote_paths(question, exists):
     """The question with backticks around a path such as ``app/[id]/page.tsx`` or ``@equipe/ui/index.ts``.
 
-    Outside quotes, those characters end a path. ``exists(path)`` tells a file of the scope from ordinary text.
+    Outside quotes, those characters end a path. ``exists(path)`` tells a file of the scope from ordinary text, and
+    ``exists(path + "/")`` a folder.
     """
+    question = posix_paths(question, exists)
     parts, position, checked = [], 0, 0
     for quoted in (*_QUOTED_REFERENCE.finditer(question), None):
         end = quoted.start() if quoted else len(question)
@@ -598,7 +640,7 @@ def _question_target(question, *, java_scope="", go_scope=""):
             ):
                 raise ValueError("Referência ambígua: use aspas no caminho inteiro ou vírgula e espaço.")
         if (suffix in _SOURCE_SUFFIXES or source_part or (named_file and (suffix or name.startswith(".")))
-                or not windows and PurePosixPath(name).name == "go.mod"):
+                or not windows and PurePosixPath(name).name.casefold() == "go.mod"):
             tail = name[2:] if re.match(r"^[A-Za-z]:", name) else name
             if windows and any(char in tail for char in "?*:<>|"):
                 raise ValueError("Caminho Windows inválido na pergunta.")

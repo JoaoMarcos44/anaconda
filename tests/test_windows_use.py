@@ -1,0 +1,227 @@
+"""What a person on Windows types, installs and reads. The system calls have their own tests, which only run there."""
+import ast
+import hashlib
+from pathlib import Path
+import re
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from anaconda_harness import codex, display, executables, patch_ui, path_spelling, snapshot, theme
+from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+from anaconda_harness.dependency_context import both
+from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.question_target import posix_paths
+from anaconda_harness.reader import read_source
+from anaconda_harness.review import ProviderError
+from anaconda_harness.source_offer import about_the_code
+
+FOLDERS = {"src/web/", "web/", "src/"}
+
+
+@pytest.mark.parametrize("typed, read", [
+    (r"o que faz src\web\a.py?", "o que faz src/web/a.py?"), (r"quem importa .\src\a.py", "quem importa ./src/a.py"), (r"explique src\web", "explique src/web"),
+    (r"o que tem em src\web\?", "o que tem em src/web/?"), (r"o que faz a pasta loja\api?", "o que faz a pasta loja/api?"), (r"compare src\a.py, src\b.py e web\c.ts.", "compare src/a.py, src/b.py e web/c.ts."),
+    (r"explique `src\web\a.py`", "explique `src/web/a.py`"), (r'explique "src\web\a b.py"', 'explique "src/web/a b.py"'), (r"(src\a.py)", "(src/a.py)"),
+    # What is no path of the project stays as it is.
+    (r"o que faz App\Models\User?", None), (r"a regex \w+\.py está certa?", None), (r"print('a\nb') quebra?", None), (r"explique C:\src\a.py", None), (r"o que faz `\d+`?", None),
+    (r"src\a.py:10 está certo?", None), (r"src\a.py,src\b.py", None), (r"`src\a.py:10`", None), (r"\\servidor\pasta\a.py", None), (r"%APPDATA%\a.py", None), ("sem barra", None),
+])
+def test_a_question_with_the_paths_of_windows(typed, read):
+    assert posix_paths(typed, FOLDERS.__contains__) == (read or typed)
+
+
+FILES = {"loja/pagamento/base.py": "def cobrar(x):\n    return x\n", "loja/pagamento/uso.py": "from loja.pagamento.base import cobrar\n\n\ndef usar():\n    return cobrar(1)\n",
+         "outro/a.py": "def a():\n    return 1\n" * 90, "outro/b.py": "def b():\n    return 2\n" * 900}
+
+
+@pytest.fixture
+def project(tmp_path):
+    fixture_repository(tmp_path / "repo", FILES, "Projeto")
+    return GitScope(tmp_path / "repo", ".", tmp_path / "p")
+
+
+@pytest.mark.parametrize("question", ["o que faz loja/pagamento/base.py?", "quem importa loja/pagamento/base.py?", "o que loja/pagamento/uso.py importa?", "o que faz a pasta loja/pagamento?",
+                                      "explique loja/pagamento", "o que tem em loja/pagamento/?", "o que quebra se eu mudar loja/pagamento/base.py?", "explique `loja/pagamento/uso.py`"])
+def test_both_bars_send_the_same_sources(project, question):
+    asked = [Conversation()._prepare(text, ChatSettings(), project)[2] for text in (question, question.replace("/", "\\"))]
+    assert asked[0].sources.text == asked[1].sources.text and asked[0].sources.paths
+    assert "\\\\" in asked[1].text  # the model reads the question as it was typed
+    assert about_the_code(project, question) and about_the_code(project, question.replace("/", "\\"))
+
+
+def test_the_links_of_a_file_accept_both_bars(project):
+    assert both(project.location, ".", project.profile, r"loja\pagamento\base.py") == both(project.location, ".", project.profile, "loja/pagamento/base.py")
+
+
+@pytest.mark.parametrize("name, program", [
+    ("codex.exe", "@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"),
+    ("codex.exe", "@openai/codex-win32-arm64/vendor/aarch64-pc-windows-msvc/bin/codex.exe"), ("claude.exe", "@anthropic-ai/claude-code/bin/claude.exe")])
+def test_the_program_that_npm_installs_is_found(tmp_path, monkeypatch, name, program):
+    folder = tmp_path / "npm"
+    path = folder / "node_modules" / program
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"MZ")
+    monkeypatch.setattr(executables.os, "get_exec_path", lambda: [str(folder)])
+    assert executables.select(name, native_windows=True) is None  # no command of npm on the PATH
+    (folder / name).with_suffix(".cmd").write_text("@echo off\n")
+    assert executables.select(name, native_windows=True) == str(path.resolve())
+    assert executables.select(name) is None
+    assert executables.select(name, native_windows=True, excluded_roots=(tmp_path,)) is None
+
+
+def test_a_newer_codex_says_what_to_do(tmp_path, monkeypatch):
+    binary = tmp_path / "codex.exe"
+    binary.write_bytes(b"MZ00nova")
+    monkeypatch.delenv("ANACONDA_CODEX_SHA256", raising=False)
+    monkeypatch.setattr(executables, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(codex, "installed_path", lambda: str(binary))
+    monkeypatch.setattr(codex, "os", SimpleNamespace(name="nt"))
+    with pytest.raises(ProviderError) as caught:
+        codex.verified_binary()
+    text, digest = str(caught.value), hashlib.sha256(b"MZ00nova").hexdigest()
+    assert text == ("Este ANACONDA ainda não reconhece a versão instalada de Codex. Use /update ou instale a versão 0.180.0. "
+                    f"Para usar a versão instalada, confira o SHA-256 {digest} na distribuição oficial e configure ANACONDA_CODEX_SHA256. Nada foi enviado.")
+    assert "Use anaconda update ou" in display.human_error(text, console=False) and display.human_error(text, console=True) == text
+    monkeypatch.setattr(executables, "os", SimpleNamespace(name="nt", environ={"ANACONDA_CODEX_SHA256": digest}))
+    assert codex.verified_binary() == ([str(binary)], digest)
+    monkeypatch.setattr(executables, "os", SimpleNamespace(name="nt", environ={"ANACONDA_CODEX_SHA256": "0" * 64}))
+    with pytest.raises(ProviderError) as caught:
+        codex.verified_binary()
+    assert display.human_error(str(caught.value), console=True).endswith("Comum após atualizar o Codex. Nada foi enviado. Veja /diagnostico.")
+
+
+def test_the_newest_release_is_in_the_list():
+    source = Path(codex.__file__).read_text(encoding="utf-8")
+    assert source.rindex("# rust-v") == source.index(f"# rust-v{codex._NEWEST_WINDOWS_RELEASE}")
+    assert len(codex._WINDOWS_RELEASE_DIGESTS) == len(set(codex._WINDOWS_RELEASE_DIGESTS)) == 2 * source.count("# rust-v")
+
+
+def test_a_long_windows_path_breaks_after_a_folder():
+    path = r"C:\Users\Joao\Documents\projetos\loja\pagamento\servicos\cobranca_recorrente.py"
+    lines = theme.wrap(path, 40)
+    assert "".join(lines) == path and lines[0].endswith("\\")
+
+
+def test_undo_gives_a_command_that_every_shell_of_windows_reads(monkeypatch):
+    monkeypatch.setattr(patch_ui, "os", SimpleNamespace(name="nt"))
+
+    def text(*names):
+        return "\n".join(getattr(block, "text", "") for block in patch_ui._undo_blocks(list(names), []))
+    assert 'Undo: git --literal-pathspecs restore -- src/a.py "a b.py"' in text("src/a.py", "a b.py")
+    for name in ("file%VAR%.py", "-x.py", "a'b.py", "$(x).py", "a&b.py", "a`b.py"):
+        assert "Undo: use Git to restore" in text("src/a.py", name)
+
+
+def test_the_last_column_stays_free_on_windows(monkeypatch):
+    monkeypatch.setattr(theme.shutil, "get_terminal_size", lambda: SimpleNamespace(columns=60))
+    widths = []
+    for platform in ("linux", "win32"):
+        monkeypatch.setattr(theme.sys, "platform", platform)
+        widths.append(theme.mode().width)
+    assert widths == [60, 59]
+
+
+@pytest.mark.parametrize("name, real", [("Loja/Pagamento/BASE.py", "loja/pagamento/base.py"), ("LOJA", "loja"), ("loja/nada.py", "loja/nada.py"), ("Loja/x/base.py", "Loja/x/base.py"), (".", ".")])
+def test_the_case_of_a_path_follows_the_commit(project, name, real):
+    assert path_spelling.spelled(project.location, name) == real or name == "."
+    assert path_spelling.typed_scope(project.location, name.replace("/", "\\")) == real
+
+
+def test_two_files_that_only_differ_in_case_stay_ambiguous(tmp_path):
+    fixture_repository(tmp_path / "repo", {"a/x.py": "A = 1\n"}, "Projeto")
+    names = ["a/x.py", "a/X.py", "b/unico.py"]
+    assert path_spelling.as_committed(names, ("A/x.PY",), "explique A/x.PY") == (("A/x.PY",), "explique A/x.PY")
+    assert path_spelling.as_committed(names, ("B/Unico.py", "a/X.py"), "compare B/Unico.py e a/X.py") == (("b/unico.py", "a/X.py"), "compare b/unico.py e a/X.py")
+    assert path_spelling.as_committed(names, ("UNICO.PY",), "explique UNICO.PY") == (("unico.py",), "explique unico.py")
+
+
+@pytest.mark.parametrize("question", ["o que faz loja/pagamento/base.py?", "quem importa loja/pagamento/base.py?", "o que faz a pasta loja/pagamento?", "explique uso.py"])
+def test_a_question_accepts_another_case(project, question):
+    first, second = (Conversation()._prepare(text, ChatSettings(), project)[2].sources for text in (question, question.replace("loja", "Loja").replace("base", "BASE").replace("uso", "Uso")))
+    assert first.paths and first.text == second.text
+
+
+def test_commands_accept_another_case(project):
+    page = read_source(project.location, ".", r"Loja\Pagamento\USO.py", project.profile)
+    assert page["path"] == "loja/pagamento/uso.py" and page["lines"][0].startswith("from loja")
+    assert both(project.location, ".", project.profile, "LOJA/pagamento/base.py")["path"] == "loja/pagamento/base.py"
+    with pytest.raises(ValueError):
+        read_source(project.location, "outro", "LOJA/pagamento/base.py", project.profile)
+
+
+# ---------------------------------------------------------------- what the code may use without Windows breaking
+
+POSIX_MODULES = {"fcntl", "termios", "resource", "pty", "tty", "pwd", "grp", "readline", "curses", "syslog"}
+POSIX_NAMES = {
+    "os": set("""fork forkpty getuid geteuid getgid getegid getpgrp getpgid setpgid setsid killpg tcgetpgrp tcsetpgrp uname mkfifo fchmod fchown chown lchown chroot nice getloadavg sched_getaffinity
+                 sched_setaffinity pread pwrite O_NOFOLLOW O_DIRECTORY O_NONBLOCK O_CLOEXEC O_SYNC WNOHANG waitid wait3 wait4 openpty ttyname pidfd_open memfd_create sendfile getxattr setxattr statvfs""".split()),
+    "signal": set("SIGKILL SIGHUP SIGQUIT SIGPIPE SIGALRM SIGCHLD SIGCONT SIGSTOP SIGTSTP SIGTTIN SIGTTOU SIGUSR1 SIGUSR2 SIGWINCH alarm pause setitimer pthread_sigmask pthread_kill sigwait SIG_BLOCK SIG_SETMASK".split()),
+    "select": {"poll", "epoll", "kqueue", "POLLIN", "POLLERR", "POLLHUP"},
+}
+# Each of these runs only where the name exists: behind `os.name`, `sys.platform`, `hasattr` or an `except` that covers Windows.
+GUARDED = {"console_ui.py", "contained_files.py", "launcher.py", "locking.py", "motion.py", "processes.py", "sandbox_git.py", "experiment_resources.py", "repository_discovery.py"}
+SOURCES = sorted(Path(codex.__file__).parent.rglob("*.py"))
+
+
+def test_only_the_guarded_modules_use_what_windows_does_not_have():
+    found = {}
+    for path in SOURCES:
+        tree = ast.parse(path.read_bytes())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.attr in POSIX_NAMES.get(node.value.id, ()):
+                found.setdefault(path.name, set()).add(f"{node.value.id}.{node.attr}")
+            elif isinstance(node, ast.Import):
+                found.setdefault(path.name, set()).update({alias.name for alias in node.names} & POSIX_MODULES)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in {*POSIX_MODULES, *POSIX_NAMES}:
+                names = {alias.name for alias in node.names}
+                found.setdefault(path.name, set()).update(names if node.module in POSIX_MODULES else names & POSIX_NAMES[node.module])
+        for node in tree.body:  # an import at the top would stop the program from starting
+            assert not (isinstance(node, ast.Import) and {alias.name for alias in node.names} & POSIX_MODULES), path.name
+    assert {name for name, used in found.items() if used} <= GUARDED
+
+
+def test_every_text_file_has_an_encoding():
+    """Windows reads and writes in the code page of the system when none is given."""
+    missing = []
+    for path in SOURCES:
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else ""
+            owner = node.func.value.id if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) else ""
+            given = {keyword.arg: keyword.value for keyword in node.keywords}
+            if "encoding" in given or None in given:
+                continue
+            if name == "read_text" and not node.args or name == "write_text" and len(node.args) < 2:
+                missing.append(f"{path.name}:{node.lineno}")
+            elif name == "open" and owner != "os":
+                modes = [value.value for value in (*node.args[:2], given.get("mode")) if isinstance(value, ast.Constant) and isinstance(value.value, str) and re.fullmatch(r"[rwxabt+]{1,4}", value.value)]
+                if not any("b" in mode for mode in modes):
+                    missing.append(f"{path.name}:{node.lineno}")
+            elif name in {"run", "Popen", "check_output"} and isinstance(value := given.get("text") or given.get("universal_newlines"), ast.Constant) and value.value:
+                missing.append(f"{path.name}:{node.lineno}")
+    assert missing == []
+
+
+def test_a_folder_of_another_user_says_how_to_trust_it(project, tmp_path, monkeypatch):
+    real = snapshot._environment
+    monkeypatch.setattr(snapshot, "_environment", lambda: real() | {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1", "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)})
+    monkeypatch.setattr(snapshot, "_trusted", ())
+    folder = project.location.as_posix()
+    with pytest.raises(ValueError) as caught:
+        snapshot.repository_root(project.location)
+    assert f'rode git config --global --add safe.directory "{folder}" e tente de novo.' in str(caught.value)
+    assert snapshot.repository_context(project.location) == (None, None)
+    (tmp_path / ".gitconfig").write_text(f"[safe]\n\tdirectory = /outra pasta\n\tdirectory = {folder}\n", encoding="utf-8")
+    assert snapshot.repository_root(project.location) == project.location.resolve()
+    assert snapshot._trusted == ("/outra pasta", folder) and snapshot._environment()["GIT_CONFIG_COUNT"] == "5"
+    assert snapshot.inventory(project.location, ".").entries
+
+
+@pytest.mark.parametrize("unit", ["a\\", "\\", "..\\", "a\\b.py ", "%A%\\", "`a\\", "-"])
+def test_a_long_question_with_bars_is_read_quickly(unit):
+    started = time.perf_counter()
+    posix_paths((unit * 20_000)[:20_000], lambda name: False)
+    assert time.perf_counter() - started < 2

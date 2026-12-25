@@ -35,7 +35,11 @@ _WINDOWS_RELEASE_DIGESTS = (
     # rust-v0.179.0
     "a6820f2e507da17ca63f7d27b0ab1dae8481895f99f8f3192924c6c0fddd2213",
     "324271badd93dfeec8e27adf65f393e9d8a9b8def4bc6ffacfae9635f81dc10c",
+    # rust-v0.180.0
+    "1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2",
+    "f2e2da1d579b6e5793345761d3344b82fabd907974ce3bc8e5764f2c80ea6e8b",
 )
+_NEWEST_WINDOWS_RELEASE = "0.180.0"
 _BREAKER = CircuitBreaker()
 
 
@@ -59,7 +63,7 @@ def installed_path():
 
 
 def verified_binary():
-    return verified(installed_path(), "ANACONDA_CODEX_SHA256", "codex",
+    return verified(installed_path(), "ANACONDA_CODEX_SHA256", "Codex", newest=_NEWEST_WINDOWS_RELEASE,
                     release_digests=_WINDOWS_RELEASE_DIGESTS if os.name == "nt" else ())
 
 

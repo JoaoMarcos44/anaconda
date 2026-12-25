@@ -516,6 +516,10 @@ def _undo_blocks(changed: list[str], new: list[str]) -> list:
         if os.name == "posix":
             blocks.append(Line(_safe(f"Undo (sh/Bash): git --literal-pathspecs restore -- "
                                      f"{' '.join(map(_cited, changed))}"), "muted"))
+        elif all(re.fullmatch(r"\w[\w./ -]*", path) for path in changed):
+            # These names mean the same in PowerShell, cmd and Bash.
+            names = " ".join(f'"{path}"' if " " in path else path for path in changed)
+            blocks.append(Line(_safe(f"Undo: git --literal-pathspecs restore -- {names}"), "muted"))
         else:
             blocks.append(Line("Undo: use Git to restore the files listed under Changed files.", "muted"))
     if new:

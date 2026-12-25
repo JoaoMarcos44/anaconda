@@ -168,7 +168,7 @@ def test_applied_patch_lists_files_and_how_to_review_or_undo(environment, monkey
     out = capsys.readouterr().out
     assert "Changed files: calc.py" in out and "Review: git diff" in out
     expected = "Undo (sh/Bash): git --literal-pathspecs restore -- calc.py" if os.name == "posix" \
-        else "Undo: use Git to restore the files listed under Changed files."
+        else "Undo: git --literal-pathspecs restore -- calc.py"
     assert expected in out
     assert "a + b" in (session.repo / "calc.py").read_text(encoding="utf-8")
 
@@ -182,7 +182,7 @@ def test_applied_files_come_from_the_record_and_are_quoted(environment):
     if os.name == "posix":
         assert "git --literal-pathspecs restore -- calc.py 'a b.py'" in text
     else:
-        assert "Undo: use Git to restore the files listed under Changed files." in text
+        assert 'Undo: git --literal-pathspecs restore -- calc.py "a b.py"' in text
     assert "manually remove the paths listed under New files" in text
 
 

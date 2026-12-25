@@ -70,6 +70,11 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Send the functions of those files, or tell a follow-up from another subject | `word_context.py` |
 | Answer a question about the whole project | `project_context.py` |
 | Answer who imports a file, what it imports and which imports are circular | `dependency_context.py` |
+| Answer about the folders that a question names | `folder_context.py` |
+| Answer how to run, test, build, install or configure the project, and list the environment variables that it reads | `howto_context.py` |
+| Name the packages from outside that the code imports | `external_imports.py` |
+| Send the documents that a question names | `document_context.py` |
+| Turn paths typed as in Windows, or with other letter case, into the ones of the commit | `path_spelling.py`, `question_target.posix_paths` |
 | Recognize a question about who uses a name | `question_usage.py` |
 | Select the places that use a name | `usage_context.py` |
 | Outline a file that does not fit the budget | `file_overview.py` |

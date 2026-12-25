@@ -8,7 +8,7 @@ Modes (resolved per stream, at call time, by :func:`mode`):
 * ``plain``: everything else.
 * ``color``: rich and ``NO_COLOR`` unset or empty (rich without colour keeps the layout).
 * ``unicode``: the stream encoding encodes every glyph; otherwise ASCII fallbacks.
-* ``width``: ``min(shutil.get_terminal_size().columns, 100)`` (honours ``COLUMNS``).
+* ``width``: ``min(shutil.get_terminal_size().columns, 100)`` (honours ``COLUMNS``), one less on Windows.
 
 Blocks (frozen dataclasses). Every string a block receives goes through
 ``display.safe_text`` (idempotent); Note and Line keep newlines. Plain output is
@@ -229,7 +229,8 @@ def mode(stream: TextIO | None = None) -> Mode:
     dumb = os.environ.get("TERM", "").strip().casefold() == "dumb"
     rich = _is_tty(stream) and not dumb
     color = rich and not os.environ.get("NO_COLOR")
-    columns = shutil.get_terminal_size().columns
+    # A Windows console may start a new line after its last column, which leaves a blank line in the text.
+    columns = shutil.get_terminal_size().columns - (sys.platform == "win32")
     width = max(MIN_WIDTH, min(columns, MAX_WIDTH))
     return Mode(rich=rich, color=color, unicode=_encodes_glyphs(stream), width=width)
 
@@ -346,9 +347,9 @@ def _hard_wrap(text: str, width: int) -> list[str]:
 
 
 def _split_word(word: str, width: int) -> tuple[str, str]:
-    """Break a word that no line can hold, after a `/` when the line stays at least half full."""
+    """Break a word that no line can hold, after a `/` or the `\\` of Windows when the line stays at least half full."""
     head, rest = _split_cells(word, width)
-    slash = head.rfind("/") + 1
+    slash = max(head.rfind("/"), head.rfind("\\")) + 1
     return (word[:slash], word[slash:]) if rest and cells(head[:slash]) * 2 >= width else (head, rest)
 
 

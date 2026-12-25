@@ -66,7 +66,7 @@ def create_fixture(repo: Path):
     def git(*args):
         try:
             return subprocess.check_output([_git_executable(), "-C", str(repo), *args], env=env,
-                                           stderr=subprocess.DEVNULL, timeout=30, text=True).strip()
+                                           stderr=subprocess.DEVNULL, timeout=30, encoding="utf-8").strip()
         except (OSError, subprocess.SubprocessError):
             raise ValueError("O Git não concluiu a criação da fixture sintética.") from None
 

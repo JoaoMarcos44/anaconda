@@ -91,7 +91,7 @@ def test_file_named_like_a_credential_says_why_it_stays_out(tmp_path):
 def test_two_large_files_share_the_budget(shop):
     for first, second in (("loja/grande.py", "web/api.ts"), ("loja/enorme.py", "loja/grande.py")):
         sources = _sources(shop, f"Compare {first} com {second}")
-        assert set(sources.paths) == {first, second} and len(sources.notes) == 2
+        assert set(sources.paths) == {first, second} and len(sources.notes) == 1 and first in sources.notes[0] and second in sources.notes[0]
 
 
 def test_scope_with_only_large_files_is_not_refused(shop):
