@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import ast
-import re
 import unicodedata
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from operator import itemgetter
 from typing import NotRequired, TypedDict
 
+from . import lazy_re as re
 from . import forensics, name_definitions, name_imports, python_callers, scope_lookup, snapshot, text_search
 from ._syntax.outline import supports_definitions, supports_imports
 from .architecture import _aliases, _module

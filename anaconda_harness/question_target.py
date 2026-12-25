@@ -1,11 +1,11 @@
 """Resolve explicit names, file references and tracebacks in a question."""
 from __future__ import annotations
 
-import re
 from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from .java_context import is_java_identifier_part, is_java_identifier_start
 from .languages import SCRIPT_SUFFIXES
 from .other_definitions import ALONE_SUFFIXES

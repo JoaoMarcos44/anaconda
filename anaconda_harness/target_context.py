@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import ast
-import re
 import time
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from . import chat_context, cross_file, envelope, java_context
 from .languages import SCRIPT_SUFFIXES
 from .review import ProviderError

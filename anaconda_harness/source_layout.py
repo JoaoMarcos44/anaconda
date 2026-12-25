@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import ast
 import io
-import re
 import tokenize
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from . import ruby_definitions
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES
 from .python_parsing import parse_module
@@ -237,48 +237,57 @@ def _left_out(lines):
     return frozenset(left_out)
 
 
+_PLAIN_OF = {".rs": _PLAIN_RUST, ".php": _PLAIN_PHP}
+
+
 def _spans(source, suffix):
     """For each line, (state before it, state after it, [(start, end, kind)]) with kind "code", "text" or "comment"."""
     state = "html" if suffix == ".php" else None
     preprocessed = suffix == ".cs" or suffix in C_SUFFIXES
     left_out, continued = _left_out(_normalized(source).split("\n")) if preprocessed else frozenset(), False
-    plain = {".rs": _PLAIN_RUST, ".php": _PLAIN_PHP}.get(suffix, _PLAIN)
     for number, line in enumerate(_normalized(source).split("\n"), 1):
-        before, index, spans = state, 0, []
+        before = state
         directive = _DIRECTIVE.match(line) if preprocessed and state is None else None
         if directive or continued or number in left_out and state is None:
             continued = (directive is not None or continued) and suffix != ".cs" and line.endswith("\\")
             yield None, None, [(0, len(line), "comment")]
             continue
-        while index < len(line):
-            start, kind = index, "comment"
-            if state == "block":
-                end = line.find("*/", index)
-                index, state = (len(line), state) if end < 0 else (end + 2, None)
-            elif state == "html":
-                found, kind = _PHP_OPEN.search(line, index), "text"
-                index, state = (found.end(), None) if found else (len(line), state)
-            elif state is not None:
-                kind = "text"
-                index, state = _skip_literal(line, index, state)
-            elif run := plain.match(line, index):
-                index, kind = run.end(), "code"
-            elif line.startswith("//", index) or suffix == ".php" and line[index] == "#" and not line.startswith("#[", index):
-                closing = line.find("?>", index) if suffix == ".php" else -1
-                index = len(line) if closing < 0 else closing
-            elif line.startswith("/*", index):
-                index, state = index + 2, "block"
-            elif suffix in (".kt", ".kts") and line[index] == "`" and (closing := line.find("`", index + 1)) > 0:
-                index, kind = closing + 1, "code"  # `fun `a name with spaces`()`
-            elif suffix == ".php" and line.startswith("?>", index):
-                index, state, kind = index + 2, "html", "text"
-            else:
-                index, state = _open_literal(line, index, suffix)
-                kind = "code" if state is None and index - start == 1 else "text"
-            spans.append((start, index, kind))
-        if state not in (None, "block", "html") and state[0] in ("'", '"') and suffix not in _MULTILINE and state[1] in (True, ('"',)):
-            state = None
+        state, spans = _line_spans(line, state, suffix)
         yield before, state, spans
+
+
+def _line_spans(line, state, suffix):
+    """(state after the line, its spans)."""
+    index, spans, plain = 0, [], _PLAIN_OF.get(suffix, _PLAIN)
+    while index < len(line):
+        start, kind = index, "comment"
+        if state == "block":
+            end = line.find("*/", index)
+            index, state = (len(line), state) if end < 0 else (end + 2, None)
+        elif state == "html":
+            found, kind = _PHP_OPEN.search(line, index), "text"
+            index, state = (found.end(), None) if found else (len(line), state)
+        elif state is not None:
+            kind = "text"
+            index, state = _skip_literal(line, index, state)
+        elif run := plain.match(line, index):
+            index, kind = run.end(), "code"
+        elif line.startswith("//", index) or suffix == ".php" and line[index] == "#" and not line.startswith("#[", index):
+            closing = line.find("?>", index) if suffix == ".php" else -1
+            index = len(line) if closing < 0 else closing
+        elif line.startswith("/*", index):
+            index, state = index + 2, "block"
+        elif suffix in (".kt", ".kts") and line[index] == "`" and (closing := line.find("`", index + 1)) > 0:
+            index, kind = closing + 1, "code"  # `fun `a name with spaces`()`
+        elif suffix == ".php" and line.startswith("?>", index):
+            index, state, kind = index + 2, "html", "text"
+        else:
+            index, state = _open_literal(line, index, suffix)
+            kind = "code" if state is None and index - start == 1 else "text"
+        spans.append((start, index, kind))
+    if state not in (None, "block", "html") and state[0] in ("'", '"') and suffix not in _MULTILINE and state[1] in (True, ('"',)):
+        state = None
+    return state, spans
 
 
 def _c_like_lines(source, suffix):
@@ -584,17 +593,36 @@ def _python_masked(source):
     return ["".join(line) for line in chars]
 
 
+_SPECIAL = re.compile(r"[\"'`/]")
+
+
+def _masked_line(line, spans):
+    cut = False
+    while spans and (spans[-1][2] == "comment" or cut and spans[-1][2] == "code" and line[spans[-1][0]:spans[-1][1]].isspace()):
+        cut = bool(spans.pop())
+    return "".join(line[start:end] if kind == "code" else " " * (min(end, len(line)) - start) for start, end, kind in spans)
+
+
 def _c_like_masked(source, suffix):
     """Lines with literals and comments blanked; None when a literal or block comment never closes.
 
     A comment at the end of a line is cut, so blanks there are a string: `a ||  // why` goes on and `a + "b"` does not.
     """
-    masked, state = [], None
-    for line, (_, state, spans) in zip(_normalized(source).split("\n"), _spans(source, suffix)):
-        cut = False
-        while spans and (spans[-1][2] == "comment" or cut and spans[-1][2] == "code" and line[spans[-1][0]:spans[-1][1]].isspace()):
-            cut = bool(spans.pop())
-        masked.append("".join(line[start:end] if kind == "code" else " " * (min(end, len(line)) - start) for start, end, kind in spans))
+    text = _normalized(source)
+    if suffix == ".php" or "#" in text and (suffix == ".cs" or suffix in C_SUFFIXES):
+        masked, state = [], None
+        for line, (_, state, spans) in zip(text.split("\n"), _spans(source, suffix)):
+            masked.append(_masked_line(line, spans))
+    else:
+        masked, state, special = [], None, _SPECIAL.search
+        for line in text.split("\n"):
+            if state is None and special(line) is None:
+                masked.append(line)  # most lines: nothing opens a comment or a string
+            elif state == "block" and "*/" not in line:
+                masked.append("")
+            else:
+                state, spans = _line_spans(line, state, suffix)
+                masked.append(_masked_line(line, spans))
     return None if state not in (None, "html") else masked
 
 

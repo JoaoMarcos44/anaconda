@@ -5,9 +5,9 @@
 """
 from __future__ import annotations
 
-import re
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from . import question_focus, scope_lookup
 from .context_callers import _INFERENCE_SUFFIXES, _MAX_HOMONYMS, _as_companions, _files_naming, _read_all
 from .planning import inventory_order

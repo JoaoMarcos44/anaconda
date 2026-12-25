@@ -7,7 +7,7 @@ from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
+from functools import lru_cache, partial
 import ntpath
 import os
 from os.path import abspath
@@ -19,6 +19,7 @@ from threading import Event, Thread
 import time
 import unicodedata
 
+from . import git_cache
 from .executables import select as select_executable
 from .languages import SOURCE_EXTENSIONS as SOURCE_EXTENSIONS, language_for, language_rounds
 
@@ -263,6 +264,15 @@ def _refused_owner(location: Path, env: dict[str, str], deadline: float) -> bool
 
 def _git_executable(repo: Path | str | None = None) -> str:
     """Select native Git from an absolute PATH entry, never the current directory."""
+    if (cache := git_cache.current()) is None:
+        return _find_git(repo)
+    key = str(repo), os.environ.get("PATH"), os.getcwd()
+    if (known := cache.programs.get(key)) is None or not os.path.isfile(known):
+        known = cache.programs[key] = _find_git(repo)
+    return known
+
+
+def _find_git(repo: Path | str | None) -> str:
     name = "git.exe" if os.name == "nt" else "git"
     options = {}
     if repo is not None:
@@ -304,6 +314,21 @@ def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data
 
 
 def _tree_records(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float, *, exact: bool = False):
+    cache, key = git_cache.current(), (str(repo), commit, scope, exact)
+    if cache is not None and (known := cache.tree(key)) is not None:
+        yield from known
+        return
+    if cache is not None:
+        records = []
+        for record in _read_tree(repo, commit, scope, env, deadline, exact):
+            records.append(record)
+            yield record
+        cache.keep_tree(key, records)  # only a complete listing gets here
+        return
+    yield from _read_tree(repo, commit, scope, env, deadline, exact)
+
+
+def _read_tree(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float, exact: bool):
     traversal = [] if exact else ["-r", "-t"]
     command = [_git_executable(repo), "--no-pager", "--literal-pathspecs", "-C", str(repo), "ls-tree", *traversal, "-z", "--full-tree", commit]
     if scope != ".":
@@ -549,17 +574,8 @@ def _metadata(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counter[
               ) -> tuple[dict[str, Entry], dict[str, int], dict[str, Entry]]:
     if not candidates:
         return {}, {}, {}
-    request = b"".join(oid + b"\n" for _, oid in candidates)
-    response = _run(repo, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], env, deadline, request)
-    lines = response.splitlines()
-    if len(lines) != len(candidates):
-        raise ValueError("Git objects could not be inspected")
     entries, size_limits, oversized = {}, {}, {}
-    for (path, oid), line in zip(candidates, lines):
-        fields = line.split(b" ")
-        if len(fields) != 3 or fields[0] != oid or fields[1] != b"blob" or not fields[2].isdigit() or len(fields[2]) > 20:
-            raise ValueError("invalid Git blob metadata")
-        size = int(fields[2])
+    for (path, oid), size in zip(candidates, _sizes(repo, [oid for _, oid in candidates], env, deadline)):
         limit = _file_limit(path, exact_path)
         if size > limit:
             skipped["file_size"] += 1
@@ -570,9 +586,50 @@ def _metadata(repo: Path, candidates: list[tuple[str, bytes]], skipped: Counter[
     return entries, size_limits, oversized
 
 
+def _sizes(repo: Path, oids: list[bytes], env: dict[str, str], deadline: float) -> list[int]:
+    cache = git_cache.current()
+    missing = list(dict.fromkeys(oid for oid in oids if oid not in cache.sizes)) if cache is not None else oids
+    found = []
+    if missing:
+        request = b"".join(oid + b"\n" for oid in missing)
+        response = _run(repo, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], env, deadline, request)
+        lines = response.splitlines()
+        if len(lines) != len(missing):
+            raise ValueError("Git objects could not be inspected")
+        for oid, line in zip(missing, lines):
+            fields = line.split(b" ")
+            if len(fields) != 3 or fields[0] != oid or fields[1] != b"blob" or not fields[2].isdigit() or len(fields[2]) > 20:
+                raise ValueError("invalid Git blob metadata")
+            found.append(int(fields[2]))
+    if cache is None:
+        return found
+    fresh = dict(zip(missing, found))
+    sizes = [fresh[oid] if oid in fresh else cache.sizes[oid] for oid in oids]
+    cache.keep_sizes(fresh)
+    return sizes
+
+
 def _blobs(repo: Path, rows: list[tuple[str, bytes, int]], env: dict[str, str],
            deadline: float) -> Generator[tuple[str, bytes], None, None]:
     """Yield the exact bytes of the requested blobs, in order."""
+    if (cache := git_cache.current()) is None:
+        yield from _read_blobs(repo, rows, env, deadline)
+        return
+    # Hold the ones of this request, because the cache may have no room for them.
+    held = {oid: cache.texts[oid] for _, oid, _ in rows if oid in cache.texts}
+    missing = list({oid: (path, oid, size) for path, oid, size in rows if oid not in held}.values())
+    if missing:
+        for (_, oid, _), (_, contents) in zip(missing, _read_blobs(repo, missing, env, deadline)):
+            held[oid] = contents
+            cache.keep_text(oid, contents)
+    for path, oid, size in rows:
+        if len(held[oid]) != size:
+            raise ValueError("invalid Git blob response")
+        yield path, held[oid]
+
+
+def _read_blobs(repo: Path, rows: list[tuple[str, bytes, int]], env: dict[str, str],
+                deadline: float) -> Generator[tuple[str, bytes], None, None]:
     request = b"".join(oid + b"\n" for _, oid, _ in rows)
     response = _run(repo, ["cat-file", "--batch"], env, deadline, request)
     offset = 0
@@ -701,7 +758,25 @@ def _repository(repo: Path, env: dict[str, str], deadline: float) -> tuple[Path,
     return location, _repository_at_location(location, env, deadline)
 
 
+def _remembered(location: Path):
+    """(what the session knows about this folder, a function that keeps what Git answers now)."""
+    if (cache := git_cache.current()) is None:
+        return {}, lambda **found: None
+    if known := cache.head(location):
+        return known, partial(cache.keep_head, location, git_cache.head_state(location))
+    return {}, partial(cache.keep_head, location, git_cache.head_state(location))
+
+
 def _repository_at_location(location: Path, env: dict[str, str], deadline: float) -> Path:
+    known, keep = _remembered(location)
+    if "root" in known:
+        return known["root"]
+    root = _asked_root(location, env, deadline)
+    keep(root=root)
+    return root
+
+
+def _asked_root(location: Path, env: dict[str, str], deadline: float) -> Path:
     try:
         root_bytes = _run(location, ["rev-parse", "--show-toplevel"], env, deadline)
     except ValueError:
@@ -728,14 +803,22 @@ def repository_root(repo: Path) -> Path:
 
 
 def _head(root: Path, env: dict[str, str], deadline: float) -> str:
+    known, keep = _remembered(Path(root))
+    if "commit" in known:
+        return known["commit"]
     commit_bytes = _run(root, ["rev-parse", "--verify", "HEAD^{commit}"], env, deadline).strip()
     if not _OBJECT_ID.fullmatch(commit_bytes):
         raise ValueError("invalid HEAD commit")
-    return commit_bytes.decode("ascii")
+    commit = commit_bytes.decode("ascii")
+    keep(commit=commit)
+    return commit
 
 
 def _probe_root_commit(location: Path, env: dict[str, str], deadline: float) -> tuple[Path, str] | None:
     marker = location / ".git"
+    known, keep = _remembered(location)
+    if known.get("root") == location and "commit" in known:
+        return location, known["commit"]
     try:
         if marker.is_dir() or marker.is_file():
             raw = _run(location, ["rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"], env, deadline)
@@ -744,6 +827,7 @@ def _probe_root_commit(location: Path, env: dict[str, str], deadline: float) -> 
                 root = Path(root_bytes.decode("utf-8").rstrip("\n"))
                 # core.worktree can report a root whose own Git directory has a different HEAD.
                 if root.is_absolute() and str(root.resolve(strict=True)) == str(location):
+                    keep(root=location, commit=oid.decode("ascii"))
                     return location, oid.decode("ascii")
     except (OSError, RuntimeError, ValueError):
         pass
@@ -786,11 +870,15 @@ def head_kind(root: Path, scope: str) -> str | None:
     """Git object type of ``scope`` in HEAD ("tree", "blob", ...), None when absent; NoCommits without HEAD."""
     env, deadline = _environment(), time.monotonic() + TIMEOUT_SECONDS
     try:
-        _head(root, env, deadline)
+        commit = _head(root, env, deadline)
     except ValueError:
         raise NoCommits("O repositório ainda não tem commits; faça um commit antes de escolher a pasta.") from None
     if scope == ".":
         return "tree"
+    cache = git_cache.current()
+    if cache is not None and (records := cache.tree((str(root), commit, ".", False))) is not None:
+        end = b"\t" + scope.encode("utf-8", "surrogateescape")
+        return next((record.split(b" ", 2)[1].decode("ascii") for record in records if record.endswith(end)), None)
     try:
         return _run(root, ["cat-file", "-t", f"HEAD:{scope}"], env, deadline).strip().decode("ascii")
     except (ValueError, UnicodeDecodeError):

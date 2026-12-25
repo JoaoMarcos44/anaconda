@@ -5,13 +5,13 @@ uses are found by the name in code, outside comments and strings, and a note say
 """
 from __future__ import annotations
 
-import re
 import time
 from collections import defaultdict
 from contextlib import suppress
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
+from . import lazy_re as re
 from . import chat_context, cross_file, indirect_tests, question_focus, scope_lookup, snapshot as snapshots
 from .chat_context import SourceContext
 from .context_callers import (

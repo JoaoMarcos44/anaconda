@@ -101,6 +101,28 @@ def cycles(index, permits) -> tuple[list[dict], int, dict, int]:
             len(files) + sum(others["files"].values()))
 
 
+def folder_links(repo: Path, scope: str, data_dir: Path, name: str) -> dict | None:
+    """What links a folder to the rest of the scope, or None when the name is not of one folder."""
+    from .folder_context import named  # this module also serves the questions that `folder_context` answers
+    root = snapshot.repository_root(repo)
+    index = snapshot.inventory(repo, scope, permits=policy_for(data_dir, root).includes)
+    if not (folder := named(readable(index), name)):
+        return None
+    graph = module_graph(repo, scope, data_dir)
+    inside = lambda path: f"{path.rstrip('/')}/".startswith(f"{folder}/")  # an import of Go names a folder
+    users, used, own = Counter(), Counter(), Counter()
+    for edge in graph["edges"] + graph["other_languages"]["edges"]:
+        source, target = inside(edge["source"]), inside(edge["target"])
+        if source and target:
+            own[edge["target"]] += 1
+        elif target:
+            users[edge["source"]] += 1
+        elif source:
+            used[edge["target"]] += 1
+    return {"path": f"{folder}/", "files": sum(inside(path) for path in readable(index)), "users": users, "used": used, "inside": own,
+            "package": any(path.endswith(".go") and path.rpartition("/")[0] == folder for path in readable(index))}
+
+
 def module_graph(repo: Path, scope: str, data_dir: Path) -> dict:
     """Map the authorized inventory and link its files by their imports, without running anything."""
     root = snapshot.repository_root(repo)

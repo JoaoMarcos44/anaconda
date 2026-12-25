@@ -7,12 +7,12 @@ blobs in chunks, keeps only paths and counts, and leaves the limits of the conte
 from __future__ import annotations
 
 import math
-import re
 import time
 from collections import OrderedDict
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
+from . import lazy_re as re
 from . import chat_context, question_focus, snapshot as snapshots
 from .languages import SCRIPT_SUFFIXES
 from .snapshot import MAX_EXCERPT_FILE_BYTES as MAX_EXCERPT_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES

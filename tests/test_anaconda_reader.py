@@ -783,3 +783,26 @@ def test_copying_session_settings_does_not_copy_cached_source(repo, tmp_path, mo
     independent.execute("/ler src/bill.py")
     assert capsys.readouterr().out.count("total = 11") == 2
     assert len(requests) == 2
+
+
+def test_a_range_of_lines_shows_only_them(repo, tmp_path, capsys, monkeypatch):
+    path = "src/total mensal.py"
+    write(repo, path, "".join(f"parcela{i:03} = {i}\n" for i in range(1, 131)))
+    commit(repo)
+    session = terminal.Session(repo=repo, scope="src", data_dir=tmp_path / "profile")
+    for reference in (f'"{path}":10-12', f"{path}:10-12", f'"{path}:10-12"'):
+        session.execute("/ler " + reference)
+        shown = capsys.readouterr().out
+        assert [line.split("│")[0].strip() for line in shown.splitlines() if "│" in line] == ["10", "11", "12"]
+    session.execute("/mais")
+    assert "13 │ parcela013 = 13" in capsys.readouterr().out
+    session.execute(f"/ler {path}:128-900")
+    assert "130 │ parcela130" in capsys.readouterr().out
+    for reference, error in ((f"{path}:12-10", "vem antes da primeira"), (f"{path}:0-3", "Paginação inválida"), (f"{path}:140-150", "fim do arquivo"), (f"{path}:1-" + "9" * 100, "linha inválido")):
+        with pytest.raises(ValueError, match=error):
+            session.execute("/ler " + reference)
+    monkeypatch.setattr(terminal, "_rich", lambda: True)
+    monkeypatch.setattr(terminal.theme, "mode", lambda stream=None: terminal.theme.Mode(rich=True, unicode=True, width=80))
+    session.execute(f"/ler {path}:10-12")
+    shown = capsys.readouterr().out
+    assert [line.strip().startswith("▸") for line in shown.splitlines() if "parcela" in line].count(True) == 3 and "parcela013" not in shown

@@ -1,9 +1,9 @@
 """Local commands shared by the console, completion and conversational help."""
 from difflib import get_close_matches
 import keyword
-import re
 import unicodedata
 
+from . import lazy_re as re
 from ._syntax import module_refs
 from .i18n import language
 from .languages import language_for

@@ -7,11 +7,11 @@ methods, and the short methods go whole while they fit.
 from __future__ import annotations
 
 import ast
-import re
 import time
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
+from . import lazy_re as re
 from . import chat_context, name_definitions, question_focus, scope_lookup, snapshot
 from .chat_context import SourceContext
 from .context_callers import _MAX_HOMONYMS, _TINY_SCOPE, _called, _crowd_note, _definition_rows, _homonyms, _read_all, _same_name_note, _with_companions

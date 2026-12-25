@@ -10,7 +10,7 @@ from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    changes_context, chat_context, chat_history, dependency_context, document_context, file_overview, folder_context, howto_context, java_context, nested_functions, privacy, project_context,
+    changes_context, chat_context, chat_history, dependency_context, document_context, file_overview, folder_context, git_cache, howto_context, java_context, nested_functions, privacy, project_context,
     providers, question_focus, scope_lookup, snapshot as snapshots, type_context, word_context,
 )
 from .display import Cancelled, activity
@@ -770,6 +770,7 @@ class Conversation:
             *, confirm: Callable[[SourceContext | None], bool] | None = None, data_dir: Path | None = None) -> dict:
         """Send one operator question. Only completed turns enter the history."""
         revision, history, prompt, size = self._prepare(question, settings, source)
+        git_cache.forget_texts()  # the confirmation and the provider can take minutes
         authorized = self.approved
         if (self.context or providers.get(settings.provider).needs_consent) and not authorized:
             if confirm is None or not confirm(self.context):

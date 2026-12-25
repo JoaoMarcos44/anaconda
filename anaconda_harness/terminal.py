@@ -13,7 +13,7 @@ from pathlib import Path
 from review_ledger.models import LedgerError
 
 from . import (
-    motion, path_completion, providers, repository_actions, source_offer, stray_input, terminal_chat, terminal_dispatch,
+    git_cache, motion, path_completion, providers, repository_actions, source_offer, stray_input, terminal_chat, terminal_dispatch,
     terminal_history, theme,
 )
 from .commands import first_steps, parse_command
@@ -47,21 +47,9 @@ from .terminal_reports import (
 from .terminal_views import (
     _CANCELLED, _CLIENT_MISSING, _DAYBREAK_NOTE, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NEXT_CODEX, _NOTHING_SENT,
     _NOT_KEPT, _SEND_PROMPT, _argument, _count, _doctor_screen, _doctor_verdict, _error_blocks, _fields,
-    _help as _help, _numbered, _path_label,
+    _help as _help, _numbered, _path_label, _read_reference,
     _rich, _size, _usage as _usage, _when as _when, _working, completion_commands, restart_chat,
 )
-
-
-def _read_reference(value: str) -> tuple[str, int | None]:
-    path, separator, line = value.rpartition(":")
-    if separator and len(path) > 1 and line.isascii() and line.isdecimal():
-        if len(line) > len(str(sys.maxsize)) or int(line) > sys.maxsize:
-            raise ValueError("Número de linha inválido.")
-        number = int(line)
-        if number == 0:
-            raise ValueError("Paginação inválida. A numeração começa em 1.")
-        return path, number
-    return value, None
 
 
 def interactive_console(commands):
@@ -96,6 +84,7 @@ class Session:
     choosing_model: bool = field(default=False, init=False, repr=False, compare=False)
     repository_choices: tuple[Path, ...] = field(default=(), init=False, repr=False, compare=False)
     local_checkout: Path | None = field(default=None, init=False, repr=False, compare=False)
+    git_cache: git_cache.GitCache = field(default_factory=git_cache.GitCache, init=False, repr=False, compare=False)
     search_page: tuple | None = field(default=None, init=False, repr=False, compare=False)  # (search, next page, commit)
     local_scope: str | None = field(default=None, init=False, repr=False, compare=False)
     model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -268,13 +257,13 @@ class Session:
 
     def read_page(self, path: str, previous=None, *, location: Path | None = None,
                   expected_commit: str | None = None):
-        requested_line = None
+        requested_line = last = None
         if previous:
             start = previous["next_line"]
             location = previous.get("location")
             expected_commit = previous["commit"]
         else:
-            path, requested_line = _read_reference(path)
+            path, requested_line, last = _read_reference(path)
             start = requested_line if requested_line is not None else 1
             if requested_line is not None and not self.one_shot and _rich():
                 start = max(1, requested_line - _CONTEXT_BEFORE)
@@ -286,6 +275,7 @@ class Session:
         location = location or self.repo
         try:
             result = read_source(location, self.lookup_scope(location), path, self.data_dir, start=start,
+                                 **({"limit": min(100, last - start + 1)} if last else {}),
                                  include_config=self.include_config, tabs=_TAB, cache=self.lookup_cache,
                                  expected_commit=expected_commit)
         except RevisionChanged:
@@ -310,7 +300,7 @@ class Session:
                 emit(Field("Line", str(flag["line"] or "unknown")), Field("Rule", _safe(flag["rule"])))
             return
         if rich:
-            theme.emit_fragments(_numbered_fragments(enumerate(result["lines"], start), mark=requested_line))
+            theme.emit_fragments(_numbered_fragments(enumerate(result["lines"], start), mark=requested_line, last=last))
         else:
             emit(*(_numbered(line, content) for line, content in enumerate(result["lines"], start)))
         self.search_page = None  # /mais follows the last command
@@ -663,7 +653,10 @@ class Session:
 
     def execute(self, line: str):
         """Run one line. Ctrl+C cancels the running command, never the session."""
-        line = line.strip()
+        with git_cache.during(self.git_cache):
+            return self._execute(line.strip())
+
+    def _execute(self, line: str):
         if self.repository_choices and line.isdecimal():
             from .development_flow import select_checkout
             self.commands_run += 1
@@ -756,7 +749,8 @@ def _initial_command(state: Session, command: tuple[str, str], console, *, autho
         with reader:
             if command[0] == "_development":
                 return state.execute(command[1]) is False
-            return state.execute_command(*command, authorized=authorized) is False
+            with git_cache.during(state.git_cache):
+                return state.execute_command(*command, authorized=authorized) is False
     except EOFError:
         raise ValueError("Input closed before confirmation. Nothing was sent.") from None
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:

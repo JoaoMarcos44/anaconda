@@ -156,7 +156,7 @@ def test_invalid_or_unauthorized_options_fail_before_preparation(project, monkey
 
 @pytest.mark.parametrize("line", [
     "--previ --alvo=src/cart.py request", "--alvo= request", '--novo="src/broken.py request',
-    "--alvo src/cart.py request", "--previa", "--previa --novo=src/new.py", "--testes=src/test.py --novo= X",
+    "--alvo", "--alvo  ", '--alvo "src/broken.py request', "--previa", "--previa --novo=src/new.py", "--testes=src/test.py --novo= X",
 ])
 def test_malformed_flags_cannot_become_a_prompt(line):
     with pytest.raises(ValueError):

@@ -222,11 +222,16 @@ def _english_search(session: Session, found: dict, location, query: str, filters
 
 def _architecture(session: Session, path: str = ""):
     if path:
-        from .architecture_view import file_blocks
+        from .architecture_view import file_blocks, folder_blocks
         from .dependency_context import both
+        from .project_graph import folder_links
         with _working("Mapping the dependencies"):
-            links = both(session.repo, session.scope, session.data_dir, path)
-        emit(*file_blocks(links))
+            folder = folder_links(session.repo, session.scope, session.data_dir, path)
+            # An import of Go names a folder, so the line of each one is known.
+            links = both(session.repo, session.scope, session.data_dir, folder["path"]) if folder and folder["package"] else (
+                None if folder else both(session.repo, session.scope, session.data_dir, path))
+        lines = {source: found[0] for source, found in links["importers"] if found} if folder and links else {}
+        emit(*(folder_blocks(folder, lines, full=not _rich()) if folder else file_blocks(links)))
         return
     with _working("Mapping the dependencies"):
         graph = module_graph(session.repo, session.scope, session.data_dir)

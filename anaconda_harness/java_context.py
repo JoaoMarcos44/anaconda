@@ -7,12 +7,12 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-import re
 from threading import Lock
 import time
 from unicodedata import category
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
+from . import lazy_re as re
 from .executables import select
 from .processes import capture, temporary_workdir
 from .review import ProviderError

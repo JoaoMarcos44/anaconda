@@ -6,7 +6,6 @@ Only exact keys of the authorized inventory are candidates and contents come onl
 from __future__ import annotations
 
 import ast
-import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -16,6 +15,7 @@ from hashlib import sha256
 from importlib import import_module
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from .architecture import _aliases, _module, _relative_base
 from .languages import SCRIPT_SUFFIXES
 from .privacy import privacy_flags

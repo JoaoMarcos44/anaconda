@@ -46,6 +46,25 @@ def file_blocks(links: dict) -> list:
     return result
 
 
+def folder_blocks(links: dict, lines: dict | None = None, *, full: bool = False) -> list:
+    """What uses a folder, what it uses and its own files that the others import the most. `lines` has the line of each import."""
+    result = [Title(_path_label(links["path"]), note=_count(links["files"], "arquivo", "arquivos"))]
+    for title, found in (("Usada por", links["users"]), ("Usa de fora", links["used"]), ("Mais importados dentro dela", links["inside"])):
+        rows = sorted(found.items(), key=lambda item: (-item[1], item[0]))
+        shown = rows if full else rows[:_TOP]
+        result.append(Title(title, level=2, note=_count(len(rows), "arquivo", "arquivos")))
+        if found is links["users"]:
+            result += [Item(f"{_path_label(path)}{f':{lines[path]}' if lines and path in lines else ''}  (importa {_count(number, 'arquivo', 'arquivos')})")
+                       for path, number in shown]
+        else:
+            result += [Item(f"{_path_label(path)}  (importado por {_count(number, 'arquivo', 'arquivos')})") for path, number in shown]
+        if len(rows) > len(shown):
+            result.append(_more(len(rows) - len(shown)))
+        elif not rows:
+            result.append(_none())
+    return result
+
+
 def _none(feminine: bool = False) -> Line:
     return Line("nenhuma" if feminine else "nenhum", "muted")
 

@@ -5,9 +5,9 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
-import re
 import time
 
+from . import lazy_re as re
 from . import engineering_context as context, patching, retrieval, snapshot
 from .development_intent import _normalize, _short_symbol
 from .question_focus import focus_terms

@@ -1,8 +1,8 @@
 """Tell when a question asks who uses a name: who calls it, where it is used or what a change to it breaks."""
 from __future__ import annotations
 
-import re
 
+from . import lazy_re as re
 from .question_mentions import _CALLED, _DEFINITION_SUFFIXES, _ascii, _mentions
 
 # Matched on the question without accents, in lower case and with every position kept.

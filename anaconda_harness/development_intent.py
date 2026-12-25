@@ -1,9 +1,9 @@
 """Conservative, side-effect-free classification of development requests."""
 
 from dataclasses import dataclass
-import re
 import unicodedata
 
+from . import lazy_re as re
 from .languages import SOURCE_EXTENSIONS
 
 

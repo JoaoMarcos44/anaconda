@@ -7,6 +7,7 @@ import json
 import sqlite3
 import subprocess
 from unittest.mock import patch
+from types import SimpleNamespace
 
 import pytest
 
@@ -441,11 +442,73 @@ def test_apply_to_crlf_tree_with_lf_index(environment):
     assert unique_patch(profile)["estado"] == "APLICADO"
 
 
-def test_mixed_crlf_lf_tree_rejected(environment):
+DIFF_BASE = ("diff --git a/tests/test_base.py b/tests/test_base.py\n--- a/tests/test_base.py\n+++ b/tests/test_base.py\n"
+             "@@ -2,4 +2,4 @@\n \n \n def test_existe():\n-    assert callable(soma)\n+    assert callable(soma) is True\n")
+
+
+@pytest.mark.parametrize("crlf", ["calc.py", "tests/test_base.py"])
+def test_each_file_of_a_mixed_tree_keeps_its_line_endings(environment, crlf):
+    """Git for Windows writes CRLF in a checkout, and an editor may save some of the files with LF."""
     repo, _ = environment
+    (repo / crlf).write_bytes(FILES[crlf].replace("\n", "\r\n").encode("utf-8"))
+    files, existing = ["calc.py", "tests/test_base.py", "tests/test_soma_novo.py"], ["calc.py", "tests/test_base.py"]
+    parts = implementation._parts(repo, files, existing, DIFF_CALC.format(op="+") + DIFF_BASE + DIFF_TEST)
+    assert [part.existing for part in parts] == [[crlf], [path for path in existing if path != crlf]]
+    for part in parts:
+        implementation._check_tree(repo, part.options, part.existing)
+        assert implementation._git(repo, [*part.options, "apply", "-"], part.diff.encode()).code == 0
+    for path, changed in (("calc.py", b"return a + b"), ("tests/test_base.py", b"is True"), ("tests/test_soma_novo.py", b"soma(2, 3)")):
+        final = (repo / path).read_bytes()
+        assert changed in final and final.count(b"\r\n") == (final.count(b"\n") if path in {crlf, "tests/test_soma_novo.py"} else 0)
+    assert implementation._undone(repo, parts) and (repo / crlf).read_bytes() == FILES[crlf].replace("\n", "\r\n").encode("utf-8")
+    assert not (repo / "tests/test_soma_novo.py").exists()
+
+
+def test_a_part_that_fails_undoes_the_first_one(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    repo, profile = tmp_path / "repo", tmp_path / "perfil"
+    fixture_repository(repo, {**FILES, "util.py": "TAXA = 1\n"}, "base")
+    util = "diff --git a/util.py b/util.py\n--- a/util.py\n+++ b/util.py\n@@ -1 +1 @@\n-TAXA = 1\n+TAXA = 2\n"
+    answer = response(DIFF_CALC.format(op="+") + util + DIFF_TEST).replace('["calc.py"]', '["calc.py", "util.py"]')
+    console(repo, profile, ["/implementar --alvo=calc.py --alvo=util.py corrigir a soma", "sim", "/sair"], text=answer)
+    record = unique_patch(profile)
+    assert record["estado"] == "VALIDADO", record["motivo"]
     (repo / "calc.py").write_bytes(CALC.replace("\n", "\r\n").encode("utf-8"))
-    with pytest.raises(ValueError, match="misturam CRLF e LF"):
-        implementation._eol_mode(repo, ["calc.py", "tests/test_base.py"])
+    real, calls = implementation._git, []
+
+    def git_that_stops(root, args, stdin=None):
+        if "apply" in args and "--check" not in args and "-R" not in args:
+            calls.append(args)
+            if len(calls) == 2:
+                return SimpleNamespace(code=1, output="falha simulada", timed_out=False)
+        return real(root, args, stdin)
+    monkeypatch.setattr(implementation, "_git", git_that_stops)
+    with pytest.raises(ValueError, match="falha simulada"):
+        implementation.apply(profile, repo, record["id"])
+    assert (repo / "calc.py").read_bytes() == CALC.replace("\n", "\r\n").encode("utf-8") and not (repo / "tests/test_soma_novo.py").exists()
+    monkeypatch.setattr(implementation, "_git", real)
+    assert implementation.apply(profile, repo, record["id"])["estado"] == "APLICADO"
+    assert b"a + b\r\n" in (repo / "calc.py").read_bytes() and (repo / "util.py").read_bytes() == b"TAXA = 2\n"
+
+
+def test_a_commit_with_crlf_accepts_the_plain_lines_of_the_model(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    repo, profile = tmp_path / "repo", tmp_path / "perfil"
+    fixture_repository(repo, {**FILES, "calc.py": CALC.replace("\n", "\r\n")}, "base")
+    assert git(repo, "ls-files", "--eol", "calc.py").startswith("i/crlf")
+    pid = validate(repo, profile)
+    assert implementation.verify_after_review(profile, repo, pid)[0] == []
+    implementation.apply(profile, repo, pid)
+    assert (repo / "calc.py").read_bytes() == b"def soma(a, b):\r\n    return a + b\r\n"
+
+
+def test_only_the_lines_of_a_crlf_file_change():
+    diff = DIFF_CALC.format(op="+") + DIFF_TEST
+    changed = implementation.with_crlf(diff, lambda path: path == "calc.py")
+    assert changed == diff.replace(" def soma(a, b):\n", " def soma(a, b):\r\n").replace("return a - b\n", "return a - b\r\n").replace("return a + b\n", "return a + b\r\n")
+    assert implementation.with_crlf(changed, lambda path: path == "calc.py") == changed and implementation.with_crlf(diff, lambda path: False) == diff
+    unfinished = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n--- a\n-x\n\\ No newline at end of file\n+++ b\n+y\n\\ No newline at end of file\n"
+    assert implementation.with_crlf(unfinished, lambda path: True) == unfinished.replace("--- a\n-x", "--- a\r\n-x").replace("+++ b\n+y", "+++ b\r\n+y")
 
 
 def test_apply_rejects_local_changes_to_target(environment):
