@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 from collections import Counter, defaultdict
 import keyword
+import sys
 import time
 from pathlib import Path
 
@@ -49,14 +50,20 @@ def _directories(paths: list[str]) -> list[dict]:
     return [groups[path] for path in sorted(groups)]
 
 
-def _aliases(module: str | None, scope_directory: str) -> set[str]:
+def _aliases(module: str | None, scope_directory: str, packages: set[str] = frozenset()) -> set[str]:
+    """The names that import a module, with a source root left out.
+
+    A directory of `packages` is not a source root, so inside it `import typing` is the one of the standard library.
+    """
     if module is None:
         return set()
     aliases = {module}
     for prefix in (scope_directory, "src"):
         dotted_prefix = prefix.replace("/", ".") + "."
         if prefix != "." and module.startswith(dotted_prefix):
-            aliases.add(module[len(dotted_prefix):])
+            short = module[len(dotted_prefix):]
+            if prefix not in packages or short.partition(".")[0] not in sys.stdlib_module_names:
+                aliases.add(short)
     return aliases
 
 
@@ -112,12 +119,15 @@ def _imports(path: str, module: str | None, tree: ast.AST,
                 ambiguous += 1
                 continue
             matched = target is not None
-            if target is not None:
+            own = target == path  # `from . import json` in `__init__.py` loads another file, not the package again
+            if target is not None and not own:
                 edges.add((path, target))
             for alias in node.names:
                 if alias.name == "*":
                     continue
                 child, is_ambiguous = _lookup_module(targets, base + "." + alias.name, relative=bool(node.level))
+                if own and child is None and not is_ambiguous:
+                    edges.add((path, path))
                 if child is not None:
                     edges.add((path, child))
                     matched = True
@@ -139,8 +149,9 @@ def analyze_imports(paths: list[str], files: dict[str, str], scope: str, *, tree
     if scope in paths:
         scope_directory = scope.rpartition("/")[0] or "."
     targets: dict[str, set[str]] = defaultdict(set)
+    packages = {path.rpartition("/")[0] for path in python_paths if path.endswith("/__init__.py")}
     for path in python_paths:
-        for alias in _aliases(_module(path), scope_directory):
+        for alias in _aliases(_module(path), scope_directory, packages):
             targets[alias].add(path)
 
     modules = []
