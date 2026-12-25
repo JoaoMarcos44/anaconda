@@ -152,6 +152,10 @@ def _search(session: Session, arg):
     with _working("Searching the local commit"):
         found = session.repository_action("search", repo=location, scope=session.lookup_scope(location), query=arg,
                                           **filters)
+    if found.get("uses"):
+        from .name_uses import blocks
+        emit(*blocks(found["uses"], found["commit"]))
+        return
     if _rich():
         theme.emit_fragments(_search_fragments(found, arg, session.one_shot))
         return

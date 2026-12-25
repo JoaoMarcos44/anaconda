@@ -86,15 +86,16 @@ Perguntas, buscas e justificativas de decisões ficam fora desse histórico.
 
 Se abrir o console em uma subpasta Git, o escopo inicial é essa subpasta e as fontes
 da conversa continuam desativadas. Escreva os caminhos a partir da raiz Git.
-Depois de `/indexar`, Tab sugere arquivos e pastas dentro do escopo indexado.
+Tab sugere arquivos e pastas do commit, também em `/escopo`, `/fatiar` e dentro de uma pergunta. O primeiro
+Tab lê os caminhos, sem enviar nada. Basta o começo do nome: `/ler Logg` encontra `src/loja/Logger.py`.
+Em um repositório grande, `/indexar` mostra as pastas e quantos arquivos cada uma tem.
 Para limitar essas sugestões ao primeiro lote Java e Rust, use
 `/indexar --linguagem=Java,Rust --lote=1`. Digite `/indexar --linguagem=` e
 pressione Tab para ver as opções. Use `/indexar` sem filtros para voltar à lista completa.
 Repita os filtros em `/buscar` e `/forense` para examinar o mesmo lote.
 As aspas preservam os espaços do nome. Por exemplo, `/ler "src/total mensal.py":12`
 abre a linha 12. Para um nome que começa com aspas ou apóstrofo, use o prefixo
-`./`, como em `/ler ./'vendas.py`. Se a atualização do índice falhar, execute `/indexar` outra vez para
-restaurar as sugestões. Use `/orcamento prever TEXTO` para conferir a próxima pergunta
+`./`, como em `/ler ./'vendas.py`. Depois de um commit, execute `/indexar` para atualizar as sugestões. Use `/orcamento prever TEXTO` para conferir a próxima pergunta
 sem enviá-la.
 
 Em um terminal remoto, use `/login dispositivo` ou `anaconda login dispositivo`.
@@ -333,7 +334,7 @@ anaconda implementar --previa --repo . --scope . --alvo src/loja.py --novo src/d
 | `--testes` ou `--tests` | Incluir um alvo pytest adicional após a revisão. Por exemplo, `--testes=tests/test_loja.py`. |
 | `--corrigir` ou `--repair` | Partir de uma proposta reprovada nos testes. A seleção vem da proposta anterior. Use sem `--alvo`, `--novo` e `--testes`. |
 
-No console, use `=` nas opções com caminho e coloque as opções antes do texto do pedido. Depois de `/indexar`, pressione Tab em `/implementar --alvo=src/` ou `/implementar --testes=tests/` para completar caminhos já indexados. Use aspas em um alvo com espaços, como `--alvo="src/loja antiga.py"`. Os alvos adicionais de pytest aceitam caminhos relativos em ASCII sem espaços e seletores como `tests/test_loja.py::test_total`.
+No console, use `=` nas opções com caminho e coloque as opções antes do texto do pedido. Pressione Tab em `/implementar --alvo=src/` ou `/implementar --testes=tests/` para completar caminhos. Use aspas em um alvo com espaços, como `--alvo="src/loja antiga.py"`. Os alvos adicionais de pytest aceitam caminhos relativos em ASCII sem espaços e seletores como `tests/test_loja.py::test_total`.
 
 As dependências de leitura são limitadas a oito arquivos e a 8 KiB de assinaturas, sem corpos nem valores de parâmetros. A sugestão de até oito testes usa os nomes dos módulos no inventário do escopo. Ela não seleciona testes automaticamente. Sem `--alvo` ou `--novo`, o ANACONDA usa a seleção habitual do escopo.
 

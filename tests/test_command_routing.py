@@ -314,3 +314,24 @@ def test_console_can_retry_a_failed_explicit_package_update(monkeypatch, tmp_pat
         state.execute("anaconda update")
     monkeypatch.setattr(updater, "update_package", lambda: 0)
     assert state.execute("anaconda update") is False
+
+
+@pytest.mark.parametrize("typed, portuguese, english", [
+    ("/atualizar", "/update", "/update"), ("/grep", "/buscar", "/search"), ("/cat", "/ler", "/read"), ("/revisar", "/auditar", "/audit"),
+    ("/ls", "/indexar", "/index"), ("/corrigir", "/implementar", "/implement"), ("/versão", "/diagnostico", "/doctor"),
+])
+def test_a_habitual_word_names_the_command_that_does_it(monkeypatch, typed, portuguese, english):
+    for language, expected in (("pt", portuguese), ("en", english)):
+        monkeypatch.setenv("ANACONDA_LANG", language)
+        with pytest.raises(ValueError) as error:
+            parse_command(typed)
+        assert f" {expected}?" in str(error.value)
+
+
+def test_habitual_words_never_hide_a_command():
+    from anaconda_harness.commands import COMMANDS, _MEANT, command_name
+    assert set(_MEANT.values()) <= COMMANDS.keys()
+    for word in _MEANT:
+        with pytest.raises(ValueError, match="meant|mean|dizer"):
+            parse_command("/" + word)
+        assert command_name(word) not in COMMANDS

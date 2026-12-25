@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import sys
 from collections import deque
@@ -25,7 +25,7 @@ from prompt_toolkit.utils import get_cwidth
 
 import time
 
-from . import motion, theme
+from . import motion, path_completion, theme
 from ._version import package_version
 from .development_intent import request_intent
 from .display import safe_text as _safe
@@ -37,7 +37,6 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
                             idle_toolbar, welcome_actions, welcome_path)
 from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage, word
-from ._syntax.outline import supports_definitions, supports_imports
 from .languages import LANGUAGES, language_for
 from .model_ui import model_by_number
 from .privacy import display_path
@@ -61,6 +60,7 @@ class _ConsoleCompleter(Completer):
         self.commands = {"/" + name.lstrip("/"): description
                          for name, description in commands.items()}
         self.paths: tuple[str, ...] = ()
+        self.load_paths = None  # reads the committed paths when a Tab needs them
         self.model_ids: tuple[str, ...] = ()
         self.model_efforts: dict[str, tuple[str, ...]] = {}
         self.current_model: str = ""
@@ -100,6 +100,9 @@ class _ConsoleCompleter(Completer):
 
         match = re.fullmatch(r"\s*/?(\w+)\s+(.*)", text)
         if not match or command_name(match.group(1)) not in self.commands:
+            if complete_event.completion_requested and not text.lstrip().startswith("/"):
+                for path, start in path_completion.in_question(self.known_paths(), text):
+                    yield Completion(path, start_position=start, display=_safe(path))
             return
         alias = english_alias(match.group(1))
         if alias and not text.lstrip().startswith("/"):
@@ -341,31 +344,13 @@ class _ConsoleCompleter(Completer):
                 break
 
     def _path_candidates(self, command: str, prefix: str) -> Iterator[tuple[str, str]]:
-        seen_folders = set()
-        for path in self.paths:
-            if not path.replace("\\", "/").casefold().startswith(prefix):
-                continue
-            if command == "fatiar" and not language_for(path):
-                continue
-            if command == "buscar" and not path.casefold().endswith(".py"):
-                continue
-            if command == "defs" and not supports_definitions(path):
-                continue
-            if command == "imports" and not supports_imports(path):
-                continue
-            if display_path(path) != path or _safe(path) != path:
-                continue
-            if command == "escopo":
-                for parent in reversed(PurePosixPath(path).parents[:-1]):
-                    if not parent.is_relative_to(self.scope_root):
-                        continue
-                    folder = str(parent)
-                    if not folder.casefold().startswith(prefix) or folder in seen_folders:
-                        continue
-                    if display_path(folder) == folder and _safe(folder) == folder:
-                        seen_folders.add(folder)
-                        yield folder, "pasta"
-            yield path, ""
+        return path_completion.candidates(self.known_paths(), command, prefix, self.scope_root)
+
+    def known_paths(self) -> tuple[str, ...]:
+        """The paths of the last index. The first Tab reads them when no index was made."""
+        if not self.paths and self.load_paths is not None:
+            self.paths = self.load_paths()
+        return self.paths
 
 
 # Commands whose arguments are paths, IDs or class names: their whole line returns with the arrows.
@@ -644,7 +629,7 @@ class _ConsoleUI:
             return development_toolbar(width, intent.action, self._context_indicator)
         if choose_provider and name in {"/perguntar", "/implementar", "/plano", "/privacidade", "/auditar"}:
             return choose_provider
-        if name in _PATH_COMMANDS and not self._completer.paths and " " in text:
+        if name in _PATH_COMMANDS and not self._completer.paths and self._completer.load_paths is None and " " in text:
             key = alias or name
             param = ENGLISH_COMMANDS[alias][1] if alias else shown_param(name)
             hint = tr("Run /index to complete paths with Tab" if alias else "Tab completa caminhos depois de /indexar")
@@ -682,7 +667,7 @@ class _ConsoleUI:
                 unit = tr("UTF-8 bytes" if alias else "bytes UTF-8")
                 preview = "preview TEXT" if alias else "prever TEXTO"
                 hints += [("", f"{unit} · {preview}"), ("", unit)]
-            elif name in _PATH_COMMANDS and self._completer.paths:
+            elif name in _PATH_COMMANDS and (self._completer.paths or self._completer.load_paths):
                 hints.append(("class:bottom-toolbar.key", "Tab"))
             room = width - used - get_cwidth(sep[1]) - 1
             for style, hint in hints:
@@ -836,14 +821,14 @@ class _ConsoleUI:
              sources: bool = False, blue: bool = False, scope_root: str = ".", model_ids: Iterable[str] = (),
              model_efforts: dict[str, tuple[str, ...]] | None = None, effort: str | None = None,
              context_indicator: str = "", skill: str | None = None, choosing_model: bool = False,
-             repository_choices: tuple[Path, ...] = ()) -> str:
+             repository_choices: tuple[Path, ...] = (), load_paths=None) -> str:
         label = f"{model} · {effort}" if effort else model
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources
         self._context_indicator = tr(context_indicator)
         self._skill = skill if skill in SKILLS else None
-        self._completer.paths = tuple(paths)
+        self._completer.paths, self._completer.load_paths = tuple(paths), load_paths
         self._completer.model_ids = tuple(model_ids)
         self._choosing_model = choosing_model and bool(self._completer.model_ids)
         self._repository_choices = repository_choices

@@ -163,3 +163,20 @@ class TerminalLocalViewsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_large_index_shows_folders(monkeypatch, capsys):
+    monkeypatch.setattr(theme, "mode", lambda *args: theme.Mode(rich=True, width=100))
+    paths = [f"src/api/v{n % 3}/a{n}.py" for n in range(90)] + [f"src/web/b{n}.js" for n in range(40)] + ["setup.py"]
+    index = {"commit": "abc123", "scope": ".", "eligible_count": len(paths), "skipped": {},
+             "files": [{"path": path, "bytes": 1} for path in paths]}
+    terminal._show_index(index)
+    out = capsys.readouterr().out
+    for line in ("src/web/  40 files", "src/api/v0/  30 files", "./  1 file"):
+        assert line in out
+    assert "a59.py" not in out and "/scope FOLDER" in out
+    terminal._show_index({**index, "scope": "src/api", "files": index["files"][:90]})
+    assert "src/api/v2/  30 files" in capsys.readouterr().out
+    monkeypatch.setattr(theme, "mode", lambda *args: theme.Mode(rich=False, width=100))
+    terminal._show_index(index)
+    assert "first 60" in capsys.readouterr().out
