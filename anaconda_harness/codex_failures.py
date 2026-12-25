@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import re
 
-from .executables import install_command
+from .executables import crashed, install_command
 from .review import ProviderError
 
 _KEPT = 16 * 1024
 # `error` events with this text only say that the client is trying again, and the turn goes on.
-RECONNECTING = re.compile(r"\s*reconnecting\b.{0,20}?\b(\d{1,3})\s*/\s*\d{1,3}\b", re.IGNORECASE)
+RECONNECTING = re.compile(r"\s*reconnecting\b.{0,20}?\b(\d{1,3})\s*/\s*(\d{1,3})\b", re.IGNORECASE)
 # "try again at 11:20 PM." and "try again at Dec 30th, 2026 12:25 PM."
 _RESET = re.compile(r"try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([ap])m\b")
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
@@ -69,4 +69,5 @@ def of_exit(code: int, output: str, newest: str = "") -> ProviderError:
         return ProviderError("client_config", "O Codex não conseguiu ler o seu arquivo config.toml. Corrija esse arquivo e tente de novo.")
     if re.search(r"unknown feature flag|unexpected argument|unrecognized subcommand|invalid value .{0,80} for '", details):
         return ProviderError("client_outdated", f"Esta versão do Codex não aceita uma opção que o ANACONDA usa. Rode {install_command('Codex', newest)} em um terminal e tente de novo.")
-    return of_message(output, f"Codex terminou com código {code}.")
+    error = of_message(output, f"Codex terminou com código {code}.")
+    return crashed("Codex", code, newest) or error if error.kind == "provider_error" else error

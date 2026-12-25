@@ -14,7 +14,7 @@ from review_ledger.storage import MIN_SQLITE_VERSION, now
 from . import ledger_schema, policy, snapshot
 from .languages import language_for
 from .ledger import _store
-from .ledger_store import damaged_database
+from .ledger_store import damaged_database, storage_failure
 from .privacy import privacy_flags
 from .reader import _safe_path
 from .review import validate_settings
@@ -180,8 +180,7 @@ def _read(data_dir: Path, root: Path) -> dict:
             finally:
                 conn.rollback()
     except sqlite3.OperationalError as exc:
-        code = "storage_busy" if "locked" in str(exc) or "busy" in str(exc) else "storage_error"
-        raise LedgerError(code, "SQLite operation failed") from exc
+        raise storage_failure(exc, store.path) from exc
     if row is None:
         raise ValueError("no session checkpoint for this repository")
     if not {"commit_id", "scope", "model", "budget_tokens", "audit_id", "updated_at"}.issubset(row.keys()):

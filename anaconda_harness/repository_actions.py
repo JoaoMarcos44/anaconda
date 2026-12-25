@@ -13,8 +13,9 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from . import providers, review_order, scope_lookup
+from . import providers, review_answer, review_order, scope_lookup
 from .ledger import audit_attempt, load, save
+from .ledger_store import patiently
 from .languages import language_for
 from .locking import audit_lock
 from .planning import inventory_order, plan
@@ -23,7 +24,7 @@ from .privacy import display_path, privacy_flags
 from .provenance import digest, require_identity
 from .reporting import compare_evidence, source_digests
 from .retrieval import search_index, search_locations
-from .review import DEFAULT_MODELS, ProviderError, TIMEOUT_SECONDS, unique_object
+from .review import DEFAULT_MODELS, ProviderError, TIMEOUT_SECONDS
 from .slicing import physical_lines
 from .snapshot import DEFAULT_REVIEW_BYTES, Inventory, _scope, inventory, read_inventory, repository_root
 from .triage import analyze
@@ -330,19 +331,21 @@ def _audit(request, context, selected, options, destination, selection_id, base,
         execution.update(reply.execution, usage=reply.usage)
         require_identity(request.model, execution)
         try:
-            answer = json.loads(reply.text, object_pairs_hook=unique_object)
+            answer = review_answer.parsed(reply.text)
         except (ValueError, RecursionError):
-            raise ProviderError("invalid_response", "O cliente oficial devolveu um relatório JSON inválido.") from None
+            raise ProviderError("invalid_response", "A resposta do modelo veio incompleta ou fora do formato, então nada foi gravado. Repita a revisão. Se continuar, escolha um escopo menor.") from None
         try:
+            answer = review_answer.settled(answer, selected)
             verify(answer, selected)
         except ValueError as exc:
             raise ProviderError("invalid_response", str(exc)) from None
-        report = save(request.profile, {
+        finished = {
             **base, "provider_execution": {**execution, "outcome": "completed"}, "selection_id": selection_id,
             "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
             "timeout_seconds": TIMEOUT_SECONDS, "provider_usage": reply.usage, "method": "static_inspection",
             "policy": context.policy.as_dict(), "evidence_check": "literal_source_line", "coverage": coverage, **answer,
-        }, attempt_id=attempt_id)
+        }
+        report = patiently(lambda: save(request.profile, finished, attempt_id=attempt_id))
     if case is not None:
         investigations.link_audit(request.profile, request.repo, request.case_id, report["audit_id"],
                                   request_id=report["audit_id"])
@@ -457,7 +460,7 @@ def verify(answer: dict, files: dict[str, str]) -> None:
             raise ValueError("Observação sem citação válida dentro do escopo.")
         lines = physical_lines(files[path])
         if n < 1 or n > len(lines) or quote not in lines[n - 1]:
-            raise ValueError("A citação não corresponde à linha indicada no commit.")
+            raise ValueError("A resposta citou um trecho que não está no commit, então nada foi gravado. Repita a revisão.")
         return path, n, quote
 
     for item in findings:

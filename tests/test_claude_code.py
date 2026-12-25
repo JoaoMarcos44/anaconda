@@ -435,7 +435,7 @@ def test_subscription_rejects_explicit_vertex_override_before_submission(native,
     trace = native("chat")
     monkeypatch.setenv("CLAUDE_CODE_USE_VERTEX", "1")
     assert cli.main([*options(project), "--authorized"]) == 1
-    assert "assinatura pessoal compatível" in capsys.readouterr().err
+    assert "A variável CLAUDE_CODE_USE_VERTEX deste terminal desvia" in capsys.readouterr().err
     attempt, = recent_attempts(project[1])
     assert attempt["state"] == "refused" and attempt["provider_execution"]["outcome"] == "access_rejected"
     assert attempt["provider_execution"]["provider_calls"] == 0 and not trace.exists()
@@ -455,6 +455,16 @@ def test_personal_mode_requires_a_recognized_plan_when_client_omits_it(monkeypat
     with pytest.raises(ProviderError) as exc:
         cc._check_auth([], tmp_path, 1, {})
     assert exc.value.kind == "access_rejected"
+
+
+@pytest.mark.parametrize("system, removal", [("nt", "Remove-Item Env:ANTHROPIC_API_KEY"), ("posix", "unset ANTHROPIC_API_KEY")])
+def test_an_incompatible_login_says_what_to_change(monkeypatch, system, removal):
+    good = {"logged_in": True, "auth_method": "claude.ai", "auth_provider": "firstParty"}
+    assert "claude auth login" in cc._incompatible({**good, "auth_method": "api_key"}) and "claude auth login" in cc._incompatible({**good, "auth_provider": "bedrock"})
+    assert "informou o plano team" in cc._incompatible({**good, "observed_plan": "team"}) and "não informou o plano" in cc._incompatible(good)
+    monkeypatch.setattr(cc, "os", type("System", (), {"name": system, "environ": {"PATH": "x", "ANTHROPIC_API_KEY": "unit-test-sentinel"}}))
+    message = cc._incompatible(good)
+    assert removal in message and "sentinel" not in message and "ANACONDA_CLAUDE_AUTH_MODE=client" in message
 
 
 def test_auth_status_limit_counts_whitespace():
@@ -488,3 +498,19 @@ def test_terminal_outcomes_belong_to_the_observed_session(event, outcome):
     with pytest.raises(ProviderError) as error:
         cc._read_events(io.BytesIO(json.dumps(event).encode()), MODEL, reply)
     assert error.value.kind == outcome
+
+
+@pytest.mark.parametrize("ending, kind, words", [
+    ("sys.stderr.write(\"error: unknown option '--permission-prompts'\"); sys.exit(1)", "client_outdated", "não aceita uma opção"),
+    ("os.kill(os.getpid(), 9)" if os.name != "nt" else "os._exit(0xC0000005)", "client_crashed", "fechou sozinho"), ("sys.exit(3)", "provider_error", "código 3"),
+    ("sys.exit(0)", "incomplete_response", "encerrou sem um resultado final")])
+def test_a_client_that_ends_without_a_result_says_why(tmp_path, monkeypatch, ending, kind, words):
+    script = tmp_path / "client.py"
+    script.write_text("import json, os, sys\nif '--version' in sys.argv: print('2.1.300'); sys.exit()\n"
+                      "if 'auth' in sys.argv: print(json.dumps({'loggedIn': True, 'authMethod': 'claude.ai', 'apiProvider': 'firstParty', 'subscriptionType': 'pro'})); sys.exit()\n"
+                      "sys.stdin.read()\nprint(json.dumps({'type': 'system', 'subtype': 'init', 'model': sys.argv[-1], 'tools': []}), flush=True)\n" + ending + "\n", encoding="utf-8")
+    monkeypatch.setattr(cc, "verified_binary", lambda: ([sys.executable, "-I", str(script)], PIN))
+    monkeypatch.setattr(cc, "_BREAKER", cc.CircuitBreaker())
+    with pytest.raises(ProviderError) as error:
+        cc.complete("Texto de teste", MODEL, authorized=True)
+    assert error.value.kind == kind and words in str(error.value) and error.value.execution["provider_calls"] == 1

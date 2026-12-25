@@ -9,10 +9,11 @@ import subprocess
 import sys
 import time
 
-from . import codex_failures
+from . import codex_failures, motion
 from .bounded_io import read_limited
 from .circuit_breaker import CircuitBreaker
 from .executables import select as select_executable, verified
+from .i18n import say
 from .processes import capture, interactive_process, temporary_workdir
 from .provenance import Reply, begin, finish, session
 from .review import MAX_REPLY_BYTES, TIMEOUT_SECONDS, ProviderError, input_bytes, submission_prompt, unique_object, validate_settings
@@ -121,10 +122,9 @@ def login_chatgpt(*, device: bool = False) -> None:
         terminal = sys.stdout if stdout_tty else sys.stderr
         if not stdout_tty:
             native_stdout = terminal
-        print("Open the address shown by Codex in your browser and enter the code. Press Ctrl+C to cancel.",
-              file=terminal, flush=True)
+        say("Open the address shown by Codex in your browser and enter the code. Press Ctrl+C to cancel.", file=terminal, flush=True)
     else:
-        print("Finish signing in through the browser opened by Codex. Press Ctrl+C to cancel.", flush=True)
+        say("Finish signing in through the browser opened by Codex. Press Ctrl+C to cancel.", flush=True)
     args = [*argv, *_CHATGPT_CONFIG, "login"]
     if device:
         args.append("--device-auth")
@@ -150,7 +150,7 @@ def login_chatgpt(*, device: bool = False) -> None:
             raise ProviderError("authentication_rejected",
                                 "Codex could not confirm device sign-in. Check whether your ChatGPT account "
                                 "or workspace allows device codes.")
-        raise ProviderError("authentication_rejected", LOGIN_REQUIRED)
+        raise ProviderError("authentication_rejected", "Sign-in did not finish. Try again with /login sign-in, or use /login device to sign in with a code.")
 
 
 def _read_events(stream, reply):
@@ -170,6 +170,8 @@ def _read_events(stream, reply):
         kind = event.get("type")
         if not isinstance(kind, str):
             raise ProviderError("invalid_response", "Evento sem tipo textual do Codex.")
+        if failure is not None and kind.startswith("item."):
+            motion.reconnecting("Codex")
         if kind == "thread.started":
             session(reply.execution, event.get("thread_id"))
         elif kind in {"turn.failed", "error"}:
@@ -179,6 +181,8 @@ def _read_events(stream, reply):
                 raise codex_failures.of_message(message or failure or "", _FAILED)
             # The client tries again by itself and says so in an `error` event. Only the end of the turn tells whether it worked.
             failure = message
+            if notice := codex_failures.RECONNECTING.match(message):
+                motion.reconnecting("Codex", int(notice[1]), int(notice[2]))
         elif kind in {"item.started", "item.updated", "item.completed"}:
             item = event.get("item")
             # An `error` item is a warning about the settings of the client, and the plan is text that the model keeps for itself.

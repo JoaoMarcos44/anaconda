@@ -82,6 +82,14 @@ def install_command(label: str, newest: str = "") -> str:
     return f"npm install -g {package}" + (f"@{newest}" if newest and os.name == "nt" else "")
 
 
+def crashed(label: str, code: int, newest: str = "") -> ProviderError | None:
+    """The error for a client that the system stopped, with a signal or a Windows exception. ``None`` for an exit that the client chose."""
+    if 0 <= code < 0xC0000000:
+        return None
+    shown = f"{code:#x}" if code > 0 else str(code)
+    return ProviderError("client_crashed", f"O {label} fechou sozinho (código {shown}). Tente de novo. Se acontecer outra vez, rode {install_command(label, newest)} em um terminal.")
+
+
 def verified(path: str | None, pin_name: str, label: str, *, release_digests: tuple[str, ...] = (), newest: str = "") -> tuple[list[str], str]:
     """``newest`` is the latest version among ``release_digests``."""
     if not path:

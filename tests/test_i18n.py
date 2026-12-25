@@ -369,3 +369,13 @@ def test_the_state_of_the_configuration_files_is_in_english(english, request, ca
         shown = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
         assert re.search(rf"Explicit configuration files:? +{value}\.", shown), shown
         assert "ativas" not in shown
+
+
+def test_a_decimal_number_uses_the_comma_in_portuguese(monkeypatch):
+    from anaconda_harness.display import kilobytes
+    from anaconda_harness.i18n import tr
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    assert tr("exit code 0 in 2.2 s") == "código de saída 0 em 2,2 s" and tr("Tests after review: timed out in 1,300.5 s") == "Testes depois da revisão: prazo esgotado em 1.300,5 s"
+    assert tr("4.2 KB of 32 KB") == "4,2 KB de 32 KB" and tr("exit code 1.4 in 3 s") == "código de saída 1.4 em 3 s" and kilobytes(4200) == "4,2 KB"
+    monkeypatch.setenv("ANACONDA_LANG", "en")
+    assert tr("exit code 0 in 2.2 s") == "exit code 0 in 2.2 s" and kilobytes(4200) == "4.2 KB" and kilobytes(32000) == "32 KB"

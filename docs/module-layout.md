@@ -114,6 +114,7 @@ When changing selection, compare the final prompt at several budgets. Include a 
 | Write the prompt and read the reply | `patch_prompt.py` |
 | Validate a diff before it reaches Git | `patching.py` |
 | Test and apply a reviewed patch | `implementation.py`, `sandbox_git.py` |
+| Return the files of the project when an application stops halfway | `kept_files.py` |
 | Show the request, the diff and the confirmations | `development_flow.py`, `patch_ui.py` |
 
 ## Local ledger
@@ -144,11 +145,13 @@ Saving a completed audit still records its metrics in the same transaction as th
 | --- | --- |
 | Dispatch one command, change options or restore a checkpoint | `terminal_dispatch.py` |
 | Bring back a recent command or a canceled question with the up arrow | `console_history.py` |
+| Repeat the line that failed when the person types `tente de novo` | `retry_line.py` |
 | Show the excerpt of `/fatiar` | `terminal_slice.py` |
 | Draw the Markdown of an answer and number its code blocks | `answer_ui.py` |
 | Put text in the clipboard of Windows, macOS or Linux | `clipboard.py` |
 | Keep a pasted text in one piece in the Windows console | `windows_input.py` |
 | Explain why the Codex client failed | `codex_failures.py` |
+| Read the report of a review and put each quote at its line | `review_answer.py` |
 | Inspect a prompt preview, a source confirmation or cache use | `terminal_chat.py` |
 | Change the provider, the model, the effort, the focus or the size limit | `review_options.py` |
 | Choose the interface language or translate a message | `i18n.py`, with the texts in `ui_pt.json` and `ui_en.json` |

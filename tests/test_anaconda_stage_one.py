@@ -126,7 +126,7 @@ def test_both_providers_use_privacy_policy_and_evidence_verification(workspace):
         {"path": "a.py", "line": 1, "quote": "x = 2", "observation": "outro valor",
          "recommendation": "conferir o valor"}]}
     with patch.object(providers.claude_code, "review", return_value=Reply(json.dumps(invalid), None, {"reported_model": cli.DEFAULT_MODELS["claude-code"]})) as provider:
-        assert "citação" in run(*options, ok=False)
+        assert "trecho que não está no commit" in run(*options, ok=False)
         failed, = recent_attempts(data)
         assert failed["state"] == "failed" and failed["audit_id"] is None
         commit({"a.py": '# -----BEGIN PRIVATE KEY-----\n'})

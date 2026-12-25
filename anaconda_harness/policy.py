@@ -17,7 +17,7 @@ from review_ledger.storage import MIN_SQLITE_VERSION
 
 from . import git_cache, ledger_schema
 from .ledger import _store
-from .ledger_store import damaged_database
+from .ledger_store import damaged_database, storage_failure
 from .snapshot import MAX_TREE_BYTES, MAX_TREE_ENTRIES, _environment, _git_executable, _scope
 
 
@@ -238,8 +238,7 @@ def policy_for(data_dir: Path, repository: Path) -> ScopePolicy:
             finally:
                 conn.rollback()
     except sqlite3.OperationalError as exc:
-        code = "storage_busy" if "locked" in str(exc) or "busy" in str(exc) else "storage_error"
-        raise LedgerError(code, "SQLite operation failed; retry a busy operation with the same request key") from exc
+        raise storage_failure(exc, store.path) from exc
 
 
 def set_policy(

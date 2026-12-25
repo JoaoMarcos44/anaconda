@@ -16,6 +16,9 @@ from .integrity import BROKEN_EVIDENCE
 from .locking import ignore_default_profile
 
 
+_PATIENCE = 4  # each attempt already waits two seconds
+
+
 @contextmanager
 def damaged_database(path: Path):
     """Report a corrupt file as a Ledger error. SQLite raises the bare DatabaseError only for that."""
@@ -28,6 +31,24 @@ def damaged_database(path: Path):
                           "it away to start a new history. A new history has no saved policy, so set it again.") from exc
 
 
+def storage_failure(exc: sqlite3.OperationalError, path: Path) -> LedgerError:
+    """What stopped the local history, and what the person can do about it."""
+    text = str(exc)
+    if "locked" in text or "busy" in text:
+        failure = LedgerError("storage_busy", f"Outro programa está usando o histórico local: {path}. Espere alguns segundos e tente de novo.")
+        failure.reason = "outro programa está usando o histórico local"
+    elif "full" in text:
+        failure = LedgerError("storage_error", f"O disco está cheio, e o histórico local não pôde ser gravado: {path}. Libere espaço e tente de novo.")
+        failure.reason = "o disco está cheio"
+    elif "readonly" in text or "unable to open" in text:
+        failure = LedgerError("storage_error", f"O histórico local não pode ser gravado: {path}. Confira as permissões da pasta e se o disco está só para leitura.")
+        failure.reason = "a pasta do histórico não aceita gravação"
+    else:
+        failure = LedgerError("storage_error", f"O histórico local não respondeu: {path}. Tente de novo. Se continuar, confira o disco.")
+        failure.reason = "o histórico local não respondeu"
+    return failure
+
+
 class _Store(Store):
     """The Ledger store; opening it in the default ``.anaconda/`` folder also keeps that folder out of Git."""
 
@@ -35,8 +56,26 @@ class _Store(Store):
     def connect(self):
         self._directory()  # The folder must exist before its .gitignore, and that before the database.
         ignore_default_profile(Path(self.data_dir))
-        with damaged_database(self.path), super().connect() as connection:
-            yield connection
+        try:
+            with damaged_database(self.path), super().connect() as connection:
+                yield connection
+        except sqlite3.OperationalError as exc:
+            raise storage_failure(exc, self.path) from exc
+        except LedgerError as exc:
+            if isinstance(exc.__cause__, sqlite3.OperationalError) and exc.code in {"storage_busy", "storage_error"}:
+                raise storage_failure(exc.__cause__, self.path) from exc.__cause__
+            raise
+
+
+def patiently(action):
+    """Save what a provider already answered. Another program can hold the history for longer than one wait of SQLite."""
+    for _ in range(_PATIENCE):
+        try:
+            return action()
+        except LedgerError as exc:
+            if exc.code != "storage_busy":
+                raise
+    return action()
 
 
 def _store(data_dir: Path) -> Store:

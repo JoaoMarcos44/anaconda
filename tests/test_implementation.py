@@ -11,8 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from anaconda_harness import cli, implementation, ledger
+from anaconda_harness import cli, implementation, kept_files, ledger
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.kept_files import Kept
 from anaconda_harness.provenance import Reply
 from anaconda_harness.snapshot import _environment, _git_executable
 
@@ -453,14 +454,15 @@ def test_each_file_of_a_mixed_tree_keeps_its_line_endings(environment, crlf):
     (repo / crlf).write_bytes(FILES[crlf].replace("\n", "\r\n").encode("utf-8"))
     files, existing = ["calc.py", "tests/test_base.py", "tests/test_soma_novo.py"], ["calc.py", "tests/test_base.py"]
     parts = implementation._parts(repo, files, existing, DIFF_CALC.format(op="+") + DIFF_BASE + DIFF_TEST)
+    kept = Kept(repo, existing, files[2:])
     assert [part.existing for part in parts] == [[crlf], [path for path in existing if path != crlf]]
     for part in parts:
-        implementation._check_tree(repo, part.options, part.existing)
+        assert implementation._check_tree(repo, part.options, part.existing) == []
         assert implementation._git(repo, [*part.options, "apply", "-"], part.diff.encode()).code == 0
     for path, changed in (("calc.py", b"return a + b"), ("tests/test_base.py", b"is True"), ("tests/test_soma_novo.py", b"soma(2, 3)")):
         final = (repo / path).read_bytes()
         assert changed in final and final.count(b"\r\n") == (final.count(b"\n") if path in {crlf, "tests/test_soma_novo.py"} else 0)
-    assert implementation._undone(repo, parts) and (repo / crlf).read_bytes() == FILES[crlf].replace("\n", "\r\n").encode("utf-8")
+    assert kept.put_back() == [] and (repo / crlf).read_bytes() == FILES[crlf].replace("\n", "\r\n").encode("utf-8")
     assert not (repo / "tests/test_soma_novo.py").exists()
 
 
@@ -563,7 +565,7 @@ def test_discard_reports_current_state(environment):
     repo, profile = environment
     pid = validate(repo, profile)
     implementation.discard(profile, pid)
-    with pytest.raises(ValueError, match="este está DESCARTADO"):
+    with pytest.raises(ValueError, match="já foi descartado"):
         implementation.discard(profile, pid)
 
 
@@ -637,3 +639,128 @@ def test_a_file_saved_with_lf_keeps_it_when_the_repository_asks_for_autocrlf(env
         assert implementation._git(repo, [*part.options, "apply", "-"], part.diff.encode()).code == 0
     base = (repo / "tests/test_base.py").read_bytes()
     assert b"is True" in base and b"\r" not in base and b"return a + b\r\n" in (repo / "calc.py").read_bytes()
+
+
+def _interrupted(environment, monkeypatch, *, at: str, error=KeyboardInterrupt):
+    """Stop an application before Git writes, after it wrote one file, or after all of them."""
+    repo, profile = environment
+    pid, real = validate(repo, profile), implementation._git
+
+    def git_that_stops(root, args, stdin=None):
+        if "apply" in args and "--check" not in args and root == repo:
+            if at == "half":
+                (repo / "calc.py").write_bytes(b"def soma(a, b):\n    ret")
+            elif at == "end":
+                assert real(root, args, stdin).code == 0
+            raise error
+        return real(root, args, stdin)
+    monkeypatch.setattr(implementation, "_git", git_that_stops)
+    return repo, profile, pid, real
+
+
+@pytest.mark.parametrize("at", ["start", "half", "end"])
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError("disco cheio")])
+def test_an_interrupted_application_leaves_the_project_as_it_was(environment, monkeypatch, at, error):
+    repo, profile, pid, real = _interrupted(environment, monkeypatch, at=at, error=error)
+    before = {path.relative_to(repo): path.read_bytes() for path in repo.rglob("*") if path.is_file() and ".git" not in path.parts}
+    mode = (repo / "calc.py").stat().st_mode
+    with pytest.raises(error if isinstance(error, type) else type(error)):
+        implementation.apply(profile, repo, pid)
+    assert {path.relative_to(repo): path.read_bytes() for path in repo.rglob("*") if path.is_file() and ".git" not in path.parts} == before
+    assert (repo / "calc.py").stat().st_mode == mode and unique_patch(profile)["estado"] == "VALIDADO"
+    monkeypatch.setattr(implementation, "_git", real)
+    assert implementation.apply(profile, repo, pid)["estado"] == "APLICADO"
+
+
+def test_a_file_that_cannot_return_is_named(environment, monkeypatch):
+    repo, profile, pid, _ = _interrupted(environment, monkeypatch, at="half")
+    monkeypatch.setattr(kept_files, "_TRIES", 1)
+    monkeypatch.setattr(kept_files, "_write", lambda path, before: (_ for _ in ()).throw(PermissionError("em uso")))
+    with pytest.raises(ValueError, match=r"não voltaram ao que eram: calc\.py\. Revise com git diff"):
+        implementation.apply(profile, repo, pid)
+
+
+def test_ctrl_c_after_the_record_keeps_the_application(environment, monkeypatch):
+    repo, profile = environment
+    pid, real = validate(repo, profile), implementation.transition_patch
+
+    def recorded(*args, **kwargs):
+        real(*args, **kwargs)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(implementation, "transition_patch", recorded)
+    assert implementation.apply(profile, repo, pid)["estado"] == "APLICADO" and "a + b" in (repo / "calc.py").read_text("utf-8")
+
+
+@pytest.mark.parametrize("written", [["calc.py"], ["tests/test_soma_novo.py"], ["calc.py", "tests/test_soma_novo.py"]])
+@pytest.mark.parametrize("crlf", [False, True])
+def test_an_application_that_a_closed_window_stopped_is_completed(environment, written, crlf):
+    """Without power or with the window closed, nothing can return the files. The next /apply recognizes them."""
+    repo, profile = environment
+    pid = validate(repo, profile)
+    diff = DIFF_CALC.format(op="+") + DIFF_TEST
+    assert implementation._git(repo, ["apply", "-"], implementation._blocks_of(diff, written).encode()).code == 0
+    if crlf:
+        for path in written:
+            (repo / path).write_bytes((repo / path).read_bytes().replace(b"\n", b"\r\n"))
+    _, out, _, _ = console(repo, profile, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
+    assert "was interrupted. These files already have its changes: " + ", ".join(written) in " ".join(out.split())
+    assert unique_patch(profile)["estado"] == "APLICADO" and "a + b" in (repo / "calc.py").read_text("utf-8")
+    assert (repo / "tests/test_soma_novo.py").is_file()
+
+
+@pytest.mark.parametrize("change", ["return a + b  # meu", "return a * b"])
+def test_an_edit_of_the_person_is_refused_before_the_review_and_the_tests(environment, change):
+    repo, profile = environment
+    pid = validate(repo, profile)
+    (repo / "calc.py").write_text(f"def soma(a, b):\n    {change}\n", encoding="utf-8")
+    code, out, _, _ = console(repo, profile, [f"/aplicar {pid}", "/sair"])
+    assert "alterações locais suas: calc.py." in out and "Review the diff above" not in out and change in (repo / "calc.py").read_text("utf-8")
+    assert unique_patch(profile)["estado"] == "VALIDADO"
+    (repo / "calc.py").write_text(CALC, encoding="utf-8")
+    (repo / "tests/test_soma_novo.py").write_text("# meu\n", encoding="utf-8")
+    _, out, _, _ = console(repo, profile, [f"/aplicar {pid}", "/sair"])
+    assert "já existem no projeto: tests/test_soma_novo.py." in out and (repo / "tests/test_soma_novo.py").read_text("utf-8") == "# meu\n"
+
+
+def test_the_folders_of_new_files_leave_with_them(tmp_path):
+    (tmp_path / "a").mkdir()
+    kept = Kept(tmp_path, [], ["a/b/c/novo.py", "a/outro.py"])
+    (tmp_path / "a/b/c").mkdir(parents=True)
+    (tmp_path / "a/b/c/novo.py").write_text("x")
+    assert kept.put_back() == [] and (tmp_path / "a").is_dir() and not (tmp_path / "a/b").exists()
+    (tmp_path / "a/b").mkdir()
+    (tmp_path / "a/b/da_pessoa.txt").write_text("fica")
+    assert kept.put_back() == [] and (tmp_path / "a/b/da_pessoa.txt").is_file()
+
+
+def test_a_second_ctrl_c_does_not_stop_the_return(tmp_path, monkeypatch):
+    (tmp_path / "a.py").write_bytes(b"antes\r\n")
+    kept, real, calls = Kept(tmp_path, ["a.py"], []), kept_files._write, []
+
+    def interrupted(path, before):
+        calls.append(path)
+        if len(calls) < 3:
+            path.write_bytes(b"meio")
+            raise KeyboardInterrupt
+        real(path, before)
+    monkeypatch.setattr(kept_files, "_write", interrupted)
+    (tmp_path / "a.py").unlink()
+    assert kept.put_back() == [] and (tmp_path / "a.py").read_bytes() == b"antes\r\n" and len(calls) == 3
+
+
+def test_a_write_that_arrives_late_on_windows_is_undone(tmp_path, monkeypatch):
+    (tmp_path / "a.py").write_bytes(b"antes\n")
+    kept = Kept(tmp_path, ["a.py"], [])
+    monkeypatch.setattr(kept_files, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(kept_files, "time", SimpleNamespace(sleep=lambda _: (tmp_path / "a.py").write_bytes(b"tarde\n")))
+    assert kept.put_back() == [] and (tmp_path / "a.py").read_bytes() == b"antes\n"
+
+
+@pytest.mark.parametrize("state, why", [("APLICADO", "já foi aplicado ao projeto"), ("DESCARTADO", "já foi descartado"), ("REJEITADO", r"rejeitado e não pode .* /patches 0123abcd\."), ("PROPOSTO", "não recebeu uma resposta")])
+def test_a_closed_patch_says_what_happened(state, why):
+    import re
+    assert re.search(why, implementation._closed("patch_0123abcd" + "0" * 24, state))
+
+
+def test_many_files_with_local_changes_are_not_all_named():
+    assert implementation._named(["a", "b"]) == "a, b" and implementation._named(list("abcdefg")) == "a, b, c, d, e, …"

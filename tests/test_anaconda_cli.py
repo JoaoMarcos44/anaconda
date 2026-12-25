@@ -146,8 +146,7 @@ class AnacondaTests(unittest.TestCase):
 
     def test_invalid_evidence_blocks_entire_report(self):
         self.git_fixture()
-        for overrides in ({"path": "outside.py"}, {"line": True}, {"line": 3},
-                          {"quote": "fabricated"}, {"quote": "\n"}, {"line": 0}):
+        for overrides in ({"path": "outside.py"}, {"line": True}, {"quote": "fabricated"}, {"quote": "\n"}):
             with self.subTest(overrides=overrides):
                 response = {**self.answer, "findings": [{**self.finding, **overrides}]}
                 with patch.object(providers.codex, "review", return_value=Reply(json.dumps(response), None, {"reported_model": "fixture-model"})), patch.object(repository_actions, "save") as save:

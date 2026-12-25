@@ -48,6 +48,17 @@ def announce(message: str) -> bool:
     return True
 
 
+def reconnecting(client: str, attempt: int = 0, attempts: int = 0) -> None:
+    """Say on the active progress line that the client asks again after a dropped connection. Without an attempt, it is back."""
+    if not _current:
+        return
+    waiting = _current[-1]
+    if attempt:
+        waiting.interrupt(tr(f"{client} is reconnecting ({attempt} of {attempts})"))
+    else:
+        waiting.interrupt(None)
+
+
 _terminal_keys: tuple[int, list] | None = None  # the descriptor and its settings while typed keys are hidden
 
 
@@ -243,6 +254,17 @@ class Waiting:
         self._thread: threading.Thread | None = None
         self._start = 0.0
         self._t = 0
+        self._usual: str | None = None  # the label to bring back after a notice
+
+    def interrupt(self, notice: str | None) -> None:
+        """Show a notice in the place of the label, or the label again."""
+        usual = self._usual
+        if notice is not None:
+            self._usual = self.label if usual is None else usual
+            self.set_label(notice)
+        elif usual is not None:
+            self._usual = None
+            self.set_label(usual)
 
     def set_label(self, label: str) -> None:
         with self._lock:

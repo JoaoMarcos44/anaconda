@@ -129,3 +129,39 @@ def test_the_circuit_says_how_long_to_wait():
     now[0] = 18.5
     with pytest.raises(ProviderError, match="Espere 42 s"), breaker.call():
         pass
+
+
+def test_the_waiting_line_says_that_the_client_is_reconnecting(monkeypatch):
+    from anaconda_harness import claude_code, motion
+    waiting = motion.Waiting("Contacting Codex CLI · Ctrl+C cancels", output=None)
+    labels, set_label = [], waiting.set_label
+    monkeypatch.setattr(waiting, "set_label", lambda label: (labels.append(label), set_label(label))[1])
+    monkeypatch.setattr(motion, "_current", [waiting])
+    read(*START, *trying(2), ANSWER, DONE)
+    assert labels == ["Codex is reconnecting (1 of 5)", "Codex is reconnecting (2 of 5)", "Contacting Codex CLI"] and waiting.label == "Contacting Codex CLI"
+    labels.clear()
+    retry = {"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 2, "error_status": 529, "error": "overloaded"}
+    for odd in ({}, {"attempt": True}, {"attempt": 9}, {"max_retries": 10 ** 9}, {"attempt": "1"}):
+        with pytest.raises(ProviderError):
+            claude_code._read_events(io.BytesIO(json.dumps({**retry, **odd}).encode()), "m", Reply(), retries=2)
+    assert labels == ["Claude Code is reconnecting (1 of 2)"]
+    monkeypatch.setattr(motion, "_current", [])
+    read(*START, *trying(1), ANSWER, DONE)  # outside a terminal there is no line
+
+
+def test_the_notice_is_in_the_language_of_the_interface(monkeypatch):
+    from anaconda_harness import motion
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    waiting = motion.Waiting("Contacting Codex CLI", output=None)
+    monkeypatch.setattr(motion, "_current", [waiting])
+    motion.reconnecting("Codex", 2, 5)
+    assert waiting.label == "O Codex está reconectando (2 de 5)"
+
+
+@pytest.mark.parametrize("code, shown", [(0xC0000005, "0xc0000005"), (0xC0000409, "0xc0000409"), (-9, "-9"), (-11, "-11")])
+def test_a_client_that_closed_by_itself(code, shown):
+    from anaconda_harness import claude_code
+    for label, package, error in (("Codex", "@openai/codex", codex_failures.of_exit(code, "")), ("Claude Code", "@anthropic-ai/claude-code", claude_code._exit_error(code, ""))):
+        assert error.kind == "client_crashed" and str(error).startswith(f"O {label} fechou sozinho (código {shown}). Tente de novo.") and f"npm install -g {package}" in str(error)
+    assert codex_failures.of_exit(code, "stream disconnected before completion").kind == "network_error"
+    assert codex_failures.of_exit(1, "").kind == claude_code._exit_error(1, "").kind == "provider_error"

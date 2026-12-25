@@ -318,7 +318,7 @@ _PORTUGUESE_VALUES = {
     "outcome": {"completed": "concluída", "interrupted": "interrompida", "failed": "falhou", "timeout": "tempo esgotado",
                 "integrity_mismatch": "resposta diferente do recibo", "model_mismatch": "modelo diferente do pedido",
                 "model_unverified": "modelo não confirmado", "network_error": "conexão", "service_unavailable": "serviço fora do ar", "circuit_open": "espera após falhas",
-                "transport_error": "falha neste computador", "client_unavailable": "cliente não instalado", "client_outdated": "cliente antigo", "client_config": "configuração do cliente",
+                "transport_error": "falha neste computador", "client_unavailable": "cliente não instalado", "client_outdated": "cliente antigo", "client_crashed": "cliente fechou sozinho", "client_config": "configuração do cliente",
                 "binary_integrity": "checksum do cliente"},
     "from": STATES, "to": STATES, "authenticity": {"not_established": "não comprovada"},
     "coverage": {"execution_and_attempt_metadata": "execução e dados da tentativa",
@@ -430,6 +430,7 @@ _NEXT = {  # rich only: the likely next step after an important command
     "/indexar": "Use /read PATH to open a file. Press Tab to complete its path.",
     "/plano": "Próximo: /privacidade para conferir o lote e /auditar para enviar.",
 }
+_NOTHING_FOUND = "Use /export to save the report."  # after a review without findings
 _NEXT_CODEX = {"/plano": "Próximo: /privacidade para conferir o lote; /auditar exige o Claude Code (/provedor claude-code)."}
 _HUNT = "nada por aqui ainda — /analisar começa a caçada"  # rich only: the last line of an empty state
 _EMPTY = {  # rich only: what to do when a list is empty
@@ -477,8 +478,8 @@ _NOTHING_SENT = "Cancelado. Nada foi enviado."
 _CANCELLED = {"/perguntar": "Question cancelled.", "/login": "Login cancelled.", "/auditar": "Review cancelled.",
               "/analisar": "Analysis cancelled.", "/lentes": "Signal search cancelled.", "/buscar": "Search cancelled.",
               "/arquitetura": "Architecture map cancelled.", "/indexar": "Indexing cancelled.", "/cobertura": "Coverage check cancelled.",
-              "/implementar": "Patch request cancelled.",
-              "/aplicar": "Interrupted. Check git status and git diff. The patch may have been partially applied."}
+              "/implementar": "Patch request cancelled.", "/testar": "Tests cancelled. Nothing was applied.",
+              "/aplicar": "Cancelled. Nothing was applied."}  # `implementation.apply` returns the files to what they were, or names those it could not
 
 _INSTRUCTION = re.compile(r"(?<=[.?!])\s+(?=(?:Use|Digite|Consulte|Confira|Informe|Escolha|Selecione) )")
 _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Digite /ajuda\.")

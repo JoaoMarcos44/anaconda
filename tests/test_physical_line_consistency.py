@@ -114,7 +114,7 @@ def test_wrong_line_in_cr_file_is_rejected_and_comparison_reports_move(project, 
         item["references"] = [item["references"][0]]
         item["references"][0]["line"] = 1
     answer = {"summary": "Revisão local.", "limitations": [], "findings": [item]}
-    with pytest.raises(ValueError, match="citação"):
+    with pytest.raises(ValueError, match="não está no commit"):
         cli.verify(answer, captured.files)
     report = {"repository": str(repo), "scope": "src/cr", "commit": commit, "findings": [item]}
     result = compare_evidence(report, captured)["findings"][0]

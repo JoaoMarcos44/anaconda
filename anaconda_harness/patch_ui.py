@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import suppress
 from dataclasses import dataclass, replace
 import os
 import re
@@ -285,7 +286,8 @@ def _show_result(result, kind: str = patch_kind.CHANGE) -> None:
         emit(Note("Nothing was applied or executed. Review the diff above.", "warn"),
              Line(f"Next: /apply {short} or /discard {short}" if kind == patch_kind.DOCUMENTS else f"Next: /test {short}, /apply {short} or /discard {short}", "muted"))
     elif result.state == "REJEITADO":
-        emit(Line("Nothing was applied. Adjust the request and use /implement again.", "muted"))
+        emit(Line("Nothing was applied. Adjust the request and use /implement again." if result.diff or result.response else
+                  "Nothing was applied. The answer of the model came incomplete or in another format, so repeat the same request with /implement.", "muted"))
 
 
 def _create(session, arg: str, authorized: bool) -> None:
@@ -501,9 +503,15 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
     else:
         blocks.append(Note("Tests: awaiting diff review; no candidate code has been executed.", "info"))
     emit(*blocks)
+    # Before the review and the tests, which take time, and not only when the files are written.
+    missing = [] if test_only else [path for paths in implementation.files_to_write(repository_root(session.repo), record, diff) for path in paths]
     if _rich():
         emit(Line("  " + _diff_summary(_lines(diff)), "muted"))
     _show_diff(diff)
+    if not test_only and len(missing) < len(record["arquivos"]):
+        written = ", ".join(path for path in record["arquivos"] if path not in missing)
+        emit(Note(f"An application of this patch was interrupted. These files already have its changes: {_safe(written)}. "
+                  "After your confirmation, the tests run and ANACONDA completes the rest and the record.", "warn"))
     _confirm_application(session, patch_id, test_only=test_only, **({"documents": True} if documents else {}))
     with _working("Running reviewed tests in the disposable worktree"):
         options = {"test_only": True} if test_only else {}
@@ -527,10 +535,11 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
              Line(f"To test again and apply, use /apply {implementation.short_id(patch_id)}.", "muted"))
         return
     applied = implementation.apply(session.data_dir, session.repo, patch_id, verification=verification)
-    emit(Note(f"Patch {patch_id} APPLIED to the working tree. Nothing was committed; review with git diff.", "ok"))
-    emit(*_undo_blocks(*_applied_files(session.repo, applied or record)))
-    if not getattr(session, "one_shot", False):
-        emit(Line("After you commit, ask: review the last commit.", "muted"))
+    with suppress(KeyboardInterrupt):  # it is done, so "cancelled" would be false
+        emit(Note(f"Patch {patch_id} APPLIED to the working tree. Nothing was committed; review with git diff.", "ok"))
+        emit(*_undo_blocks(*_applied_files(session.repo, applied or record)))
+        if not getattr(session, "one_shot", False):
+            emit(Line("After you commit, ask: review the last commit.", "muted"))
 
 
 def _applied_files(repo, record: dict) -> tuple[list[str], list[str]]:

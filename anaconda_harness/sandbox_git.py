@@ -23,7 +23,7 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
     from typing import Iterator, Mapping
     import warnings
 
-    from .processes import ProcessLimits, owned_process, temporary_workdir
+    from .processes import ProcessLimits, owned_process, process_alive, temporary_workdir
     from .snapshot import _environment, _git_executable
 
 
@@ -125,7 +125,7 @@ CONCURRENT_PYTHONS = 15
 MAX_SANDBOX_PROCESSES = 1 + SLOTS_PER_VENV_PYTHON * CONCURRENT_PYTHONS
 _BWRAP = "/usr/bin/bwrap"
 _WORKTREE_PREFIX = "anaconda-worktree-"
-_ORPHAN = re.compile(r"anaconda-worktree-(\d+)-")
+_ORPHAN = re.compile(r"anaconda-worktree-p?(\d+)-")
 _TRUNCATION_MARKER = "\n[saída truncada]\n"
 _ALLOWED_NAMES = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL", "TZ"})
 _FORBIDDEN_FRAGMENTS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
@@ -178,41 +178,6 @@ def _git(repo: Path, args: list[str], stdin: bytes | None = None) -> Outcome:
     return Outcome(result.returncode, output, time.monotonic() - start, False)
 
 
-def _process_alive(pid: int) -> bool:
-    if os.name != "nt":
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-        if sys.platform.startswith("linux"):
-            try:
-                # A zombie still responds to kill(pid, 0) even though it has released the worktree.
-                state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2]
-                return not state.startswith((b"Z ", b"X "))
-            except OSError:
-                pass  # The host may not expose /proc.
-        return True
-    # Avoid os.kill(pid, 0) on Windows because it terminates the process.
-    from ctypes import wintypes
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.OpenProcess.restype = wintypes.HANDLE
-    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return ctypes.get_last_error() != 87  # An invalid parameter means the process exited. Access denied implies it is alive.
-    try:
-        code = wintypes.DWORD()
-        if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
-            return True
-        return code.value == 259  # STILL_ACTIVE
-    finally:
-        kernel.CloseHandle(handle)
-
-
 def _scan_orphans(repo: Path) -> None:
     """Remove disposable worktrees left by processes that exited before cleanup."""
     listing = _git(repo, ["worktree", "list", "--porcelain"])
@@ -230,7 +195,7 @@ def _scan_orphans(repo: Path) -> None:
         if parent.parent != root_temp or not matched:
             continue
         pid = int(matched.group(1))
-        if pid == os.getpid() or _process_alive(pid):
+        if pid == os.getpid() or process_alive(pid):
             continue
         scanned = True
         if path.exists():
@@ -303,7 +268,7 @@ def with_worktree(repo: Path, commit: str) -> Iterator[Path]:
     try:
         _scan_orphans(repo)
         try:
-            with temporary_workdir(prefix=f"{_WORKTREE_PREFIX}{os.getpid()}-") as base:
+            with temporary_workdir(prefix=_WORKTREE_PREFIX) as base:
                 destination = Path(base) / "wt"
                 try:
                     created = _git(repo, ["worktree", "add", "--no-checkout", "--detach", str(destination), commit])

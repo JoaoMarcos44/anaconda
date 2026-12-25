@@ -681,13 +681,13 @@ def test_spinner_cleanup_cannot_mask_an_interrupted_turn(monkeypatch):
     assert not waiting._thread.is_alive()
 
 
-def test_ctrl_c_in_apply_warns_about_a_partial_patch(monkeypatch, capsys):
+def test_ctrl_c_in_apply_says_that_nothing_was_applied(monkeypatch, capsys):
     from anaconda_harness import patch_ui
     session = terminal.Session()
     monkeypatch.setattr(patch_ui, "handle_patch", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
     assert session.execute("/aplicar abc") is None
-    out = capsys.readouterr().out
-    assert "git status" in out and "git diff" in out and "partially applied" in out
+    assert "Cancelled. Nothing was applied." in capsys.readouterr().out  # test_implementation proves that the files return
+    assert session.execute("/testar abc") is None and "Tests cancelled. Nothing was applied." in capsys.readouterr().out
 
 
 def test_hidden_break_refusal_names_the_character_and_line():

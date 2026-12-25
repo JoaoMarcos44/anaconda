@@ -84,6 +84,7 @@ a análise local. As setas percorrem até 64 comandos recentes de uma linha com 
 120 caracteres. Alguns comandos, como `/ler` e `/escopo`, mantêm os argumentos.
 Perguntas, buscas e justificativas de decisões ficam fora desse histórico. A exceção é
 a pergunta cancelada ou que falhou: logo depois dela, a seta para cima traz o texto de volta uma vez.
+Para repetir sem editar, digite `tente de novo`, `repita a pergunta` ou `try again`.
 
 Se abrir o console em uma subpasta Git, o escopo inicial é essa subpasta e as fontes
 da conversa continuam desativadas. Escreva os caminhos a partir da raiz Git.
@@ -399,6 +400,8 @@ O resultado só conta quando o próprio pytest termina e informa seu código. Um
 
 Se a verificação passar, `/testar` mantém o patch `VALIDADO` e os arquivos do projeto intactos. O histórico guarda a hora e os códigos de saída da última verificação bem-sucedida. Por exemplo, `base 1 · candidato 0` indica que o teste detectou o problema na base e passou após a mudança. Uma reprovação muda o estado para `REJEITADO`. Para gravar a mudança, use `/aplicar PATCH_ID` e reveja o diff. O ANACONDA repete os testes antes de alterar a árvore de trabalho, sem fazer commit. Nenhum dos dois comandos pede outra resposta ao modelo.
 
+Se você cancelar com Ctrl+C, ou se algo falhar enquanto os arquivos são gravados, eles voltam ao que eram. Se a janela for fechada ou a energia cair nesse instante, repita `/aplicar PATCH_ID`: o ANACONDA reconhece os arquivos que já receberam a mudança e completa o resto. Arquivos com alterações suas são recusados antes da revisão e dos testes.
+
 Sem terminal interativo, `testar` e `aplicar` exigem `--yes-i-reviewed PATCH_ID` com o ID completo da proposta revisada. Em uma sessão iniciada com `--console`, a confirmação vale somente para o comando inicial. Enter ou Ctrl+C na confirmação do ID curto cancela a operação.
 
 Para medir mudanças no próprio ANACONDA, use a [prévia do ciclo de autoevolução](auto-rsi.md#planejar-sem-enviar).
@@ -468,9 +471,11 @@ Se a pergunta diz para não enviar nada, ela não é enviada. Use `/buscar` ou `
 
 ### Quando o provedor falha
 
-Uma queda rápida da conexão não perde a resposta. O Codex tenta de novo sozinho, e o ANACONDA espera o fim do pedido. Com o Claude Code, a conversa e os pedidos de patch aceitam duas novas tentativas. A revisão formal continua com um único pedido.
+Uma queda rápida da conexão não perde a resposta, e a linha de espera mostra `O Codex está reconectando (2 de 5)`. O Codex tenta de novo sozinho, e o ANACONDA espera o fim do pedido. Com o Claude Code, a conversa e os pedidos de patch aceitam duas novas tentativas. A revisão formal continua com um único pedido.
 
-Quando a falha continua, o console diz o motivo e o próximo passo: limite de uso do plano com a hora em que ele volta, cota ou crédito no fim, login vencido, modelo sem acesso, pedido maior que a janela, serviço fora do ar, internet, erro no `config.toml` do Codex ou versão antiga do cliente. O texto original do provedor não aparece nem fica gravado. A seta para cima traz a pergunta de volta. Depois de três falhas seguidas do serviço, o console espera um minuto e mostra quanto falta.
+Quando a falha continua, o console diz o motivo e o próximo passo: limite de uso do plano com a hora em que ele volta, cota ou crédito no fim, login vencido, modelo sem acesso, pedido maior que a janela, serviço fora do ar, internet, erro no `config.toml` do Codex ou versão antiga do cliente. O texto original do provedor não aparece nem fica gravado. A seta para cima traz a pergunta de volta, e `tente de novo` repete o que falhou, também depois de um `/login`. Depois de três falhas seguidas do serviço, o console espera um minuto e mostra quanto falta.
+
+Se o disco encher ou outro programa prender o histórico local durante a espera, a resposta aparece mesmo assim, com um aviso de que o recibo não foi gravado.
 
 `/tentativas` mostra o motivo de cada falha. Uma tentativa `sem fim registrado` é de um console que foi fechado no meio da resposta.
 
