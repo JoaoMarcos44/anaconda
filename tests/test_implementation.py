@@ -611,3 +611,29 @@ def test_apply_writes_the_reviewed_bytes_despite_local_whitespace_settings(envir
     implementation.apply(profile, repo, unique_patch(profile)["id"])
     assert (repo / "tests" / "test_soma_novo.py").read_bytes().endswith(b"== 5   \n")
     assert unique_patch(profile)["estado"] == "APLICADO"
+
+
+@pytest.mark.parametrize("diff, reason", [
+    ("diff --git a/calc.py b/novo.py\nsimilarity index 100%\nrename from calc.py\nrename to novo.py\n", "renomeação"),
+    ('diff --git "a/a\\303\\247.py" "b/a\\303\\247.py"\n--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n', "cabeçalho diff --git inválido"),
+    (DIFF_CALC.format(op="+").replace("\n", "\r\n"), "CRLF recusado"),
+])
+def test_an_answer_with_a_refused_header_stays_in_the_history(tmp_path, monkeypatch, diff, reason):
+    """The person paid for the answer: it is kept as refused, with the reason."""
+    monkeypatch.chdir(tmp_path)
+    repo, profile = tmp_path / "repo", tmp_path / "perfil"
+    fixture_repository(repo, FILES, "base")
+    console(repo, profile, ["/implementar --alvo=calc.py corrigir a soma", "sim", "/sair"], text=response(diff))
+    record = unique_patch(profile)
+    assert record["estado"] == "REJEITADO" and reason in record["motivo"]
+    assert record["desfechos"]["diff"].startswith("diff --git ") and record["desfechos"]["uso"] and record["desfechos"]["resposta"]
+
+
+def test_a_file_saved_with_lf_keeps_it_when_the_repository_asks_for_autocrlf(environment):
+    git(repo := environment[0], "config", "core.autocrlf", "true")
+    (repo / "calc.py").write_bytes(FILES["calc.py"].replace("\n", "\r\n").encode("utf-8"))
+    files = ["calc.py", "tests/test_base.py"]
+    for part in implementation._parts(repo, files, files, DIFF_CALC.format(op="+") + DIFF_BASE):
+        assert implementation._git(repo, [*part.options, "apply", "-"], part.diff.encode()).code == 0
+    base = (repo / "tests/test_base.py").read_bytes()
+    assert b"is True" in base and b"\r" not in base and b"return a + b\r\n" in (repo / "calc.py").read_bytes()

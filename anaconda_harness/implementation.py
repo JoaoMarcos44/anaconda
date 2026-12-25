@@ -484,7 +484,10 @@ def with_crlf(diff: str, is_crlf) -> str:
     for position, line in enumerate(lines):
         if not (old or new):
             if line.startswith("diff --git "):
-                crlf = is_crlf(_git_path(line))
+                try:
+                    crlf = is_crlf(_git_path(line))
+                except ValueError:
+                    return diff  # the validation refuses it with the reason, and the answer stays in the history
             elif match := _RANGE.match(line):
                 old, new = (int(count) if count else 1 for count in match.groups())
             continue
@@ -677,7 +680,8 @@ def _parts(root: Path, files: list[str], existing: list[str], diff: str) -> list
     if not others:
         return [_Part(options, existing, diff)]
     new = [path for path in files if path not in existing]
-    return [_Part(options, converted, _blocks_of(diff, [*converted, *new])), _Part([], others, _blocks_of(diff, others))]
+    # The repository itself can ask for autocrlf, which would convert the others too.
+    return [_Part(options, converted, _blocks_of(diff, [*converted, *new])), _Part(["-c", "core.autocrlf=false"], others, _blocks_of(diff, others))]
 
 
 # Without the option, apply.whitespace in the repository could change or refuse content that was already reviewed.
