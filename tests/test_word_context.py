@@ -216,3 +216,14 @@ def test_a_file_of_comments_is_outlined_fast(piece):
     started = time.monotonic()
     assert len(file_overview.comment_above(rows, len(rows))) == len(rows) - 1
     assert time.monotonic() - started < 1
+
+
+@pytest.mark.parametrize("question, note", [
+    ("a interface é zebralina?", "palavras da pergunta que não aparecem nos arquivos do escopo: zebralina"),
+    ("quem trata o erro zebralino?", "palavras da pergunta que não aparecem nos arquivos do escopo: zebralino"),
+    ("is the class zebraline or quagline?", "palavras da pergunta que não aparecem nos arquivos do escopo: zebraline, quagline"),
+    ("como o zebralino funciona?", "nenhuma palavra da pergunta aparece nos arquivos do escopo"),
+])
+def test_the_note_names_only_the_words_that_were_looked_for(tmp_path, question, note):
+    files = project() | {"loja/tela.go": "package loja\n\ntype Tela interface {\n\tMostrar() error\n}\n"}
+    assert asked(tmp_path, question, files=files).notes[0] == note
