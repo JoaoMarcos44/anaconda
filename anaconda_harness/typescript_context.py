@@ -178,53 +178,60 @@ def _dependency_entry(entry):
     return _dependency_suffix(path), source, name, tuple(rest[0] or ()) if rest else ()
 
 
-def dependency_batch(entries, *, repo=None):
-    """Resolve `(path, source, name[, members])` targets in one parser process; failures become `({}, ())`.
+def resolve_batch(entries, *, repo=None, deadline=float("inf")):
+    """Resolve `(path, source, name[, members])` targets in one parser process; an unproven one is `({}, ())`.
 
-    Members (names a caller uses from a type) reduce a type target to its header and those members.
+    Raises when the process itself fails, so the caller can tell that from targets the parser could not prove.
     """
     from .processes import capture, temporary_workdir
-    from .review import ProviderError
     from .slicing import physical_lines
     from .snapshot import MAX_FILE_BYTES
 
     entries = [_dependency_entry(entry) for entry in entries]
     results = [({}, ())] * len(entries)
     repo = Path(__file__).resolve().parents[1] if repo is None else Path(repo)
-    try:
-        paths = {grammar: _parser_path(repo, grammar) for grammar in {_GRAMMARS[entry[0]] for entry in entries}}
-        accepted = [index for index, (suffix, source, _, _) in enumerate(entries)
-                    if paths[_GRAMMARS[suffix]] and len(source.encode("utf-8")) <= MAX_FILE_BYTES]
-        if not accepted:
-            return results
-        groups = {}
-        for index in accepted:
-            groups.setdefault(entries[index][:2], []).append(index)
-        lines = {key: physical_lines(key[1]) for key in groups}
-        payload = json.dumps([[suffix, source, [[entries[index][2], list(entries[index][3])] for index in indices]]
-                              for (suffix, source), indices in groups.items()]).encode("utf-8")
-
-        def read(stream):
-            limit = 64 * len(payload) * max(map(len, groups.values())) + 4096
-            raw = stream.read(limit + 1)
-            decoded = json.loads(raw) if len(raw) <= limit else None
-            if not isinstance(decoded, list) or len(decoded) != len(groups) or any(
-                not isinstance(found, list) or len(found) != len(indices)
-                for found, indices in zip(decoded, groups.values())
-            ):
-                raise ValueError("Dependências inválidas.")
-            return {index: _dependency_result(result, lines[key])
-                    for (key, indices), found in zip(groups.items(), decoded) for index, result in zip(indices, found)}
-
-        env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
-        argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), "--deps-batch",
-                *sorted({path for path in paths.values() if path})]
-        with temporary_workdir(prefix="anaconda-dependencias-") as work:
-            found = capture(argv, work, payload, read, time.monotonic() + 5 + len(accepted), label="Dependências",
-                            env=env)
-    except (OSError, ProviderError, ValueError, RecursionError):
+    paths = {grammar: _parser_path(repo, grammar) for grammar in {_GRAMMARS[entry[0]] for entry in entries}}
+    accepted = [index for index, (suffix, source, _, _) in enumerate(entries)
+                if paths[_GRAMMARS[suffix]] and len(source.encode("utf-8")) <= MAX_FILE_BYTES]
+    if not accepted:
         return results
+    groups = {}
+    for index in accepted:
+        groups.setdefault(entries[index][:2], []).append(index)
+    lines = {key: physical_lines(key[1]) for key in groups}
+    payload = json.dumps([[suffix, source, [[entries[index][2], list(entries[index][3])] for index in indices]]
+                          for (suffix, source), indices in groups.items()]).encode("utf-8")
+
+    def read(stream):
+        limit = 64 * len(payload) * max(map(len, groups.values())) + 4096
+        raw = stream.read(limit + 1)
+        decoded = json.loads(raw) if len(raw) <= limit else None
+        if not isinstance(decoded, list) or len(decoded) != len(groups) or any(
+            not isinstance(found, list) or len(found) != len(indices)
+            for found, indices in zip(decoded, groups.values())
+        ):
+            raise ValueError("Dependências inválidas.")
+        return {index: _dependency_result(result, lines[key])
+                for (key, indices), found in zip(groups.items(), decoded) for index, result in zip(indices, found)}
+
+    env = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR"}}
+    argv = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), "--deps-batch",
+            *sorted({path for path in paths.values() if path})]
+    with temporary_workdir(prefix="anaconda-dependencias-") as work:
+        found = capture(argv, work, payload, read, min(deadline, time.monotonic() + 5 + len(accepted)),
+                        label="Dependências", env=env)
     return [found.get(index, result) for index, result in enumerate(results)]
+
+
+def dependency_batch(entries, *, repo=None):
+    """`resolve_batch` for optional context: a failure leaves every target as `({}, ())`."""
+    from .review import ProviderError
+
+    entries = list(entries)
+    try:
+        return resolve_batch(entries, repo=repo)
+    except (OSError, ProviderError, ValueError, RecursionError):
+        return [({}, ())] * len(entries)
 
 
 def target_with_unresolved(path, source, name, *, repo=None, members=None):

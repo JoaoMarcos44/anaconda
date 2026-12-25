@@ -20,6 +20,7 @@ from .architecture import _aliases, _module, _relative_base
 from .languages import SCRIPT_SUFFIXES
 from .privacy import privacy_flags
 from .python_parsing import parse_module
+from .review import ProviderError
 from .snapshot import read_inventory
 
 from .source_layout import (
@@ -476,11 +477,15 @@ def question_cache():
         _CACHE.reset(token)
 
 
+def _cache_key(kind, path, source, name):
+    return kind, PurePosixPath(path).suffix.casefold(), sha256(source.encode("utf-8")).hexdigest(), name
+
+
 def _cached(kind, path, source, name, compute):
     cache = _CACHE.get()
     if cache is None:
         return compute()
-    key = (kind, PurePosixPath(path).suffix.casefold(), sha256(source.encode("utf-8")).hexdigest(), name)
+    key = _cache_key(kind, path, source, name)
     if key not in cache:
         cache[key] = compute()
     return cache[key]
@@ -583,6 +588,29 @@ def dependency_batch(items, root, *, deadline=None):
     return results
 
 
+def _unresolved(rows, unresolved):
+    return tuple(Unresolved(*item) for item in unresolved) if rows else None
+
+
+def prepare_targets(path, source, names, root, deadline):
+    """Answer `unresolved_names` of several targets of one file with a single parser process.
+
+    When that process fails nothing is kept, and `unresolved_names` tries each target alone.
+    """
+    cache = _CACHE.get()
+    pending = [name for name in dict.fromkeys(names) if cache is not None
+               and _cache_key("target", path, source, name) not in cache]
+    if len(pending) < 2 or _LANGUAGES.get(PurePosixPath(path).suffix.casefold()) != "script":
+        return
+    try:
+        found = _language("typescript_context").resolve_batch(
+            [(path, source, name) for name in pending], repo=root, deadline=deadline)
+    except (OSError, ProviderError, ValueError, RecursionError):
+        return
+    for name, (rows, unresolved) in zip(pending, found):
+        cache[_cache_key("target", path, source, name)] = _unresolved(rows, unresolved)
+
+
 def unresolved_names(path, source, name, root):
     """Names the proven target uses without defining; None when the target is unproven or unsupported."""
     return _cached("target", path, source, name, lambda: _unresolved_names(path, source, name, root))
@@ -600,7 +628,7 @@ def _unresolved_names(path, source, name, root):
         rows, unresolved = closure.rows, closure.unresolved
     else:
         return None
-    return tuple(Unresolved(*item) for item in unresolved) if rows else None
+    return _unresolved(rows, unresolved)
 
 
 # Class 4: constants the cited file imports, even when the target itself does not use them.

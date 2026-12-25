@@ -60,10 +60,17 @@ def analyze(index, policy, profile, *, budget, rule_ids=None, results_path=None,
 
 
 def _capture_order(index, paths, targets, priority):
-    """Prioritize required paths and test evidence, then give each language a turn."""
+    """Required paths and test evidence, one file of each language, what the rules can check, then language turns.
+
+    Only Python files can have findings. Full turns let a few makefiles and style sheets push the package itself out.
+    """
     ordered = sorted(paths, key=lambda p: (index.entries[p].size, p))
     ranks = language_rounds(ordered)
-    return sorted(ordered, key=lambda p: (p not in targets, -priority.get(p, 0), ranks[p]))
+
+    def group(path):
+        return 0 if ranks[path] == 0 else 1 if path.casefold().endswith(".py") else 2
+
+    return sorted(ordered, key=lambda p: (p not in targets, -priority.get(p, 0), group(p), ranks[p]))
 
 
 def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_path=None, cache=None, required=()):
