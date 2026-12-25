@@ -10,7 +10,7 @@ from functools import cached_property, partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    changes_context, chat_context, chat_history, file_overview, java_context, nested_functions, privacy,
+    changes_context, chat_context, chat_history, file_overview, java_context, nested_functions, privacy, project_context,
     providers, question_focus, scope_lookup, snapshot as snapshots, type_context,
 )
 from .display import Cancelled, activity
@@ -344,10 +344,16 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
                             or not names and _homonyms_context(index, revision, budget, (), question, lookup=partial(
                                 type_context.implied_function, question=question)) or None) is not None:
         return context
+    general = project_context.kind(question) if question and not names and not cited_paths and not project_context.small(index, budget) else None
+    if general == "overview" and (context := project_context.overview(index, revision, budget, question)):
+        return context
     note = _oversized_note(index, names)
     order = [p for p in inventory_order(index.entries, {}) if p not in cited_paths and index.entries[p].size <= budget]
     about, large = [], scope_lookup.exceeds_capture(index, order)
-    if large:
+    if general == "review":
+        about, partial_note = project_context.review_files(index, order)
+        note = "\n".join(filter(None, (partial_note, note)))
+    elif large:
         # A capture holds a small part of a large scope: try the files the question is about before any other.
         ranking = scope_lookup.ranked(index, order, question, names)
         about, note = ranking.files, "\n".join(filter(None, (_name_note(ranking, names), note)))
@@ -678,7 +684,7 @@ class Conversation:
             return
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
             raise ValueError("A política deste repositório bloqueia o contexto solicitado.")
-        context = self.context
+        context, new_subject = self.context, False
         resolve_again = compare_caller or (bool(paths) and frames != self._frames)
         if repeats_approved_symbols and context is not None:
             # A new caller can change the evidence even when the operator omits the approved path.
@@ -688,7 +694,8 @@ class Conversation:
             and question_focus.changed_mentions(question, last_question, _SOURCE_SUFFIXES,
                                                 explicit=symbols[0] if len(symbols) == 1 else None)
         ) or revision.line is None and any(asked(question) not in (None, asked(last_question))
-                                           for asked in (asked_usage, asked_changes)):
+                                           for asked in (asked_usage, asked_changes)) or (
+                new_subject := revision.line is None and not any(target) and project_context.changes_subject(question, last_question)):
             remaining = source_budget(settings, typed)
             # Keep the usual half-budget ceiling for untargeted sources.
             # A file chosen as the scope is a target, and so are the changes of a commit.
@@ -698,7 +705,7 @@ class Conversation:
                 reuse = not any(target) or (self.approved and not resolve_again)
                 with reuse_module_trees(), snapshots.reuse_question_blobs():
                     context = _build_context(revision, available, target, scoped_java=scoped_java, question=question,
-                                             previous=self.context if reuse else None, plan_limit=remaining)
+                                             previous=self.context if reuse and not new_subject else None, plan_limit=remaining)
             except (Exception, KeyboardInterrupt):
                 # Keep approval only if the new selection proved equivalent.
                 if resolve_again and self.context is not None:
