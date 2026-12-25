@@ -99,6 +99,21 @@ def test_a_conversation_about_one_function(project):
     assert "n + 11" in both.text and "n + 55" in both.text
 
 
+def test_the_same_lines_keep_the_turns_and_the_confirmation(project):
+    talk = Talk(project)
+    used = talk.ask("onde vender() é usada?")
+    for number, question in enumerate(("posso apagar?", "quem chama ela?", "e se eu mudar isso, o que quebra?", "explique melhor"), 2):
+        assert talk.ask(question).text == used.text and len(talk.conversation.history) == number and talk.conversation.approved, question
+    assert talk.conversation.subject.name == "vender"
+
+
+def test_the_same_lines_with_something_new_to_tell_are_new_sources(project):
+    talk = Talk(project)
+    talk.ask("onde vender() é usada?")
+    tested = talk.ask("tem testes?")
+    assert "nenhum teste do escopo chama diretamente: vender" in tested.notes and len(talk.conversation.history) == 1
+
+
 def test_an_ordinary_word_counts_when_the_project_declares_it(project):
     talk = Talk(project)
     talk.ask("o que faz fechar?")

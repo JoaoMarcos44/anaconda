@@ -105,5 +105,10 @@ def _recognized(candidate, path):
     return asked_usage(candidate) is not None or name_history.asked(candidate) is not None or bool(path) and dependency_context.asked(candidate, path) is not None
 
 
+def adds_nothing(found, sent) -> bool:
+    """Whether the new sources are the lines and the notes that already went: the turns stay, and nobody confirms the same thing twice."""
+    return dict(found.lines_by_path) == dict(sent.lines_by_path) and set(found.notes) <= set(sent.notes)
+
+
 def note(about: Subject) -> str:
     return f"a pergunta continua o assunto anterior: {about.name or about.path}"
