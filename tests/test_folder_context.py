@@ -84,3 +84,8 @@ def test_a_long_question_is_read_quickly(unit):
     started = time.perf_counter()
     folder_context.folders(PATHS, (unit * 20_000)[:20_000])
     assert time.perf_counter() - started < 2
+
+
+def test_a_word_that_the_search_leaves_out_keeps_the_outline_of_the_folder(tmp_path):
+    plain, left_out = asked(tmp_path, "a pasta loja é zebralina?"), asked(tmp_path, "a interface da pasta loja é zebralina?")
+    assert left_out.paths == plain.paths and left_out.notes == plain.notes and plain.notes[0].startswith("arquivos de código da pasta ")

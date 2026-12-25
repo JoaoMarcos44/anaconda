@@ -195,7 +195,7 @@ def _with_a_subject(index, revision, budget, question, found):
     note = "\n".join(_data_notes(paths, found.topics, frozenset(), revision.policy.includes))
     block = chat_context._numbered_source("documento do projeto", {"path": readme[0], "lines": readme[1]})
     context = word_context.select(index, revision, budget - len(f"{note}{block}".encode("utf-8")) - 2, question)
-    if context is None or context.notes[:1] == (word_context.NOWHERE,):
+    if context is None or word_context.nothing_found(context):
         return None
     return _attach_citations(context, note, block, ((readme[0], tuple(number for number, _ in readme[1])),))
 

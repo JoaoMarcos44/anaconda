@@ -77,7 +77,7 @@ def select(index, revision, budget, question):
                    size_limits={name: limit for name, limit in index.size_limits.items() if name in inside})
     note = "\n".join(_note(path, [name for name in inside if name.startswith(path + "/")]) for path in found)
     room = budget - len(note.encode("utf-8")) - 1
-    if project_context.kind(rest) is None and (context := word_context.select(part, revision, room, rest)) and not context.notes[:1] == (word_context.NOWHERE,):
+    if project_context.kind(rest) is None and (context := word_context.select(part, revision, room, rest)) and not word_context.nothing_found(context):
         return _attach_citations(context, note, "", ())
     return _outline(part, revision, budget, question, note)
 
