@@ -123,7 +123,8 @@ def test_ambiguous_trace_basename_does_not_reuse_consent(tmp_path, monkeypatch):
     assert len(sent) == 1 and not chat.approved and not chat.history
 
 
-@pytest.mark.parametrize("second", ["Veja src/a.py", "Erro em src/a.py:300", "Erro em a.py:300"])
+# The file ends before line 3000, so nothing smaller than the file answers.
+@pytest.mark.parametrize("second", ["Veja src/a.py", "Erro em src/a.py:3000", "Erro em a.py:3000"])
 def test_failed_trace_switch_invalidates_old_selection(session, second):
     chat, ask, confirm, sent = session
     first = ask("Erro em src/a.py:2", budget=3600)

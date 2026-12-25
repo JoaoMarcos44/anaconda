@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from anaconda_harness import cli, terminal
+from anaconda_harness import cli, console_history, terminal
 
 
 def git(repo, *args):
@@ -350,7 +350,7 @@ def test_help_keys_topic_and_footer(capsys):
 
 
 def test_history_keeps_safe_commands_with_arguments_only():
-    history = console_ui._CommandHistory()
+    history = console_history.CommandHistory()
     lines = ["/analisar src", "escopo app/db.py", "/ler app/db.py:10", "/lentes auto", "/investigar CWE-89",
              "/repo C:/projetos/x", "/achados", "/buscar senha=123", "/perguntar minha senha é 123",
              "/implementar algo", "/decidir f_1 aceito nota", "/login entrar", "uma pergunta livre",

@@ -70,7 +70,7 @@ def test_function_of_an_oversized_file_goes_alone(project, scope, question):
 
 
 @pytest.mark.parametrize("scope, question, path", [
-    ("src", "Explique loja.py", "src/loja.py"), ("src", "Veja src/loja.py:2", "src/loja.py"),
+    ("src", "Explique loja.py", "src/loja.py"),
     ("src/loja.py", "Explique src/loja.py", "src/loja.py"), ("src/loja.py", "Explique este arquivo", "src/loja.py"),
     ("src/medio.py", "Explique src/medio.py", "src/medio.py"),
 ])
@@ -78,6 +78,14 @@ def test_oversized_file_is_explained_by_its_own_outline(project, scope, question
     repo, profile = project
     preview = Conversation().preview(question, ChatSettings(budget=300_000), GitScope(repo, scope, profile))
     assert preview.lines_by_path == ((path, (1,)),) and preview.source_bytes < 500
+
+
+def test_a_cited_line_of_an_oversized_file_goes_with_the_ones_around_it(project):
+    repo, profile = project
+    preview = Conversation().preview("Veja src/loja.py:2", ChatSettings(budget=300_000), GitScope(repo, "src", profile))
+    assert preview.lines_by_path == (("src/loja.py", (1, 2)),) and preview.notes == ("linhas citadas na pergunta: src/loja.py:2",)
+    small = Conversation().preview("Veja src/loja.py:2", ChatSettings(), GitScope(repo, "src", profile))  # the line alone is above the budget
+    assert small.lines_by_path == (("src/loja.py", (1,)),) and small.source_bytes < 500
 
 
 @pytest.mark.parametrize("question", ["Veja fora.py", "Veja src/.oculto.py", "Veja nao_existe.py"])

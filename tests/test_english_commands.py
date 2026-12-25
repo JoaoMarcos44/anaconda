@@ -3,7 +3,7 @@ import pytest
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 
-from anaconda_harness import cli, console_ui, terminal
+from anaconda_harness import cli, console_history, console_ui, terminal
 from anaconda_harness.commands import parse_command
 from anaconda_harness.conversation import Conversation, Prompt
 from anaconda_harness.experiment_data import fixture_repository
@@ -32,7 +32,7 @@ def test_read_and_preview_use_the_local_cli_without_recording_the_question(tmp_p
     assert "src/shop.py" in preview and question not in preview and "other.py" not in preview
     assert cli.main([*args, "orcamento", "prever", question]) == 0
     assert capsys.readouterr().out == preview
-    assert console_ui._history_line(f"/budget preview {question}") is None
+    assert console_history.history_line(f"/budget preview {question}") is None
     assert not profile.exists()
 
 
