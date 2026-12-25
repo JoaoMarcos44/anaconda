@@ -62,7 +62,7 @@ def test_circular_imports(tmp_path):
 
 
 @pytest.mark.parametrize("question", ["explique web/total.ts", "por que web/loja.ts importa web/total.ts?", "corrija os imports de web/loja.ts", "quem chama total()?", "como importar um arquivo csv?",
-                                      "quem depende de mim?", "o que faz web/loja.ts?", "há um loop infinito em web/loja.ts?"])
+                                      "quem depende de mim?", "o que faz web/loja.ts?", "há um loop infinito em web/loja.ts?", "o que faz dependency_rows() em py/a.py?", "o que faz importar_tudo em py/a.py?", "quem chama import_all() de py/a.py?", "o que faz `importLinks` em web/loja.ts?", "quem chama usage em web/loja.ts?"])
 def test_other_questions_keep_their_route(tmp_path, question):
     found = asked(tmp_path, question)
     assert not any("importam ou usam" in note or "importa ou usa" in note or "ciclos" in note for note in found.notes), question

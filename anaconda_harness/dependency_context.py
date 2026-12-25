@@ -26,8 +26,12 @@ _MOST_LINES = 4  # of one file
 _CYCLES = 6
 ROLES = ("importa o alvo", "imports do alvo", "import do ciclo")
 _NAMED = 40  # files that the note names
-_LINK = r"(?:import\w*|inclu\w*|depend\w*|requer\w*|requir\w*|carreg\w*|loads?\b)"
-_USE = rf"(?:{_LINK}|us[ae]\w*|utiliz\w*|referenc\w*)"
+_LATIN = r"(?:a|am|ar|em|e|er|i|ir|ad[oa]s?|id[oa]s?|an|en)?"
+_USE = (rf"(?:import(?:{_LATIN}|s|ed|ing)|inclu(?:{_LATIN}|des?|ded|ding|yen?)|depend(?:{_LATIN}|s|ed|ing)|requ[ei]r(?:{_LATIN}|es?|ed|ing)|carreg{_LATIN}|loads?|loaded|"
+        rf"us(?:{_LATIN}|es?|ed|ing)|utiliz{_LATIN}|referenc(?:{_LATIN}|es?|ed|ing|iad[oa]s?|ia|iam))")
+# `dependency_rows()`, `importLinks` and a name in backticks are not the words of the question.
+_CODE = re.compile(r"`[^`\n]*`|\w*_\w*|\w*[a-z][A-Z]\w*|\w+[?!]?(?=\()")
+_CALL = re.compile(r"\b(?:cham\w+|calls?|called|callers?|invo[ck]\w*|llam\w+)\b")
 _WHO = r"\b(?:quem|o que|que|quais|qual|quant[oa]s|quien|cuales|what|who|which|how many|qui|quels?|quelles?|chi|wer)\b"
 _CHANGE = r"(?:mud\w*|alter\w*|remov\w*|renom\w*|renam\w*|apag\w*|delet\w*|exclu\w*|chang\w*|mov\w*|cambi\w*|elimin\w*|troc\w*|modif\w*)"
 # `@` takes the place of the path that the question cites.
@@ -68,7 +72,9 @@ def asked(question, cited=""):
     if _CIRCULAR.search(folded):
         return Asked("cycles", cited)
     if cited:
-        text = folded.replace(_folded(cited), "@", 1)
+        text = _folded(_CODE.sub("#", question.replace(cited, "@", 1).replace("`@`", "@")))
+        if _CALL.search(text):
+            return None
         for kind, patterns in (("imports", _IMPORTS), ("importers", _IMPORTERS)):
             if any(pattern.search(text) for pattern in patterns):
                 return Asked(kind, cited)
