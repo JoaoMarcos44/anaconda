@@ -858,15 +858,8 @@ def _console_input():
     """
     if sys.platform != "win32":
         return None
-    from prompt_toolkit.input.win32 import ConsoleInputReader, Win32Input, _Win32InputBase
-
-    class _NativeWin32Input(Win32Input):
-        def __init__(self) -> None:
-            _Win32InputBase.__init__(self)  # skip Win32Input's VT probe and VT reader
-            self._use_virtual_terminal_input = False  # raw_mode must not enable VT input
-            self.console_input_reader = ConsoleInputReader()
-
-    return _NativeWin32Input()
+    from .windows_input import native_input
+    return native_input()
 
 
 _ACTIVE: _ConsoleUI | None = None

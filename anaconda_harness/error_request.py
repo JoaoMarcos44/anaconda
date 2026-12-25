@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from . import engineering_context, error_places, patch_kind, snapshot
+from . import engineering_context, error_places, error_text, patch_kind, snapshot
 from .development_targets import Selection, find_targets
 from .patching import _protected
 
@@ -28,7 +28,7 @@ def files(index, revision, text: str) -> Asked | None:
     meant = error_places.marked(text, lambda: index, lambda: revision)
     if meant == text or meant == error_places.SETUP_QUESTION:
         return None
-    kind = patch_kind.of(error_places.before(text))
+    kind = patch_kind.of(error_text.before(text))
     places = [place for place in error_places.cited(text, lambda: index) if place.path in index.entries]
     if not places:
         return Asked(find_targets(index, meant), text, kind, ())

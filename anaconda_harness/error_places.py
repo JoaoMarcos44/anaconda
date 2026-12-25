@@ -10,7 +10,7 @@ from collections import defaultdict
 from typing import NamedTuple
 
 from . import lazy_re as re
-from . import chat_context, question_focus, snapshot
+from . import chat_context, error_text, question_focus, snapshot
 from .chat_context import SourceContext
 from .line_context import _headers
 from .privacy import privacy_flags
@@ -18,47 +18,18 @@ from .context_callers import _shown
 from .question_target import _LIBRARY_PATH, _SOURCE_SUFFIXES
 from .slicing import physical_lines
 
-_LONGEST = 64 * 1024
-_MOST_LINES, _LONGEST_LINE = 400, 1_000
 _MOST_PLACES = 8
 _HEAD = "erro colado em "
+_OTHER_CODE = -1
 _WHOLE, _AROUND = 120, 12  # lines of a function that goes whole, and around a place outside any function
 _WINDOW = 40  # lines on each side inside a longer function
-_FILE = r"(?<![^\s:*?\"'<>|()\[\]`,;])(?P<path>(?:file:/{0,3})?(?:/?[A-Za-z]:(?=[\\/]))?[^\s:*?\"'<>|()\[\]`,;]{0,260}[\w@+\-\])]\.[A-Za-z]\w{0,9})"
-# After the path: `:12`, `:12:5`, `(12,5)`, `:[12,5]`, `:line 12`, ` on line 12`, `", line 12`.
-_LINE = (r"(?:\((?P<paren>\d{1,7})(?:[,:]\d+){0,3}\)|:\[(?P<bracket>\d{1,7})(?:,\d+)?\]|:(?:line|linha|linea|ligne|zeile)\s(?P<word>\d{1,7})|"
-         r"\s(?:on|na|en)\s(?:line|linha|linea)\s(?P<on>\d{1,7})|\"?,\sline\s(?P<python>\d{1,7})|:(?P<plain>\d{1,7}))(?!\d)")
-_PLACE = re.compile(_FILE + _LINE, re.IGNORECASE)
-_ALONE = re.compile(r"\s*(?P<path>(?:/?[A-Za-z]:[\\/])?[^:*?\"<>|()`,;]{1,300}\.[A-Za-z]\w{0,9})\s*")  # ESLint writes the file, and then a line for each problem
-_BELOW = re.compile(r"\s+(\d{1,7}):\d+\s+(?:error|warning|erro|aviso)\b", re.IGNORECASE)
-_JAVA = re.compile(r"\bat\s+(?:[\w.$-]+/)?((?:[\w$]+\.)*)[\w$]+\.[\w$<>]+\(([\w$]+\.(?:java|kt|scala|groovy)):(\d{1,7})\)")
-# What PowerShell adds to the text of a program that wrote to its error output.
-_SHELL = re.compile(r"^(?:(?:At|No|Em|En|In)\s+(?:line|linha|l[ií]nea|Zeile)\s*:\s*\d+\s.*|\+\s.*|\s+\+\s(?:CategoryInfo|FullyQualifiedErrorId)\b.*)$")
-_PYTHON = "Traceback (most recent call last)"
-# What a checker or a test runner writes right after the place: `: error:`, `:9: F841 `, `: AssertionError`.
-_REPORT = re.compile(r"(?::\d+){0,2}\s*[:\-]?\s+(?:fatal\s+)?(?:error|warning|erro|aviso|[A-Z]{1,4}\d{3,5}|(?:\w+\.){0,4}\w*(?:Error|Exception|Warning))\b")
-_ABSOLUTE = re.compile(r"(?:file:|(?<![A-Za-z])/?[A-Za-z]:[\\/]|(?<![\w.\\/-])[\\/])[^:\"'()<>|]*$", re.IGNORECASE)  # a folder can have a space
-# The text of a tool, not a question that has the word `erro`: `src/naoexiste.py tem erro?` still says that the file is not there.
-_MESSAGE = re.compile(r"\b[A-Z]\w*(?:Error|Exception|Warning)\b(?::|\s*$)|Traceback \(most recent|FullyQualifiedErrorId|\bcan't open file\b|\bERR(?:OR)?!|"
-                      r"^\s*(?:[\w.-]+\s*:?\s+)?(?:error|fatal|erro|aviso|warning|panic|ERROR|FATAL|WARNING|Error)\b(?: [A-Z]\w+)?\s*:|^npm (?:error|warn) |:\s*(?:fatal )?error\b|"
-                      r"\bis not recognized as\b|n[ãa]o [ée] reconhecido como|^\s+at [\w.$<>]+ ?\(", re.MULTILINE)
-# A package, a program or a permission is missing: the answer is in how to install and run the project.
-_SETUP = re.compile(r"\bNo module named\b|Cannot find (?:module|package) '(?![./])|\bis not recognized as\b|n[ãa]o [ée] reconhecido como|^npm (?:error|ERR!)|^npm : |\bNU1\d{3}\b|"
-                    r"\bCould not (?:install packages|find a version|find or load main class)|PSSecurityException|execu[çc][ãa]o de scripts foi desabilitada", re.MULTILINE)
 SETUP_QUESTION = "como instalo e rodo este projeto?"
-_ANY_FILE = re.compile(r"(?<![^\s:*?\"'<>|()\[\]`,;])(?:file:/{0,3})?(?:/?[A-Za-z]:(?=[\\/]))?[^\s:*?\"'<>|()\[\]`,;]{0,260}\.[A-Za-z]\w{0,9}(?!\w)", re.IGNORECASE)
 
 
 class Place(NamedTuple):
     path: str
     line: int
-
-
-def without_shell(text: str) -> str:
-    """The text without the lines that PowerShell adds, which cite the command and not the error."""
-    if "\n+ " not in text and "FullyQualifiedErrorId" not in text:
-        return text
-    return "\n".join(line for line in text.split("\n") if not _SHELL.match(line))
+    typed: int = 0  # the line of the error, when the commit has that code in another one, or `_OTHER_CODE`
 
 
 def _by_name(paths) -> dict[str, list[str]]:
@@ -89,46 +60,67 @@ def _committed(written: str, known: dict[str, list[str]]) -> str | None:
     return best[0] if len(best) == 1 else None
 
 
-def _written(text: str):
-    """(path, line, whether only this module reads the way it is written) of each place, in the order of the text."""
-    above = ""
-    for line in text.split("\n")[:_MOST_LINES]:
-        line = line[:_LONGEST_LINE]
-        if alone := _ALONE.fullmatch(line):
-            above = alone["path"]
-            continue
-        if above and (below := _BELOW.match(line)):
-            yield above, int(below[1]), True
-            continue
-        above = above if not line.strip() else ""
-        for match in _JAVA.finditer(line):
-            package = [part for part in match[1].split(".") if part]
-            yield "/".join([*(package if package and package[0][:1].islower() else []), match[2]]), int(match[3]), False
-        for match in _PLACE.finditer(_JAVA.sub(" ", line)):
-            number = next(value for value in match.group("paren", "bracket", "word", "on", "python", "plain") if value)
-            absolute = _ABSOLUTE.search(line, 0, match.end("path")) is not None
-            yield match["path"], int(number), absolute or match["plain"] is None and match["python"] is None or bool(_REPORT.match(line, match.end()))
+def _texts(index, paths) -> dict[str, str]:
+    """The contents of files of the commit, the large ones included."""
+    found = dict(snapshot.read_inventory(index, small).files) if (small := [path for path in paths if path in index.entries]) else {}
+    for path in paths:
+        if path in index.oversized and (text := snapshot.oversized_text(index, path, snapshot.MAX_EXCERPT_FILE_BYTES)[0]) is not None:
+            found[path] = text
+    return found
+
+
+def _same(code: str, line: str) -> bool:
+    """Whether a line of the commit is the one that the error shows. Tools cut a long one."""
+    line, code = " ".join(line.split()), " ".join(code.split())
+    return line == code or len(code) > 40 and line.startswith(code.rstrip(".…"))
+
+
+def _in_commit(path: str, place, lines, definitions) -> Place:
+    """The place in the commit, since the program can have run with edits that have no commit.
+
+    The code that the error shows decides, and then the function that it names. Without a sure answer, the line stays.
+    """
+    if place.line <= len(lines) and place.code and _same(place.code, lines[place.line - 1]):
+        return Place(path, place.line)
+    owner, _, leaf = place.name.rpartition(".")
+    named = [found for found in definitions if leaf and found.leaf == leaf]
+    named = [found for found in named if re.split(r"\W+", found.owner)[-1] == owner] or named
+    if len(place.code) > 3 and (equal := [number for number, line in enumerate(lines, 1) if _same(place.code, line)]):
+        inside = [number for number in equal if any(found.first <= number <= found.last for found in named)]
+        if inside or not named:
+            return Place(path, min(inside or equal, key=lambda number: abs(number - place.line)), place.line)
+    if len(named) == 1 and not named[0].first <= place.line <= named[0].last:
+        return Place(path, named[0].first, place.line)
+    return Place(path, place.line, _OTHER_CODE if place.code else 0)
 
 
 def _found(text: str, index) -> tuple[list[Place], bool]:
     """The places of the project that the text points to, and whether the usual routes cannot read all of them."""
     known, own = _by_name([*index.entries, *index.oversized]), False
-    places: dict[Place, None] = {}
-    for written, line, special in _written(text.replace("\r", "")):
-        if not written.casefold().endswith(tuple(_SOURCE_SUFFIXES)):
+    cited: dict[tuple[str, int], error_text.Written] = {}
+    for place in error_text.written(text.replace("\r", "")):
+        if not place.path.casefold().endswith(tuple(_SOURCE_SUFFIXES)):
             continue
-        path = _committed(written, known) if not _LIBRARY_PATH.search(written.replace("\\", "/")) else None
+        path = _committed(place.path, known) if not _LIBRARY_PATH.search(place.path.replace("\\", "/")) else None
         # A path that the usual route would refuse, a way to write that it does not read or a file that it cannot read whole.
-        own = own or special or path is None or path in index.oversized
-        if path is not None and line > 0:
-            places[Place(path, line)] = None
+        own = own or place.special or path is None or path in index.oversized
+        if path is not None and place.line > 0:
+            same = cited.get((path, place.line), place)  # Node.js writes the code first and the function below
+            cited[path, place.line] = place._replace(code=same.code or place.code, name=same.name or place.name)
     # Python writes the call that failed last. The other languages write it first.
-    return (list(places)[::-1] if _PYTHON in text else list(places))[:_MOST_PLACES], own
+    chosen = (list(cited.items())[::-1] if error_text.PYTHON in text else list(cited.items()))[:_MOST_PLACES]
+    texts = _texts(index, dict.fromkeys(path for (path, _), place in chosen if place.code or place.name))
+    lines = {path: physical_lines(source) for path, source in texts.items()}
+    definitions = {path: question_focus.definitions(path, source) for path, source in texts.items()}
+    places: dict[Place, None] = {}
+    for (path, line), place in chosen:
+        places[_in_commit(path, place, lines[path], definitions[path]) if path in lines else Place(path, line)] = None
+    return list(places), own or any(place.typed for place in places)
 
 
 def _places(question: str, read_index) -> tuple[list[Place], bool]:
     """What `_found` tells, without a look at the commit when the question has no place."""
-    if len(question) > _LONGEST or next(_written(text := without_shell(question)), None) is None:
+    if len(question) > error_text.LONGEST or next(error_text.written(text := error_text.without_shell(question)), None) is None:
         return [], False
     return _found(text, read_index())
 
@@ -139,16 +131,10 @@ def cited(question: str, read_index) -> list[Place]:
     return places if own else []
 
 
-def before(text: str) -> str:
-    """What the person wrote before the error, or the whole text when it has no error."""
-    starts = [match.start() for pattern in (_MESSAGE, _PLACE, _JAVA) if (match := pattern.search(text[:_LONGEST]))]
-    return text[:min(starts)] if starts and text[:min(starts)].strip() else text
-
-
 def _message(question: str, read_index, revision) -> str:
     """A message without a place of the project, with the files of the project alone: a file of the computer is not a wrong citation."""
-    text = without_shell(question)
-    if len(question) > _LONGEST or not _MESSAGE.search(text) and text == question:
+    text = error_text.without_shell(question)
+    if len(question) > error_text.LONGEST or not error_text.MESSAGE.search(text) and text == question:
         return question
     known, files, absent = _by_name([*(index := read_index()).entries, *index.oversized]), [], []
 
@@ -163,9 +149,9 @@ def _message(question: str, read_index, revision) -> str:
         return f"`{path}`" if path else " "
 
     # `x()` in the code that a trace quotes is not a function that the person cites.
-    start = text.rfind("\n", 0, found.start()) + 1 if (found := _MESSAGE.search(text)) else 0
-    text = _ANY_FILE.sub(_own, text[:start] + re.sub(r"[\"']|(?<=\w)(?=\()", " ", text[start:]))
-    if not any(files) and _SETUP.search(question):
+    start = text.rfind("\n", 0, found.start()) + 1 if (found := error_text.MESSAGE.search(text)) else 0
+    text = error_text.ANY_FILE.sub(_own, text[:start] + re.sub(r"[\"']|(?<=\w)(?=\()", " ", text[start:]))
+    if not any(files) and error_text.SETUP.search(question):
         return SETUP_QUESTION
     if absent and not any(files) and revision is not None:
         from .cited_files import only_in_folder, without_commit  # only a file that the commit does not have needs it
@@ -181,11 +167,11 @@ def marked(question: str, read_index, revision=None) -> str:
     if not places:
         return _message(question, read_index, revision)
     if not own:
-        return without_shell(question)
-    if len(places) == 1:
-        path, line = places[0]
+        return error_text.without_shell(question)
+    if len(places) == 1 and not places[0].typed:
+        path, line, _ = places[0]
         return f"`{path}`:{line}" if re.search(r"[^\w./-]", path) else f"{path}:{line}"
-    return _HEAD + " ".join(f"`{path}`:{line}" for path, line in places)
+    return _HEAD + " ".join(f"`{path}`:{line}" + (f"({typed})" if typed else "") for path, line, typed in places)
 
 
 def asked(question: str) -> str | None:
@@ -207,13 +193,9 @@ def select(index, revision, budget, question):
     """The code around each place of a pasted error, the first ones first, or None when the question has no such list."""
     if asked(question) is None:
         return None
-    places = [Place(match[1], int(match[2])) for match in re.finditer(r"`([^`\n]+)`:(\d+)", question)]
+    places = [Place(match[1], int(match[2]), int(match[3] or 0)) for match in re.finditer(r"`([^`\n]+)`:(\d+)(?:\((-?\d+)\))?", question)]
     texts, held, found_rows = {}, [], {}
-    for path in dict.fromkeys(place.path for place in places):
-        text = snapshot.read_inventory(index, [path]).files.get(path) if path in index.entries else (
-            snapshot.oversized_text(index, path, snapshot.MAX_EXCERPT_FILE_BYTES)[0] if path in index.oversized else None)
-        if text is None:
-            continue
+    for path, text in _texts(index, dict.fromkeys(place.path for place in places)).items():
         if privacy_flags({path: text}):
             held.append((path, text))
         else:
@@ -223,14 +205,18 @@ def select(index, revision, budget, question):
         if held:
             chat_context._refuse_secrets(dict(held[:1]))
         return None
-    said = [f"{_shown(path)}:{line}" for path, line in places if path in texts and line <= len(texts[path])]
-    notes = [f"linhas do erro colado: {', '.join(said)}"] if said else []
+    said = [(f"{_shown(path)}:{line}", typed) for path, line, typed in places if path in texts and line <= len(texts[path])]
+    notes = [f"linhas do erro colado: {', '.join(name for name, _ in said)}"] if said else []
+    if moved := [f"{typed} → {name}" for name, typed in said if typed > 0]:
+        notes.append(f"linhas do erro que ficam em outro lugar no commit: {', '.join(moved)}")
+    if absent := [name for name, typed in said if typed == _OTHER_CODE]:
+        notes.append(f"lugares em que o erro mostra um código que o commit não tem: {', '.join(absent)}")
     if held:
         notes.append(f"arquivos do erro fora das fontes por possível segredo: {', '.join(_shown(path) for path, _ in held)}")
     note = "\n".join(notes)
     chosen: dict[str, set[int]] = {}
     left = budget - len(note.encode("utf-8")) - 300
-    for path, line in places:
+    for path, line, _ in places:
         if path not in texts or line > len(texts[path]):
             continue
         lines, wanted = texts[path], _rows(texts[path], found_rows[path], line) - chosen.get(path, set())

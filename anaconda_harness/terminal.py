@@ -159,6 +159,7 @@ class Session:
     def ask(self, question: str, *, authorized: bool = False):
         if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
             raise ValueError(client_missing(self.provider))
+        question = terminal_chat.without_repetition(self, question)
         chat, source = self.chat, self.chat_source()
         if source is None and not authorized and (source := source_offer.offered(self, question)):
             chat = Conversation()
@@ -590,6 +591,7 @@ class Session:
         else:
             self.choosing_model = False
             parsed = parse_command(line)
+        line = terminal_chat.without_repetition(self, line) if parsed is None else line
         line = from_root(line, self.repo, question=True) if parsed is None else line
         if line and (parsed is None or parsed[0] != "/sair"):
             self.commands_run += 1

@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 from . import (
     changes_context, chat_context, chat_history, dependency_context, document_context, error_places, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, privacy, project_context,
-    providers, question_focus, scope_lookup, snapshot as snapshots, type_context, word_context,
+    providers, question_focus, scope_lookup, snapshot as snapshots, type_context, value_lines, word_context,
 )
 from .chat_prompt import Prompt, PromptPreview, _messages, _within_confirmed as _within_confirmed, source_budget
 from .display import Cancelled
@@ -363,7 +363,7 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
                             or not names and _homonyms_context(index, revision, budget, (), question, lookup=partial(
                                 type_context.implied_function, question=question)) or None) is not None:
         return context
-    general = project_context.kind(question) if question and not names and not cited_paths and not project_context.small(index, budget) else None
+    general = project_context.kind(question) if question and not names and not cited_paths and not project_context.small(index, budget) and not value_lines.asked(question) else None
     if general == "overview" and (context := project_context.overview(index, revision, budget, question)):
         return context
     if (general is None and question and not cited_paths and not project_context.small(index, budget)

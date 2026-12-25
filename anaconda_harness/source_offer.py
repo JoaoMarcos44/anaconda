@@ -10,7 +10,7 @@ from pathlib import Path
 from . import lazy_re as re
 from . import (
     dependency_context, document_context, error_places, folder_context, howto_context, name_definitions, name_history, project_context, repository_discovery, scope_lookup,
-    snapshot, type_context, word_ranking,
+    snapshot, type_context, value_lines, word_ranking,
 )
 from .cited_files import NotCommitted, only_in_folder, without_commit
 from .conversation import GitScope
@@ -50,7 +50,7 @@ _GENERIC = re.compile(
 _INDEFINITE = re.compile(r"\b(?:como|funcionam?|explique|explica|usar|fazer|existem?)\s+(?:um|uma|uns|umas|un|una)\s+\w|\b(?:does|do|explain|describe|use)\s+an?\s+\w|"
                          r"\bhow\s+is\s+an?\s+(?!(?:\w+\s+){1,4}?\w+(?:ed|en|wn|nt|lt|nd|de)\b)")
 _DONE = re.compile(r"\b\w{2,}(?:[ai]d[oa]s?|ed)\b")
-_ASKS = re.compile(r"^\W*(?:e\s+|and\s+|mas\s+|but\s+)?(?:como|onde|quando|por ?que|quem|qual|quais|em que|de onde|how|where|when|why|who|which|what|donde|cuando|quien|explique|explica|explain|mostre|show|descreva|describe|tem|ha|existe|is|are|does)\b")
+_ASKS = re.compile(r"^\W*(?:e\s+|and\s+|mas\s+|but\s+)?(?:como|onde|quando|por ?que|quem|qual|quais|quant[oa]s?|em que|de onde|o que acontece|what happens|how|where|when|why|who|which|what|donde|cuando|quien|explique|explica|explain|mostre|show|descreva|describe|tem|ha|existe|is|are|does)\b")
 
 
 def _by_words(index, question) -> bool:
@@ -59,9 +59,14 @@ def _by_words(index, question) -> bool:
     if not _ASKS.match(folded) or _GENERIC.search(folded) or _INDEFINITE.search(folded):
         return False
     known = readable(index)
+    wanted = value_lines.asked(question)
+    if wanted and any(value.whole for value in value_lines.find(index, known, question)):
+        return True
     if sum(entry.size for entry in known.values()) > _MOST_BYTES or (ranked := word_ranking.ranked(index, known, question)) is None or not ranked.files:
         return False
     path, words = ranked.files[0][0], ranked.matcher.names.keys()
+    if wanted:  # `padrão` and `máximo` are in any code: the subject has to be in this one
+        return wanted.subject.keys() <= ranked.words[path]
     held = len(ranked.words[path])
     if len(words) > 1 and held * 3 >= len(words) * 2:
         return True
