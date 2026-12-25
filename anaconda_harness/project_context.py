@@ -49,6 +49,14 @@ _GENERAL = frozenset("""projeto projetos project projects proyecto proyectos pro
     documentacao documentation document fluxo flow entrada entry point points ponto pontos""".split())
 _PROJECT = frozenset("""projeto project proyecto progetto projekt projet repositorio repository repo codebase sistema system aplicacao aplicativo application aplicacion
     software programa program biblioteca library""".split())
+# General words that are a subject of their own when the question is about a problem: `por que o build falha?`.
+_TOPICS = frozenset("""build compilar deploy setup install installed installation instalar instala instalo instalacao configurar configuracao start stack
+    entry entrada documentation documentacao documento document""".split())
+_QUESTION_WORD = re.compile(r"\w{3,}")
+# `por que run falha?` and `a função error` name one thing, although the word is a general one.
+_PART = re.compile(r"(?i)\bpor[ \t]+qu[eê][ \t]+(?:[oa][ \t]+)?(\w+)(?=[ \t]+(?:falha|quebra|trava|demora|retorna|n[aã]o)\b)|"
+                   r"\b(?:fun[cç][aã]o|m[eé]todo|function|method|funci[oó]n)[ \t]+(\w+)|\bthe[ \t]+(\w+)(?=[ \t]+(?:function|method)\b)")
+_WHOLE = _PROJECT | frozenset("codigo code tudo everything principal principais important importante importantes key".split())
 _FILLERS = frozenset("""este esta estes estas deste desta destes destas desse dessa neste nesta nesse nessa aquele aquela isso voce voces quero queria gostaria favor
     any anything every some possivel posso poderia pode faz faca fazer make opiniao acha acho bom boa ruim ler lendo primeira primeiro vez agora dizer diz diga lugar coisa coisas certo there here your you has have can
     could would should please opinion think good bad read reading first time now say thing things right its our want need like more give bien aqui alla usted puede
@@ -60,11 +68,18 @@ _WORD = re.compile(rb"[A-Za-z_]\w{2,}")
 
 
 def kind(question):
-    """`review` for bugs, risks and improvements, `overview` for the project in general, None when it is about something else."""
+    """`review` for bugs, risks and improvements, `overview` for the project in general, None when it is about something else.
+
+    A problem of one part, as in `por que o build falha?`, is about that part: the files that write its name answer it.
+    """
     terms = question_focus.focus_terms(question) - _FILLERS
-    if terms - _REVIEW - _GENERAL:
+    parts = {question_focus._ascii(match[match.lastindex]).lower() for match in _PART.finditer(question)}
+    if terms - _REVIEW - _GENERAL or parts & (_GENERAL | _REVIEW) - _WHOLE:
         return None
-    return "review" if terms & _REVIEW else "overview"
+    # `erro` and `problema` say nothing about which code is asked, so `focus_terms` leaves them out.
+    if not terms & _REVIEW and not {question_focus._ascii(word).lower() for word in _QUESTION_WORD.findall(question)} & _REVIEW:
+        return "overview"
+    return None if terms & _TOPICS else "review"
 
 
 def changes_subject(question, last_question):

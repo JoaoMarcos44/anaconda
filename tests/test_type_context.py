@@ -204,3 +204,56 @@ def test_only_a_file_that_declares_the_class_is_parsed(monkeypatch):
     for source in ("class caixa: pass\n", "class\tcaixa(A): pass\n", "class \\\n  caixa: pass\n", "if 1:\n    class  caixa[T]: pass\n"):
         assert [item.name for item in type_context.types("a.py", source, "caixa")] == ["caixa"]
     assert len(parsed) == 4
+
+
+@pytest.mark.parametrize("question", ["How does error handling work?", "Explain error validation", "What is error management?", "what does error parsing do?",
+                                      "how does error storage work?", "Explique error handling", "O que é error matching?", "explique error do login"])
+def test_the_first_word_of_a_longer_noun_is_not_a_function(question):
+    assert type_context.implied(question) == ()
+
+
+@pytest.mark.parametrize("question", ["what does error return?", "how does error handle a login?", "how does error actually work?", "what does error implement?",
+                                      "explain error and login", "what is error used for?", "explique error por favor", "o que faz error com um login?",
+                                      "o que faz a função error?", "what does the error function do?"])
+def test_a_name_with_more_of_the_question_after_it(question):
+    assert type_context.implied(question)[0] == "error"
+
+
+def test_a_question_about_a_longer_noun_keeps_the_files_about_it(tmp_path):
+    files = {"tests/client.py": "def error():\n    return 77\n" + filler(".py"),
+             "app/handling.py": "def handling_of_error(login):\n    return login + 88\n" + filler(".py", 300)}
+    found = asked(tmp_path, files, "How does error handling work?")
+    assert "app/handling.py" in found.paths and "return login + 88" in found.text
+
+
+def talk(tmp_path, files, *questions):
+    fixture_repository(tmp_path / "repo", files, "Conversa")
+    conversation = Conversation()
+    for question in questions:
+        prompt = conversation._prepare(question, ChatSettings(budget=32_000), GitScope(tmp_path / "repo", ".", tmp_path / "p"))[2]
+        conversation.approved = True
+        conversation.history.append((question, "ok"))
+    return prompt.sources, len(conversation.history)
+
+
+@pytest.mark.parametrize("question", ["o que é a classe Caixa?", "e o que é a struct Caixa?", "what is the Caixa struct?" , "explique `Caixa`"])
+def test_a_follow_up_about_another_type(tmp_path, question):
+    files = {"a.go": "package a\n\nfunc abrir() int {\n\treturn 77\n}\n" + filler(".go"), "z/caixa.go": "package a\n\ntype Caixa struct {\n\tTaxa int\n}\n" + filler(".go")}
+    found, turns = talk(tmp_path, files, "explique `abrir`", question)
+    assert found.paths == ("z/caixa.go",) and "Taxa int" in found.text and turns == 1  # other sources start another conversation
+
+
+def test_a_follow_up_about_nothing_new_keeps_the_sources(tmp_path):
+    files = {"a.go": "package a\n\nfunc abrir() int {\n\treturn 77\n}\n" + filler(".go"), "z/caixa.go": "package a\n\ntype Caixa struct {\n\tTaxa int\n}\n" + filler(".go")}
+    for number, question in enumerate(("que tipo de erro ela dá?", "tem algum módulo grande?", "e a classe Inexistente?", "e `inexistente`?")):
+        (tmp_path / str(number)).mkdir()
+        found, turns = talk(tmp_path / str(number), files, "explique `abrir`", question)
+        assert found.paths == ("a.go",) and "return 77" in found.text and turns == 2
+
+
+@pytest.mark.parametrize("first", ["o que este projeto faz?", "explique `abrir`"])
+def test_a_follow_up_about_a_function_of_a_large_file(tmp_path, first):
+    large = "def fechar_o_dia(caixa):\n    return caixa + 88\n" + "# filler\n" * 14_000
+    files = {"a.py": "def abrir():\n    return 77\n" + filler(".py"), "z.py": large} | {f"m{n}.py": f"def m{n}():\n    return {n}\n" for n in range(9)}
+    found, _ = talk(tmp_path, files, first, "e `fechar_o_dia`?")
+    assert found.paths == ("z.py",) and "return caixa + 88" in found.text and "filler" not in found.text
