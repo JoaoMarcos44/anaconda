@@ -157,3 +157,20 @@ def test_the_attributes_of_a_long_type_stay(tmp_path):
     rust = "pub struct Conta(u8);\n\nimpl Conta {\n    #[must_use]\n    pub fn abrir(&self) -> u8 {\n        self.0\n    }\n}\n"
     (tmp_path / "r").mkdir()
     assert "#[must_use]" in asked(tmp_path / "r", {"a.rs": rust + filler(".rs")}, "explique `Conta`").text
+
+
+@pytest.mark.parametrize("question", ["How does the session expire?", "how does a session expire?", "explain the session expiration",
+                                      "como funciona a session do login?", "¿qué hace la session cuando expira?"])
+def test_an_ordinary_word_after_an_article_is_not_a_function(tmp_path, question):
+    files = {"tests/client.py": "class Client:\n    def session(self):\n        return 77\n" + filler(".py"),
+             "app/session.py": "def expire(login):\n    return login + 88\n" + filler(".py", 300)}
+    found = asked(tmp_path, files, question)
+    assert "app/session.py" in found.paths and "return login + 88" in found.text
+
+
+@pytest.mark.parametrize("question", ["what does session return?", "how does session handle the login?", "o que faz session quando expira?", "como funciona o session?"])
+def test_a_bare_name_inside_a_longer_question(tmp_path, question):
+    files = {"z.go": "package a\n\nfunc session() int {\n\treturn 77\n}\n" + filler(".go")}
+    files |= {f"a/f{n}.go": f"package a\n\nfunc F{n}() int {{\n\treturn {n}\n}}\n" + filler(".go") for n in range(3)}
+    found = asked(tmp_path, files, question)
+    assert found.paths == ("z.go",) and "return 77" in found.text and "filler" not in found.text
