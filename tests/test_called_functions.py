@@ -116,3 +116,32 @@ def test_a_secret_stays_out_of_a_common_name(tmp_path):
     files["p0/a.go"] += "// ghp_" + "a1B2" * 9 + "\n"
     found = asked(tmp_path, files, "o que faz Render()?")
     assert "p0/a.go" not in found.paths and "ghp_" not in found.text and "return 100" in found.text
+
+
+def test_a_name_declared_in_very_many_files_is_partial_and_says_so(tmp_path):
+    """More files declare it than one lookup may read, and that used to send whole files."""
+    files = {f"p{n:03}/a.go": f"package a\n\nfunc (t T{n:03}) Render() int {{\n\treturn {n}00\n}}\n" + filler(".go", 60) for n in range(200)}
+    found = asked(tmp_path, files, "o que faz Render()?")
+    assert found.notes == ("nome com pelo menos 64 definições, aqui só as primeiras e a assinatura de outras (cite o arquivo): Render",)
+    assert "return 500" in found.text and "return 600" not in found.text and "filler" not in found.text and found.size_bytes < 5_000
+
+
+def test_a_name_written_in_very_many_files_with_one_definition(tmp_path):
+    files = {f"p{n:03}/a.go": f"package a\n\nfunc F{n:03}() int {{\n\tvar Render = {n}\n\treturn Render\n}}\n" + filler(".go", 60) for n in range(200)}
+    files["a.go"] = "package a\n\nfunc Render() int {\n\treturn 7\n}\n"
+    found = asked(tmp_path, files, "o que faz Render()?")
+    assert found.paths == ("a.go",) and "return 7" in found.text
+
+
+@pytest.mark.parametrize("question", ["o que faz vazia?()?", "explique `vazia?`", "explique Lista.vazia?()", "explique `Lista#vazia?`", "por que `vazia?` falha?"])
+def test_a_ruby_predicate_keeps_its_mark(tmp_path, question):
+    source = "class Lista\n  def vazia\n    :outra\n  end\n\n  def vazia?\n    tamanho.zero?\n  end\n\n  def tamanho\n    @itens.size\n  end\nend\n"
+    found = asked(tmp_path, {"lista.rb": source + filler(".rb"), "b.rb": "x = 1\n" + filler(".rb")}, question)
+    assert "def vazia?" in found.text and "@itens.size" in found.text and ":outra" not in found.text and "filler" not in found.text
+
+
+def test_a_question_mark_is_not_part_of_other_names():
+    from anaconda_harness.question_mentions import named_words
+    assert named_words("por que total() falha?") == ("total",)
+    assert named_words("isso funciona? o `total` some!") == ("total",)
+    assert named_words("needs_work?() e outra_coisa()") == ("needs_work?", "outra_coisa")

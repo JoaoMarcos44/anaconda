@@ -78,7 +78,7 @@ def test_python_exact_and_prefix_count_references_not_result_lines(project):
         ("tree_sitter_typescript", "src/sample.ts",
          'import "./lib";\nimport "./lib/tools";\nexport { x } from "./library";\n'
          '// import "./lib/comment";\nconst lazy = import("./lib/dynamic");\n',
-         "./lib", 1, "./lib*", [(1, "./lib"), (2, "./lib/tools"), (3, "./library")]),
+         "./lib", 1, "./lib*", [(1, "./lib"), (2, "./lib/tools"), (3, "./library"), (5, "./lib/dynamic")]),
     ],
 )
 def test_native_languages_use_syntax_and_preserve_physical_lines(
@@ -149,7 +149,7 @@ def test_language_filter_narrows_inventory_before_capture(project):
 def test_unsupported_languages_and_missing_parsers_are_counted(project, monkeypatch):
     index, _ = project({
         "src/main.py": "import alpha\n",
-        "src/missing.rs": "use alpha::beta;\n",
+        "src/missing.scala": "import alpha.beta\n",
         "src/legacy.rb": "require 'alpha'\n",
     })
 
@@ -168,7 +168,7 @@ def test_unsupported_languages_and_missing_parsers_are_counted(project, monkeypa
 def test_parser_failure_is_visible_and_never_falls_back_to_text(project, monkeypatch):
     index, _ = project({
         "src/broken.py": "import alpha\nif:\n",
-        "src/broken.rs": "use alpha::beta;\n",
+        "src/broken.scala": "import alpha.beta\n",
     })
     monkeypatch.setattr(forensics, "outlines", lambda files, _repo: {
         path: {"mode": "text", "reason": "parse_error", "spans": []} for path in files

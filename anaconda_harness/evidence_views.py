@@ -1,4 +1,4 @@
-"""Rich screens of /evidencias, /critico, /comparar and /tokens: the evidence first, then where it came from.
+"""Rich screens of /evidencias, /critico, /comparar, /tokens and /vinculos: the evidence first, then where it came from.
 
 The plain output, the JSON and the exports keep every field of the record. Here an ID is short, as the commands accept it,
 and a SHA-256 seal is left to /integridade and /exportar.
@@ -98,15 +98,58 @@ def _skipped(reasons: dict | None) -> list:
     return [Field("Arquivos omitidos", ", ".join(f"{_label(reason)}: {count}" for reason, count in reasons.items()), tone="warn")] if reasons else []
 
 
+def _record_text(record: dict) -> str:
+    relation = "" if record["kind"] == "alternative" else f" ({_shown_value('relation', record['relation'])})"
+    return f"{_shown_value('kind', record['kind'])}{relation} · {_safe(record['source'])}: {_safe(record['text'])}"
+
+
 def _recorded(item: dict) -> list:
     """The decisions and records of a finding, one line each. Independent reviews are also records."""
     rows = [f"{_when(event['timestamp'])}  {report_ui.state(event['from'])} {_arrow()} {report_ui.state(event['to'])} · {_safe(event['note'])}"
             for event in item["human_decisions"]]
-    rows += [f"{_shown_value('kind', record['kind'])} ({_shown_value('relation', record['relation'])}) · {_safe(record['source'])}: "
-             f"{_safe(record['text'])}" for record in item["records"]]
+    rows += [_record_text(record) for record in item["records"]]
     if not rows:
         return [Line(_QUOTE + tr("Nenhuma decisão, registro ou revisão independente."), "muted")]
     return [Spans((("", _QUOTE), ("", row)), hang=8, data=True) for row in rows]
+
+
+def links(graph: dict) -> list:
+    """The evidence graph as a tree: each hypothesis with its quotes, tests, decisions and records. The seals come last."""
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    incoming, cited = {}, {}
+    for edge in graph["edges"]:
+        if edge["relation"] == "cites":
+            cited.setdefault(edge["from"], []).append(nodes[edge["to"]])
+        else:
+            incoming.setdefault(edge["to"], []).append({**nodes[edge["from"]], "relation": edge["relation"]})
+    hypotheses = sorted((node for node in graph["nodes"] if node["kind"] == "hypothesis"),
+                        key=lambda node: (report_ui.natural(cited[node["id"]][0]["path"]), cited[node["id"]][0]["line"]))
+    blocks = [Title("Vínculos", note=str(len(hypotheses))), Field("Análise", _short_audit(graph["audit_id"])),
+              Field("Commit", _safe(graph["commit"][:12]))]
+    if not hypotheses:
+        blocks += [Line(""), Note("Nenhum achado nesta análise.", "info")]
+    for node in hypotheses:
+        first, *others = cited[node["id"]]
+        attached = incoming.get(node["id"], [])
+        state = () if node["state"] == "HYPOTHESIS" else (("muted", f" {theme.glyph('dot', theme.mode())} {report_ui.state(node['state'])}"),)
+        blocks += [Line(""), Spans((("", "  "), ("muted", report_ui.short_id(node["id"]) + "  "), ("accent", report_ui.where(first) + "  "),
+                                    ("", _safe(node["text"])), *state), hang=12), _quote(first), *map(_reference, others)]
+        blocks += [_coverage(item) for item in incoming.get(first["id"], ()) if item["kind"] == "imported_test_coverage"]
+        blocks += _recorded({"human_decisions": [item for item in attached if item["kind"] == "human_decision"],
+                             "records": [item for item in attached if item["id"].startswith("record:")]})
+        for item in attached:
+            blocks += [Spans((("", _QUOTE + "  "), ("", _record_text(answer))), hang=10, data=True) for answer in incoming.get(item["id"], ())]
+    integrity = graph["report_integrity"]
+    blocks += [Title("Selos", level=2), Field("Relatório", _shown_value("status", integrity["status"]),
+                                              tone="ok" if integrity["status"] == "verified" else "warn"),
+               Field("Raiz do grafo", _safe(graph["graph_seal"]["root"]))]
+    return blocks + [Line("Próximo: /critico para as perguntas em aberto ou /vincular ARQUIVO_JSON para registrar uma evidência.", "muted")]
+
+
+def _coverage(item: dict) -> Spans:
+    """The imported test results of the line: how many tests that pass through it failed and passed."""
+    return Spans((("", _QUOTE), ("", tr(f"testes importados que executam a linha: {item.get('ef')} com falha, {item.get('ep')} sem falha"))),
+                 hang=8, data=True)
 
 
 _TONES = {"same_line": "ok", "moved_line": "warn", "evidence_changed": "error", "ambiguous": "warn", "out_of_coverage": "warn"}

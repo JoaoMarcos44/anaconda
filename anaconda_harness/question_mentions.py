@@ -287,6 +287,8 @@ _NAMESPACE = r"(?:(?:[A-Za-z_]\w*\\)+(?=[A-Za-z_]\w*::)|(?:[A-Za-z_$][\w$]*::)*)
 _QUALIFIED_MENTION = re.compile(rf"(?<![\w$.:/\\]){_NAMESPACE}" r"([A-Za-z_$][\w$]*)\s*(?:\.|::)\s*([A-Za-z_$][\w$]*)(?![\w$])"
                                 r"(?!\s*(?:\.|::)\s*[A-Za-z_$])(?![/\\])")
 _PLAIN_MENTION = re.compile(r"(?<![\w$.:/\\])`?([A-Za-z_$][\w$]{2,})`?(?![\w$.:/\\])")
+# Ruby names a predicate `empty?` and a method that changes its object `save!`.
+_PREDICATE_MENTION = re.compile(r"(?<![\w$.:/\\])(?:`(?:([A-Za-z_]\w*)(?:\.|#|::))?([A-Za-z_]\w*[?!])(?:\(\))?`|(?:([A-Za-z_]\w*)(?:\.|#|::))?([A-Za-z_]\w*[?!])\(\))")
 _CAMEL_TRANSITION = re.compile(r"[a-z][A-Z]")
 
 
@@ -302,11 +304,17 @@ def _mentions(question, suffixes):
     # Use the same boundary for both patterns without shifting any source positions.
     question = _SENTENCE_DOT.sub(lambda match: " " if match[0] == "." else match[0], question)
     found, qualified_ends = [], []
+    predicates = list(_PREDICATE_MENTION.finditer(question))[:64]
+
+    def in_predicate(position):
+        return any(match.start() <= position < match.end() for match in predicates)
+
     for match in _QUALIFIED_MENTION.finditer(question):
-        if "." + match.group(2).casefold() in suffixes:
+        if "." + match.group(2).casefold() in suffixes or in_predicate(match.start()):
             continue
         found.append((match.start(), match.group(1), match.group(2), True))
         qualified_ends.append(match.end())
+    found += [(match.start(), match[1] or match[3] or "", match[2] or match[4], False) for match in predicates]
     # Until sorting, the first entries in found hold the starts of the qualified spans.
     pos = 0
     # A sentence-final period is punctuation. Internal dots still separate paths and qualified names.
@@ -320,7 +328,7 @@ def _mentions(question, suffixes):
             continue
         word = match.group(1)
         quoted = match.group(0).startswith("`") and match.group(0).endswith("`")
-        if not _code_like(word, quoted):
+        if not _code_like(word, quoted) or in_predicate(match.start()):
             continue
         found.append((match.start(), "", word, quoted))
     return sorted(found)

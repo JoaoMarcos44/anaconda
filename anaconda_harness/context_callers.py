@@ -28,6 +28,7 @@ _COMPANION_LINES = 40
 _MAX_HOMONYMS = 6
 _MAX_OVERLOADS = 24
 _MAX_SIGNATURES = 30
+_CROWD_FILES = 64
 _TINY_SCOPE = 4_096
 _HOMONYM_LINES = 120
 
@@ -72,12 +73,38 @@ def _homonyms(index, names):
     large = scope_lookup.oversized_texts(index, names) if names else {}
     if scope_lookup.exceeds_capture(index, paths):
         files = _files_naming(index, paths, names) if names else None
+        if files is None and names:
+            return _crowd_of(index, paths, names)
     else:
         files = _read_all(index, paths) or {} if large else None
     if files is None:
         return None
     files = {**files, **large}
     return _chosen(_definitions(files), files, names)
+
+
+def _crowd_note(total, name):
+    """What the sources leave out. A negative total counts only the files that were read."""
+    if total > 0:
+        return f"nome com {total} definições, aqui só as primeiras e a assinatura de outras (cite o arquivo): {name}"
+    if -total > _MAX_HOMONYMS:
+        return f"nome com pelo menos {-total} definições, aqui só as primeiras e a assinatura de outras (cite o arquivo): {name}"
+    return f"nome escrito em muitos arquivos, pode haver outra definição fora das fontes (cite o arquivo): {name}"
+
+
+def _crowd_of(index, paths, names):
+    """The first definitions of a name that more files declare than the limits let this lookup read."""
+    from .usage_context import _is_test
+    homes = [path for path, declares in scope_lookup.files_naming(index, paths, names) or () if declares]
+    chosen = []
+    for path in sorted(homes, key=lambda path: (_is_test(path), path.count("/"), path)):
+        if len(chosen) == _CROWD_FILES or not _within_inference(index, [*chosen, path]):
+            break
+        chosen.append(path)
+    if not chosen or not (files := _read_all(index, chosen)):
+        return None
+    found = _crowd(_definitions(files), files, names)
+    return found and (*found[:3], -found[3])  # There may be more in the files that were not read.
 
 
 def _called(index, functions, question, *, required):
@@ -201,10 +228,12 @@ def _with_called(context, chosen, source, budget):
         for match in (match for row in rows[target.first - 1:target.last] if len(row) <= 2_000
                       for match in (_BARE if suffix == ".rb" else _CALL).finditer(row)):
             owner = match["owner"] or ""
-            for item in by_name.get(match["name"], ()):
+            # In Ruby the receiver can be a call too: `size.zero?` calls `size`.
+            for owner, name in (("", owner), (owner, match["name"])) if owner and suffix == ".rb" else ((owner, match["name"]),):
                 owners = ("", target.owner) if not owner else (target.owner,) if owner in _SELF else (owner,)
-                if item.owner in owners and item not in chosen:
-                    called.setdefault(item)
+                for item in by_name.get(name, ()):
+                    if item.owner in owners and item not in chosen:
+                        called.setdefault(item)
     companions = [(item, _definition_rows(source, item, _CALLED_LINES), source) for item in list(called)[:_MAX_CALLED]]
     return _with_companions(context, companions, min(budget, context.size_bytes + _CALLED_BYTES)) if companions else context
 

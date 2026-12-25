@@ -30,7 +30,7 @@ from .triage import AstCache
 from .validation import minimize, ochiai
 
 from .terminal_reports import (
-    _batch_lines, _by_path, _search_fragments, _search_function_hint, _search_hint, _search_location, _search_scope_hint,
+    _batch_lines, _by_path, _more_results, _search_fragments, _search_function_hint, _search_hint, _search_location, _search_scope_hint, _snippet,
     _short_audit, _show_architecture, _show_benchmark, _show_minimum, _show_program, _show_report, _skip_label,
     _unresolved_label,
 )
@@ -168,13 +168,14 @@ def _search(session: Session, arg):
     shown = 0
     for hit in _by_path(found["results"]):
         blocks.append(Spans((("accent", _search_location(hit)),
-                             ("", f"  {_safe(hit['snippet'])}")), hang=2))
+                             ("", f"  {_safe(_snippet(hit))}")), hang=2))
         for relation in hit["relations"][:2]:
             blocks.append(Line(f"  call {_path_label(relation['source_path'])}:{relation['source_line']} -> "
                                f"{_path_label(relation['target_path'])}:{relation['target_line']}", "muted"))
             shown += 1
     if any(hit.get("snippet_truncated") for hit in found["results"]):
         blocks.append(_search_hint(session.one_shot))
+    blocks += _more_results(found, session.one_shot)
     if hint := _search_scope_hint(coverage, session.one_shot):
         blocks.append(hint)
     if function_hint := _search_function_hint(found, arg, session.one_shot):
@@ -482,7 +483,11 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         graph = claim_graph(session.data_dir, audit_id, Path(arg) if command == "/vincular" else None,
                             repository=root)
         session.audit_id = audit_id
-        _fields(graph["report_integrity"] if command == "/integridade" else graph)
+        if command != "/integridade" and _rich():
+            from .evidence_views import links
+            emit(*links(graph))
+        else:
+            _fields(graph["report_integrity"] if command == "/integridade" else graph)
     elif command == "/arquitetura":
         _architecture(session)
     elif command == "/checkpoint":

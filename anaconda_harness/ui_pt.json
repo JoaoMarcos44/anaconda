@@ -624,6 +624,7 @@
  "Showing the enclosing declaration. Dependencies were not analyzed.": "Mostrando a declaração que contém a linha. As dependências não foram analisadas.",
  "Showing the first 60. Use Tab in /read for the remaining paths.": "Mostrando os 60 primeiros. Use Tab em /ler para os demais caminhos.",
  "Showing the first {#} matches. Use {} for another path.": "Mostrando os primeiros {0} resultados. Use {1} para outro caminho.",
+ "Showing the first {}. Use --scope PATH to focus on one directory.": "Mostrando os {0} primeiros. Use --scope CAMINHO para focar uma pasta.",
  "Showing the first {}. Use /scope PATH to focus on one directory.": "Mostrando os {0} primeiros. Use /escopo CAMINHO para focar uma pasta.",
  "Showing the text around this line. Dependencies were not analyzed.": "Mostrando o texto ao redor da linha. As dependências não foram analisadas.",
  "Sign in to ChatGPT with the Codex CLI.": "Entrar no ChatGPT pela CLI do Codex.",

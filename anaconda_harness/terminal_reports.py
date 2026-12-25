@@ -566,6 +566,22 @@ def _search_location(hit: dict) -> str:
     return location
 
 
+def _snippet(hit: dict) -> str:
+    """The line of a result. The record escapes control characters, and a tab of indentation is only a blank here."""
+    return _TABS.sub(lambda match: "    " * (len(match[0]) // 6), str(hit["snippet"]))
+
+
+_TABS = re.compile(r"^(?:\\u0009)+")
+
+
+def _more_results(found: dict, one_shot: bool) -> list:
+    shown = found["coverage"]["returned_results"]
+    if not found["coverage"].get("omitted_results"):
+        return []
+    return [Note(f"Showing the first {shown}. Use --scope PATH to focus on one directory." if one_shot
+                 else f"Showing the first {shown}. Use /scope PATH to focus on one directory.", "info")]
+
+
 def _search_hint(one_shot: bool) -> Line:
     action = "anaconda read PATH:LINE with the same options" if one_shot else "/read PATH:LINE"
     return Line(f"To read the full line, use {action}.", "muted")
@@ -662,7 +678,7 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
     targets = {(relation["target_path"], relation["target_line"]) for hit in found["results"] for relation in hit["relations"]}
     target = next(iter(targets)) if found.get("direction") == "callers" and len(targets) == 1 else None
     for hit in _by_path(found["results"]):
-        snippet = textwrap.dedent(str(hit["snippet"]).expandtabs(4)).strip("\n")
+        snippet = textwrap.dedent(_snippet(hit).expandtabs(4)).strip("\n")
         fragments += theme.render([Line(""), Spans((("accent", _search_location(hit)),))], m)
         fragments += code_fragments([(line, "") for line in snippet.split("\n")], indent=4)
         relations = [Spans((("muted", "    call "),
@@ -674,6 +690,7 @@ def _search_fragments(found: dict, query: str = "", one_shot: bool = False) -> l
         fragments += theme.render([] if target else relations, m)
     if any(hit.get("snippet_truncated") for hit in found["results"]):
         fragments += theme.render([_search_hint(one_shot)], m)
+    fragments += theme.render(_more_results(found, one_shot), m)
     if hint := _search_scope_hint(coverage, one_shot):
         fragments += theme.render([hint], m)
     elif not found["results"] and not found.get("direction"):

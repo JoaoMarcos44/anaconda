@@ -389,8 +389,8 @@ def test_policy_keeps_denied_files_out_of_the_lookup(tmp_path):
 ])
 def test_search_reads_the_matching_files_first(large, query, path, line):
     report = search_index(snapshot.inventory(large / "repo", "."), query)
-    # A search for callers or for a declaration reads the whole scope. The others stop at one capture.
-    assert (report["coverage"]["unread_files"] > 0) is not query.startswith(("callers:", "defs:"))
+    # A search with a selector reads the whole scope. A text search stops at one capture.
+    assert (report["coverage"]["unread_files"] > 0) is not (":" in query)
     hits = {(hit["path"], hit["start_line"]) for hit in report["results"]}
     assert (path, line) in hits
 
