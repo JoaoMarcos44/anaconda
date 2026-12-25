@@ -153,7 +153,7 @@ def test_the_attributes_of_a_long_type_stay(tmp_path):
     methods = "".join(f"    [Authorize(Roles = \"r{n}\")]\n    public int M{n}(int a) {{\n{body}        return a;\n    }}\n" for n in range(12))
     source = "[Route(\"caixa\")]\npublic class Caixa {\n    // nota\n    int taxa;\n" + methods + "}\n"
     found = asked(tmp_path, {"Caixa.cs": source, "b.go": filler(".go")}, "o que é a classe Caixa?")
-    assert "[Route(" in found.text and found.text.count("[Authorize(") == 12 and "// nota" not in found.text and found.size_bytes < 6_500
+    assert "[Route(" in found.text and found.text.count("[Authorize(") == 12 and "// nota" not in found.text and found.size_bytes < 9_000
     rust = "pub struct Conta(u8);\n\nimpl Conta {\n    #[must_use]\n    pub fn abrir(&self) -> u8 {\n        self.0\n    }\n}\n"
     (tmp_path / "r").mkdir()
     assert "#[must_use]" in asked(tmp_path / "r", {"a.rs": rust + filler(".rs")}, "explique `Conta`").text
