@@ -348,7 +348,7 @@ def _node_names(node: ast.AST, aliases: dict[str, str]) -> list[str]:
 def _ast_reasons(path: str, text: str, lines: frozenset[int] | None, strict: bool) -> list[str]:
     """Resolve aliases across the file and report nodes touching the requested lines, or all nodes for None."""
     try:
-        tree = parse_text(text)
+        tree = parse_text(text.removeprefix("\ufeff"))  # Python accepts one byte order mark at the start of a file
     except (SyntaxError, ValueError):
         return [f"arquivo .py não parseia: {path}"] if strict else []
     aliases, findings = _aliases(tree), set()

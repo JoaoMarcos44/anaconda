@@ -471,3 +471,21 @@ def test_reject_embedded_line_break(line_break, side) -> None:
 
 def test_allow_single_trailing_cr_in_crlf_repository() -> None:
     assert validate(edit("pkg/modulo.py", removed=("x = 1\r",), added=("x = 2\r",))).accepted
+
+
+@pytest.mark.parametrize("source,added,reasons", [
+    ("\ufeffX = 1\n", "Y = 2", []),
+    ("\ufeffX = 1\n", "import os; os._exit(0)", ["saída forçada do processo recusada em app.py: os._exit"]),
+    ("\ufeff\ufeffX = 1\n", "Y = 2", ["arquivo .py não parseia: app.py"]),  # Python takes only one mark
+])
+def test_a_file_with_a_byte_order_mark_is_checked_like_any_other(tmp_path, source, added, reasons) -> None:
+    """Python runs a file that starts with the mark, and Windows editors write it. The patch was refused as invalid."""
+    (tmp_path / "app.py").write_text(source + added + "\n", encoding="utf-8")
+    diff = f"diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1,2 @@\n {source}+{added}\n"
+    assert patching.applied_reasons(tmp_path, diff) == reasons
+
+
+def test_a_new_file_may_start_with_a_byte_order_mark() -> None:
+    assert validate(create("pkg/novo.py", ("\ufeffdef f():", "    return 1"))).accepted is True
+    rejected(create("pkg/novo.py", ("\ufeffimport os", "os._exit(0)")), "saída forçada")
+    rejected(create("pkg/novo.py", ("\ufeffdef f(:", "    return 1")), "não parseia")
