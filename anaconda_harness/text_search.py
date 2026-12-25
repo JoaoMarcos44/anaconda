@@ -13,8 +13,8 @@ from operator import itemgetter
 from typing import NamedTuple
 
 from . import name_definitions, snapshot
-from .engineering_context import is_test_path
 from .privacy import privacy_flags
+from .review_order import is_test
 from .slicing import physical_lines
 
 _SECONDS = 6.0
@@ -107,5 +107,5 @@ def elsewhere(ranked, shown, path_of):
     """The files with the most results that the first page leaves out: ({path: count}, how many other files)."""
     left = Counter(map(path_of, ranked))
     left.subtract(Counter(map(path_of, shown)))
-    files = sorted((path for path, count in left.items() if count > 0), key=lambda path: (is_test_path(path), -left[path], path))
+    files = sorted((path for path, count in left.items() if count > 0), key=lambda path: (is_test(path), -left[path], path))
     return {path: left[path] for path in files[:_LISTED_FILES]}, max(0, len(files) - _LISTED_FILES)

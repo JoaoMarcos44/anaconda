@@ -75,6 +75,11 @@ def _group(path, own=frozenset()):
     return 1 if folders & _ASIDE or _ASIDE_NAME.search(file.stem) else 0
 
 
+def is_test(path):
+    """Whether a path looks like a test in any language: `a_test.go`, `ATest.java`, `a.spec.ts`, `tests/a.py`."""
+    return _group(path) == 3
+
+
 def _score(path, contents):
     """(whether the file has next to no code, how much sensitive code it seems to have)."""
     lowered = contents.lower()

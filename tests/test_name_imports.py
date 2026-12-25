@@ -92,4 +92,4 @@ def test_the_screen_says_when_results_are_cut(tmp_path, capsys, request, rich):
     fixture_repository(tmp_path / "repo", {f"m{n:02}.go": 'package a\n\nimport (\n\t"net/http"\n)\n' for n in range(25)}, "Muitos")
     terminal.Session(repo=tmp_path / "repo", data_dir=tmp_path / "p").execute("/buscar imports:net/http")
     out = capsys.readouterr().out
-    assert "Showing the first 20" in out and "u0009" not in out
+    assert "Showing 1 to 20 of 25 results" in out and "u0009" not in out

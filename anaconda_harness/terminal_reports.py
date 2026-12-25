@@ -586,16 +586,24 @@ _TABS = re.compile(r"^(?:\\u0009)+")
 
 
 def _more_results(found: dict, one_shot: bool) -> list:
-    shown = found["coverage"]["returned_results"]
+    shown, before = found["coverage"]["returned_results"], found["coverage"].get("results_before", 0)
     if not found["coverage"].get("omitted_results"):
         return []
+    if not one_shot:
+        total = _count(found["coverage"]["candidate_results"], "result", "results")
+        if before + shown >= found["coverage"]["candidate_results"]:
+            return [Note(f"Showing {before + 1} to {before + shown} of {total}.", "info")]
+        text = f"Showing {before + 1} to {before + shown} of {total}. Use /more to continue or /scope PATH to focus on one directory."
+        if more := found.get("more_results"):
+            files = ", ".join(f"{_path_label(path)} ({count})" for path, count in more["files"].items())
+            others = tr(f" and {_count(more['other_files'], 'other file', 'other files')}") if more["other_files"] else ""
+            return [Note(text, "info"), Line(f"The rest is in {files}{others}.", "muted")]
+        return [Note(text, "info")]
     if more := found.get("more_results"):
         files = ", ".join(f"{_path_label(path)} ({count})" for path, count in more["files"].items())
         others = tr(f" and {_count(more['other_files'], 'other file', 'other files')}") if more["other_files"] else ""
-        action = "anaconda search with --scope PATH" if one_shot else "/scope PATH and repeat /search"
-        return [Note(f"Showing the first {shown}. The rest is in {files}{others}. Use {action} to see one of them.", "info")]
-    return [Note(f"Showing the first {shown}. Use --scope PATH to focus on one directory." if one_shot
-                 else f"Showing the first {shown}. Use /scope PATH to focus on one directory.", "info")]
+        return [Note(f"Showing the first {shown}. The rest is in {files}{others}. Use anaconda search with --scope PATH to see one of them.", "info")]
+    return [Note(f"Showing the first {shown}. Use --scope PATH to focus on one directory.", "info")]
 
 
 def _search_hint(one_shot: bool) -> Line:

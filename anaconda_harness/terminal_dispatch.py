@@ -144,14 +144,21 @@ def _configure_sources(session: Session, arg):
                tone="ok" if session.use_sources else "muted"))
 
 
-def _search(session: Session, arg):
+def _search(session: Session, arg, page=1, commit=None):
+    search = arg
     filters, arg = filter_argument(arg)
     if not arg:
         raise ValueError("Enter a search query after the language filter.")
     location = session.lookup_repository()
     with _working("Searching the local commit"):
         found = session.repository_action("search", repo=location, scope=session.lookup_scope(location), query=arg,
-                                          **filters)
+                                          page=page, **filters)
+    session.search_page = None
+    if commit not in {None, found["commit"]}:
+        emit(Note("The commit changed. Repeat /search to see its results.", "warn"))
+        return
+    if found["coverage"]["omitted_results"] > found["coverage"].get("results_before", 0):
+        session.search_page = search, page + 1, found["commit"]
     if found.get("uses"):
         from .name_uses import blocks
         emit(*blocks(found["uses"], found["commit"]))
@@ -440,7 +447,9 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     elif command == "/ler":
         session.read_page(arg)
     elif command == "/mais":
-        if session.page:
+        if session.search_page:
+            _search(session, *session.search_page)
+        elif session.page:
             session.read_page(session.page["path"], session.page)
         else:
             emit(Note("Nenhuma página seguinte. Use /ler CAMINHO.", "info"))

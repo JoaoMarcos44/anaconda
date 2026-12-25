@@ -58,6 +58,7 @@ class RepositoryRequest:
     expected_selection: str | None = None
     # Local operations
     query: str | None = None
+    page: int = 1
     locations_only: bool = False
     review_bytes: int | None = None
     rules: tuple[str, ...] = ()
@@ -105,7 +106,7 @@ def run(request: RepositoryRequest, *, ast_cache=None, lookup_cache=None) -> dic
             if lookup_cache is not None:
                 lookup_cache.bind(context.index, context.location, context.index.scope, request.profile, policy,
                                   request.include_config)
-            result = search_index(context.index, request.query, cache=lookup_cache)
+            result = search_index(context.index, request.query, cache=lookup_cache, page=request.page)
             return search_locations(result) if request.locations_only else result
         _stamp(request, context)
         if request.action == "analyze":

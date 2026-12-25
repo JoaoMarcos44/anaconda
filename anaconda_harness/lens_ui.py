@@ -5,10 +5,10 @@ import re
 
 from . import classes, console_ui, investigations, lenses, report_ui, theme
 from .display import Cancelled, safe_text as _safe
-from .engineering_context import is_test_path
 from .i18n import language, tr, word
 from .inspection import require_finding_directory
 from .ledger import classify_finding
+from .review_order import is_test
 from .snapshot import repository_root
 from .terminal_views import _path_label
 from .theme import Field, Line, Note, Spans, Title, emit
@@ -224,7 +224,7 @@ def _rich_auto(found: dict) -> None:
         note = f"{_safe(item['lente'])} · {len(signals)} {'sinal' if len(signals) == 1 else 'sinais'}"
         blocks.append(Title(_safe(_lens_title(item["lente"])), note=note, level=2))
         groups = sorted(((path, (sorted(lines), roles)) for path, (lines, roles) in _by_file(signals).items()),
-                        key=lambda group: (is_test_path(group[0]), report_ui.natural(group[0])))
+                        key=lambda group: (is_test(group[0]), report_ui.natural(group[0])))
         for path, (lines, roles) in groups[:_FILES]:
             rest = f" … +{len(lines) - _LINES}" if len(lines) > _LINES else ""
             where = tr(f"linha {lines[0]}" if len(lines) == 1 else "linhas " + ", ".join(map(str, lines[:_LINES]))) + rest if lines else ""
