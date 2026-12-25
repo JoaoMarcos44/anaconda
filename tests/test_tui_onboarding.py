@@ -142,11 +142,11 @@ def test_analysis_lists_at_most_five_paths_per_reason():
     assert notes[1].text.startswith("1 file skipped due to the size limit")
 
 
-def test_rich_analysis_next_step_points_to_report_and_lenses(rich_tty, monkeypatch, capsys, tmp_path):
+def test_rich_analysis_next_step_points_to_the_report(rich_tty, monkeypatch, capsys, tmp_path):
     session = terminal.Session(repo=tmp_path)
     monkeypatch.setattr(session, "execute_command", lambda *args, **kw: None)
     session.execute("/analisar")
-    assert "Use /report for details or /lenses auto for a local review" in \
+    assert "Use /report for the details" in \
         " ".join(capsys.readouterr().out.split())
 
 

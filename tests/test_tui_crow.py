@@ -425,7 +425,7 @@ def test_next_step_hint_only_in_rich(rich_tty, monkeypatch, capsys, tmp_path):
     session = terminal.Session(repo=tmp_path)
     monkeypatch.setattr(session, "execute_command", lambda *args, **kw: None)
     session.execute("/analisar")
-    assert "Use /report for details or /lenses auto for a local review." in capsys.readouterr().out
+    assert "Use /report for the details." in capsys.readouterr().out
     rich_tty  # noqa: B018
     monkeypatch.setattr(terminal, "_rich", lambda: False)
     session.execute("/analisar")

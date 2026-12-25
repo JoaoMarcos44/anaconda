@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from . import lazy_re as re
-from . import dependency_context, document_context, name_history, question_focus
+from . import dependency_context, document_context, error_places, name_history, question_focus
 from .question_target import _Frame
 from .question_usage import _folded, asked_again, asked_usage
 from .type_context import asked_bare, asked_types
@@ -47,6 +47,8 @@ def subject(question: str, target, context, previous: Subject | None, rebuilt: b
     `declared` tells whether the scope has a function or a type with an ordinary word as its name: not the last one of `explique melhor`.
     """
     paths, symbols = target
+    if error_places.asked(question):  # `corrija isso` is about the file where the error happened
+        return Subject("", context.paths[0]) if context is not None and context.paths else None
     if any(isinstance(path, _Frame) for path in paths) or len(paths) > 1 or document_context.asked(question):
         return None
     names = dict.fromkeys((*symbols, *question_focus.named_words(question)))

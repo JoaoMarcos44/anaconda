@@ -253,7 +253,7 @@ def test_missing_codex_is_said_before_the_send_confirmation(project, monkeypatch
     monkeypatch.setattr(terminal.Conversation, "ask", lambda *a, **k: pytest.fail("nada deve ir ao modelo"))
     repo, profile = project
     out = _console([f'/repo "{repo}"', "/perguntar onde fica a busca?"], profile, monkeypatch, capsys)
-    assert "Codex CLI is not installed. Install it and check with /doctor." in out
+    assert "Codex CLI is not installed. Run npm install -g @openai/codex" in out and "check with /doctor." in out
 
 
 def test_present_codex_keeps_the_flow(project, monkeypatch, capsys):

@@ -10,8 +10,9 @@ from .display import safe_text as _safe
 from .i18n import language, tr, word
 from .privacy import display_path
 from .static_rules import BY_ID
-from .theme import Line, Spans, Title
+from .theme import Field, Line, Spans, Title
 
+NEXT = "Use /status ID to see the details of a finding, or type “fix ID” to request the patch."
 LISTED = 15  # Findings per list in the console.
 REPORTED = 10  # Detailed findings in rich /relatorio output.
 _TITLE_CELLS = 60
@@ -168,6 +169,17 @@ def finding_list(findings, *, states: dict | None = None, limit: int | None = LI
     return blocks + _more(findings, limit, where)
 
 
+def reasons(finding) -> list:
+    """What the review says about a finding besides the observation: the line, the cause, the impact and what to do."""
+    blocks = []
+    for label, key in (("Citação", "quote"), ("Causa", "cause"), ("Impacto", "impact"), ("Condições", "preconditions"), ("Recomendação", "recommendation")):
+        value = finding.get(key)
+        text = "; ".join(map(str, value)) if isinstance(value, list) else value if isinstance(value, str) else ""
+        if text.strip():
+            blocks.append(Field(label, tr(_safe(text.strip())) if key == "recommendation" else _safe(text.strip()), data=key != "recommendation"))
+    return blocks
+
+
 def _reference_row(ref):
     text = where(ref) + "  " + _safe(ref["quote"].strip())
     return Spans((("", "      "), ("muted", text)), hang=6, data=True)
@@ -188,6 +200,9 @@ def detailed_list(findings, *, limit: int = REPORTED, where: str | None = None) 
         blocks.extend(_reference_row(ref) for ref in finding.get("references", ()))
         if finding.get("partial_evidence"):
             blocks.append(Line("      Evidência parcial. Confira o trecho completo no commit.", "warn"))
+        for label, key in (("Causa", "cause"), ("Impacto", "impact")):
+            if isinstance(value := finding.get(key), str) and value.strip():
+                blocks.append(Spans((("", "      "), ("muted", tr(label) + ": "), ("", _safe(value.strip()))), hang=6, data=True))
         if finding.get("recommendation"):
             blocks.append(Spans((("", "      "), ("", tr(_safe(finding["recommendation"])))), hang=6))
     more = _more(findings, limit, where)

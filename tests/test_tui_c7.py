@@ -494,7 +494,7 @@ def test_doctor_verdict_when_the_client_is_missing(monkeypatch, capsys):
     missing = {**_DOCTOR, "providers": {"codex": {"cli_available": False, "checksum_configured": False}}}
     monkeypatch.setattr(terminal, "doctor", lambda: missing)
     terminal.Session().execute("/diagnostico")
-    assert capsys.readouterr().out.rstrip().endswith("Falta: instalar o Codex CLI e conferir o PATH.")
+    assert "Falta instalar o Codex CLI: rode npm install -g @openai/codex" in capsys.readouterr().out
 
 
 def test_doctor_json_is_unchanged(monkeypatch, capsys):

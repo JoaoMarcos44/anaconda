@@ -76,10 +76,16 @@ def select(name: str, *, native_windows: bool = False, excluded_roots: tuple[Pat
     return None
 
 
+def install_command(label: str, newest: str = "") -> str:
+    """How to install a client. On Windows, the version whose checksum this ANACONDA knows: another one needs a manual check."""
+    package = "@openai/codex" if label.startswith("Codex") else "@anthropic-ai/claude-code"
+    return f"npm install -g {package}" + (f"@{newest}" if newest and os.name == "nt" else "")
+
+
 def verified(path: str | None, pin_name: str, label: str, *, release_digests: tuple[str, ...] = (), newest: str = "") -> tuple[list[str], str]:
     """``newest`` is the latest version among ``release_digests``."""
     if not path:
-        raise ProviderError("client_unavailable", f"Instale o binário nativo oficial de {label} e confira o PATH.")
+        raise ProviderError("client_unavailable", f"{label} não está instalado. Rode {install_command(label, newest)} em um terminal e tente de novo.")
     expected = os.environ.get(pin_name)
     if expected is not None and re.fullmatch(r"[0-9a-fA-F]{64}", expected):
         release_digests = (expected.lower(),)

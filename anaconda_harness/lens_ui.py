@@ -370,4 +370,5 @@ def handle_classify(session, arg: str) -> None:
     finding_id = resolve_finding_id(session.data_dir, finding_id, repository=root)  # screens show the short ID
     require_finding_directory(session.data_dir, root, finding_id, directory=session.repo)
     record = classify_finding(session.data_dir, finding_id, schema, ident, "humano")
-    emit(Note(f"{_safe(record['finding_id'])} · {record['class_id']} ({record['origin']})", "ok"))
+    name = report_ui.short_id(record["finding_id"]) if _rich() else _safe(record["finding_id"])
+    emit(Note(f"{name} · {record['class_id']} ({word(record['origin']) if _rich() else record['origin']})", "ok"))

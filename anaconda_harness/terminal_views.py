@@ -371,7 +371,7 @@ def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
     destination = DESTINATIONS.get(provider, provider)
     client = (report.get("providers") or {}).get(provider) or {}
     if not client.get("cli_available"):
-        return Note(f"Falta: instalar o {destination} e conferir o PATH.", "warn")
+        return Note(f"Falta instalar o {destination}: rode {_install_command(provider)} em um terminal.", "warn")
     return Note(f"{destination} instalado. Login: confira com {'anaconda login' if one_shot else '/login'}", "info")
 
 
@@ -421,10 +421,10 @@ def _numbered(line, content) -> Spans:
 
 
 _NEXT = {  # rich only: the likely next step after an important command
-    "/analisar": "Use /report for details or /lenses auto for a local review.",
+    "/analisar": "Use /report for the details.",
     "/escopo": "Ask a question about the selected scope or use /analyze.",
     "/repo": "Use /analyze to inspect the code or /scope PATH to select a folder.",
-    "/auditar": "Próximo: /achados para ver as hipóteses ou /exportar para salvar o relatório.",
+    "/auditar": "Use /status ID to see the details of a finding, type “fix ID” to request the patch, or /export to save the report.",
     "/indexar": "Use /read PATH to open a file. Press Tab to complete its path.",
     "/plano": "Próximo: /privacidade para conferir o lote e /auditar para enviar.",
 }
@@ -439,7 +439,24 @@ _CONFIG_NOTE = ("Com /config on, um .json, .toml ou .yaml do último commit entr
                 "e os workflows quando o escopo é .github/workflows.")
 _DAYBREAK_NOTE = ("O Daybreak Blue exige inscrição aprovada na sua conta; sem ela o provedor recusa o pedido. "
                   "/daybreak off desfaz.")
-_CLIENT_MISSING = "{client} is not installed. Install it and check with /doctor."
+
+
+def client_missing(provider: str) -> str:
+    """What to do when the client of a provider is not on this computer. The other one may be."""
+    from . import providers  # lazy: the help does not need the clients
+    label = providers.get(provider).label
+    other = next((item for item in providers.PROVIDERS.values() if item.name != provider and item.installed_path() is not None), None)
+    if other is None:
+        return f"{label} is not installed. Run {_install_command(provider)} in a terminal and check with /doctor."
+    return (f"{label} is not installed. Run {_install_command(provider)} in a terminal and check with /doctor. "
+            f"{other.label} is installed here: to use it, type /provider {other.name}.")
+
+
+def _install_command(provider: str) -> str:
+    from . import codex, executables
+    return executables.install_command(DESTINATIONS.get(provider, provider), codex._NEWEST_WINDOWS_RELEASE if provider == "codex" else "")
+
+
 _RESTARTED = "A conversa recomeçou: as perguntas anteriores não serão enviadas."
 _NOT_KEPT = "Possible sensitive data. This answer was left out of chat history."
 _IDENTITY = "Could not verify the model used for this answer."

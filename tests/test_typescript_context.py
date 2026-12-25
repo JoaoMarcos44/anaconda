@@ -281,7 +281,7 @@ def test_typescript_symbol_uses_exact_file_scope_on_first_question(tmp_path, mon
     assert preview.paths == (path,) and preview.lines == lines and preview.text in prompt
     assert "rótulo" in prompt and "vizinho" not in prompt and "linha fora" not in prompt
 
-    with pytest.raises(ValueError, match="Arquivo citado ausente ou ambíguo"):
+    with pytest.raises(ValueError, match="src/outro.ts fica fora do escopo atual"):
         session.ask("Explique render() em src/outro.ts.", settings, scope, confirm=confirm)
     # R8 fail-soft: the unresolved name in scope `src` sends only what `src` sends for a general question.
     conversation.Conversation().ask("Explique render().", settings,

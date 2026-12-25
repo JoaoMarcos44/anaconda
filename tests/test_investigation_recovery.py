@@ -99,7 +99,7 @@ def test_codex_identity_preflight_keeps_token_budget_for_claude_privacy(project,
     monkeypatch.setattr(providers.claude_code, "review", lambda *args, **kwargs: pytest.fail("unexpected provider"))
     options = ["--repo", str(repo), "--ledger-dir", str(profile), "--case-id", case["id"], "--authorized"]
     assert cli.main([*options, "--provider", "codex"]) == 1
-    assert "inconclusiva" in capsys.readouterr().err
+    assert "O Codex não informa qual modelo respondeu" in capsys.readouterr().err
     assert cli.main([*options, "--provider", "claude-code", "--privacy"]) == 0
     preview = json.loads(capsys.readouterr().out)
     assert preview["allowed_to_send"] and preview["exhausted_budgets"] == []

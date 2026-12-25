@@ -106,6 +106,7 @@ def _findings_blocks(states_report: dict, report: dict) -> list:
     if findings:
         blocks.append(Line(""))
         blocks += report_ui.finding_list(findings, states=states, limit=None)  # every ID: /estado needs them
+        blocks += [Line(""), Line(report_ui.NEXT, "muted")]
     return blocks
 
 
@@ -137,6 +138,7 @@ def _state_blocks(session: Session, decision: dict) -> list:
         blocks.append(Field("Local", report_ui.where(detail)))
     if detail.get("observation"):
         blocks.append(Field("Observação", _safe(detail["observation"])))
+    blocks += report_ui.reasons(detail)
     blocks.append(Field("Estado", report_ui.state(current)))
     events = decision.get("history") or []
     if not events:

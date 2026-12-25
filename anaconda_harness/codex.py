@@ -324,8 +324,8 @@ def complete(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
 
 def require_identity_transport():
     """The documented exec JSONL stream has no serving-model field."""
-    error = ProviderError("model_unverified", "Auditoria Codex inconclusiva antes do envio: codex exec --json "
-                          "não informa o modelo efetivo. Use /analisar para análise local ou /perguntar para conversa.")
+    error = ProviderError("model_unverified", "O Codex não informa qual modelo respondeu, e a revisão formal precisa conferir isso. Nada foi enviado. "
+                          "Use /provedor claude-code para a revisão formal, /analisar para as regras locais ou pergunte: tem algum bug neste projeto?")
     error.execution = {"client": "codex-exec", "phase": "preflight", "provider_calls": 0}
     raise error
 

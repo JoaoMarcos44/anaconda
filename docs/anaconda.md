@@ -168,6 +168,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/tokens AUDIT_ID` | Mostrar os contadores registrados pelo provedor. Valores ausentes são indicados como indisponíveis. |
 | `/relatorio AUDIT_ID` | Consultar o relatório salvo. |
 | `/copiar [N] [ARQUIVO]` | Copiar a última resposta, ou só o código de número N dela, para a área de transferência. Com um nome de arquivo, gravar em um arquivo novo. O número aparece acima de cada código. |
+| `/copiar patch [PATCH_ID] [ARQUIVO]` | Copiar ou gravar o diff de um patch. Sem ID, usa o mais recente. |
 | `/exportar [AUDIT_ID [ARQUIVO]]` | Salvar o Markdown como `anaconda-AUDIT_ID.md` ou no caminho escolhido. Para exportar de novo após novas decisões, informe outro nome. |
 | `/comparar [AUDIT_ID]` | Conferir as citações e os hashes das fontes examinadas em relação ao `HEAD` atual. |
 | `/checkpoint` e `/retomar` | Salvar e restaurar o contexto da sessão para o repositório atual no perfil da sessão. |
@@ -463,6 +464,14 @@ Fora do console, `anaconda perguntar "explique total()"` envia só a pergunta e 
 
 Se a pergunta diz para não enviar nada, ela não é enviada. Use `/buscar` ou `/ler` para ver o código localmente.
 
+### Colar um erro
+
+Cole a mensagem inteira na pergunta, com ou sem um texto antes, como em `por que dá esse erro?`. O console encontra os lugares do projeto e envia a função em volta de cada um, com um aviso que lista os arquivos e as linhas. Ele lê os formatos do Python, pytest, mypy, Ruff, Node.js, ESLint, TypeScript, Vite, Java, Maven, .NET, C e C++, Go, Rust, Ruby e PHP. O caminho pode ser o de outra pasta ou de outro computador, como `C:\Users\ana\loja\src\a.py`: basta que o fim dele aponte para um único arquivo do commit. As linhas que o PowerShell acrescenta, como `No linha:1 caractere:1` e `CategoryInfo`, não atrapalham a busca.
+
+- Escreva `corrija esse erro:` antes da mensagem para pedir um patch. Os arquivos do erro viram o alvo. Se só um teste aparece, o alvo é o código que ele importa.
+- Se a mensagem fala de um programa ou pacote que falta, como `No module named 'flask'` ou `não é reconhecido como nome de cmdlet`, a resposta usa as instruções de instalação do projeto, quando as fontes estão ligadas. Um pedido de correção também vai como pergunta, porque um patch não instala nada.
+- Um arquivo novo só entra depois do commit. O console avisa quando o arquivo citado está na pasta e ainda não tem commit.
+
 ### Perguntar sobre o que mudou
 
 Uma pergunta sobre mudanças envia só as linhas mudadas, com as removidas e o trecho em volta delas:
@@ -635,6 +644,8 @@ python harness.py --repo C:\lab\meu-projeto --compare AUDIT_ID --authorized
 ```
 
 Substitua os IDs pelos impressos na auditoria. Cada achado nasce como `HYPOTHESIS`. O arquivo, a linha e a citação precisam coincidir com a fonte enviada. O operador decide se a interpretação procede, registra a justificativa de cada transição e decide se entrega o Markdown aos mantenedores. Antes de compartilhar, revise as citações e o caminho local presente nos metadados.
+
+Também dá para falar dos achados na conversa. `explique o achado FINDING_ID` envia o que o relatório diz sobre ele com o código do lugar, e `corrija FINDING_ID` prepara o patch. Depois de abrir um relatório, `o primeiro achado` e `corrija os achados` usam os dele. A linha é procurada de novo no commit atual.
 
 No console, use `/decidir FINDING_ID UNDER_REVIEW Conferindo o contrato da função` e depois `/estado FINDING_ID`. O Markdown reúne citações, decisões com suas justificativas, controles, recibos e limitações registrados até a exportação. O JSON de `--report` preserva a auditoria original. Para exportar todas as auditorias e tentativas de uma investigação, use `/caso-exportar dossie.md`.
 

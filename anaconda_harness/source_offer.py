@@ -9,9 +9,10 @@ from pathlib import Path
 
 from . import lazy_re as re
 from . import (
-    dependency_context, document_context, folder_context, howto_context, name_definitions, name_history, project_context, repository_discovery, scope_lookup,
+    dependency_context, document_context, error_places, folder_context, howto_context, name_definitions, name_history, project_context, repository_discovery, scope_lookup,
     snapshot, type_context, word_ranking,
 )
+from .cited_files import NotCommitted, only_in_folder, without_commit
 from .conversation import GitScope
 from .development_intent import named_repository
 from .engineering_context import is_test_path
@@ -89,8 +90,22 @@ def _function(index, word) -> bool:
     return any(not is_test_path(path) for path, _ in found.locations) or bool(found.methods)
 
 
+def _sendable(revision):
+    if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
+        raise ValueError("A política deste repositório bloqueia o contexto solicitado.")
+    return snapshot.inventory(revision.location, revision.scope, permits=revision.policy.includes)
+
+
 def about_the_code(source: GitScope, question: str) -> bool:
     """Whether the question asks about changes, a file or a name that this repository has."""
+    try:
+        typed, question = question, error_places.marked(question, lambda: _sendable(source.revision()), source.revision)
+        if question != typed and (error_places.asked(question) or question == error_places.SETUP_QUESTION):
+            return error_places.asked(question) is not None  # a missing program or package is not about the code
+    except NotCommitted:
+        raise
+    except (ValueError, OSError):
+        return False
     if "\\" in question:
         question = posix_paths(question, lambda name: in_scope(source.revision(), name))
     changes, usage = asked_changes(question), asked_usage(question)
@@ -112,9 +127,15 @@ def about_the_code(source: GitScope, question: str) -> bool:
             return True
         index = snapshot.inventory(revision.location, revision.scope, permits=revision.policy.includes)
         cited = [str(path).replace("\\", "/").removeprefix("./") for path in paths]
-        return (any(path == name or path.endswith("/" + name) for name in cited for path in index.resolution_paths)
-                or folders and bool(folder_context.folders(readable(index), question)[0]) or _declared(index, names) or not (paths or functions) and _by_words(index, question)
+        if any(path == name or path.endswith("/" + name) for name in cited for path in index.resolution_paths):
+            return True
+        for name in cited:
+            if path := only_in_folder(revision, name):
+                raise without_commit(path)
+        return (folders and bool(folder_context.folders(readable(index), question)[0]) or _declared(index, names) or not (paths or functions) and _by_words(index, question)
                 or any(_function(index, word) for word in bare))
+    except NotCommitted:
+        raise
     except (ValueError, OSError):
         return False  # Outside a repository, or a question that the usual route refuses with its own message.
 

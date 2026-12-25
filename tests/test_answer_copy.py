@@ -62,6 +62,30 @@ def test_a_file_instead_of_the_clipboard(session, tmp_path, copied, capsys):
     assert "func A" in (tmp_path / "a.go").read_text(encoding="utf-8")
 
 
+def test_the_diff_of_a_patch(session, copied, tmp_path, capsys):
+    from anaconda_harness import ledger
+    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\r\n+x = 2\r\n"
+    with pytest.raises(ValueError, match="no patch in the local history"):
+        session.execute("/copiar patch")
+    old, new = (ledger.record_patch(session.data_dir, commit_base="a" * 40, request_sha256="b" * 64, files=["a.py"]) for _ in range(2))
+    ledger.transition_patch(session.data_dir, old, "VALIDADO", outcomes={"diff": "velho\n"})
+    ledger.transition_patch(session.data_dir, new, "VALIDADO", outcomes={"diff": diff})
+    for line in ("/copiar patch", f"/copiar patch {new[6:14]}", f"/copiar {new}"):
+        session.execute(line)
+    assert copied == [diff.replace("\r\n", "\n")] * 3 and f"Patch {new[6:14]} copied to the clipboard: 6 lines." in capsys.readouterr().out
+    session.execute(f"/copiar patch {old[6:14]}")
+    assert copied[-1] == "velho\n"
+    session.execute("/copiar patch correcao.diff")
+    assert (tmp_path / "correcao.diff").read_bytes() == diff.encode()  # with the line endings that Git needs
+
+
+def test_a_patch_without_a_diff(session, copied):
+    from anaconda_harness import ledger
+    pid = ledger.record_patch(session.data_dir, commit_base="a" * 40, request_sha256="b" * 64, files=["a.py"])
+    with pytest.raises(ValueError, match="does not contain a diff"):
+        session.execute(f"/copiar patch {pid[6:14]}")
+
+
 def test_nothing_to_copy(session, copied):
     session.execute("/limpar")
     with pytest.raises(ValueError, match="no answer to copy"):

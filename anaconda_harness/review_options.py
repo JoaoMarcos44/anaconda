@@ -1,0 +1,82 @@
+"""Change what a review and the chat use: the provider, the model, the effort, the focus, the program and the size limit."""
+from __future__ import annotations
+
+import re
+
+from . import providers
+from .display import safe_text as _safe
+from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
+from .terminal_reports import _show_program
+from .terminal_views import _DAYBREAK_NOTE, _rich, restart_chat
+from .theme import Field, Line, emit
+
+
+def configure(session, command: str, arg: str) -> None:
+    """Run one of the options. The chat starts again when an option that it depends on changes."""
+    if command == "/skill" and not arg:
+        from .skill_ui import show_tutorial
+        show_tutorial(session.skill)
+        return
+    # An old checkpoint can have a retired destination. Allow replacing it before validation.
+    if command == "/provedor":
+        if arg:
+            provider = arg.casefold()
+            if provider not in DEFAULT_MODELS:
+                raise ValueError("Choose a provider from " + ", ".join(DEFAULT_MODELS) + ".")
+            if provider != session.provider:
+                session.reset_models()
+                session.provider, session.model, session.blue = provider, DEFAULT_MODELS[provider], False
+                restart_chat(session.chat, english=True, preserve_last_response=True)
+                session.identity_warned = False
+        validate_settings(session.provider, session.model, session.blue, session.skill)
+        if _rich():
+            blocks = [Field("Destination", DESTINATIONS[session.provider]), Field("Model", _safe(session.model))]
+        else:
+            blocks = [Field("Destination", f"{DESTINATIONS[session.provider]} · Model: {_safe(session.model)}")]
+        capabilities = providers.get(session.provider).capabilities()
+        for key, label in (("conversation", "Chat"), ("formal_audit", "Formal review")):
+            capability = capabilities[key]
+            supported = capability["supported"]
+            blocks.append(Field(label, f"{'available' if supported else 'unavailable'}. {capability['reason']}",
+                                tone="ok" if supported else "warn"))
+        emit(*blocks)
+        return
+    previous = session.chat_settings()
+    if command in {"/modelo", "/esforco"}:
+        from .model_ui import configure_model
+        configure_model(session, command, arg)
+    elif command == "/skill":
+        skill = None if arg.casefold() == "off" else arg.casefold()
+        if skill is not None and skill not in SKILLS:
+            raise ValueError("Unknown review focus. Use /skill to see available names and examples.")
+        validate_settings(session.provider, session.model, session.blue, skill)
+        session.skill = skill
+        emit(Field("Active focus", skill or "general"))
+        if skill:
+            from .commands import SKILL_HINTS
+            emit(Line(SKILL_HINTS[skill]))
+            if session.one_shot:
+                emit(Line("This focus applies only to this command. To start a chat with it, run", "muted"),
+                     Line(f"  anaconda --console --skill {skill}", "brand"))
+            else:
+                emit(Line("Ask a question or use /skill off to return to general assistance.", "muted"))
+    elif command == "/daybreak":
+        mode = (arg or "status").casefold()
+        if mode not in {"on", "off", "status"}:
+            raise ValueError("Use /daybreak [on|off|status].")
+        if mode != "status":
+            validate_settings(session.provider, session.model, mode == "on", session.skill)
+            session.blue = mode == "on"
+        _show_program(session.blue)
+        if mode == "on" and _rich():
+            emit(Line(_DAYBREAK_NOTE, "muted"))
+    elif command == "/orcamento":
+        if arg:
+            if not re.fullmatch(r"[0-9]{1,19}", arg) or int(arg) >= 2**63:
+                raise ValueError("Use /budget BYTES with a whole number from 0 to 9223372036854775807.")
+            session.budget = int(arg)
+        emit(Field("Prompt limit", f"{session.budget} UTF-8 bytes"))
+    if session.chat_settings() != previous:
+        restart_chat(session.chat, english=command in {"/skill", "/modelo", "/orcamento"})
+    if session.model != previous.model:
+        session.identity_warned = False  # another model: its identity warning in full again

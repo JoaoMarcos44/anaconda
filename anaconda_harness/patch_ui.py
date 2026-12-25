@@ -133,7 +133,7 @@ def _rich_summary(session, preparation) -> None:
     blocks += [Field("Repository", _safe(display_path(str(preparation.root)))),
                Field("Authorized directory", _safe(display_path(str(preparation.location)))),
                Field("Base commit", preparation.commit),
-               Field("Prompt", f"{preparation.bytes:,} bytes UTF-8"),
+               Field("Prompt", f"{preparation.bytes:,} UTF-8 bytes"),
                Field("Estimated cost", f"≈ {preparation.estimated_tokens:,} input tokens"),
                Field("Tests", _tests_field(preparation) if preparation.kind == patch_kind.DOCUMENTS else f"{_safe(_tests_field(preparation))} · disposable worktree"),
                Title("Target files", note=str(len(preparation.targets)), level=2)]
@@ -161,7 +161,7 @@ def _summary(session, preparation) -> None:
     mapped = [path for path in preparation.mapping if path not in preparation.targets and path not in preparation.neighbors]
     if mapped:
         blocks += [Line(f"Map to send (names only, {len(mapped)}):"), *_map_items(mapped)]
-    blocks += [Field("Prompt", f"{preparation.bytes:,} bytes UTF-8 · estimated cost ≈ {preparation.estimated_tokens:,} "
+    blocks += [Field("Prompt", f"{preparation.bytes:,} UTF-8 bytes · estimated cost ≈ {preparation.estimated_tokens:,} "
                                "input tokens"),
                Field("Tests in disposable worktree", _safe(_tests_field(preparation)))]
     emit(*blocks)
@@ -321,7 +321,7 @@ def _create(session, arg: str, authorized: bool) -> None:
         if request:
             emit(Field("Requested model", _safe(session.model)), Field("File to edit", plan.target),
                  *(Field("New module in proposal", _safe(path)) for path in modules),
-                 Field("Request size", f"{len(prompt.encode('utf-8')):,} bytes UTF-8"))
+                 Field("Request size", f"{len(prompt.encode('utf-8')):,} UTF-8 bytes"))
             if session.effort:
                 emit(*effort_blocks(session.effort))
         emit(Note("Nothing was created, sent or executed.", "info"))

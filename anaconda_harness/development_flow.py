@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import changes_context, console_ui, engineering_context, implementation, patch_follow_up, patch_kind, patch_ui, repository_discovery, snapshot
+from . import changes_context, cited_files, console_ui, engineering_context, error_request, finding_request, implementation, patch_follow_up, patch_kind, patch_ui, repository_discovery, snapshot
 from .commands import numbered_choice
 from .development_intent import Intent
 from .conversation import GitScope
@@ -148,6 +148,10 @@ def _changed_files(session: Session, location: Path, scope: str, text: str, inde
     return chosen, f"{text}\n\nNew lines in commit {commit}, by file:\n{where[:_MAX_WHERE]}"
 
 
+def _revision(session: Session, location: Path, scope: str):
+    return GitScope(location, scope, session.data_dir).revision()
+
+
 def _spans(lines) -> str:
     parts: list[list[int]] = []
     for line in lines:
@@ -186,8 +190,9 @@ def _has_python(session: Session, location: Path) -> bool:
 
 
 def continue_request(session: Session, text: str) -> bool:
-    """Prepare a patch for "corrija isso", about what the conversation was about. False when the chat has to answer it."""
-    if not patch_follow_up.asks(text) or not session.use_sources or session.chat.context is None:
+    """Prepare a patch for "corrija isso", about what the conversation was about, or for a finding. False when the chat has to answer it."""
+    follows = patch_follow_up.asks(text) and session.use_sources and session.chat.context is not None
+    if not follows and not finding_request.mentions(text):
         return False
     location = session.repo
     try:
@@ -196,9 +201,10 @@ def continue_request(session: Session, text: str) -> bool:
         index = snapshot.inventory(location, session.scope, permits=policy_for(session.data_dir, location).includes, include_config=session.include_config)
     except ValueError:
         return False  # the chat reports what is wrong with the repository
-    if (found := patch_follow_up.continued(session, index, text)) is None:
+    finding = finding_request.order(session, index, text)
+    if (found := finding or (patch_follow_up.continued(session, index, text) if follows else None)) is None:
         return False
-    emit(Title("Patch request from this conversation"), Field("Subject", found.about, data=True))
+    emit(Title("Patch request from the review" if finding else "Patch request from this conversation"), Field("Findings" if finding else "Subject", found.about, data=True))
     if found.answer_bytes:
         emit(Note(f"The last answer goes with the request: {found.answer_bytes:,} bytes.", "info"))
     emit(Line("To get only an answer in the chat, use /ask TEXT.", "muted"))
@@ -260,8 +266,13 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
         emit(Note("A patch is tested with pytest, and this project has no Python files. The request goes as a question, and the answer brings the code for you to apply.", "info"))
         session.ask(text)
         return
-    emit(Line("Looking for matching files, definitions and tests…", "muted"))
     explore = intent.action == "explore"
+    if not explore and error_request.about_the_computer(text, index):
+        emit(Note("This error is about a program or package that is missing, and a patch does not change that. The request goes as a question.", "info"))
+        session.ask(text)
+        return
+    emit(Line("Looking for matching files, definitions and tests…", "muted"))
+    wanted = None
     with _working("Finding relevant files") as activity:
         def progress(batch: int, searched: int, total: int) -> None:
             activity.set_label(f"Searching batch {batch} · {searched} of {total} files checked")
@@ -269,9 +280,15 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
         session.lookup_cache.bind(index, location, scope, session.data_dir, policy, session.include_config)
         if not explore and (changes := _changed_files(session, location, scope, text, index)):
             match, text = changes
+        elif not explore and (wanted := error_request.files(index, _revision(session, location, scope), text)):
+            match, text = wanted.found, wanted.text
         else:
+            if not explore:
+                cited_files.check(index, _revision(session, location, scope), named_paths(text))
             match = find_targets(index, text, repository=intent.repository, cache=session.lookup_cache,
                                  explore=explore, progress=progress)
+    if wanted and wanted.places:
+        emit(Field("Error in", ", ".join(map(_path_label, wanted.places)), data=True))
     if match.searched:
         searched, total = match.searched
         emit(Field("Searched", f"contents of {searched} of {total} candidate file{'s' if total != 1 else ''}"))
@@ -322,6 +339,6 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
 
     if intent.action not in {"implement", "preview"}:
         raise ValueError("Unknown local action. Nothing was sent.")
-    _offer(session, location, scope, index, text, targets, tests, patch_kind.of(asked, tuple(targets)), preview=intent.action == "preview")
+    _offer(session, location, scope, index, text, targets, tests, wanted.kind if wanted else patch_kind.of(asked, tuple(targets)), preview=intent.action == "preview")
     if remember:
         _remember_checkout(session, location)
