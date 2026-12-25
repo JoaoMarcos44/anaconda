@@ -99,6 +99,23 @@ def test_a_conversation_about_one_function(project):
     assert "n + 11" in both.text and "n + 55" in both.text
 
 
+def test_the_history_goes_when_only_the_sources_of_the_subject_change(project):
+    talk = Talk(project)
+    talk.ask("o que faz abrir()?")
+    prompt = talk.conversation._prepare("quem chama?", ChatSettings(), talk.scope)[2]
+    assert [message["content"] for message in prompt.messages] == ["o que faz abrir()?", "ok", "quem chama?"]
+    assert not talk.conversation.approved  # the new sources still need a yes
+    other = talk.conversation._prepare("o que faz fechar()?", ChatSettings(), talk.scope)[2]
+    assert [message["content"] for message in other.messages] == ["o que faz fechar()?"]
+
+
+def test_other_settings_start_another_conversation(project):
+    talk = Talk(project)
+    talk.ask("o que faz abrir()?")
+    prompt = talk.conversation._prepare("quem chama?", ChatSettings(budget=20_000), talk.scope)[2]
+    assert len(prompt.messages) == 1 and "assunto anterior" not in prompt.sources.text
+
+
 def test_the_same_lines_keep_the_turns_and_the_confirmation(project):
     talk = Talk(project)
     used = talk.ask("onde vender() é usada?")
@@ -111,7 +128,7 @@ def test_the_same_lines_with_something_new_to_tell_are_new_sources(project):
     talk = Talk(project)
     talk.ask("onde vender() é usada?")
     tested = talk.ask("tem testes?")
-    assert "nenhum teste do escopo chama diretamente: vender" in tested.notes and len(talk.conversation.history) == 1
+    assert "nenhum teste do escopo chama diretamente: vender" in tested.notes and tested.text != talk.ask("onde vender() é usada?").text
 
 
 def test_an_ordinary_word_counts_when_the_project_declares_it(project):

@@ -4,11 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import changes_context, console_ui, engineering_context, implementation, patch_ui, repository_discovery, snapshot
+from . import changes_context, console_ui, engineering_context, implementation, patch_follow_up, patch_kind, patch_ui, repository_discovery, snapshot
 from .commands import numbered_choice
 from .development_intent import Intent
 from .conversation import GitScope
-from .development_targets import Selection, find_targets, names_a_path, read_targets
+from .development_targets import Selection, find_targets, named_paths, names_a_path, read_targets
 from .display import Cancelled
 from .patching import Limits
 from .policy import policy_for
@@ -158,8 +158,59 @@ def _spans(lines) -> str:
     return ", ".join(str(first) if first == last else f"{first}-{last}" for first, last in parts)
 
 
+def _offer(session: Session, location: Path, scope: str, index, text: str, targets, tests, kind: str, *, preview: bool) -> None:
+    """Prepare the patch request for these files, show it and ask."""
+    policy = policy_for(session.data_dir, index.repo)
+    validate_settings(session.provider, session.model, session.blue, None)
+    emit(Field("Reading", ", ".join(map(_path_label, targets)), data=True),
+         Line("Checking related files and privacy before preparing the patch request…", "muted"))
+    with _working("Reading selected files and checking privacy"):
+        prepared = implementation.prepare(location, scope, session.data_dir, text, tests,
+                                          include_config=session.include_config, target_paths=targets,
+                                          preview=preview or session.one_shot or not policy.allow_send, kind=kind)
+    if (prepared.root, prepared.commit, prepared.policy) != (index.repo, index.commit, policy):
+        raise ValueError("The checkout or policy changed during discovery. Please retry. Nothing was sent.")
+    patch_ui.offer_patch(session, prepared)
+
+
+def _about_documents(text: str) -> bool:
+    paths = named_paths(text)
+    return bool(paths) and all(map(snapshot.is_document_path, paths))
+
+
+def _has_python(session: Session, location: Path) -> bool:
+    """Whether pytest can test a patch here: the new test of a patch is a Python file that has something to import."""
+    root = snapshot.repository_root(location)
+    index = snapshot.inventory(root, ".", permits=policy_for(session.data_dir, root).includes)
+    return any(path.casefold().endswith(".py") for path in (*index.entries, *index.oversized))
+
+
+def continue_request(session: Session, text: str) -> bool:
+    """Prepare a patch for "corrija isso", about what the conversation was about. False when the chat has to answer it."""
+    if not patch_follow_up.asks(text) or not session.use_sources or session.chat.context is None:
+        return False
+    location = session.repo
+    try:
+        if not _has_python(session, location):
+            return False  # no patch there, and the chat answers with the code
+        index = snapshot.inventory(location, session.scope, permits=policy_for(session.data_dir, location).includes, include_config=session.include_config)
+    except ValueError:
+        return False  # the chat reports what is wrong with the repository
+    if (found := patch_follow_up.continued(session, index, text)) is None:
+        return False
+    emit(Title("Patch request from this conversation"), Field("Subject", found.about, data=True))
+    if found.answer_bytes:
+        emit(Note(f"The last answer goes with the request: {found.answer_bytes:,} bytes.", "info"))
+    emit(Line("To get only an answer in the chat, use /ask TEXT.", "muted"))
+    targets = found.targets or (_choose(found.choices, "file", interactive=not session.one_shot),)
+    _offer(session, location, session.scope, index, found.text, targets,
+           engineering_context.suggested_tests(targets, list(index.entries)), found.kind, preview=False)
+    return True
+
+
 def handle_request(session: Session, text: str, intent: Intent) -> None:
     """Never send a failed or cancelled development request through ordinary chat."""
+    asked = text  # without the lines that the last commit adds to it
     emit(Title("Exploring locally"))
     if intent.rsi:
         emit(Note("RSI measures context selection. No RSI cycle has started.", "info"))
@@ -204,6 +255,10 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
         if remember:
             _remember_checkout(session, location)
         emit(Line("Nothing was sent.", "muted"))
+        return
+    if intent.action == "implement" and not session.one_shot and not _has_python(session, location) and not _about_documents(text):
+        emit(Note("A patch is tested with pytest, and this project has no Python files. The request goes as a question, and the answer brings the code for you to apply.", "info"))
+        session.ask(text)
         return
     emit(Line("Looking for matching files, definitions and tests…", "muted"))
     explore = intent.action == "explore"
@@ -267,15 +322,6 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
 
     if intent.action not in {"implement", "preview"}:
         raise ValueError("Unknown local action. Nothing was sent.")
-    validate_settings(session.provider, session.model, session.blue, None)
-    preview = session.one_shot or intent.action == "preview" or not policy.allow_send
-    emit(Field("Reading", ", ".join(map(_path_label, targets)), data=True),
-         Line("Checking related files and privacy before preparing the patch request…", "muted"))
-    with _working("Reading selected files and checking privacy"):
-        prepared = implementation.prepare(location, scope, session.data_dir, text, tests,
-                                          include_config=session.include_config, target_paths=targets, preview=preview)
-    if (prepared.root, prepared.commit, prepared.policy) != (root, index.commit, policy):
-        raise ValueError("The checkout or policy changed during discovery. Please retry. Nothing was sent.")
-    patch_ui.offer_patch(session, prepared)
+    _offer(session, location, scope, index, text, targets, tests, patch_kind.of(asked, tuple(targets)), preview=intent.action == "preview")
     if remember:
         _remember_checkout(session, location)

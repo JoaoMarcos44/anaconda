@@ -146,7 +146,7 @@ def record_verification(data_dir: Path, patch_id: str, expected_root: str, *,
                         base: int | None, candidate: int) -> None:
     """Reseal a successful test-only run without changing state or granting approval."""
     if (type(candidate) is not int or candidate != 0
-            or base is not None and (type(base) is not int or base not in (1, 2))):
+            or base is not None and (type(base) is not int or base not in (0, 1, 2))):
         raise ValueError("Resultado de verificação incompatível com um patch aprovado nos testes.")
     store = _store(data_dir)
     with store.connect() as conn, store.transaction(conn):
@@ -156,6 +156,8 @@ def record_verification(data_dir: Path, patch_id: str, expected_root: str, *,
         if (current["estado"] != "VALIDADO" or current["selo"]["root"] != expected_root
                 or "testes_solicitados" not in outcomes):
             raise ValueError("O registro do patch mudou. Revise a proposta antes de testar de novo.")
+        if base == 0 and not outcomes.get("pedido"):  # only a request that keeps the behavior has new tests that pass on the base
+            raise ValueError("Resultado de verificação incompatível com um patch aprovado nos testes.")
         result = {"em": _now(), "base": base, "candidato": candidate}
         current["desfechos"] = {**outcomes, "ultima_verificacao": result}
         _save_patch(conn, current, new=False)

@@ -115,6 +115,7 @@ TOKENS: dict[str, str] = {
     "brand": "bold ansigreen",
     "title": "bold",
     "accent": "ansigreen",
+    "emphasis": "italic",
     "label": "ansibrightblack",
     "muted": "ansibrightblack",
     "ok": "ansigreen",

@@ -85,6 +85,12 @@ def _declaration_symbol(text: str) -> str | None:
     return names.pop() if len(names) == 1 else None
 
 
+def _quoted_symbol(text: str) -> str | None:
+    """The one name that the request writes between backticks."""
+    names = set(re.findall(r"`([^\W\d]\w*)`", text))
+    return names.pop() if len(names) == 1 else None
+
+
 def _matches(paths, terms: set[str], *, tests: bool = False, explore: bool = False) -> tuple[str, ...]:
     """Prefer complete module names, then shared filename components. Keep ties."""
     scores = {}
@@ -120,8 +126,12 @@ def _references(text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         raise ValueError("Invalid or ambiguous file path. Use repository-relative paths.") from None
 
 
+def named_paths(text: str) -> tuple[str, ...]:
+    return _references(text)[0]
+
+
 def names_a_path(text: str) -> bool:
-    return bool(_references(text)[0])
+    return bool(named_paths(text))
 
 
 def _path_matches(paths, ref: str) -> tuple[str, ...]:
@@ -211,7 +221,7 @@ def find_targets(index: snapshot.Inventory, text: str, *, repository: str | None
     Documentation candidates still require an exact HEAD check by the caller.
     """
     paths, symbols = _references(text)
-    if not paths and not symbols and (name := _declaration_symbol(text) or (explore and _short_symbol(text))):
+    if not paths and not symbols and (name := _declaration_symbol(text) or not explore and _quoted_symbol(text) or (explore and _short_symbol(text))):
         symbols = (name,)
     normalized = _normalize(text)
     content = _CONTENT.search(normalized) if explore and not paths else None

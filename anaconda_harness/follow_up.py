@@ -54,7 +54,7 @@ def subject(question: str, target, context, previous: Subject | None, rebuilt: b
         history = name_history.asked(question)
         usage = asked_usage(question) if rebuilt else asked_again(question, context.text)
         words = dict.fromkeys((*(asked_types(question) or ()), *(asked_bare(question) or ()), usage and usage[0], history and history.name))
-        names = [word for word in words if word and declared(word)]
+        names = dict.fromkeys(word for word in words if word and declared(word))
     leaves = {re.split(r"\.|::", name)[-1] for name in names}
     sent = context.paths if context is not None else ()
     if len(leaves) == 1 and sent:

@@ -18,7 +18,7 @@ import sys
 import time
 from typing import Callable, Sequence
 
-from . import codex_models, implementation
+from . import codex_models, implementation, patch_kind
 from .engineering_context import is_test_path
 from .display import safe_text
 from .i18n import say, tr
@@ -626,7 +626,7 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
     def generate(request: str) -> Proposal:
         if effort is not None and deadline is not None and time.monotonic() >= deadline:
             raise ValueError("O prazo do ciclo esgotou antes do envio.")
-        preparation = implementation.prepare(repo, scope, data_dir, request, target_paths=target_paths)
+        preparation = implementation.prepare(repo, scope, data_dir, request, target_paths=target_paths, kind=patch_kind.CHANGE)
         if expected_commit is not None and preparation.commit != expected_commit:
             raise ValueError("O commit mudou desde a estimativa. Repita o pedido.")
         if expected_targets and set(preparation.targets) != set(expected_targets):

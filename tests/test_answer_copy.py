@@ -1,0 +1,167 @@
+"""`/copiar` puts the answer, or one code block of it, in the clipboard or in a file."""
+import base64
+import ctypes
+import io
+import sys
+
+import pytest
+
+from anaconda_harness import clipboard, terminal
+from anaconda_harness.chat_context import _GUIDE
+from anaconda_harness.commands import parse_command
+
+ANSWER = "Troque:\n\n```go\nfunc A() {\n\treturn 1\n}\n```\n\ne depois:\n\n```\nx\x1b[31m\u202e = 2\n```\n"
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    session = terminal.Session(repo=tmp_path, data_dir=tmp_path / "p")
+    session.last_answer = ANSWER
+    return session
+
+
+@pytest.fixture
+def copied(monkeypatch):
+    texts = []
+    monkeypatch.setattr(clipboard, "copy", lambda text: texts.append(text) or True)
+    return texts
+
+
+def test_the_answer_or_one_code_block(session, copied, capsys):
+    for line in ("/copiar", "/copiar 1", "/copy 2", "/copiar  1 "):
+        session.execute(line)
+    assert copied == [clipboard.clean(ANSWER), "func A() {\n\treturn 1\n}\n", "x[31m = 2\n", "func A() {\n\treturn 1\n}\n"]
+    out = capsys.readouterr().out
+    assert "Answer copied to the clipboard: 13 lines." in out and "Code block 1 copied to the clipboard: 3 lines." in out and "Code block 2 copied to the clipboard: 1 line." in out
+
+
+@pytest.mark.parametrize("line, message", [("/copiar 3", "has 2 code blocks"), ("/copiar 0", "has 2 code blocks"), ("/copiar 99999999999999", "has 2 code blocks"), ("/copiar código", "has 2 code blocks")])
+def test_a_number_that_the_answer_does_not_have(session, copied, line, message):
+    with pytest.raises(ValueError, match=message):
+        session.execute(line)
+    assert not copied
+
+
+def test_the_only_block_needs_no_number(session, copied):
+    session.last_answer = "a\n```\nb\n```"
+    session.execute("/copiar código")
+    assert copied == ["b\n"]
+    session.last_answer = "sem nada"
+    with pytest.raises(ValueError, match="no code block"):
+        session.execute("/copiar 1")
+
+
+def test_a_file_instead_of_the_clipboard(session, tmp_path, copied, capsys):
+    session.execute("/copiar 1 a.go")
+    session.execute('/copiar "minha resposta.md"')
+    assert (tmp_path / "a.go").read_bytes() == b"func A() {\n\treturn 1\n}\n" and (tmp_path / "minha resposta.md").read_text(encoding="utf-8") == clipboard.clean(ANSWER)
+    assert not copied and "Saved: a.go" in capsys.readouterr().out.replace(str(tmp_path) + "/", "").replace("./", "")
+    with pytest.raises(ValueError, match="already exists"):
+        session.execute("/copiar 2 a.go")
+    assert "func A" in (tmp_path / "a.go").read_text(encoding="utf-8")
+
+
+def test_nothing_to_copy(session, copied):
+    session.execute("/limpar")
+    with pytest.raises(ValueError, match="no answer to copy"):
+        session.execute("/copiar")
+
+
+def test_a_clipboard_that_does_not_answer_points_to_a_file(session, monkeypatch):
+    monkeypatch.setattr(clipboard, "copy", lambda _text: False)
+    with pytest.raises(ValueError, match="/copy N FILE"):
+        session.execute("/copiar 1")
+
+
+def test_the_word_also_opens_a_question():
+    assert parse_command("/copiar 2") == ("/copiar", "2") and parse_command("copiar 2") == ("/copiar", "2") and parse_command("copiar") == ("/copiar", "")
+    for text in ("copiar a função total para outro arquivo", "copy the function to a new file", "copie o código"):
+        assert parse_command(text) is None
+
+
+def test_the_command_costs_only_its_name_in_the_prompt():
+    assert "/copy" in _GUIDE.splitlines()[-1].split() and "/copiar" not in _GUIDE
+
+
+def test_controls_never_reach_the_clipboard():
+    assert clipboard.clean("a\r\nb\rc\x1b]0;t\x07\x00\x9b\u202e\u2066\ufeff\td é 日本 👩‍💻\n") == "a\nb\nc]0;t\td é 日本 👩‍💻\n"
+
+
+# ------------------------------------------------------------------------------------------------------------------ the system
+
+@pytest.mark.parametrize("environment, program, encoding", [({"WAYLAND_DISPLAY": "w"}, "wl-copy", "utf-8"), ({"DISPLAY": ":0"}, "xclip", "utf-8"), ({"WSL_DISTRO_NAME": "Ubuntu"}, "clip.exe", "utf-16-le")])
+def test_the_program_of_the_desktop(monkeypatch, environment, program, encoding):
+    for name in ("WAYLAND_DISPLAY", "DISPLAY", "WSL_DISTRO_NAME", "TERM_PROGRAM"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(sys, "platform", "linux")
+    calls = []
+    monkeypatch.setattr(clipboard.shutil, "which", lambda name: f"/usr/bin/{name}" if name == program else None)
+    monkeypatch.setattr(clipboard.subprocess, "run", lambda command, **options: calls.append((command[0], options["input"])) or type("Done", (), {"returncode": 0})())
+    assert clipboard.copy("é\n") and calls == [(f"/usr/bin/{program}", ("é\r\n" if program == "clip.exe" else "é\n").encode(encoding))]
+
+
+def test_a_terminal_that_accepts_the_text(monkeypatch):
+    class Screen(io.StringIO):
+        def isatty(self):
+            return True
+    for name in ("WAYLAND_DISPLAY", "DISPLAY", "WSL_DISTRO_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("TERM_PROGRAM", "WezTerm")
+    screen = Screen()
+    assert clipboard.copy("olá", screen) and base64.b64decode(screen.getvalue()[len("\x1b]52;c;"):-1]).decode() == "olá"
+    assert not clipboard.copy("a" * 100_000, screen) and not clipboard.copy("a", io.StringIO())
+    monkeypatch.setenv("TERM_PROGRAM", "outro")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    assert not clipboard.copy("a", Screen())
+
+
+class Library:
+    """The functions of Windows that `_windows` calls, over memory of this process."""
+
+    def __init__(self, **answers):
+        self.calls, self.answers, self.memory, self.busy = [], answers, None, answers.get("busy", 0)
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+
+        def function(*arguments):
+            self.calls.append(name)
+            if name == "OpenClipboard" and self.busy:
+                self.busy -= 1
+                return 0
+            if name == "GlobalAlloc":
+                self.memory = ctypes.create_string_buffer(arguments[1])
+                return 7
+            if name == "GlobalLock":
+                return ctypes.addressof(self.memory)
+            return self.answers.get(name, 1)
+        setattr(self, name, function)
+        return function
+
+
+@pytest.mark.parametrize("answers, done", [({}, True), ({"busy": 3}, True), ({"SetClipboardData": 0}, False), ({"CreateWindowExW": 0}, False)])
+def test_windows_gets_the_text_as_unicode(monkeypatch, answers, done):
+    library = Library(**answers)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: library, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert clipboard.copy("ação\n\tfim 👍") is done
+    if "CreateWindowExW" not in answers:
+        assert library.memory.raw == "ação\r\n\tfim 👍".encode("utf-16-le") + b"\0\0"
+        assert library.calls[-2:] == ["CloseClipboard", "DestroyWindow"] and ("GlobalFree" in library.calls) is not done
+        assert library.calls.index("EmptyClipboard") < library.calls.index("SetClipboardData")
+
+
+def test_a_clipboard_that_stays_busy(monkeypatch):
+    library = Library(busy=10_000)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: library, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert not clipboard.copy("a") and "EmptyClipboard" not in library.calls and library.calls[-1] == "DestroyWindow"
+
+
+def test_a_text_that_is_too_large():
+    assert not clipboard.copy("a" * (clipboard.MAX_TEXT + 1))

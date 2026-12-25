@@ -68,6 +68,7 @@ COMMANDS = {
     "/tokens": ("[AUDIT_ID]", "consultar o consumo informado pelo provedor"),
     "/comparar": ("[AUDIT_ID]", "comparar as citações com o commit atual"),
     "/relatorio": ("[AUDIT_ID]", "ler um relatório salvo"),
+    "/copiar": ("[N] [ARQUIVO]", "copiar a última resposta, ou só o código N dela, para a área de transferência ou um arquivo"),
     "/exportar": ("[AUDIT_ID [ARQUIVO]]", "gravar o relatório e as decisões em Markdown"),
     "/lentes": ("[auto|off|cobertura]", "listar lentes, aplicar as sugeridas pelo escopo ou ver a cobertura do catálogo"),
     "/investigar": ("CLASSE [criar]", "aplicar a lente de CWE-n, CAPEC-n, VRT ou família (off desativa); detalhes mostra o texto completo; criar registra a hipótese para um humano"),
@@ -202,7 +203,7 @@ COMMAND_EXAMPLES = {
 # The command specifications above also drive completion, validation and the model's help.
 COMMAND_GROUPS = {
     "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/contexto", "/context-window",
-                            "/cache", "/compact", "/limpar", "/idioma", "/sair"),
+                            "/copiar", "/cache", "/compact", "/limpar", "/idioma", "/sair"),
     "Repositório e análise local": ("/repo", "/escopo", "/config", "/analisar", "/regras", "/indexar", "/buscar", "/ler", "/mais",
                                     "/fatiar", "/arquitetura", "/ochiai", "/minimizar", "/benchmark"),
     "Planejar e enviar": ("/plano", "/privacidade", "/politica", "/cobertura", "/auditar", "/provedor",
@@ -328,6 +329,7 @@ ENGLISH_COMMANDS = {
     "/critic": ("/critico", "[AUDIT_ID]", "Review the recorded evidence and limitations."),
     "/compare": ("/comparar", "[AUDIT_ID]", "Compare citations with the current commit."),
     "/report": ("/relatorio", "[AUDIT_ID]", "Read a saved report."),
+    "/copy": ("/copiar", "[N] [FILE]", "Copy the last answer, or only its code block N, to the clipboard or to a file."),
     "/export": ("/exportar", "[AUDIT_ID [FILE]]", "Export the report and decisions as Markdown."),
     "/lenses": ("/lentes", "[auto|off|coverage]", "List review lenses or show catalog coverage."),
     "/investigate": ("/investigar", "CLASS [create|details]", "Select a class or show its description."),
@@ -441,7 +443,7 @@ def _bare(word: str) -> str:
 
 
 # Words that also open ordinary sentences. Without a slash they stay local only with one argument.
-_SENTENCE_WORDS = frozenset({"/testar", "/esforco", "/forense", "/compactar", "/janela", "/context-window"})
+_SENTENCE_WORDS = frozenset({"/testar", "/copiar", "/esforco", "/forense", "/compactar", "/janela", "/context-window"})
 COMPACT_WORDS = {"preview": "preview", "previa": "preview", "prévia": "preview", "keep": "keep", "manter": "keep"}
 _ONE_ARGUMENT = re.compile(r"""(?:--\S+(?:\s+|\Z))*(?:"[^"]*"|'[^']*'|\S*[^\s?])?""")
 

@@ -341,6 +341,9 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     if command == "/compact":
         from .terminal_chat import compact_chat
         return compact_chat(session, value)
+    if command == "/copiar":
+        from .terminal_chat import copy_answer
+        return copy_answer(session, value)
     if command == "/orcamento" and value:
         action, *rest = value.split(maxsplit=1)
         action = action.casefold()
@@ -448,6 +451,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         show_window(session)
     elif command == "/limpar":
         session.chat = Conversation()
+        session.last_answer = ""
         session.sources_declined = False
         if session.local_checkout is not None:
             session.clear_index()

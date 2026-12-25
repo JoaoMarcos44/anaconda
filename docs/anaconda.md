@@ -167,6 +167,7 @@ o executável. Um checksum configurado explicitamente tem prioridade.
 | `/critico AUDIT_ID` | Examinar dados e limitações registrados, com perguntas de revisão. Não chama outro modelo. |
 | `/tokens AUDIT_ID` | Mostrar os contadores registrados pelo provedor. Valores ausentes são indicados como indisponíveis. |
 | `/relatorio AUDIT_ID` | Consultar o relatório salvo. |
+| `/copiar [N] [ARQUIVO]` | Copiar a última resposta, ou só o código de número N dela, para a área de transferência. Com um nome de arquivo, gravar em um arquivo novo. O número aparece acima de cada código. |
 | `/exportar [AUDIT_ID [ARQUIVO]]` | Salvar o Markdown como `anaconda-AUDIT_ID.md` ou no caminho escolhido. Para exportar de novo após novas decisões, informe outro nome. |
 | `/comparar [AUDIT_ID]` | Conferir as citações e os hashes das fontes examinadas em relação ao `HEAD` atual. |
 | `/checkpoint` e `/retomar` | Salvar e restaurar o contexto da sessão para o repositório atual no perfil da sessão. |
@@ -260,6 +261,7 @@ Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura
 - Uma pergunta sobre linhas, como `o que fazem as linhas 20 a 60 de src/a.py?` ou `explique src/a.py:20-60`, leva as linhas citadas. Se elas ficam dentro de uma função, vai a função inteira.
 - Na conversa, `e o que faz New?` ou `agora explique parse` troca as fontes para a função citada, com uma nova confirmação. `por que erro é nil?` e `explique melhor` continuam com as fontes que já estão lá.
 - Uma pergunta curta continua o assunto: depois de `o que faz New?`, `quem chama?`, `tem testes?`, `quando ela mudou?`, `compare com Default` e `mostre um exemplo de uso` buscam as fontes de `New`. A confirmação diz qual é o assunto.
+- Quando o assunto continua e só as fontes mudam, as mensagens anteriores vão junto, e a confirmação diz quantas são.
 - Com um escopo menor que o projeto, a resposta sobre quem usa ou importa algo recebe o aviso de que o resto não foi lido. Use `/escopo .` para incluir tudo.
 - Perguntas que citam uma pasta, como `o que faz a pasta src/web?`, só veem os arquivos dela: a lista, com o esqueleto dos principais, ou as funções de que a pergunta trata.
 - Perguntas de uso, como `como eu rodo os testes?`, `quais variáveis de ambiente existem?` e `quais são as dependências?`, levam as partes do README sobre isso, os arquivos de build e as linhas do código que respondem. Um arquivo de dados, como `package.json`, só vai quando a pergunta cita o nome dele, e um aviso diz quais existem.
@@ -369,6 +371,19 @@ anaconda implementar --previa --repo . --scope . --alvo src/loja.py --novo src/d
 
 No console, separe a opção do caminho com `=` ou espaço e coloque as opções antes do texto do pedido. No Windows, o patch segue os fins de linha de cada arquivo: quem está em CRLF continua em CRLF, no commit ou só na pasta. Pressione Tab em `/implementar --alvo=src/` ou `/implementar --testes=tests/` para completar caminhos. Use aspas em um alvo com espaços, como `--alvo="src/loja antiga.py"`. Os alvos adicionais de pytest aceitam caminhos relativos em ASCII sem espaços e seletores como `tests/test_loja.py::test_total`.
 
+Depois de uma pergunta sobre uma função, `corrija isso`, `refatore ela` ou `adicione testes` preparam o patch dessa função. A última resposta vai junto, para o modelo saber qual problema a conversa achou, e a tela mostra o assunto e o tamanho antes de pedir a confirmação. Para receber só uma resposta, use `/perguntar corrija isso`.
+
+O tipo do pedido decide o que os testes novos provam:
+
+| Pedido | Testes novos |
+| --- | --- |
+| Corrigir ou mudar o comportamento | Falham no commit atual e passam com o patch |
+| Só testes, como `adicione testes para total()` | Passam no código atual |
+| Refatorar, simplificar, otimizar ou documentar o código | Passam antes e depois do patch |
+| Só documentos, como `atualize o README.md` | Nenhum. O patch vai direto para `/aplicar` |
+
+O patch é testado com pytest. Em um projeto sem arquivos Python, um pedido como `corrija o erro em gin.go` vai como pergunta, e a resposta traz o código para você aplicar.
+
 As dependências de leitura são limitadas a oito arquivos e a 8 KiB de assinaturas, sem corpos nem valores de parâmetros. A sugestão de até oito testes usa os nomes dos módulos no inventário do escopo. Ela não seleciona testes automaticamente. Sem `--alvo` ou `--novo`, o ANACONDA escolhe os arquivos de que o pedido trata e, se nada no pedido indicar um arquivo, usa a seleção habitual do escopo. Um arquivo com possível segredo fica fora, e a prévia diz qual. Se o pedido trata de um arquivo com mais de 48 KiB, o console diz o nome dele em vez de enviar outros.
 
 Para gerar a proposta, retire `--previa` e confirme o envio no console. No shell, inclua `--repo`, `--scope` e `--authorized` para autorizar a geração. Se você pediu módulos novos, o patch deve criar todos eles e pelo menos um arquivo novo de teste Python. O validador recusa módulos não solicitados, edições em testes existentes e mudanças fora dos alvos. O resultado `VALIDADO` indica que o diff passou pelas verificações estáticas.
@@ -377,7 +392,7 @@ Para gerar a proposta, retire `--previa` e confirme o envio no console. No shell
 
 Use `/patches` para localizar a proposta. Com `/patches PATCH_ID`, consulte o diff, o commit base, o modelo e o esforço solicitados quando disponíveis, além dos resultados já registrados. A consulta aceita o ID completo ou os oito primeiros caracteres hexadecimais, funciona fora do Git e não executa o candidato.
 
-Com `/testar PATCH_ID`, revise o diff completo e confirme com `sim` e o ID curto. O teste novo deve falhar na base e passar com a mudança em árvores de trabalho descartáveis. Os testes adicionais também precisam passar. A execução usa sua autoridade local. Revise o código antes de autorizá-la.
+Com `/testar PATCH_ID`, revise o diff completo e confirme com `sim` e o ID curto. O teste novo deve falhar na base e passar com a mudança, ou passar nas duas se o pedido mantém o comportamento. Cada versão roda em uma árvore de trabalho descartável. Os testes adicionais também precisam passar. A execução usa sua autoridade local. Revise o código antes de autorizá-la.
 
 O resultado só conta quando o próprio pytest termina e informa seu código. Um processo encerrado antes disso é recusado, mesmo com código 0. Todos os testes coletados nos arquivos novos precisam passar. Um teste novo pulado também rejeita a proposta. Candidato e pytest compartilham o processo, por isso a revisão do diff continua necessária.
 
@@ -389,7 +404,7 @@ Para medir mudanças no próprio ANACONDA, use a [prévia do ciclo de autoevolu�
 
 ### Corrigir uma proposta reprovada
 
-Se o teste novo falhar no commit base e a suíte também falhar no candidato, consulte o diagnóstico com `anaconda patches PATCH_ID`. Para tentar novamente no projeto `soma` do exemplo, use a mesma pasta pai e substitua `PATCH_ID` pelo ID rejeitado.
+Se o teste novo falhar no commit base e a suíte também falhar no candidato, ou se uma refatoração quebrar um teste que passava na base, consulte o diagnóstico com `anaconda patches PATCH_ID`. Para tentar novamente no projeto `soma` do exemplo, use a mesma pasta pai e substitua `PATCH_ID` pelo ID rejeitado.
 
 ```shell
 anaconda implementar --previa --repo soma --scope . --corrigir PATCH_ID "Some os valores dos argumentos, inclusive os negativos, em vez de contar os itens."

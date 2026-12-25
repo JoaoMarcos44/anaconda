@@ -15,11 +15,16 @@ _CITATION = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.\w+:\d+)")
 _FENCE = re.compile(r"( *)(`{3,}|~{3,}) *([^`]*)")
 _HEADING = re.compile(r" {0,3}#{1,6} +(\S.*?)(?: +#+)? *")
 _ITEM = re.compile(r"( *)([-*+]|\d{1,9}[.)]) +(\S.*)")
-_INLINE = re.compile(r"(?<!`)(`{1,2})(?!`)(.+?)(?<!`)\1(?!`)|\*\*(?=\S)(.+?)(?<=\S)\*\*")
+_INLINE = re.compile(r"(?<!`)(`{1,2})(?!`)(.+?)(?<!`)\1(?!`)|\*\*(?=\S)(.+?)(?<=\S)\*\*|"
+                     r"(?<![\w*\\/])\*(?=[^\s*./\\])([^*\n`]{1,200}?)(?<=[^\s*])\*(?![\w*])|"
+                     r"(?<![\w!\]])\[([^\[\]\n]{1,200})\]\((https?://[^\s()<>]{1,500})\)")
+_QUOTE = re.compile(r" {0,3}((?:> ?){1,5})(.*)")
+_BREAK = re.compile(r"\s*<br ?/?>\s*", re.IGNORECASE)
 _TABLE_RULE = re.compile(r" *\|?(?: *:?-+:? *\|)+ *(?::?-+:? *)?")
-_CELL = re.compile(r"(?:\\\||`[^`|]*`|[^|])*")
+_CELL = re.compile(r"((?:\\\||`[^`|]*`|[^|])*)(\||$)")
 _MAX_INLINE = 2000  # a longer line is data, not prose: no emphasis, and no slow match on hostile text
 _MAX_TABLE_ROWS = 200
+_MIN_COLUMN = 12
 _DIFF = {"+": "diff.add", "-": "diff.del", "@": "diff.hunk"}
 
 
@@ -40,39 +45,115 @@ def _inline(text: str, m: Mode, style: str = "") -> list[tuple[str, str]]:
     parts, position = [], 0
     for match in _INLINE.finditer(text):
         parts += _cited(text[position:match.start()], style)
-        parts += [("accent", match[2])] if match[1] else _inline(match[3], m, "title")
+        if match[1]:
+            parts.append(("accent", match[2]))
+        elif match[3]:
+            parts += _inline(match[3], m, "title")
+        elif match[4]:
+            parts += _inline(match[4], m, style or "emphasis")
+        else:
+            parts += _cited(match[5], style) + ([("muted", f" ({match[6]})")] if match[6] != match[5] else [])
         position = match.end()
     return parts + _cited(text[position:], style)
 
 
 def _row(line: str) -> list[str]:
     text = line.strip().removeprefix("|")
-    cells = [match[0] for match in _CELL.finditer(text)]
-    cells = [cell for index, cell in enumerate(cells) if cell or index and not cells[index - 1]]
+    text = text if text.endswith("\\|") else text.removesuffix("|")
+    cells = []
+    for match in _CELL.finditer(text):
+        cells.append(match[1])
+        if not match[2]:
+            break  # the end of the line, and not a bar with an empty cell after it
     return [cell.strip().replace("\\|", "|") for cell in cells]
 
 
-def _table(rows: list[list[str]], m: Mode) -> list[Block] | None:
-    """Aligned columns, or None when the terminal is too narrow: the raw lines are better than a broken grid."""
+def _padded(parts: list, missing: int, right: bool) -> list:
+    """The parts of a cell with the blanks that complete its column."""
+    blank = [("", " " * missing)] if missing > 0 else []
+    return [*blank, *parts] if right else [*parts, *blank]
+
+
+def _table(rows: list[list[str]], m: Mode, right: tuple[bool, ...] = ()) -> list[Block]:
+    """Aligned columns. When they do not fit, the text wraps inside its column or, with little room, each row becomes a short list."""
     columns = max(map(len, rows))
+    rows = [[_BREAK.sub(" ", cell) for cell in row] for row in rows]
     grid = [[_inline(cell, m, "title" if index == 0 else "") for cell in row + [""] * (columns - len(row))]
             for index, row in enumerate(rows)]
     size = [[theme.cells(safe_text("".join(text for _, text in cell))) for cell in row] for row in grid]
     widths = [max(row[column] for row in size) for column in range(columns)]
-    if 2 + sum(widths) + 2 * (columns - 1) > m.width:
-        return None
+    room = m.width - 2 - 2 * (columns - 1)
+    if sum(widths) > room:
+        return _wrapped(grid, narrower, m, right) if (narrower := _fitted(widths, room)) else _cards(rows, m)
     blocks: list[Block] = []
+    right = (*right, *[False] * columns)
     for index, (row, used) in enumerate(zip(grid, size)):
         parts = [("", "  ")]
         for column, cell in enumerate(row):
-            parts += cell
+            missing = widths[column] - used[column]
+            parts += _padded(cell, missing if right[column] or column < columns - 1 else 0, right[column])
             if column < columns - 1:
-                parts.append(("", " " * (widths[column] - used[column] + 2)))
+                parts.append(("", "  "))
         blocks.append(Spans(tuple(parts), hang=2, data=True))
         if index == 0:
             rule = "  ".join(theme.glyph("rule", m) * width for width in widths)
             blocks.append(Spans((("", "  "), ("muted", rule)), hang=2, data=True))
     return blocks
+
+
+def _fitted(widths: list[int], room: int) -> list[int] | None:
+    """The widths after the widest columns gave up what is missing, or None when one would be too narrow to read."""
+    low, high = 0, room
+    while low < high:  # the largest limit that makes the columns fit
+        limit = (low + high + 1) // 2
+        low, high = (limit, high) if sum(min(width, limit) for width in widths) <= room else (low, limit - 1)
+    return [min(width, low) for width in widths] if low >= _MIN_COLUMN else None
+
+
+def _wrapped(grid, widths: list[int], m: Mode, right: tuple[bool, ...]) -> list[Block]:
+    """A grid whose cells take as many lines as they need, with a blank line after a row that wrapped."""
+    blocks: list[Block] = []
+    right = (*right, *[False] * len(widths))
+    for index, row in enumerate(grid):
+        cells = [[parts for _, parts in theme._lines([(style, safe_text(text)) for style, text in cell], width, width)] for cell, width in zip(row, widths)]
+        height = max(map(len, cells))
+        for number in range(height):
+            parts: list[tuple[str, str]] = [("", "  ")]
+            for column, (lines, width) in enumerate(zip(cells, widths)):
+                line = lines[number] if number < len(lines) else []
+                missing = width - sum(theme.cells(text) for _, text in line)
+                parts += _padded(line, missing if right[column] or column < len(widths) - 1 else 0, right[column])
+                if column < len(widths) - 1:
+                    parts.append(("", "  "))
+            blocks.append(Spans(tuple(parts), hang=2, data=True))
+        if index == 0:
+            rule = "  ".join(theme.glyph("rule", m) * width for width in widths)
+            blocks.append(Spans((("", "  "), ("muted", rule)), hang=2, data=True))
+        elif height > 1 and index < len(grid) - 1:
+            blocks.append(Line(""))
+    return blocks
+
+
+def _cards(rows: list[list[str]], m: Mode) -> list[Block]:
+    """One entry for each row, for a terminal where the columns do not fit: the first cell, and then `Header: cell`."""
+    blocks: list[Block] = []
+    header, *others = rows
+    for index, row in enumerate(others or [header]):
+        if index:
+            blocks.append(Line(""))
+        blocks.append(Spans((("", "  "), *_inline(row[0] if row else "", m, "title")), hang=2, data=True))
+        for name, cell in zip([*header[1:], *[""] * len(row)], row[1:]):
+            if cell:
+                blocks.append(Spans((("", "    "), *([("muted", f"{name}: ")] if name and others else []), *_inline(cell, m)), hang=6, data=True))
+    return blocks
+
+
+def _quote(depth: int, text: str, m: Mode) -> list[Block]:
+    """A quote with its bar on every line, also on the ones that wrap."""
+    bar = "│ " * depth
+    width = max(theme.MIN_VALUE, m.width - 2 - len(bar))
+    lines = theme._lines([(style, safe_text(part)) for style, part in _inline(text, m)], width, width)
+    return [Spans((("", "  "), ("muted", bar), *parts), hang=2 + len(bar), data=True) for _, parts in lines]
 
 
 def _prose(line: str, m: Mode) -> Block:
@@ -86,11 +167,37 @@ def _prose(line: str, m: Mode) -> Block:
     return Spans((("", "  "), *_inline(line, m)), hang=2, data=True)
 
 
-def answer_blocks(answer: str, m: Mode) -> list[Block]:
-    """Blocks for ``theme.emit``. The caller adds the header and the footer."""
+def _without_indent(line: str, columns: int) -> str:
+    """The line without the blanks in front that belong to the list around its code block."""
+    used = start = 0
+    while used < columns and line[start:start + 1] in {" ", "\t"}:
+        used += 1 if line[start] == " " else 4 - used % 4
+        start += 1
+    return line[start:]
+
+
+def codes(answer: str) -> list[str]:
+    """The code blocks of an answer, in the order that `answer_blocks` numbers them, with their tabs."""
+    found: list[list[str]] = []
+    fence, indent = "", 0
+    for line in answer.replace("\r\n", "\n").split("\n"):
+        mark = _FENCE.fullmatch(readable(line))
+        if not fence:
+            if mark:
+                fence, indent = mark[2], len(mark[1])
+                found.append([])
+        elif mark and mark[2].startswith(fence) and not mark[3].strip():
+            fence = ""
+        else:
+            found[-1].append(_without_indent(line, indent))
+    return ["\n".join(lines) + "\n" * bool(lines) for lines in found]
+
+
+def answer_blocks(answer: str, m: Mode, *, copy_command: str = "") -> list[Block]:
+    """Blocks for ``theme.emit``. The caller adds the header and the footer. ``copy_command`` goes above each code block with its number."""
     lines = readable(answer).split("\n")
     blocks: list[Block] = []
-    fence, indent, diff, index = "", 0, False, 0
+    fence, indent, diff, index, codes = "", 0, False, 0, 0
     while index < len(lines):
         line = lines[index]
         index += 1
@@ -106,20 +213,24 @@ def answer_blocks(answer: str, m: Mode) -> list[Block]:
             continue
         if mark:
             fence, indent, name = mark[2], len(mark[1]), mark[3].strip()
-            diff = name.casefold() in {"diff", "patch"}
+            diff, codes = name.casefold() in {"diff", "patch"}, codes + 1
             if not m.color:
                 blocks.append(Line("  " + fence + name, "muted", hard=True))
+            elif copy_command:
+                blocks.append(Spans((("", "  "), ("muted", f"{name}  " if name else ""), ("muted", f"{copy_command} {codes}")), hang=2, data=True))
             elif name:
                 blocks.append(Line("  " + name, "muted", hard=True))
             continue
         if "|" in line and index < len(lines) and "|" in lines[index] and _TABLE_RULE.fullmatch(lines[index]):
             end = index + 1
-            while end < len(lines) and "|" in lines[end] and end - index <= _MAX_TABLE_ROWS:
+            while end < len(lines) and "|" in lines[end] and end - index <= _MAX_TABLE_ROWS and not _FENCE.fullmatch(lines[end]):
                 end += 1
-            table = _table([_row(line), *map(_row, lines[index + 1:end])], m)
-            if table is not None:
-                blocks += table
-                index = end
-                continue
+            right = tuple(rule.endswith(":") and not rule.startswith(":") for rule in _row(lines[index]))
+            blocks += _table([_row(line), *map(_row, lines[index + 1:end])], m, right)
+            index = end
+            continue
+        if m.color and m.unicode and (quoted := _QUOTE.fullmatch(line)):
+            blocks += _quote(quoted[1].count(">"), quoted[2], m)
+            continue
         blocks.append(_prose(line, m))
     return blocks

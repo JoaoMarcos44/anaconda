@@ -97,6 +97,19 @@ During one context build, `python_parsing.py` can reuse up to four successfully 
 
 When changing selection, compare the final prompt at several budgets. Include a follow-up question that reuses the same context and one that changes the caller. Source approval applies to specific rows at a specific revision.
 
+## Patches
+
+| Task | Starting point |
+| --- | --- |
+| Tell a patch request from a question | `development_intent.py` |
+| Continue the subject of the conversation, as in `corrija isso` | `patch_follow_up.py` |
+| Choose the files of a request | `development_targets.py`, `implementation.py` |
+| Decide what the new tests have to prove | `patch_kind.py` |
+| Write the prompt and read the reply | `patch_prompt.py` |
+| Validate a diff before it reaches Git | `patching.py` |
+| Test and apply a reviewed patch | `implementation.py`, `sandbox_git.py` |
+| Show the request, the diff and the confirmations | `development_flow.py`, `patch_ui.py` |
+
 ## Local ledger
 
 Use `ledger.py` to save or load a report. It also exports the existing names for recording attempts, patch transitions and labels. Each operation uses the profile's existing SQLite file.
@@ -126,6 +139,8 @@ Saving a completed audit still records its metrics in the same transaction as th
 | Dispatch one command, change options or restore a checkpoint | `terminal_dispatch.py` |
 | Bring back a recent command or a canceled question with the up arrow | `console_history.py` |
 | Show the excerpt of `/fatiar` | `terminal_slice.py` |
+| Draw the Markdown of an answer and number its code blocks | `answer_ui.py` |
+| Put text in the clipboard of Windows, macOS or Linux | `clipboard.py` |
 | Inspect a prompt preview, a source confirmation or cache use | `terminal_chat.py` |
 | Draw the Markdown of an answer | `answer_ui.py` |
 | Choose the interface language or translate a message | `i18n.py`, with the texts in `ui_pt.json` and `ui_en.json` |

@@ -71,7 +71,7 @@ def test_multi_module_preview_matches_exact_initial_request_without_writing(work
     assert cli.main([*options, "--previa"]) == 0
     out = capsys.readouterr().out
     assert "soma/calculo.py" in out and "soma/entrada.py" in out and "soma/app.py" in out
-    size = int(re.search(r"(\d+) bytes UTF-8", out)[1])
+    size = int(re.search(r"([\d,]+) bytes UTF-8", out)[1].replace(",", ""))
     assert not list(parent.iterdir()) and not profile.exists()
     send = Mock(return_value=(_invalid_proposal(), {}))
     monkeypatch.setattr(codex, "complete", send)
@@ -366,7 +366,7 @@ else:
     args = [*_options(tmp_path, profile), "criar", "soma", "--novo", "soma/calculo.py", "Somar inteiros.",
             "--model", "gpt-6.3-astra", "--effort", "persistent"]
     assert cli.main([*args, "--previa"]) == 0
-    size = int(re.search(r"(\d+) bytes UTF-8", capsys.readouterr().out)[1])
+    size = int(re.search(r"([\d,]+) bytes UTF-8", capsys.readouterr().out)[1].replace(",", ""))
     assert not (tmp_path / "sent").exists() and not root.exists()
     assert cli.main([*args, "--authorized"]) == 0
     sent = (tmp_path / "sent").read_bytes()
