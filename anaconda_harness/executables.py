@@ -90,7 +90,7 @@ def verified(path: str | None, pin_name: str, label: str, *, release_digests: tu
     if expected is not None and re.fullmatch(r"[0-9a-fA-F]{64}", expected):
         release_digests = (expected.lower(),)
     elif expected is not None or not release_digests:
-        raise ProviderError("binary_integrity", f"Configure {pin_name} com o checksum do binário da distribuição ou do manifesto oficial verificado.")
+        release_digests = ()
     with Path(path).open("rb") as stream:
         header = stream.read(4)
         if os.name == "nt":
@@ -103,9 +103,15 @@ def verified(path: str | None, pin_name: str, label: str, *, release_digests: tu
             raise ProviderError("binary_integrity", f"O arquivo selecionado não é um executável nativo de {label} para esta plataforma.")
         stream.seek(0)
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    if not release_digests:
+        if os.name == "nt":
+            raise ProviderError("binary_integrity", f"O ANACONDA só usa o {label} depois que você confere o programa. Compare este SHA-256 com o manifesto oficial da versão instalada: {actual}. "
+                                f"Se for igual, rode setx {pin_name} {actual} e abra o ANACONDA em um terminal novo.")
+        raise ProviderError("binary_integrity", f"O ANACONDA só usa o {label} depois que você confere o programa. Compare este SHA-256 com o manifesto oficial da versão instalada: {actual}. "
+                            f"Se for igual, rode export {pin_name}={actual} e abra o ANACONDA de novo.")
     if not any(hmac.compare_digest(actual, digest) for digest in release_digests):
         if expected is None and newest:
-            raise ProviderError("binary_integrity", f"Este ANACONDA ainda não reconhece a versão instalada de {label}. Use /update ou instale a versão {newest}. "
+            raise ProviderError("binary_integrity", f"Este ANACONDA ainda não reconhece a versão instalada de {label}. Use /update ou rode {install_command(label, newest)} em um terminal. "
                                 f"Para usar a versão instalada, confira o SHA-256 {actual} na distribuição oficial e configure {pin_name}. Nada foi enviado.")
         raise ProviderError("binary_integrity", f"O executável de {label} difere do checksum esperado. Confira {pin_name} na distribuição oficial.")
     return [path], actual

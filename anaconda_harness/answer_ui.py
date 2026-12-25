@@ -138,6 +138,9 @@ def _cards(rows: list[list[str]], m: Mode) -> list[Block]:
     """One entry for each row, for a terminal where the columns do not fit: the first cell, and then `Header: cell`."""
     blocks: list[Block] = []
     header, *others = rows
+    # The name of the first column, and the ones that no row fills, have no other place.
+    if others and (unused := [name for column, name in enumerate(header) if name and (not column or not any(cell for row in others for cell in row[column:column + 1]))]):
+        blocks.append(Spans((("", "  "), ("muted", " · ".join(unused))), hang=2, data=True))
     for index, row in enumerate(others or [header]):
         if index:
             blocks.append(Line(""))

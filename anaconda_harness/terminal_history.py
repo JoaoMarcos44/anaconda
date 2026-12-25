@@ -1,6 +1,7 @@
 """Inspect saved records and render decisions, findings and history."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,6 +11,7 @@ from .commands import AUDIT_PREFIX
 from .display import safe_text as _safe
 from .i18n import tr, tr_field, word
 from .inspection import export_report, history, inspect_report, repository_report, require_finding_directory
+from .review import TIMEOUT_SECONDS
 from .snapshot import repository_root
 from .theme import Field, Line, Note, Spans, Title, emit
 from .workflow import finding_detail, next_states, resolve_finding_id, status, transition
@@ -159,6 +161,17 @@ _ATTEMPT_ID = re.compile(r"((?:attempt|chat)_[0-9a-f]{6,})(?:…|\.{3})?")
 _ATTEMPTS_SHOWN = 20
 
 
+def _abandoned(row) -> bool:
+    """Whether an attempt should have ended by now: the console was closed or the computer stopped in the middle of it."""
+    if row.get("state") != "started":
+        return False
+    try:
+        started = datetime.fromisoformat(str(row["started_at"]))
+        return (datetime.now(timezone.utc) - started).total_seconds() > 2 * TIMEOUT_SECONDS
+    except (TypeError, ValueError):
+        return False
+
+
 def show_attempts(rows: list, asked: str) -> None:
     """One line per attempt. The full receipt, with its seals, is one ID away."""
     if asked:
@@ -173,13 +186,15 @@ def show_attempts(rows: list, asked: str) -> None:
     for row in rows[:_ATTEMPTS_SHOWN]:
         execution = row.get("provider_execution") or {}
         usage = execution.get("usage") or {}
-        state = str(row.get("state") or "")
+        state = "unfinished" if _abandoned(row) else str(row.get("state") or "")
         parts = [("", "  "), ("muted", f"{_when(row['started_at'])}  "), ("accent", f"{_short_attempt(row['attempt_id'])}  "),
                  ("", f"{word('conversa' if row.get('kind') == 'conversation' else 'auditoria')}  "),
                  ("", f"{_safe(row.get('model') or '')}  "),
                  ("ok" if state == "completed" else "warn", _shown_value("state", state))]
         if state != "completed" and isinstance(category := execution.get("category"), str):
-            parts.append(("warn", f" ({_shown_value('category', category)})"))
+            outcome = execution.get("outcome")  # `infrastructure` is anything from the network to an old client
+            reason = _shown_value("outcome", outcome) if category == "infrastructure" and outcome not in (None, "provider_error", state) else _shown_value("category", category)
+            parts.append(("warn", f" ({reason})"))
         if isinstance(usage.get("input_tokens"), int) and isinstance(usage.get("output_tokens"), int):
             parts.append(("muted", f"  {usage['input_tokens']} + {usage['output_tokens']} tokens"))
         blocks.append(Spans(tuple(parts), hang=4))

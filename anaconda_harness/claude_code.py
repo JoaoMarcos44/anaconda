@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import time
 
-from .executables import select, verified
+from .executables import install_command, select, verified
 from .circuit_breaker import CircuitBreaker
 from .provenance import Reply, begin, finish, session
 from .privacy import display_path
@@ -20,6 +20,7 @@ from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, inp
 MAX_STREAM_BYTES = 2 * 1024 * 1024
 MIN_VERSION = (2, 1, 285)
 _BREAKER = CircuitBreaker()
+CHAT_RETRIES = 2  # a formal review makes one request, and a chat can wait for a connection that comes back
 _SETTINGS = json.dumps({
     "fallbackModel": [], "switchModelsOnFlag": False, "disableAllHooks": True, "includeGitInstructions": False,
     "env": {
@@ -36,6 +37,13 @@ _TOKEN_FIELDS = {
     "input_tokens": "input_tokens", "output_tokens": "output_tokens",
     "cache_read_input_tokens": "cached_input_tokens", "cache_creation_input_tokens": "cache_creation_input_tokens",
 }
+
+
+def _settings(retries: int) -> str:
+    """The settings of a call that can ask again this many times after a dropped connection or a busy service."""
+    values = json.loads(_SETTINGS)
+    values["env"]["CLAUDE_CODE_MAX_RETRIES"] = str(retries)
+    return json.dumps(values, separators=(",", ":"))
 
 
 def installed_path() -> str | None:
@@ -69,6 +77,26 @@ def _model(reply, value, requested, *, observed=True):
         raise ProviderError("model_mismatch", "O modelo informado pelo Claude Code difere do solicitado. Revisão interrompida.")
 
 
+def _back_at(info) -> str:
+    """The time when a usage limit ends, from the seconds since 1970 that the client gives."""
+    value = info.get("resetsAt")
+    if type(value) not in (int, float) or not 0 < value - time.time() < 60 * 24 * 60 * 60:
+        return ""
+    moment, today = time.localtime(value), time.localtime()
+    return time.strftime("%H:%M" if moment[:3] == today[:3] else "%Y-%m-%d %H:%M", moment)
+
+
+def _limited(when: str) -> ProviderError:
+    if len(when) == 5:
+        return ProviderError("usage_limit", f"Você atingiu o limite de uso do seu plano no Claude Code. Ele volta às {when}.")
+    if when:
+        return ProviderError("usage_limit", f"Você atingiu o limite de uso do seu plano no Claude Code. Ele volta em {when}.")
+    return ProviderError("usage_limit", "Você atingiu o limite de uso do seu plano no Claude Code.")
+
+
+_TOO_LONG = "A resposta passou do tamanho máximo do Claude Code. Peça uma resposta menor ou divida a pergunta."
+
+
 def _refusal(event):
     code = event.get("api_error_status") or event.get("error_status")
     kind = event.get("error")
@@ -81,21 +109,37 @@ def _refusal(event):
     if code == 401 or kind in ("authentication_failed", "authentication_error", "cloud_credential_error"):
         raise ProviderError("authentication_rejected", "O Claude Code recusou a autenticação. Confira claude auth status.")
     if code == 403 or kind in ("oauth_org_not_allowed", "model_not_found", "account_on_hold", "permission_error"):
-        raise ProviderError("access_rejected", "A conta ou a política do Claude Code recusou o acesso.")
+        raise ProviderError("access_rejected", "A conta do Claude não tem acesso a este modelo ou recurso. Use /modelos para escolher outro.")
+    if kind == "billing_error":
+        raise ProviderError("usage_limit", "O crédito da conta do Claude acabou. Confira o plano e os créditos da conta.")
+    if event.get("terminal_reason") == "prompt_too_long":
+        raise ProviderError("context_incomplete", "O pedido não coube na janela do modelo. Use /limpar para recomeçar a conversa ou diminua /orcamento.")
+    if kind == "max_output_tokens":
+        raise ProviderError("incomplete_response", _TOO_LONG)
     if code == 429 or kind in ("rate_limit", "rate_limit_error"):
-        raise ProviderError("rate_limit", "O Claude Code informou um limite de uso.")
+        raise ProviderError("rate_limit", "O Claude Code recebeu pedidos demais ou o seu limite de uso acabou. Espere alguns minutos e tente de novo.")
     if event.get("terminal_reason") in ("interrupted", "cancelled", "canceled"):
         raise ProviderError("interrupted", "O Claude Code informou que a execução foi interrompida.")
     if event.get("permission_denials") or event.get("subtype") == "permission_denied":
         raise ProviderError("permission_denied", "O Claude Code informou uma permissão negada.")
     if (type(code) is int and 500 <= code <= 599) or (code is None and kind in ("overloaded_error", "server_error", "service_unavailable")):
         retry = event.get("subtype") == "api_retry"
-        error = ProviderError("provider_error" if retry else "service_unavailable", "O serviço do Claude Code está temporariamente indisponível.")
+        error = ProviderError("provider_error" if retry else "service_unavailable", "O serviço do Claude está sobrecarregado ou fora do ar. Espere alguns minutos e tente de novo.")
         if retry:
             error.transient = True
         raise error
     if code is None and kind in ("connection_error", "api_connection_error", "timeout_error"):
-        raise ProviderError("network_error", "O Claude Code informou uma falha temporária de rede.")
+        raise ProviderError("network_error", "A conexão com o Claude caiu e não voltou. Confira a internet e tente de novo.")
+
+
+def _of_text(text: str) -> ProviderError:
+    """The error for a message that the client writes in the place of an answer. The text is not kept."""
+    text = text.casefold()
+    if "prompt is too long" in text:
+        return ProviderError("context_incomplete", "O pedido não coube na janela do modelo. Use /limpar para recomeçar a conversa ou diminua /orcamento.")
+    if "proxy or gateway" in text or "connection" in text or "timed out" in text:
+        return ProviderError("network_error", "A conexão com o Claude caiu e não voltou. Confira a internet e tente de novo.")
+    return ProviderError("provider_error", "O Claude Code informou um erro do provedor.")
 
 
 def _usage(reply, usage, source):
@@ -139,7 +183,7 @@ def _result(event, reply, requested):
     reply.text = value
 
 
-def _read_events(stream, requested, reply):
+def _read_events(stream, requested, reply, *, retries=0):
     total = 0
     completed = False
     last_text = last_model = None
@@ -162,8 +206,10 @@ def _read_events(stream, requested, reply):
             if not isinstance(info, dict):
                 raise ProviderError("invalid_response", "Evento de limite de uso inválido do Claude Code.")
             if info.get("status") == "rejected":
-                raise ProviderError("rate_limit", "O Claude Code informou um limite de uso.")
+                raise _limited(_back_at(info))
             continue
+        if retries and kind == "system" and event.get("subtype") == "api_retry" and event.get("error_status") not in (401, 403):
+            continue  # the client waits and asks again by itself. The result tells whether it worked.
         if kind in ("system", "model_refusal_no_fallback", "model_refusal_fallback"):
             _refusal(event)
         if kind == "system" and event.get("subtype") in ("hook_started", "hook_progress", "hook_response"):
@@ -196,7 +242,8 @@ def _read_events(stream, requested, reply):
                     if part["aborted"]:
                         raise ProviderError("interrupted", "O Claude Code informou que a execução foi interrompida.")
             if event.get("error"):
-                raise ProviderError("provider_error", "O Claude Code informou um erro do provedor.")
+                texts = [block.get("text") for block in message.get("content") or () if isinstance(block, dict)] if isinstance(message, dict) else []
+                raise _of_text(" ".join(text for text in texts if isinstance(text, str)))
             if not isinstance(message, dict):
                 raise ProviderError("invalid_response", "Mensagem inválida do Claude Code.")
             _model(reply, message.get("model"), requested)
@@ -228,6 +275,8 @@ def _read_events(stream, requested, reply):
         elif kind == "system" and event.get("subtype") == "api_retry":
             _refusal(event)
             raise ProviderError("provider_error", "O Claude Code informou uma nova tentativa de transporte.")
+        elif kind == "user" and event.get("isSynthetic") is True:
+            raise ProviderError("incomplete_response", _TOO_LONG)  # the client asks the model to go on after its longest answer
         elif kind != "system":
             raise ProviderError("invalid_response", "Evento fora da revisão textual do Claude Code.")
     if not completed:
@@ -321,15 +370,23 @@ def authentication_status():
     return result
 
 
-def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
+def _exit_error(code: int, output: str) -> ProviderError:
+    """The error for a client that ended before any answer, from what it wrote for the terminal. The text is not kept."""
+    if re.search(r"(?i)unknown option|unknown command|invalid value", output):
+        return ProviderError("client_outdated", f"Esta versão do Claude Code não aceita uma opção que o ANACONDA usa. Rode {install_command('Claude Code')} em um terminal e tente de novo.")
+    return ProviderError("provider_error", f"Claude Code terminou com código {code} ou com entrada interrompida.")
+
+
+def complete(prompt: str, model: str, *, authorized: bool = False, retries: int = 0) -> Reply:
     if authorized is not True:
         raise ValueError("Autorize explicitamente o envio ao Claude Code.")
     validate_settings("claude-code", model, False, None)
     data = input_bytes(prompt)
     started = time.monotonic()
     deadline = started + TIMEOUT_SECONDS
+    settings = _settings(retries)
     reply = Reply(execution=begin("claude-code-cli", model, {"protocol": "claude-print-text-v1", "model": model,
-                                 "settings": json.loads(_SETTINGS), "auth_preference": auth_preference(), "observe_hook_events": True, "tools": [], "max_turns": 1, "timeout": TIMEOUT_SECONDS}))
+                                 "settings": json.loads(settings), "auth_preference": auth_preference(), "observe_hook_events": True, "tools": [], "max_turns": 1, "timeout": TIMEOUT_SECONDS}))
     reply.execution["prompt_sha256"] = hashlib.sha256(data).hexdigest()
     reply.execution["isolation_env"] = sorted(_ISOLATION_ENV)
     reply.execution["provider_calls"] = 0
@@ -344,12 +401,12 @@ def complete(prompt: str, model: str, *, authorized: bool = False) -> Reply:
             args = [*argv, "-p", "--input-format", "text", "--output-format", "stream-json", "--verbose", "--include-hook-events",
                     "--no-session-persistence", "--disable-slash-commands", "--tools", "", "--disallowedTools", "*",
                     "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--permission-prompts", "none", "--max-turns", "1",
-                    "--settings", _SETTINGS, "--model", model]
+                    "--settings", settings, "--model", model]
             if time.monotonic() >= deadline:
                 raise ProviderError("timeout", "Claude Code excedeu o limite de execução.")
             with _BREAKER.call():
                 reply.execution["provider_calls"] = 1
-                _capture(args, cwd, data, lambda stream: _read_events(stream, model, reply), deadline, env=_isolated_env())
+                _capture(args, cwd, data, lambda stream: _read_events(stream, model, reply, retries=retries), deadline, env=_isolated_env(), diagnose=_exit_error)
                 return finish(reply, model)
     except OSError:
         error = ProviderError("transport_error", "Falha local ao acessar o cliente Claude Code ou a sua saída.")

@@ -5,11 +5,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import time
 
+from . import codex_failures
 from .bounded_io import read_limited
 from .circuit_breaker import CircuitBreaker
 from .executables import select as select_executable, verified
@@ -40,6 +40,7 @@ _WINDOWS_RELEASE_DIGESTS = (
 )
 _NEWEST_WINDOWS_RELEASE = "0.180.0"
 _BREAKER = CircuitBreaker()
+_FAILED = "O Codex registrou uma falha durante a revisão."
 
 
 def _oauth_environment() -> dict[str, str]:
@@ -83,7 +84,8 @@ def _login_status(argv, env, timeout=10, deadline=None):
         if confirmed or b"not logged in" in lines or any(
                 line.startswith((b"api key configured", b"logged in using ")) for line in lines):
             return confirmed
-        raise ProviderError("provider_error", "Could not read the Codex login status.")
+        error = codex_failures.of_exit(1, raw.decode("utf-8", "replace"), _NEWEST_WINDOWS_RELEASE)
+        raise error if error.kind != "provider_error" else ProviderError("provider_error", "Could not read the Codex login status.")
 
     def exit_error(code):
         kind = "authentication_rejected" if code == 1 and not confirmed else "provider_error"
@@ -151,27 +153,10 @@ def login_chatgpt(*, device: bool = False) -> None:
         raise ProviderError("authentication_rejected", LOGIN_REQUIRED)
 
 
-def _failure(prefix: str, details: str) -> ProviderError:
-    """Classify provider errors without printing upstream bodies or credentials."""
-    details = details.casefold()
-    if any(s in details for s in ("401 unauthorized", "http 401", "status 401", "invalid_api_key", "token_expired", "token_invalidated")):
-        return ProviderError("authentication_rejected", prefix + " O provedor recusou a autenticação. Confira a conta em codex login status e renove o login se necessário.")
-    if any(s in details for s in ("403 forbidden", "http 403", "status 403", "model_not_found", "permission_denied")):
-        return ProviderError("access_rejected", prefix + " Confira se a conta tem acesso ao modelo e ao programa solicitados.")
-    if any(s in details for s in ("429 too many requests", "http 429", "status 429", "rate_limit_exceeded")):
-        return ProviderError("rate_limited", prefix + " O provedor informou um limite de uso. Confira a cota antes de repetir a auditoria.")
-    if any(s in details for s in ("safety refusal", "safety_refusal", "content_policy_violation", "safety_violation", "request refused")):
-        return ProviderError("provider_refusal", prefix + " O provedor recusou a solicitação.")
-    if re.search(r"\b(?:http|status)\s*[:=]?\s*5\d\d\b|\b5\d\d\s+(?:internal server error|bad gateway|service unavailable|gateway timeout)\b", details):
-        return ProviderError("service_unavailable", prefix + " O serviço do provedor está temporariamente indisponível.")
-    if any(s in details for s in ("connection timed out", "connection reset", "connection refused", "network is unreachable", "temporary failure in name resolution")):
-        return ProviderError("network_error", prefix + " Ocorreu uma falha temporária de rede.")
-    return ProviderError("provider_error", prefix + " Confira codex --version, codex login status e o acesso ao modelo solicitado.")
-
-
 def _read_events(stream, reply):
     completed = False
     total = 0
+    failure: str | None = None
     while line := stream.readline(MAX_EVENTS_BYTES - total + 1):
         total += len(line)
         if total > MAX_EVENTS_BYTES:
@@ -188,12 +173,18 @@ def _read_events(stream, reply):
         if kind == "thread.started":
             session(reply.execution, event.get("thread_id"))
         elif kind in {"turn.failed", "error"}:
-            failure = event.get("error", event)
-            message = failure.get("message", "") if isinstance(failure, dict) else ""
-            raise _failure("O Codex registrou uma falha durante a revisão.", str(message))
+            detail = event.get("error", event)
+            message = str(detail.get("message", "")) if isinstance(detail, dict) else ""
+            if kind == "turn.failed":
+                raise codex_failures.of_message(message or failure or "", _FAILED)
+            # The client tries again by itself and says so in an `error` event. Only the end of the turn tells whether it worked.
+            failure = message
         elif kind in {"item.started", "item.updated", "item.completed"}:
             item = event.get("item")
-            if not isinstance(item, dict) or item.get("type") not in ("agent_message", "reasoning"):
+            # An `error` item is a warning about the settings of the client, and the plan is text that the model keeps for itself.
+            harmless = isinstance(item, dict) and (item.get("type") in ("agent_message", "reasoning", "error", "todo_list")
+                                                   or item.get("type") == "tool_call" and item.get("tool") == "update_plan")
+            if not harmless:
                 raise ProviderError("unexpected_output", "O Codex registrou uma ação fora da revisão textual.")
         elif kind == "turn.completed":
             completed = True
@@ -204,6 +195,8 @@ def _read_events(stream, reply):
                                if type(counters.get(key)) is int and counters[key] >= 0} or None
         elif kind != "turn.started":
             raise ProviderError("invalid_response", "Evento fora do protocolo documentado de codex exec.")
+    if failure is not None and not completed:
+        raise codex_failures.of_message(failure, _FAILED)
     return completed
 
 
@@ -214,7 +207,7 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
     if not _read_events(events, reply) and not returncode:
         raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
     if returncode:
-        raise _failure(f"Codex terminou com código {returncode}.", diagnostics)
+        raise codex_failures.of_exit(returncode, diagnostics, _NEWEST_WINDOWS_RELEASE)
     return reply.usage
 
 
@@ -288,7 +281,8 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
             with _BREAKER.call():
                 reply.execution["provider_calls"] = 1
                 done = capture([*args, "-"], workspace, data, lambda stream: _read_events(stream, reply),
-                               deadline, label="Codex", env=env)
+                               deadline, label="Codex", env=env,
+                               diagnose=lambda code, output: codex_failures.of_exit(code, output, _NEWEST_WINDOWS_RELEASE))
                 if not done:
                     raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
                 try:
