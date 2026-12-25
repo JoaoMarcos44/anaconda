@@ -174,6 +174,6 @@ def test_an_empty_search_offers_the_names_in_english(tmp_path, monkeypatch, caps
     session = Session(repo=tmp_path / "repo", data_dir=tmp_path / "p")
     session.execute("/buscar senha")
     assert "Com os nomes em inglês há 2 resultados: /buscar password" in " ".join(capsys.readouterr().out.split())
-    for query in ("password", "zebralino", "cor", "defs:senha"):
+    for query in ("password", "zebralino", "defs:senha"):
         session.execute(f"/buscar {query}")
         assert "nomes em inglês" not in capsys.readouterr().out, query

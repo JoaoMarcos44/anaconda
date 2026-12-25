@@ -10,9 +10,13 @@ SHOP = {"src/loja.py": "def fechar(itens):\n    return total(itens)\n\n\ndef tot
         "src/frete.py": "def frete(cep):\n    return 10\n"}
 ABOUT_THE_CODE = ["explica total()", "erkläre total()", "que fait total() ?", "total() を説明して", "总结 total()", "revisa el último commit",
                   "explique total()", "o que faz `frete`?", "quem chama total?", "revise src/loja.py", "revise o último commit",
-                  "explique este projeto", "review my code", "tem erro em loja.py?", "quais testes cobrem fechar()?"]
+                  "explique este projeto", "review my code", "tem erro em loja.py?", "quais testes cobrem fechar()?",
+                  "como o frete é calculado?", "onde fica a loja?", "how is the frete computed?", "o que o projeto faz?", "tem algum bug?", "quais os riscos?",
+                  "where is the entry point?", "resuma a arquitetura", "por que a soma dos itens falha?"]
 OTHER = ["oi, tudo bem?", "o que é um monad?", "explique print()", "o que faz `json.loads`?", "compare REST e gRPC",
-         "revise nada.py", "como faço um commit?", "qual a capital da França?"]
+         "revise nada.py", "como faço um commit?", "qual a capital da França?", "como calcular o frete?", "how do I compute a total in Python?", "o que é um frete?",
+         "what is a loja?", "explique frete", "me conte uma piada sobre frete", "por que usar uma loja?", "você calcula frete?", "o que é um bug?", "como o zebralino funciona?",
+         "quais as boas práticas de segurança?", "escreva um texto sobre a loja", "compare o frete e a loja"]
 
 
 @pytest.fixture
@@ -55,6 +59,22 @@ def test_any_other_question_goes_alone(console, question):
     session, sent, _ = console
     session.ask(question)
     assert len(sent) == 1 and "def " not in sent[0] and not session.use_sources
+
+
+@pytest.mark.parametrize("question, note", [("quem importa src/frete.py?", "nenhum arquivo do escopo importa src/frete.py"), ("existe dependência circular?", "ciclos de imports nos 2 arquivos")])
+def test_the_links_between_the_files_are_offered_too(console, question, note):
+    session, sent, answers = console
+    answers.append("sim")
+    session.ask(question)
+    assert session.use_sources and note in sent[0]
+
+
+def test_a_large_scope_is_not_read_for_each_message(shop, monkeypatch):
+    source = source_offer.GitScope(shop.path, ".", shop.profile)
+    assert source_offer.about_the_code(source, "como o frete é calculado?")
+    monkeypatch.setattr(source_offer, "_MOST_BYTES", 10)
+    monkeypatch.setattr(source_offer.word_ranking, "ranked", lambda *args: pytest.fail("read beyond the limit"))
+    assert not source_offer.about_the_code(source, "como o frete é calculado?")
 
 
 def test_a_refusal_sends_nothing_and_is_remembered(console, capsys):

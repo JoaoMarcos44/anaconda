@@ -8,20 +8,69 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import repository_discovery, scope_lookup, snapshot
+from . import dependency_context, project_context, repository_discovery, scope_lookup, snapshot, word_ranking
 from .conversation import GitScope
 from .development_intent import named_repository
+from .name_definitions import readable
 from .question_changes import asked_changes
 from .question_focus import named_words
 from .question_target import _SOURCE_SUFFIXES, _question_target
 from .question_usage import _folded, asked_usage
 from .theme import Line
 
+_MOST_BYTES = 32 * 1024 * 1024  # a larger scope takes seconds to read, and each message would wait for it
+
 _THE_PROJECT = re.compile(
     r"\b(?:est[ea]s?|ess[ea]s?|n?est[ea]|n?ess[ea]|dest[ea]|dess[ea]|meus?|minhas?|nossos?|nossas?|this|my|our|mis?|nuestr[oa]s?|mon|ma|mes|"
     r"mein(?:en?)?)\s+(?:projeto|repositorio|repo|codigo|base\s+de\s+codigo|programa|project|repository|code\s*base|code|program|"
     r"proyecto|projet|depot|projekt)\b"
 )
+
+
+# The project of the person, without saying "this": `explique o projeto`, `tem algum bug?`, `where is the entry point?`.
+_PROJECT_PART = re.compile(
+    r"\b(?:o|os|a|as|do|dos|da|das|no|na|nos|nas|ao|the|el|la|los|las|del)\s+(?:\w+\s+)?(?:projeto|codigo|repositorio|arquitetura|estrutura|sistema|aplicacao|base\s+de\s+codigo|"
+    r"project|code\s*base|code|repository|repo|architecture|entry\s*points?|proyecto|codigo|arquitectura|estructura)\b")
+_ANY = re.compile(r"\b(?:tem|ha|existe\w*|algum\w*|quais|que|is there|are there|any|which|what|hay|cuales)\b")
+# Knowledge in general: `o que é um monad?`, `como ordenar uma lista?`, `how do I reverse a string in Go?`.
+_LANGUAGE = r"(?:python|java|javascript|typescript|golang|go|rust|ruby|php|c|c\+\+|c#|kotlin|swift|sql|bash|shell|html|css|react|django|rails|spring|docker|git|linux)"
+_GENERIC = re.compile(
+    r"\b(?:como|cuando)\s+(?:(?:eu|a gente|se|posso|podemos|faco|fazer|puedo)\s+(?:para\s+)?)*(?!senha)\w{2,}(?:ar|er|ir)\b(?!\s+(?:o|a|os|as)\s+(?:projeto|codigo))|"
+    r"\bpor ?que\s+\w{2,}(?:ar|er|ir)\b|\b(?:voce|vc|you|your)\b|^\W*(?:explain|explique|explica|describe|descreva)\s+(?!(?:o|a|os|as|the|el|la|como|how|where|onde|por|why|what|que|quais)\s)|"
+    r"^\W*(?:is|are|does)\s+(?!the\s)|\bhow\s+(?:to|(?:do|can|could|would|should|might)\s+(?:i|we|you|one|people))\b|\b(?:devo|deveria|should i|vale a pena|melhor|best|pros|benefits?|vantagens?|diferenca|difference|boas praticas)\b|"
+    rf"\b(?:em|in|no|na|do|da|of|on|with|com|usando|using|para)\s+{_LANGUAGE}\b|\b(?:what|who)\s+(?:is|are|can|do|does)\s+(?:an?\b|you\b)|\bo que (?:e|sao|significa)\s+(?!(?:o|a|os|as)\s)|\bwhat(?:'s| is| are)\s+(?!the\b)|"
+    r"^\W*(?:escreva|write|traduza|translate|sugira|suggest|me\s+(?:de|conte|diga)|give me|tell me|quero|i want|compare|resuma\s+o\s+livro)\b")
+# `how does a hash table work?` is general. `how is a route matched?` and `como o recovery trata um panic?` are about this code.
+_INDEFINITE = re.compile(r"\b(?:como|funcionam?|explique|explica|usar|fazer|existem?)\s+(?:um|uma|uns|umas|un|una)\s+\w|\b(?:does|do|explain|describe|use)\s+an?\s+\w|"
+                         r"\bhow\s+is\s+an?\s+(?!(?:\w+\s+){1,4}?\w+(?:ed|en|wn|nt|lt|nd|de)\b)")
+_DONE = re.compile(r"\b\w{2,}(?:[ai]d[oa]s?|ed)\b")
+_ASKS = re.compile(r"^\W*(?:e\s+|and\s+|mas\s+|but\s+)?(?:como|onde|quando|por ?que|quem|qual|quais|em que|de onde|how|where|when|why|who|which|what|donde|cuando|quien|explique|explica|explain|mostre|show|descreva|describe|tem|ha|existe|is|are|does)\b")
+
+
+def _by_words(index, question) -> bool:
+    """Whether a question in plain words is about this code: one file has the words, and it is not a general question."""
+    folded = _folded(question)
+    if not _ASKS.match(folded) or _GENERIC.search(folded) or _INDEFINITE.search(folded):
+        return False
+    known = readable(index)
+    if sum(entry.size for entry in known.values()) > _MOST_BYTES or (ranked := word_ranking.ranked(index, known, question)) is None or not ranked.files:
+        return False
+    path, words = ranked.files[0][0], ranked.matcher.names.keys()
+    held = len(ranked.words[path])
+    if len(words) > 1 and held * 3 >= len(words) * 2:
+        return True
+    # Less than that says little, unless a file or a folder has the name and only the verb is missing: `o frete é calculado`.
+    return held > 0 and len(words) - held <= len(_DONE.findall(folded)) and bool(ranked.matcher.count(path.encode("utf-8")))
+
+
+def _about_the_project(question) -> bool:
+    folded = _folded(question)
+    if _GENERIC.search(folded):
+        return False
+    about = project_context.kind(question)
+    if about == "review":
+        return _PROJECT_PART.search(folded) is not None or _ANY.search(folded) is not None
+    return about == "overview" and _PROJECT_PART.search(folded) is not None
 
 
 def _declared(index, names) -> bool:
@@ -35,17 +84,19 @@ def about_the_code(source: GitScope, question: str) -> bool:
     try:
         paths, functions = _question_target(question)
         names = tuple(functions) or named_words(question, _SOURCE_SUFFIXES) or ((usage[0],) if usage else ())
-        if not (changes or paths or names or _THE_PROJECT.search(_folded(question))):
+        whole = changes or not (paths or names) and (_THE_PROJECT.search(_folded(question)) or _about_the_project(question))
+        links = dependency_context.asked(question, next(iter(paths), ""))
+        if not (whole or paths or names or links or _ASKS.match(_folded(question))):
             return False
         revision = source.revision()
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
             return False
-        if changes or not (paths or names):
+        if whole or links and links.kind == "cycles":
             return True
         index = snapshot.inventory(revision.location, revision.scope, permits=revision.policy.includes)
         cited = [str(path).replace("\\", "/").removeprefix("./") for path in paths]
         return (any(path == name or path.endswith("/" + name) for name in cited for path in index.resolution_paths)
-                or _declared(index, names))
+                or _declared(index, names) or not (paths or functions) and _by_words(index, question))
     except (ValueError, OSError):
         return False  # Outside a repository, or a question that the usual route refuses with its own message.
 

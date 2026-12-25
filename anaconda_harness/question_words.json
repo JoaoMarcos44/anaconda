@@ -333,16 +333,17 @@
  },
  "noise": [
   "adicionar", "adicione", "alterar", "altere", "analisa", "analisar", "analise", "analyse", "analyze", "any", "audit", "bug", "buggy", "bugs",
-  "change", "corrige", "corrigir", "corrija", "done", "each", "entra", "entram", "existe", "existem", "faz", "fazem", "fazer", "feita", "feitas",
-  "feito", "feitos", "fica", "ficam", "ficar", "find", "finds", "fix", "fixed", "fixes", "forma", "found", "funciona", "funcionam", "funcionan",
-  "funcionar", "get", "gets", "give", "given", "gives", "goes", "got", "handle", "handled", "handles", "happen", "happening", "happens", "hecha",
-  "hecho", "here", "implement", "implementar", "implemente", "improve", "improvement", "improvements", "issue", "issues", "jeito", "keep", "keeps",
-  "kept", "less", "lugar", "made", "make", "makes", "maneira", "melhorar", "melhore", "melhoria", "melhorias", "more", "mudar", "mude", "need", "needs",
-  "other", "part", "parte", "problem", "problema", "problemas", "problems", "project", "projeto", "refactor", "refatorar", "refatore", "review",
-  "reviews", "revisa", "revisao", "revisar", "revise", "riesgo", "riesgos", "risco", "riscos", "risk", "risks", "saem", "sai", "seja", "sejam", "serve",
-  "servem", "sido", "sirve", "some", "take", "taken", "takes", "tem", "ter", "than", "then", "there", "thing", "things", "trabalha", "trata", "tratada",
-  "tratado", "tratados", "tratam", "tratar", "usa", "usada", "usado", "usam", "usan", "usar", "use", "used", "uses", "using", "vai", "vao", "veem",
-  "vem", "vulnerabilidade", "vulnerabilidades", "vulnerabilities", "vulnerability", "vulnerable", "vulneravel", "way", "work", "worked", "working",
-  "works"
+  "change", "corrige", "corrigir", "corrija", "describe", "describes", "detail", "details", "detalhar", "detalhe", "detalhes", "diga", "done", "each",
+  "entra", "entram", "exactly", "exatamente", "existe", "existem", "explain", "explained", "explains", "favor", "faz", "fazem", "fazer", "feita",
+  "feitas", "feito", "feitos", "fica", "ficam", "ficar", "find", "finds", "fix", "fixed", "fixes", "forma", "found", "funciona", "funcionam",
+  "funcionan", "funcionar", "get", "gets", "give", "given", "gives", "goes", "got", "handle", "handled", "handles", "happen", "happening", "happens",
+  "hecha", "hecho", "here", "implement", "implementar", "implemente", "improve", "improvement", "improvements", "issue", "issues", "jeito", "keep",
+  "keeps", "kept", "less", "lugar", "made", "make", "makes", "maneira", "mean", "means", "meant", "melhorar", "melhore", "melhoria", "melhorias",
+  "more", "mostre", "mostrem", "mudar", "mude", "need", "needs", "other", "part", "parte", "please", "problem", "problema", "problemas", "problems",
+  "project", "projeto", "refactor", "refatorar", "refatore", "review", "reviews", "revisa", "revisao", "revisar", "revise", "riesgo", "riesgos",
+  "risco", "riscos", "risk", "risks", "saem", "sai", "seja", "sejam", "serve", "servem", "sido", "significa", "significam", "sirve", "some", "take",
+  "taken", "takes", "tell", "tem", "ter", "than", "then", "there", "thing", "things", "trabalha", "trata", "tratada", "tratado", "tratados", "tratam",
+  "tratar", "usa", "usada", "usado", "usam", "usan", "usar", "use", "used", "uses", "using", "vai", "vao", "veem", "vem", "vulnerabilidade",
+  "vulnerabilidades", "vulnerabilities", "vulnerability", "vulnerable", "vulneravel", "way", "work", "worked", "working", "works"
  ]
 }
