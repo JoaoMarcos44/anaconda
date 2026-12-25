@@ -129,3 +129,16 @@ def test_hostile_text_ends_within_the_time_limit(tmp_path, line):
     started = time.monotonic()
     searched(tmp_path, {}, "a")
     assert time.monotonic() - started < text_search._SECONDS + 6
+
+
+@pytest.mark.parametrize("name", ["test_get_version", "TestGetVersion"])
+def test_a_whole_name_in_a_longer_query_comes_before_its_parts(tmp_path, name):
+    """`fix test_get_version` showed 20 lines of code with `get` or `version` and never the function with that name."""
+    files = many() | {f"src/v{n:02}.go": "var get_version = version.get(version)\n" * 3 for n in range(30)}
+    files |= {"tests/cli_test.go": f"package tests\n\nfunc {name}() {{}}\n"}
+    for query in (f"fix {name}", f"{name} version", f"where is {name}?"):
+        found = searched(tmp_path, files, query)["results"]
+        assert (found[0]["path"], found[0]["start_line"]) == ("tests/cli_test.go", 3), query
+        assert len(found) == 20 and {hit["path"].split("/")[0] for hit in found[1:]} == {"src"}
+    separate = searched(tmp_path, files, "test get version")["results"]
+    assert separate[0]["path"].startswith("src/")  # words apart name nothing: the code still comes first

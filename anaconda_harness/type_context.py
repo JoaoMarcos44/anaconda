@@ -36,10 +36,14 @@ _KIND = (r"(?:classes?|class|structs?|estruturas?|tipos?|types?|interfaces?|enum
          r"protocolos?|protocols?|unions?|typedefs?|clase|classe|klasse|Klasse|estructura|structure|enumera[cç][aã]o)")
 _AFTER_KIND = re.compile(rf"(?i:\b{_KIND})[ \t]+`?([A-Za-z_]\w*)(?:::|\.)?([A-Za-z_]\w*)?`?")
 _CAPITAL = re.compile(r"(?<=[\w,;:)`\"'][ \t])(_*[A-Z][A-Za-z0-9_]{2,})(?![\w(]|\.\w|::)")
-# `para que serve config?` names something without saying what it is. It counts only when the scope declares it.
-_IMPLIED = re.compile(r"(?i:\b(?:o[ \t]+que[ \t]+(?:faz|[eé])|para[ \t]+que[ \t]+serve|como[ \t]+funciona|explique|explica|descreva|detalhe|"
-                      r"what[ \t]+(?:is|does)|how[ \t]+does|explain|describe|qu[eé][ \t]+(?:es|hace)|para[ \t]+qu[eé][ \t]+sirve)"
-                      r"(?:[ \t]+(?:o|a|os|as|the|um|uma|an|el|la|un|una))?)[ \t]+([A-Za-z_]\w{2,})(?![\w(/]|\.\w|::)")
+# `para que serve config?` names something without saying what it is. It counts only when the scope declares it. After an
+# article the word is an ordinary one: `how does the session expire?` does not ask for a function called `session`. In
+# Portuguese and Spanish the article also goes before a name (`como funciona o fechar?`), so there the word must end the phrase.
+_IMPLIED = re.compile(r"(?i:\b(?:(?:what[ \t]+(?:is|does)|how[ \t]+does|explain|describe)[ \t]+(?!(?:the|an?)\b)|"
+                      r"(?:o[ \t]+que[ \t]+(?:faz|[eé])|para[ \t]+que[ \t]+serve|como[ \t]+funciona|explique|explica|descreva|detalhe|"
+                      r"qu[eé][ \t]+(?:es|hace)|para[ \t]+qu[eé][ \t]+sirve)[ \t]+"
+                      r"(?:(?!(?:os?|as?|uma?|el|las?|una?)\b)|(?:os?|as?|uma?|el|las?|una?)[ \t]+(?=\w+[ \t]*(?:[^\w \t]|$)))))"
+                      r"([A-Za-z_]\w{2,})(?![\w(/]|\.\w|::)")
 _NOTE = r"//|/\*|\*|#(?![ \t]*(?:include|define|if|endif|else|pragma)\b|\[)"
 _COMMENT = re.compile(rf"[ \t]*(?:{_NOTE}|@Override\b)")
 _ABOVE = re.compile(rf"[ \t]*(?:{_NOTE}|#\[|@[A-Za-z]|\[[A-Za-z])")  # comments, attributes and annotations
