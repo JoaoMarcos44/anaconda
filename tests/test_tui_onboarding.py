@@ -629,3 +629,19 @@ def test_repo_and_scope_without_a_path_show_where_the_session_is(project, tmp_pa
     session.one_shot = True
     with pytest.raises(ValueError, match="Use anaconda repo PATH"):
         session.execute("/repo")
+
+
+def test_attempts_say_why_they_failed_or_that_they_have_no_end(monkeypatch, capsys):
+    from datetime import datetime, timedelta, timezone
+
+    from anaconda_harness import terminal_history, theme
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    monkeypatch.setattr(theme, "mode", lambda stream=None: theme.Mode(rich=True, color=False, unicode=True, width=120))
+    now = datetime.now(timezone.utc)
+    rows = [{"attempt_id": f"chat_{n:032x}", "kind": "conversation", "model": "gpt-x", "started_at": (now - timedelta(minutes=minutes)).isoformat(), "state": state, "provider_execution": execution}
+            for n, (minutes, state, execution) in enumerate((
+                (1, "started", None), (30, "started", None), (5, "failed", {"category": "infrastructure", "outcome": "network_error"}), (5, "failed", {"category": "infrastructure", "outcome": "provider_error"}),
+                (5, "refused", {"category": "authorization", "outcome": "access_rejected"}), (5, "failed", {"category": "infrastructure", "outcome": "client_outdated"})))]
+    terminal_history.show_attempts([*rows, {**rows[0], "attempt_id": "chat_" + "f" * 32, "started_at": "x"}], "")
+    shown = [line.split("gpt-x  ")[1] for line in capsys.readouterr().out.splitlines() if "gpt-x" in line]
+    assert shown == ["iniciada", "sem fim registrado", "falhou (conexão)", "falhou (infraestrutura)", "recusada (acesso ao modelo)", "falhou (cliente antigo)", "iniciada"]

@@ -13,7 +13,7 @@ from .claims import claim_graph
 from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_param
 from .conversation import Conversation, MAX_PAIRS
 from .display import repository_hint, safe_text as _safe
-from .i18n import ENVIRONMENT, choose, language, say, tr, word
+from .i18n import ENVIRONMENT, choose, language, say, word
 from .inspection import repository_report
 from .languages import filter_argument
 from .ledger import recent_attempts

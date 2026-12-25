@@ -311,13 +311,15 @@ _PORTUGUESE_LABELS = {
 }
 # Fixed words of the saved records, by key, for the same interface. The JSON output keeps the originals.
 _PORTUGUESE_VALUES = {
-    "state": {**STATES, "started": "iniciada", "completed": "concluída", "interrupted": "interrompida", "failed": "falhou"},
+    "state": {**STATES, "started": "iniciada", "completed": "concluída", "interrupted": "interrompida", "failed": "falhou", "refused": "recusada", "unfinished": "sem fim registrado"},
     "identity_status": {"matched": "confere com o modelo pedido", "mismatch": "diverge do modelo pedido",
                         "unreported": "não informada", "not_reported": "não informada", "not_observed": "não observada"},
     "evaluation_status": {"verified": "conferida", "inconclusive": "inconclusiva"},
     "outcome": {"completed": "concluída", "interrupted": "interrompida", "failed": "falhou", "timeout": "tempo esgotado",
                 "integrity_mismatch": "resposta diferente do recibo", "model_mismatch": "modelo diferente do pedido",
-                "model_unverified": "modelo não confirmado"},
+                "model_unverified": "modelo não confirmado", "network_error": "conexão", "service_unavailable": "serviço fora do ar", "circuit_open": "espera após falhas",
+                "transport_error": "falha neste computador", "client_unavailable": "cliente não instalado", "client_outdated": "cliente antigo", "client_config": "configuração do cliente",
+                "binary_integrity": "checksum do cliente"},
     "from": STATES, "to": STATES, "authenticity": {"not_established": "não comprovada"},
     "coverage": {"execution_and_attempt_metadata": "execução e dados da tentativa",
                  "execution_and_binding": "execução e vínculo", "none": "nenhuma"},

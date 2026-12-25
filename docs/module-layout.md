@@ -148,6 +148,7 @@ Saving a completed audit still records its metrics in the same transaction as th
 | Draw the Markdown of an answer and number its code blocks | `answer_ui.py` |
 | Put text in the clipboard of Windows, macOS or Linux | `clipboard.py` |
 | Keep a pasted text in one piece in the Windows console | `windows_input.py` |
+| Explain why the Codex client failed | `codex_failures.py` |
 | Inspect a prompt preview, a source confirmation or cache use | `terminal_chat.py` |
 | Change the provider, the model, the effort, the focus or the size limit | `review_options.py` |
 | Choose the interface language or translate a message | `i18n.py`, with the texts in `ui_pt.json` and `ui_en.json` |

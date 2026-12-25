@@ -317,7 +317,7 @@ def test_claude_native_history_and_reported_cache_usage(git_scope, monkeypatch):
     assert first["provider_usage"] == {"cache_creation_input_tokens": 73}
     assert second["provider_usage"] == {"cached_input_tokens": 73}
     assert client.call_args_list[1].args[0].startswith(client.call_args_list[0].args[0])
-    assert "src/contador.py" in client.call_args.args[0] and client.call_args.kwargs == {"authorized": True}
+    assert "src/contador.py" in client.call_args.args[0] and client.call_args.kwargs == {"authorized": True, "retries": 2}
     assert chat.ask("mais uma", settings, git_scope)["provider_usage"] is None
 
 

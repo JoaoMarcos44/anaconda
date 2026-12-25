@@ -114,9 +114,18 @@ _TIMEOUT_HINT = {
     (False, False): " Para enviar menos, use --scope ou --budget-tokens.",
 }
 _TIMEOUT_NEUTRAL = {True: " Tente de novo; veja /diagnostico.", False: " Tente de novo; veja anaconda diagnostico."}
-_RATE_LIMITED = "O provedor informou um limite de uso. Confira a cota antes de repetir a auditoria."
-_RATE_HINT = {True: "Limite de uso do Codex atingido. Tente mais tarde ou use /provedor claude-code.",
-              False: "Limite de uso do Codex atingido. Tente mais tarde ou use --provider claude-code."}
+# An answer that did not arrive whole. The exact reason stays in the exception, and it does not help who asked.
+_NO_WHOLE_ANSWER = {
+    **dict.fromkeys(("Evento JSONL inválido do Codex.", "Sequência de eventos inválida do Codex.", "Evento sem tipo textual do Codex.", "Evento fora do protocolo documentado de codex exec.",
+                     "O Codex não confirmou o fim da revisão no fluxo JSONL.", "Resposta final do Codex ausente, inválida ou grande demais.", "A resposta final do Codex contém UTF-8 inválido.",
+                     "Resposta final do Codex vazia."), "Codex"),
+    **dict.fromkeys(("Evento JSON inválido do Claude Code.", "Fluxo de eventos inválido do Claude Code.", "Evento adicional após o resultado do Claude Code.", "Mensagem inválida do Claude Code.",
+                     "Blocos inválidos na mensagem do Claude Code.", "Tipo de bloco desconhecido do Claude Code.", "Bloco textual inválido do Claude Code.", "Evento fora da revisão textual do Claude Code.",
+                     "O Claude Code encerrou sem um resultado final.", "O Claude Code não concluiu a revisão textual."), "Claude Code"),
+}
+# What a failure of the client suggests in the console, and the same step in the shell.
+_IN_SHELL = (("use /provedor claude-code.", "use --provider claude-code."), ("Use /modelos para", "Use anaconda modelos para"),
+             ("Use /limpar para recomeçar a conversa ou diminua /orcamento.", "Diminua --budget-bytes."))
 _LOGIN_HINT = re.compile(r"Use /login entrar[^.]*\.")
 _CHECKSUM = "O executável de Codex difere do checksum esperado."
 _CHECKSUM_NOTE = " Comum após atualizar o Codex. Nada foi enviado."
@@ -162,14 +171,18 @@ def _provider_error(text: str, *, console: bool, context: ErrorContext) -> str:
         hint = (_TIMEOUT_HINT[(console, conversation)] if context.timeout_stage == "request"
                 else _TIMEOUT_NEUTRAL[console])
         return f"O {timeout.group(1)} não respondeu {waited}." + hint
-    if text.startswith("O Codex") and text.endswith(_RATE_LIMITED):
-        return _RATE_HINT[console]
+    if client := _NO_WHOLE_ANSWER.get(text):
+        if console:
+            return f"O {client} terminou sem uma resposta completa. Tente de novo. Se continuar, veja /diagnostico."
+        return f"O {client} terminou sem uma resposta completa. Tente de novo. Se continuar, veja anaconda diagnostico."
     if conversation:  # the same failure, told as a conversation (not a review or an audit)
         text = text.replace("falha durante a revisão.", "falha durante a conversa.")
     if text.startswith(_CHECKSUM):
         text += _CHECKSUM_NOTE if context.in_doctor else _CHECKSUM_HINT[console]
     if not console:
         text = _LOGIN_HINT.sub("Rode anaconda login entrar.", text).replace("Use /update ", "Use anaconda update ")
+        for typed, option in _IN_SHELL:
+            text = text.replace(typed, option)
         text = text.replace("Use /provedor claude-code para", "Use --provider claude-code para").replace(", /analisar para as regras", ", anaconda analisar para as regras")
     return text
 

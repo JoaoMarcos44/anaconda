@@ -169,9 +169,9 @@ def test_release_pin_matches_only_known_binary_and_explicit_pin_takes_precedence
     assert executables.verified(str(binary), pin, "codex", release_digests=(digest,)) == ([str(binary)], digest)
     for explicit in ("", "invalid", "a" * 64):
         monkeypatch.setenv(pin, explicit)
-        with pytest.raises(ProviderError, match="checksum"):
+        with pytest.raises(ProviderError, match="SHA-256|checksum"):
             executables.verified(str(binary), pin, "codex", release_digests=(digest,))
     monkeypatch.delenv(pin)
     binary.write_bytes(header + b"updated")
-    with pytest.raises(ProviderError, match="checksum"):
+    with pytest.raises(ProviderError, match="SHA-256|checksum"):
         executables.verified(str(binary), pin, "codex", release_digests=(digest,))

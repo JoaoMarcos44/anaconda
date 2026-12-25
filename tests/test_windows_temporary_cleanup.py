@@ -94,14 +94,14 @@ def test_temporary_workdir_retries_only_until_holder_exits(tmp_path, monkeypatch
             delete_owned_directory(directory, tmp_path)
 
 
-def test_temporary_workdir_reports_persistent_sharing_violation(tmp_path, monkeypatch):
+def test_temporary_workdir_leaves_a_folder_in_use_for_the_end_of_the_program(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    directory = holder = None
+    directory, holder, later = None, None, []
+    monkeypatch.setattr(processes.atexit, "register", lambda *call, **options: later.append((call, options)))
     try:
-        with pytest.raises(OSError) as error:
-            with processes.temporary_workdir(prefix="fixture-") as directory:
-                holder = hold_current_directory(directory)
-        assert error.value.winerror == 32
+        with processes.temporary_workdir(prefix="fixture-") as directory:
+            holder = hold_current_directory(directory)
+        assert [call[1] for call, _ in later] == [directory]
         assert Path(directory).exists() and holder.poll() is None
     finally:
         if holder is not None:

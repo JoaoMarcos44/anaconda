@@ -83,7 +83,7 @@ def failure_category(kind):
         return "incomplete_context"
     if kind == "provider_refusal":
         return "safety_refusal"
-    if kind in {"rate_limited", "rate_limit"}:
+    if kind in {"rate_limited", "rate_limit", "usage_limit"}:
         return "usage_limit"
     if kind in {"incomplete_response", "invalid_response", "unexpected_output", "output_limit"}:
         return "incomplete_response"

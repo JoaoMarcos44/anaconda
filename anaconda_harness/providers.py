@@ -117,7 +117,7 @@ class ClaudeCode(Provider):
 
     def _complete(self, prompt, model, *, authorized, blue, effort, deadline, schema):
         self._refuse(blue, effort)
-        return claude_code.complete(prompt, model, authorized=authorized)
+        return claude_code.complete(prompt, model, authorized=authorized, retries=claude_code.CHAT_RETRIES)
 
     def _audit(self, files, model, *, authorized, blue, **focus):
         self._refuse(blue)

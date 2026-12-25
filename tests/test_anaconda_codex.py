@@ -48,10 +48,9 @@ class CodexTests(unittest.TestCase):
                                   {"type": "turn.completed"}))
 
     def test_failed_truncated_or_non_text_turn(self):
-        for event in ({"type": "turn.failed"}, {"type": "error"},
+        for event in ({"type": "turn.failed"},
                       {"type": "item.started", "item": {"type": "command_execution"}},
                       {"type": "item.completed", "item": {"type": "mcp_tool_call"}},
-                      {"type": "item.completed", "item": {"type": "error", "message": "fixture"}},
                       {"type": "item.updated", "item": None}, [], {"type": []}, {"type": {}}, {"type": None},
                       {"type": "item.completed", "item": {"type": []}}):
             with self.subTest(event=event), self.assertRaises(ValueError):

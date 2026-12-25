@@ -10,6 +10,7 @@ it does not prove that the remote service was contacted or billed the request.
 """
 
 from contextlib import contextmanager
+import math
 from threading import Lock
 import time
 
@@ -34,7 +35,8 @@ class CircuitBreaker:
         with self._lock:
             probe = self._opened_until is not None
             if probe and (self._clock() < self._opened_until or self._probing):
-                raise ProviderError("circuit_open", "O provedor está temporariamente bloqueado após falhas transitórias. Tente novamente mais tarde.")
+                wait = max(1, math.ceil(self._opened_until - self._clock()))
+                raise ProviderError("circuit_open", f"O provedor falhou {FAILURE_THRESHOLD} vezes seguidas, e insistir agora só gastaria o seu limite. Espere {wait} s e tente de novo.")
             if probe:
                 self._probing = True
             return self._generation, probe

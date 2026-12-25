@@ -1,9 +1,11 @@
 """Contain the lifetime of local non-interactive provider processes."""
+import atexit
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import errno
 import math
 import os
+import shutil
 import signal
 from queue import Empty, Queue
 import tempfile
@@ -17,13 +19,15 @@ from .review import ProviderError
 
 # Windows: access denied to an entry that is being deleted, file in use, locked file, and folder that still has such an entry.
 _BUSY_FOLDER = (5, 32, 33, 145)
+_DIAGNOSTIC_BYTES = 16 * 1024
 
 
 @contextmanager
 def temporary_workdir(*, prefix):
     """Remove an owned workdir, allowing short Windows sharing delays to clear.
 
-    A client that just ended or an antivirus can hold the folder for a moment, and the answer is already here.
+    A client that just ended or an antivirus can hold the folder for a moment, and the answer is already here. When it holds
+    the folder for longer, the answer still goes on, and the folder is removed when the program ends.
     """
     directory = tempfile.TemporaryDirectory(prefix=prefix)
     try:
@@ -36,8 +40,11 @@ def temporary_workdir(*, prefix):
                 break
             except OSError as exc:
                 remaining = deadline - time.monotonic()
-                if os.name != "nt" or getattr(exc, "winerror", None) not in _BUSY_FOLDER or remaining <= 0:
+                if os.name != "nt" or getattr(exc, "winerror", None) not in _BUSY_FOLDER:
                     raise
+                if remaining <= 0:
+                    atexit.register(shutil.rmtree, directory.name, ignore_errors=True)
+                    break
                 time.sleep(min(0.05, remaining))
 
 
@@ -151,8 +158,10 @@ def _timed_out(label, budget, data) -> ProviderError:
 
 
 def capture(argv, cwd, data, reader, deadline, *, label="Claude Code", exit_error=None, include_stderr=False,
-            env=None, resource_limits=None):
+            env=None, resource_limits=None, diagnose=None):
     """Bound both pipes without storing provider diagnostics, prompts or transcripts.
+
+    `diagnose(code, text)` turns the end of the error output of a client that failed into the error to raise. The text is not kept.
 
     A timeout carries, for display only, the deadline it waited (``timeout_seconds``) and whether the call sent
     input (``timeout_stage``: ``request``) or was a check such as ``login status`` or ``--version`` (``check``).
@@ -161,8 +170,14 @@ def capture(argv, cwd, data, reader, deadline, *, label="Claude Code", exit_erro
     if budget == 0:
         raise _timed_out(label, budget, data)
     with owned_process(argv, cwd=cwd, env=env, resource_limits=resource_limits, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT if include_stderr else subprocess.DEVNULL) as process:
-        done = Queue()
+                       stderr=subprocess.STDOUT if include_stderr else subprocess.PIPE if diagnose else subprocess.DEVNULL) as process:
+        done, diagnostics = Queue(), bytearray()
+
+        def listen():
+            with suppress(OSError, ValueError):
+                while part := process.stderr.read1(8192):
+                    diagnostics.extend(part)
+                    del diagnostics[:-_DIAGNOSTIC_BYTES]
 
         def read():
             try:
@@ -180,6 +195,9 @@ def capture(argv, cwd, data, reader, deadline, *, label="Claude Code", exit_erro
 
         Thread(target=read, daemon=True).start()
         Thread(target=write, daemon=True).start()
+        listener = Thread(target=listen, daemon=True) if diagnose else None
+        if listener is not None:
+            listener.start()
         value = None
         wrote = False
         try:
@@ -196,6 +214,9 @@ def capture(argv, cwd, data, reader, deadline, *, label="Claude Code", exit_erro
             raise _timed_out(label, budget, data) from None
         if code and exit_error is not None:
             raise exit_error(code)
+        if code and listener is not None:
+            listener.join(1.0)
+            raise diagnose(code, bytes(diagnostics).decode("utf-8", "replace"))
         if code or not wrote:
             raise ProviderError("provider_error", f"{label} terminou com código {code} ou com entrada interrompida.")
         return value

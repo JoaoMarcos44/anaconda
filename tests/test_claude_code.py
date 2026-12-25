@@ -57,7 +57,7 @@ else:
     assert config["fallbackModel"] == [] and config["switchModelsOnFlag"] is False
     assert config["disableAllHooks"] is True
     assert config["env"]["CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK"] == "1"
-    assert config["env"]["CLAUDE_CODE_MAX_RETRIES"] == "0"
+    assert config["env"]["CLAUDE_CODE_MAX_RETRIES"] == ("2" if scenario == "chat" else "0")  # a formal review makes one request
     model = option("--model")
     prompt = sys.stdin.buffer.read().decode("utf-8")
     with Path(trace).open("a", encoding="utf-8") as recorded:
@@ -307,7 +307,7 @@ def result_event(**fields):
     ([{"type": "assistant", "parent_tool_use_id": "fixture", "message": {"model": MODEL}}], "unexpected_output"),
     ([{"type": "assistant", "message": {"model": MODEL, "content": [{"type": "text", "text": "texto A"}]}},
       result_event(result="texto B")], "integrity_mismatch"),
-    ([{"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}], "rate_limit"),
+    ([{"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}], "usage_limit"),
     ([{"type": "system", "subtype": "init", "model": "different", "tools": []}], "model_mismatch"),
     ([{"type": "system", "subtype": "init", "tools": ["Write"]}], "unexpected_tool"),
     ([{"type": "assistant", "message": {"content": [{"type": "tool_use"}]}}], "unexpected_tool"),
