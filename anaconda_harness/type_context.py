@@ -112,7 +112,8 @@ def types(path, source, name, *, associated=False):
 
 
 def _python(path, source, name):
-    if name not in source:
+    # The parser is slow, and a common word is in hundreds of files that declare no class with it.
+    if not re.search(rf"\bclass[\s\\]++{re.escape(name)}\b", source):
         return []
     try:
         tree = parse_source(source)
