@@ -35,6 +35,7 @@ _MOST_IN_FILE = 20  # a file does not declare one type more often. Text made to 
 _KIND = (r"(?:classes?|class|structs?|estruturas?|tipos?|types?|interfaces?|enums?|traits?|m[oó]dulos?|modules?|records?|registros?|"
          r"protocolos?|protocols?|unions?|typedefs?|clase|classe|klasse|Klasse|estructura|structure|enumera[cç][aã]o)")
 _AFTER_KIND = re.compile(rf"(?i:\b{_KIND})[ \t]+`?([A-Za-z_]\w*)(?:::|\.)?([A-Za-z_]\w*)?`?")
+_BEFORE_KIND = re.compile(r"\b(_*[A-Z]\w+)[ \t]+(?:class|struct|type|interface|enum|trait|record)\b")
 _CAPITAL = re.compile(r"(?<=[\w,;:)`\"'][ \t])(_*[A-Z][A-Za-z0-9_]{2,})(?![\w(]|\.\w|::)")
 # `para que serve config?` names something without saying what it is. It counts only when the scope declares it. After an
 # article the word is an ordinary one: `how does the session expire?` does not ask for a function called `session`. In
@@ -74,6 +75,12 @@ def asked(question):
     known = {scope_lookup.split(name)[1] for name in strong}
     weak = [name for name in dict.fromkeys((*_CAPITAL.findall(question), *implied(question))) if name not in known]
     return strong[:_MAX_NAMES], weak[:_MAX_NAMES]
+
+
+def asked_types(question):
+    """The types that a question names after a word such as `class`, or None. A follow-up with another one needs other sources."""
+    after = [match[2] or match[1] for match in _AFTER_KIND.finditer(question)]
+    return tuple(name for name in (*after, *_BEFORE_KIND.findall(question)) if len(name) > 2) or None
 
 
 def implied(question):

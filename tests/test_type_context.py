@@ -224,3 +224,36 @@ def test_a_question_about_a_longer_noun_keeps_the_files_about_it(tmp_path):
              "app/handling.py": "def handling_of_error(login):\n    return login + 88\n" + filler(".py", 300)}
     found = asked(tmp_path, files, "How does error handling work?")
     assert "app/handling.py" in found.paths and "return login + 88" in found.text
+
+
+def talk(tmp_path, files, *questions):
+    fixture_repository(tmp_path / "repo", files, "Conversa")
+    conversation = Conversation()
+    for question in questions:
+        prompt = conversation._prepare(question, ChatSettings(budget=32_000), GitScope(tmp_path / "repo", ".", tmp_path / "p"))[2]
+        conversation.approved = True
+        conversation.history.append((question, "ok"))
+    return prompt.sources, len(conversation.history)
+
+
+@pytest.mark.parametrize("question", ["o que é a classe Caixa?", "e o que é a struct Caixa?", "what is the Caixa struct?" , "explique `Caixa`"])
+def test_a_follow_up_about_another_type(tmp_path, question):
+    files = {"a.go": "package a\n\nfunc abrir() int {\n\treturn 77\n}\n" + filler(".go"), "z/caixa.go": "package a\n\ntype Caixa struct {\n\tTaxa int\n}\n" + filler(".go")}
+    found, turns = talk(tmp_path, files, "explique `abrir`", question)
+    assert found.paths == ("z/caixa.go",) and "Taxa int" in found.text and turns == 1  # other sources start another conversation
+
+
+def test_a_follow_up_about_nothing_new_keeps_the_sources(tmp_path):
+    files = {"a.go": "package a\n\nfunc abrir() int {\n\treturn 77\n}\n" + filler(".go"), "z/caixa.go": "package a\n\ntype Caixa struct {\n\tTaxa int\n}\n" + filler(".go")}
+    for number, question in enumerate(("que tipo de erro ela dá?", "tem algum módulo grande?", "e a classe Inexistente?", "e `inexistente`?")):
+        (tmp_path / str(number)).mkdir()
+        found, turns = talk(tmp_path / str(number), files, "explique `abrir`", question)
+        assert found.paths == ("a.go",) and "return 77" in found.text and turns == 2
+
+
+@pytest.mark.parametrize("first", ["o que este projeto faz?", "explique `abrir`"])
+def test_a_follow_up_about_a_function_of_a_large_file(tmp_path, first):
+    large = "def fechar_o_dia(caixa):\n    return caixa + 88\n" + "# filler\n" * 14_000
+    files = {"a.py": "def abrir():\n    return 77\n" + filler(".py"), "z.py": large} | {f"m{n}.py": f"def m{n}():\n    return {n}\n" for n in range(9)}
+    found, _ = talk(tmp_path, files, first, "e `fechar_o_dia`?")
+    assert found.paths == ("z.py",) and "return caixa + 88" in found.text and "filler" not in found.text
