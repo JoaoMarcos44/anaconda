@@ -8,7 +8,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from typing import NotRequired, TypedDict
 
-from . import forensics, python_callers, scope_lookup, snapshot
+from . import forensics, name_definitions, python_callers, scope_lookup, snapshot
 from ._syntax.outline import supports_definitions, supports_imports
 from .architecture import _aliases, _module
 from .commands import MAX_QUERY_CHARS, search_selector
@@ -280,17 +280,17 @@ def _source_locations(index, files, query, prefix, requested_path, cache, *, pyt
     locations, methods = defaultdict(list), set()
     qualified = not modules and "::" in query
     missing_key = "import_files_unavailable" if modules else "definition_files_unavailable"
-    gaps = {missing_key: len(eligible.keys() - outlines.keys())}
+    gaps = {missing_key: Counter(eligible.keys() - outlines.keys())}
     if qualified:
         member = query.partition("::")[2]
-        gaps["methods_without_owner"] = 0
+        gaps["methods_without_owner"] = ownerless = Counter()
     for path, info in outlines.items():
         for span in info.get("imports" if modules else "spans", ()):
             name = span["module" if modules else "name"]
             if qualified:
                 if not span.get("owner"):
                     if span["kind"] == "method" and (name.startswith(member) if prefix else name == member):
-                        gaps["methods_without_owner"] += 1
+                        ownerless[path] += 1
                     continue
                 name = span["owner"] + "::" + name
             elif not modules and path.casefold().endswith(".py") and span["kind"] == "method":
@@ -299,10 +299,43 @@ def _source_locations(index, files, query, prefix, requested_path, cache, *, pyt
                     methods.add(f"{span['owner']}::{name}")
                 continue
             if (name.startswith(query) if prefix else name == query):
-                locations[path, span.get("name_line", span["line"])].append(name if modules else span["kind"])
+                line = span.get("name_line", span["line"])
+                if not modules and "name_line" not in span and path in files:
+                    line = _name_line(files[path], line, span["name"])
+                locations[path, line].append(name if modules else span["kind"])
     if methods:
         gaps["qualified_methods"] = sorted(methods)[:MAX_RESULTS]
     return locations, gaps
+
+
+def _name_line(source, line, name):
+    """The line with the name. A C function often has its type on the line above."""
+    lines = physical_lines(source)
+    return next((n for n in range(line, min(line + 6, len(lines) + 1)) if name in lines[n - 1]), line)
+
+
+def _gap_counts(gaps):
+    return {key: sum(value.values()) if isinstance(value, Counter) else value for key, value in gaps.items()}
+
+
+def _whole_scope_definitions(index, files, captured, query, prefix, requested_path, locations, gaps):
+    """Add the declarations that the grammars did not see to `locations`: outside the capture or without a grammar."""
+    if index.source_batch is not None:
+        return None
+    found = name_definitions.find(index, query, prefix=prefix, path=requested_path)
+    answered = {path for path, _ in locations}
+    for (path, line), kinds in found.locations.items():
+        # Python files of the capture were parsed already. A file that was withheld there stays out.
+        if (path not in captured or path in files and path not in answered and not path.casefold().endswith(".py")) and (
+                len(path) <= MAX_PATH_CHARS and _safe_path(path)):
+            locations[path, line] += kinds
+            files[path] = found.texts[path]
+            gaps.get("methods_without_owner", Counter()).pop(path, None)
+    if found.complete:  # The grammars are optional, and this reader answers for its languages without them.
+        missing = gaps["definition_files_unavailable"]
+        for path in [path for path in missing if name_definitions.understood(path)]:
+            del missing[path]
+    return found
 
 
 def _whole_scope_callers(index, paths, query, prefix, requested_path):
@@ -417,7 +450,7 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         paths.sort(key=lambda path: (path != requested_path, direction == "imports" and not supports_imports(path),
                                      rounds[path]))
     incoming = direction == "callers"
-    calls = whole = None
+    calls = whole = declared = None
     exceeded = scope_lookup.exceeds_capture(index, paths)
     if incoming and exceeded:
         calls = whole = _whole_scope_callers(index, paths, query, prefix, requested_path)
@@ -473,6 +506,10 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
             locations, gaps = _source_locations(index, files, query, prefix, requested_path, cache, trees=trees)
             for p, n in matched:
                 locations[p, definitions[p, n].lineno].append("function")
+            declared = _whole_scope_definitions(index, files, batch.files.keys() | large.keys(), query, prefix, requested_path,
+                                                locations, gaps)
+            withheld += len(declared.withheld - batch.files.keys() - large.keys()) if declared else 0
+            lines_by_path.update({path: physical_lines(files[path]) for path, _ in locations if path not in lines_by_path})
             candidates = {key: {"lexical": 0, "relations": set()} for key in locations}
         elif incoming:
             view = python_callers.Files(files, trees, definitions, bindings, imports)
@@ -563,11 +600,19 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
                            "target_path": dest, "target_line": dest_line}
                           for src, src_line, dest, dest_line in relations],
         })
+    whole_names = False
     if whole is None:
         skipped = dict(batch.skipped)
         # A caller search reads Python only, and every file of it.
         eligible, read = len(index.entries) + len(large), len(batch.files) + len(large)
         unread = len(index.entries) - path_limit - privacy_path - len(batch.files)
+        if declared is not None and declared.complete and not declared.others - batch.files.keys():
+            # Every file that writes the name was read, whatever the limits of the capture.
+            entries = name_definitions.readable(index)
+            large = entries.keys() - index.entries.keys()
+            skipped = {reason: n for reason, n in skipped.items() if reason not in {"file_limit", "total_size"}}
+            eligible, read, unread = len(entries), len(entries) - path_limit - privacy_path, 0
+            whole_names = True
     else:
         skipped = Counter(index.skipped) + Counter(whole.sources.skipped.values())
         path_limit, privacy_path = (sum(p.casefold().endswith(".py") for p in group) for group in (
@@ -581,7 +626,7 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
             del skipped["file_size"]
     coverage = {
         "eligible_files": eligible, "read_files": read,
-        "searchable_files": len(files) if whole is None else read - withheld, "withheld_files": withheld,
+        "searchable_files": len(files) if whole is None and not whole_names else read - withheld, "withheld_files": withheld,
         "privacy_path": privacy_path, "path_limit": path_limit, "unread_files": unread,
         "searchable_python": sum(path.casefold().endswith(".py") for path in files) if whole is None else read - withheld,
         "searchable_other": sum(not path.casefold().endswith(".py") for path in files),
@@ -593,7 +638,7 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         "skipped": dict(sorted(skipped.items())),
     }
     if direction == "imports":
-        coverage.update(matched_imports=sum(map(len, locations.values())), **gaps)
+        coverage.update(matched_imports=sum(map(len, locations.values())), **_gap_counts(gaps))
     elif direction:
         coverage.update(matched_functions=len(matched), unrelated_calls=unrelated)
     if index.language_filter:
@@ -603,7 +648,9 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     if direction == "defs":
         coverage.update(matched_functions=sum(kind in {"function", "method"} for kinds in locations.values()
                                                for kind in kinds),
-                        matched_declarations=sum(map(len, locations.values())), **gaps)
+                        matched_declarations=sum(map(len, locations.values())), **_gap_counts(gaps))
+        if declared is not None and declared.methods and not locations:
+            coverage["qualified_methods"] = sorted(declared.methods.union(coverage.get("qualified_methods", ())))[:MAX_RESULTS]
     uses = None
     if incoming and not matched and not prefix and requested_path is None and index.source_batch is None:
         from . import name_uses  # lazy: it reads the definitions of every language

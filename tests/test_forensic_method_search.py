@@ -79,7 +79,7 @@ def test_same_line_owners_remain_separate_and_visible_in_markdown(tmp_path):
         assert retrieval.search_index(index, "defs:" + query)["coverage"]["matched_declarations"] == count
 
 
-@pytest.mark.parametrize("bad", ["::valor", "Conta::", "A::B::x", "A.B::x", "A*::x", "A::x*y", "A::**"])
+@pytest.mark.parametrize("bad", ["::valor", "Conta::", "A*::x", "A::x*y", "A::**", "A::1x", "a b::x"])
 def test_member_syntax_does_not_change_invalid_selectors(bad):
     with pytest.raises(ValueError):
         search_selector("defs:" + bad)

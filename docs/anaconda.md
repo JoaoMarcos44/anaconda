@@ -172,6 +172,8 @@ Você pode omitir `AUDIT_ID` para usar a auditoria ativa após um envio ou uma r
 Sem análise ativa nem caso selecionado, o console usa a análise mais recente do escopo
 atual em `/achados`, `/relatorio`, `/evidencias`, `/critico`, `/tokens`, `/comparar`,
 `/vinculos`, `/integridade` e `/exportar`, e informa qual foi.
+No terminal, `/evidencias`, `/critico`, `/comparar` e `/tokens` mostram a citação primeiro, com IDs curtos, e deixam os
+selos SHA-256 para `/integridade` e `/exportar`. Em um pipe ou arquivo, a saída continua com todos os campos.
 Para escolher outra, copie o ID exibido em `/historico` e use `/achados AUDIT_ID`.
 O console aceita o formato abreviado, como `audit_1a2b3c4d…`, com ou sem reticências,
 quando ele identifica uma única análise no diretório autorizado.
@@ -247,6 +249,7 @@ Um arquivo maior que o limite de leitura ou que o orçamento também pode respon
 
 - A pergunta sobre uma função envia só o recorte dela, em arquivos de até 256 KiB. O arquivo inteiro é analisado localmente e continua fora do prompt.
 - As funções são reconhecidas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift e Ruby. Em C, C++, C#, PHP, Kotlin, Swift e Ruby vão a definição inteira e as sobrecargas do arquivo citado, sem análise de dependências. Nas demais linguagens, a pergunta usa os arquivos inteiros que couberem.
+- A pergunta sobre uma função declarada dentro de outra envia a função que a contém e avisa disso.
 - A pergunta sobre o arquivo, como `Explique src/loja.py`, envia uma visão geral: imports, constantes, cabeçalhos de classe e todas as assinaturas. As funções ligadas à pergunta e as mais curtas entram inteiras enquanto couberem.
 - Um arquivo escolhido em `/escopo` usa o orçamento inteiro, como um arquivo citado na pergunta.
 

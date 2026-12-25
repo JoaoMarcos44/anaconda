@@ -4,7 +4,7 @@ import json
 import pytest
 
 from anaconda_harness import providers
-from anaconda_harness import cli, conversation, retrieval, scope_lookup, snapshot, terminal
+from anaconda_harness import cli, conversation, name_definitions, retrieval, scope_lookup, snapshot, terminal
 from anaconda_harness.experiment_data import fixture_repository
 
 
@@ -36,6 +36,7 @@ def limit_files_to(monkeypatch, size):
     """Files above `size` are neither captured nor searched as large files."""
     monkeypatch.setattr(snapshot, "MAX_FILE_BYTES", size)
     monkeypatch.setattr(scope_lookup, "MAX_EXCERPT_FILE_BYTES", size)
+    monkeypatch.setattr(name_definitions, "MAX_FILE_BYTES", size)
 
 
 @pytest.fixture

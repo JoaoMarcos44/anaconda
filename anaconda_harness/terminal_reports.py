@@ -287,7 +287,7 @@ def _method(row: dict) -> str:
             return "local source analysis"
         number = len(row.get("rule_ids") or RULES)
         return f"local ({_count(number, 'rule', 'rules')})"
-    return f"{_MODEL_SERVICES.get(row.get('provider'), _safe(row.get('provider')))} · {_safe(row.get('model'))}"
+    return f"{tr(_MODEL_SERVICES.get(row.get('provider'), _safe(row.get('provider'))))} · {_safe(row.get('model'))}"
 
 
 def _fit_tail(text: str, room: int) -> str:
@@ -618,6 +618,8 @@ def _search_function_hint(found: dict, query: str, one_shot: bool) -> Line | Non
                         else f"There are methods with this name: {listed}. Use /search defs:{first} to see one.", "muted")
         if found.get("direction") == "defs":
             return Line("No matching declaration was identified in this batch.", "muted")
+        if found.get("direction") == "calls" and not coverage["searchable_python"]:
+            return Line("calls: follows Python functions. In other languages, use callers:NAME for the uses of a function.", "muted")
         return Line("No matching module function was identified in this batch.", "muted")
     selector = query.partition(":")[2].strip()
     if count > 1 and not selector.endswith("*") and "@" not in selector:
