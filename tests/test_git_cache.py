@@ -221,3 +221,21 @@ def test_a_history_that_enters_git_is_refused_at_once(repo, started, monkeypatch
             policy.policy_for(data, repo)  # still in the commit
         git(repo, "commit", "-qm", "sem banco")
         assert policy.policy_for(data, repo) == first
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_a_branch_that_is_another_name_for_one_is_never_old(repo, packed):
+    """`main` as an alias of `master`: a commit only writes the file of `master`."""
+    branch = git(repo, "symbolic-ref", "--short", "HEAD")
+    git(repo, "symbolic-ref", "refs/heads/apelido", f"refs/heads/{branch}")
+    git(repo, "symbolic-ref", "HEAD", "refs/heads/apelido")
+    if packed:
+        git(repo, "pack-refs", "--all")
+    settle(repo)
+    cache = git_cache.GitCache()
+    with git_cache.during(cache):
+        assert "sum(itens)" in read(repo)[1]["loja/caixa.py"]
+    (repo / "loja/caixa.py").write_text("def total(itens):\n    return 77\n", encoding="utf-8", newline="\n")
+    git(repo, "commit", "-qam", "novo")
+    with git_cache.during(cache):
+        assert read(repo)[0].commit == git(repo, "rev-parse", "HEAD") and "return 77" in read(repo)[1]["loja/caixa.py"]
