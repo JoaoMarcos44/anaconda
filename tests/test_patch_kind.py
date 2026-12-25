@@ -23,6 +23,44 @@ def test_the_kind_of_a_request(request_text, kind):
     assert patch_kind.of(request_text) == kind
 
 
+# Words such as `formate`, `divida`, `limpe` and `mais rápido` also ask for something else at run time. Each of these needs a test that fails first.
+OTHER_BEHAVIOR = [
+    "formate o preço com duas casas", "formate a data como dd/mm/aaaa", "format the date as ISO 8601", "divida o total pelo número de parcelas", "divida a lista em páginas de 20", "split the csv on semicolons", "limpe os espaços do nome antes de salvar",
+    "limpe o cache quando o usuário sair", "clean up temp files on exit", "extraia o domínio do e-mail", "extract the title from the html", "simplifique a senha: exija só 8 caracteres", "otimize o desconto para clientes antigos", "deixe a mensagem mais clara",
+    "deduplicate the results", "filtre os comentários vazios", "adicione comentários aos pedidos", "ignore comentários no parser", "relate imports não usados", "add caching for better performance", "make it faster by caching for 5 minutes",
+    "adicione type hints e valide os argumentos", "otimize total() para não ler o arquivo duas vezes e trate lista vazia", "melhore a performance e corte pedidos duplicados", "deixe o login mais rápido e bloqueie após 3 tentativas",
+    "refatore ler() para validar o caminho", "refatore login() e bloqueie 3 tentativas", "simplifique total() e pare de usar o frete", "otimize total(), mas arredonde para baixo", "make the function async", "adicione docstrings; troque o cálculo",
+    "escreva testes e trate lista vazia", "write tests and handle empty input", "adicione testes; valide o e-mail", "adicione testes para total() e impeça valores negativos", "adicione testes para total(). Some o frete também.",
+    "aumente a cobertura do plano para 3 meses", "adicione cobertura para clientes do exterior", "teste se o usuário é admin antes de apagar", "teste o e-mail antes de salvar e recuse inválidos", "adicione um teste de conexão ao iniciar",
+]
+SAME_BEHAVIOR = [
+    "refatore a classe Pedido", "refatore src/a.py", "refatore total() para usar um dicionário", "refatore total() e soma()", "simplifique a lógica de ler()", "melhore a legibilidade de parse()", "extraia a validação para uma função",
+    "divida essa função em funções menores", "remova imports não usados", "remova duplicação em a.py", "adicione type hints em src/a.py", "torne essa função mais rápida", "refatore total() sem mudar o comportamento", "limpe esse código, por favor",
+    "please refactor this module", "você pode simplificar essa função?", "speed up parse()", "documente `total`", "adicione testes e docstrings",
+]
+
+
+@pytest.mark.parametrize("request_text", OTHER_BEHAVIOR)
+def test_another_behavior_needs_a_test_that_fails_first(request_text):
+    assert patch_kind.of(request_text) == CHANGE
+
+
+@pytest.mark.parametrize("request_text", SAME_BEHAVIOR)
+def test_a_request_that_keeps_the_behavior(request_text):
+    assert patch_kind.of(request_text) == SAME
+
+
+@pytest.mark.parametrize("request_text", ["cubra parse com testes", "adicione testes de integração", "crie testes de regressão para parse()", "write tests for src/a.py", "por favor, adicione mais testes para a função ler()", "teste `total` com testes unitários"])
+def test_a_request_only_for_tests(request_text):
+    assert patch_kind.of(request_text) == TESTS
+
+
+def test_a_test_that_passes_before_the_patch_proves_no_other_behavior(project, monkeypatch):
+    prepared, result = proposed(project, monkeypatch, "formate o desconto com duas casas", change("return round(v - v * p / 100, 2)") + NOW)
+    assert "(RED)" in prepared.prompt and "keeps the current behavior" not in prepared.prompt
+    assert reviewed(project, result.patch_id)[0] == ["teste novo não falha na base (sem RED)"]
+
+
 def test_only_documents():
     assert patch_kind.of("corrija o texto", ("README.md", "docs/uso.md")) == DOCUMENTS and patch_kind.of("corrija", ("README.md", "a.py")) == CHANGE
 
