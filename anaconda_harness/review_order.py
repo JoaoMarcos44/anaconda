@@ -54,7 +54,7 @@ _MARKUP = frozenset({".html", ".htm", ".css", ".scss", ".sass", ".less", ".svg",
 
 
 def _folders(path):
-    return {part.casefold() for part in PurePosixPath(path).parts[:-1]}
+    return set(path.casefold().split("/")[:-1])
 
 
 def _own_names(paths):
