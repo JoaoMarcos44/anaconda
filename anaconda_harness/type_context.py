@@ -39,11 +39,19 @@ _CAPITAL = re.compile(r"(?<=[\w,;:)`\"'][ \t])(_*[A-Z][A-Za-z0-9_]{2,})(?![\w(]|
 # `para que serve config?` names something without saying what it is. It counts only when the scope declares it. After an
 # article the word is an ordinary one: `how does the session expire?` does not ask for a function called `session`. In
 # Portuguese and Spanish the article also goes before a name (`como funciona o fechar?`), so there the word must end the phrase.
-_IMPLIED = re.compile(r"(?i:\b(?:(?:what[ \t]+(?:is|does)|how[ \t]+does|explain|describe)[ \t]+(?!(?:the|an?)\b)|"
-                      r"(?:o[ \t]+que[ \t]+(?:faz|[eé])|para[ \t]+que[ \t]+serve|como[ \t]+funciona|explique|explica|descreva|detalhe|"
+# Neither does the first word of a longer noun: `how does error handling work?` is not about a function called `error`.
+_NAME = r"([A-Za-z_]\w{2,})(?![\w(/]|\.\w|::)"
+_ENDS = r"(?=[ \t]*(?:[^\w \t]|$)|[ \t]+(?:and|or|in|from|for|to|with|when|if|on|at|by|that|which|used|called|please|step|again|here|\w+ly|" \
+        r"e|ou|em|n[ao]s?|numa?|com|quando|se|para|por|que|ao|aqui|mesmo|passo|\w+mente|y|o|en|con|cuando|si|aqu[ií])\b)"
+_NOUN = r"(?![ \t]+(?!(?:\w+ly|also|even|still|implement|reference|mention|increment|decrement)\b)(?:\w+(?:ing|ments?|tions?|sions?|ness|ity|ance|ence)|" \
+        r"\w+[ \t]+(?:do|works?|mean|behave|fail|happen|get|look|flow|go|run|change|start|end|differ|relate|interact))\b)"
+_FUNCTION = r"(?:fun[cç][aã]o|m[eé]todo|rotina|function|method|routine|funci[oó]n)"
+_IMPLIED = re.compile(rf"(?i:\b(?:what|how)[ \t]+does[ \t]+(?!(?:the|an?)\b){_NAME}{_NOUN}|"
+                      rf"\b(?:what[ \t]+is|explain|describe)[ \t]+(?!(?:the|an?)\b){_NAME}{_ENDS}|"
+                      r"\b(?:o[ \t]+que[ \t]+(?:faz|[eé])|para[ \t]+que[ \t]+serve|como[ \t]+funciona|explique|explica|descreva|detalhe|"
                       r"qu[eé][ \t]+(?:es|hace)|para[ \t]+qu[eé][ \t]+sirve)[ \t]+"
-                      r"(?:(?!(?:os?|as?|uma?|el|las?|una?)\b)|(?:os?|as?|uma?|el|las?|una?)[ \t]+(?=\w+[ \t]*(?:[^\w \t]|$)))))"
-                      r"([A-Za-z_]\w{2,})(?![\w(/]|\.\w|::)")
+                      rf"(?:(?!(?:os?|as?|uma?|el|las?|una?)\b)|(?:os?|as?|uma?|el|las?|una?)[ \t]+(?=\w+[ \t]*(?:[^\w \t]|$))){_NAME}{_ENDS}|"
+                      rf"\b{_FUNCTION}[ \t]+(?!(?:que|para|com|d[aeo]s?|that|which|with|from|for|does|and)\b){_NAME}|\bthe[ \t]+{_NAME}(?=[ \t]+(?:function|method|routine)\b))")
 _NOTE = r"//|/\*|\*|#(?![ \t]*(?:include|define|if|endif|else|pragma)\b|\[)"
 _COMMENT = re.compile(rf"[ \t]*(?:{_NOTE}|@Override\b)")
 _ABOVE = re.compile(rf"[ \t]*(?:{_NOTE}|#\[|@[A-Za-z]|\[[A-Za-z])")  # comments, attributes and annotations
@@ -70,7 +78,7 @@ def asked(question):
 
 def implied(question):
     """The bare word that a question asks about, as in `explique fechar`."""
-    return tuple(dict.fromkeys(_IMPLIED.findall(question)))[:2]
+    return tuple(dict.fromkeys(match[match.lastindex] for match in _IMPLIED.finditer(question)))[:2]
 
 
 def implied_function(index, _names, question):

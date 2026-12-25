@@ -204,3 +204,23 @@ def test_only_a_file_that_declares_the_class_is_parsed(monkeypatch):
     for source in ("class caixa: pass\n", "class\tcaixa(A): pass\n", "class \\\n  caixa: pass\n", "if 1:\n    class  caixa[T]: pass\n"):
         assert [item.name for item in type_context.types("a.py", source, "caixa")] == ["caixa"]
     assert len(parsed) == 4
+
+
+@pytest.mark.parametrize("question", ["How does error handling work?", "Explain error validation", "What is error management?", "what does error parsing do?",
+                                      "how does error storage work?", "Explique error handling", "O que é error matching?", "explique error do login"])
+def test_the_first_word_of_a_longer_noun_is_not_a_function(question):
+    assert type_context.implied(question) == ()
+
+
+@pytest.mark.parametrize("question", ["what does error return?", "how does error handle a login?", "how does error actually work?", "what does error implement?",
+                                      "explain error and login", "what is error used for?", "explique error por favor", "o que faz error com um login?",
+                                      "o que faz a função error?", "what does the error function do?"])
+def test_a_name_with_more_of_the_question_after_it(question):
+    assert type_context.implied(question)[0] == "error"
+
+
+def test_a_question_about_a_longer_noun_keeps_the_files_about_it(tmp_path):
+    files = {"tests/client.py": "def error():\n    return 77\n" + filler(".py"),
+             "app/handling.py": "def handling_of_error(login):\n    return login + 88\n" + filler(".py", 300)}
+    found = asked(tmp_path, files, "How does error handling work?")
+    assert "app/handling.py" in found.paths and "return login + 88" in found.text
