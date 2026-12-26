@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import patch_kind, prompt_privacy, review
 from .review_answer import parsed, strictly_parsed
-from .privacy import privacy_flags
+from .privacy import privacy_flags, sensitive_fragment
 from .python_bindings import physical_lines
 
 
@@ -78,13 +78,55 @@ class SensitivePatch(ValueError):
         super().__init__(self.reason)
 
 
+def _fragment_paths(line: str) -> tuple[str, str]:
+    from .patching import _git_path
+
+    try:
+        path = _git_path(line)
+    except ValueError:
+        # Renames and quoted headers are still rejected by patch validation. Inspect both suffixes
+        # before retaining that rejection. These names are never used to access the filesystem.
+        names = line[len("diff --git "):].replace('"', "")
+        before, _, after = names.partition(" b/")
+        return before.removeprefix("a/"), after or "proposta.txt"
+    return path, path
+
+
+def _private_changes(lines: list[str]) -> bool:
+    """Check each side separately so a removed line cannot split a continued command in the proposal."""
+    before, after = [], []
+    header = True
+    original = proposed = "proposta.txt"
+    for line in lines:
+        if line.startswith("diff --git "):
+            if sensitive_fragment(original, "\n".join(before)) or sensitive_fragment(proposed, "\n".join(after)):
+                return True
+            original, proposed = _fragment_paths(line)
+            before, after = [], []
+            header = True
+        elif header and line.startswith(("--- ", "+++ ")):
+            continue
+        elif line.startswith("@@"):
+            header = False
+            # Never join a continuation to code across a gap in the file.
+            before.append("")
+            after.append("")
+        elif line.startswith(("-", "+", " ")):
+            if line[0] != "+":
+                before.append(line[1:])
+            if line[0] != "-":
+                after.append(line[1:])
+    return sensitive_fragment(original, "\n".join(before)) or sensitive_fragment(proposed, "\n".join(after))
+
+
 def sensitive_diff(diff: str) -> bool:
-    """Check both old and new lines, including content that a rejected patch would otherwise record."""
+    """Include headers and malformed lines, since even a rejected proposal could otherwise be recorded."""
     if not diff:
         return False
-    lines = (line[1:] if line.startswith(("+", "-", " ")) else line for line in diff.splitlines())
-    body = "\n".join(lines)
-    return bool(privacy_flags({"proposta.txt": body}) or prompt_privacy.sensitive_literal(body))
+    lines = diff.splitlines()
+    body = "\n".join(line[1:] if line.startswith(("+", "-", " ")) else line for line in lines)
+    return bool(privacy_flags({"proposta.txt": body}) or prompt_privacy.sensitive_literal(body)
+                or _private_changes(lines))
 
 
 def build_request(request: str, target_files: dict[str, str], neighbors: dict[str, str], mapping: str,

@@ -535,6 +535,20 @@ def sensitive_literal(text: str) -> bool:
     return any(_has_literal(form) for form in _inspection_forms(text))
 
 
+def _environment_reference(text: str, start: int) -> bool:
+    """A complete quoted reference to a named credential, only in proposed code."""
+    match = commands.VARIABLE.match(text, start)
+    if not match or text[start] != '"':
+        return False
+    end = match.end()
+    if text.startswith("'", end):  # withEnv(['DB_PASSWORD="$TOKEN"'])
+        end += 1
+    if end < len(text) and not (text[end].isspace() or text[end] in ",;)]}"):
+        return False
+    name = match[0][1:-1].strip("$%{}").rpartition(":")[2]
+    return name.isupper() and _field_name(name)
+
+
 def _has_literal(text: str) -> bool:
     if _identifiable(text):
         return True
@@ -543,7 +557,7 @@ def _has_literal(text: str) -> bool:
         if start == len(text) or not (text[start].isdecimal() or text[start] in "\"'\x60"):
             continue
         name = match["name"] or match["flag"]
-        if _field_name(name) and _literal(text, start):
+        if _field_name(name) and _literal(text, start) and not _environment_reference(text, start):
             return True
     return False
 

@@ -147,7 +147,7 @@ _PLACEHOLDER_PART = re.compile(
 )
 _REPEATED_TOKEN = re.compile(r"(?:^|[-_])([A-Za-z0-9])\1{7,}$", re.IGNORECASE)
 _MASK = re.compile(r"[xX*#_.…-]{3,}\Z")
-_REFERENCE = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^{}]+\}|\$\([^()]+\)|![A-Za-z_][A-Za-z0-9_]*!|"
+_REFERENCE = re.compile(r"(?:\$(?:(?i:env):)?[A-Za-z_][A-Za-z0-9_]*|\$\{[^{}]+\}|\$\([^()]+\)|![A-Za-z_][A-Za-z0-9_]*!|"
                         r"\$?\{\{[^{}]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%|<[^<>]+>)\Z")
 _SENSITIVE_SUFFIXES = (
     "password", "passwd", "token", "apikey", "secret", "secretkey", "privatekey",
@@ -480,3 +480,48 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
         if len(flags) == previous and (rule := _config_flag(path, source)):
             flags.append({"path": shown, "line": None, "rule": rule})
     return flags
+
+
+# A patch hunk can start inside a configuration object or stop in the middle of a credential list.
+# Locate list boundaries only. The normal parser still interprets the keys, values and nested objects.
+_CONFIG_STRING = r"""(?<!\\)(?:"(?:[^"\\\r\n]++|\\.)*+"|'[^'\r\n]*+')"""
+_ARRAY_FIELD = re.compile(rf"(?<![\w-])(?P<key>{_CONFIG_STRING}|[A-Za-z_][\w.-]{{0,127}})[ \t]*[:=]\s*\[")
+_ARRAY_TOKENS = re.compile(rf"{_CONFIG_STRING}|#[^\r\n]*|[\[\]]")
+
+
+def sensitive_fragment(path: str, text: str) -> bool:
+    """An incomplete JSON or TOML hunk is not by itself a privacy warning."""
+    flags = privacy_flags({path: text})
+    if not flags or flags[0]["rule"] != INVALID_CONFIGURATION_RULE:
+        return bool(flags)
+    position = 0
+    while field := _ARRAY_FIELD.search(text, position):
+        position = field.end()
+        name = field["key"].strip("'")
+        if name.startswith('"'):
+            try:
+                name = json.loads(name)
+            except ValueError:
+                continue
+        if not credential_name(name):
+            continue
+        depth = 1
+        for token in _ARRAY_TOKENS.finditer(text, position):
+            if token[0] == "[":
+                depth += 1
+            elif token[0] == "]":
+                depth -= 1
+                if not depth:
+                    position = token.end()
+                    break
+        if depth:
+            position = len(text)
+        assignment = text[field.start():position]
+        if depth:
+            # Close only the local inspection copy. Never complete missing data or change the proposal.
+            assignment = assignment.rstrip().removesuffix(",") + "]" * depth
+        if path.casefold().endswith(".json"):
+            assignment = "{" + assignment + "}"
+        if _config_flag(path, assignment):
+            return True
+    return False

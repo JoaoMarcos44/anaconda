@@ -1,6 +1,7 @@
 """Check patch prompts and output contracts using a fake transport."""
 import dataclasses
 import json
+from uuid import uuid4
 
 import pytest
 
@@ -99,7 +100,6 @@ def test_privacy_gate(change):
 
 @pytest.mark.parametrize("command", ["docker login -p {}", "curl -u dev:{}", "redis-cli -a {}"])
 def test_literal_command_does_not_reach_a_review_or_a_second_proposal(command):
-    from uuid import uuid4
     marker = uuid4().hex
     script = command.format(marker)
     with pytest.raises(ValueError, match="privacidade") as error:
@@ -130,6 +130,113 @@ def test_sensitive_diff_cannot_be_saved_or_used_for_a_repair(content):
         extract_response(json.dumps({**FIELDS, "patch": diff}))
     with pytest.raises(ValueError, match="privacidade"):
         _request(repair_diff=diff)
+
+
+def _change(path, before, after):
+    return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+            f"@@ -1 +1 @@\n-{before}\n+{after}\n")
+
+
+@pytest.mark.parametrize("path, template", [
+    ("deploy.sh", "DB_PASSWORD={}"), ("config/app.yaml", "password: {}"),
+    ("infra/Dockerfile", "ENV DB_PASSWORD={}"), ("config.properties", "svc.token={}"),
+    (".env", "API_KEY={}"), ("bin/do setup.cmd", "SET DB_PASSWORD={}"),
+    ("project.ini", "secret={}"), ("Jenkinsfile", "withEnv(['DB_PASSWORD={}'])"),
+    ("deploy.fish", "set -gx DB_PASSWORD {}"), ("Makefile", "SECRET:={}"),
+])
+@pytest.mark.parametrize("removed", [True, False])
+def test_diff_keeps_each_file_syntax_before_saving_and_repairing(path, template, removed):
+    marker = "Synthetic" + uuid4().hex
+    value = template.format(marker)
+    before, after = (value, "# removed") if removed else ("# old", value)
+    diff = DIFF + _change(path, before, after).replace("\n", "\r\n")
+    with pytest.raises(patch_prompt.SensitivePatch) as error:
+        extract_response(json.dumps({**FIELDS, "patch": diff}))
+    assert marker not in str(error.value)
+    with pytest.raises(ValueError, match="privacidade") as error:
+        _request(repair_diff=diff)
+    assert marker not in str(error.value)
+
+
+@pytest.mark.parametrize("body", [
+    " docker login \\\n-    -p <redacted>\n+    -p {}",
+    "-docker login \\\n+docker run \\\n     -p {}",
+])
+def test_a_change_cannot_split_a_login_from_its_password(body):
+    diff = ("diff --git a/run.sh b/run.sh\n--- a/run.sh\n+++ b/run.sh\n"
+            "@@ -1,2 +1,2 @@\n" + body.format(uuid4().hex) + "\n")
+    assert patch_prompt.sensitive_diff(diff)
+
+
+@pytest.mark.parametrize("path, line", [
+    ("demo.py", "token = tokenizer.next()"), ("run.sh", "DB_PASSWORD=$PASS"),
+    ("Jenkinsfile", 'withEnv([\'DB_PASSWORD="$TOKEN"\'])'), ("login.ps1", 'API_KEY="$ENV:API_KEY"'),
+    ("deployment.yml", "password: $" + "{{ secrets.PASS }}"), ("Makefile", "SECRET=$(LOCAL_SECRET)"),
+    ("config.json", '  "label": "docs",'), ("settings.toml", "  4, 5, 6]"),
+    ("postgres.cmd", "set DB_PASSWORD=%PASS%"), ("ci/Dockerfile", "ENV DB_PASSWORD=$PASS"),
+])
+def test_diff_fragments_are_not_mistaken_for_complete_configurations_or_credentials(path, line):
+    diff = _change(path, "", line)
+    assert extract_response(json.dumps({**FIELDS, "patch": diff})).patch == diff
+    assert _request(repair_diff=diff).endswith(diff)
+
+
+@pytest.mark.parametrize("header, removed", [
+    ("diff --git a/run.sh b/output.py", True), ("diff --git a/old.py b/run.sh", False),
+    ('diff --git "a/app\\303\\247.sh" "b/app\\303\\247.sh"', False),
+])
+def test_even_a_refused_header_cannot_store_a_literal_in_either_script(header, removed):
+    assignment = "SECRET=Synthetic" + uuid4().hex
+    before, after = (assignment, "# removed") if removed else ("# old", assignment)
+    lines = f"{header}\n@@ -1 +1 @@\n-{before}\n+{after}\n"
+    assert patch_prompt.sensitive_diff(lines)
+
+
+@pytest.mark.parametrize("value", ['$TOKEN', '$DB_PASSWORD', '$env:DB_PASSWORD', '${API_KEY}', '%PASSWORD%'])
+def test_complete_environment_references_are_allowed_in_proposed_code(value):
+    diff = _change("run.sh", 'API_KEY="$TOKEN"', f'API_KEY="{value}"')
+    assert not patch_prompt.sensitive_diff(diff)
+    assert _request(repair_diff=diff).endswith(diff)
+
+
+@pytest.mark.parametrize("value", ["$Test{}", "$TOKEN-{}", "$TOKEN{}", '$TOKEN"{}', "${PASS}{}", "%PASSWORD%{}"])
+def test_a_dollar_sign_or_reference_must_not_hide_an_attached_value(value):
+    literal = value.replace("{}", uuid4().hex)
+    diff = _change("run.sh", "# old", f'API_KEY="{literal}"')
+    assert patch_prompt.sensitive_diff(diff)
+
+
+@pytest.mark.parametrize("path, lines", [
+    ("settings.json", ['{"auth": {"api_key": ["{}"]}}']),
+    ("settings.json", ['    "DB_PASSWORD": [[', '        false, 1, "{}"', '    ]],']),
+    ("settings.json", [r'    "api_\u006bey": ["$TOKEN", "{}"],']),
+    ("settings.json", ['    "label": "local",', '    "token": ["<redacted>", "{}"],', '  },']),
+    ("settings.json", ['    "services": [', '      {', '        "token": ["{}"]']),
+    ("settings.json", ['  "token": ["{}",']),
+    ("settings.json", ['    "api_key": [[', '       "$DB_PASSWORD", "{}"']),
+    ("settings.toml", ['token = [', '    "{}",']),
+    ("settings.toml", ["[profile]", 'API_KEY = ["{}"]']),
+    ("settings.toml", ["# partial", "token = [[", "    '$TOKEN', '{}',", "]]", "items = ["]),
+])
+@pytest.mark.parametrize("side", ["-", "+"])
+def test_changes_to_config_lists_are_checked_even_in_an_incomplete_document(path, lines, side):
+    marker = uuid4().hex
+    body = "".join(side + line.replace("{}", marker) + "\n" for line in lines)
+    old, new = (0, len(lines)) if side == "+" else (len(lines), 0)
+    diff = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -5,{old} +5,{new} @@\n" + body
+    assert patch_prompt.sensitive_diff(diff)
+    assert not patch_prompt.sensitive_diff(diff.replace(marker, "$DB_PASSWORD"))
+    assert not patch_prompt.sensitive_diff(diff.replace(marker, "<redacted>"))
+
+
+@pytest.mark.parametrize("path, line", [
+    ("config.json", '  "credentials": [{"label": "service"}],'),
+    ("config.json", '  "password": [["$TOKEN", "xxxx"], false, 17],'),
+    ("config.toml", 'credentials = [[{description = "entry"}]]'),
+    ("config.json", '  "names": ["demo", "tenant", "account"],'),
+])
+def test_config_objects_and_partial_lists_without_supplied_values_remain_usable(path, line):
+    assert not patch_prompt.sensitive_diff(_change(path, "", line))
 
 
 def test_a_reference_to_a_parameter_or_environment_variable_can_be_patched():
