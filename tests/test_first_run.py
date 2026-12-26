@@ -11,8 +11,7 @@ from anaconda_harness.review import ProviderError
 def computer(monkeypatch):
     def set_up(*, git=True, npm=True, codex_there=False, windows=False):
         monkeypatch.setattr(executables.shutil, "which", lambda name, *_, **__: f"/bin/{name}" if npm and name == "npm" else None)
-        if windows:
-            monkeypatch.setattr(executables, "os", SimpleNamespace(name="nt", environ={}))
+        monkeypatch.setattr(executables, "os", SimpleNamespace(name="nt" if windows else "posix", environ={}))
         monkeypatch.setattr(codex, "installed_path", lambda: "/bin/codex" if codex_there else None)
         monkeypatch.setattr("anaconda_harness.providers.PROVIDERS", {"codex": SimpleNamespace(name="codex", label="Codex CLI", installed_path=lambda: None),
                                                                     "claude-code": SimpleNamespace(name="claude-code", label="Claude Code", installed_path=lambda: None)})
