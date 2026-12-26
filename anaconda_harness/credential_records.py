@@ -189,6 +189,14 @@ def _possible(text, sensitive):
     return False
 
 
+def contains_setting(item: dict, sensitive) -> bool:
+    """A decoded object may supply a setting in separate fields just like its textual form."""
+    return any(key.casefold() in _VALUES and value not in (None, "", "<redacted>", [], {})
+               for key, value in item.items()) and any(
+        key.casefold() in _LABELS and isinstance(name, str) and sensitive(name) for key, name in item.items()
+    )
+
+
 def values(text, sensitive):
     if "<" in text and ">" in text:
         yield from _markup(text, sensitive)

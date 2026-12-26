@@ -32,6 +32,7 @@ from .ledger_patches import (
     transition_patch as transition_patch,
     verify_patch as verify_patch,
 )
+from .ledger_privacy import check_report
 from .ledger_store import _audit_metadata, _create_tables, _has_table, _json, _missing, _object, _store
 from .privacy import display_path
 from .prompt_privacy import SensitivePrompt
@@ -82,6 +83,7 @@ def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, st
     repository = str(Path(repository).resolve())
     report["repository"] = repository
     report.pop("audit_id", None)
+    check_report(report)
     findings = report.pop("findings")
     if not isinstance(findings, list):
         raise ValueError("findings must be a list")
@@ -256,6 +258,7 @@ def _verified_report(conn, audit_id, metadata):
         raise ValueError("Selo de integridade ausente.")
     verify_seal(report, anchor[0] if anchor is not None else None)
     _check_locations(report)
+    check_report(report)
     return report
 
 

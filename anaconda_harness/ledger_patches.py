@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from review_ledger.models import LedgerError
 
-from . import prompt_privacy
+from . import ledger_privacy, prompt_privacy
 from .integrity import merkle
 from .ledger_store import _create_tables, _has_table, _json, _missing, _now, _store
 
@@ -57,25 +57,7 @@ def _check_payload(value, name: str) -> None:
     if name == "desfechos" and isinstance(value, dict) and isinstance(value.get("diff"), str):
         value = value.copy()
         _check_diff(value.pop("diff"))
-    # Inspect actual fields. JSON delimiters after a question mark can turn a safe question into an apparent value.
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, dict):
-            for field, part in item.items():
-                if isinstance(part, (dict, list)):
-                    # Only the opening delimiter belongs to the parent. Inspect each child in its own context.
-                    operand = ("{" if isinstance(part, dict) else "[") if part else ""
-                else:
-                    operand = "" if part is None else str(part)
-                prompt_privacy.check(f"{field}: {operand}")
-                pending.append(part)
-        elif isinstance(item, list):
-            # A nested argv may separate a flag from a string or a numeric PIN.
-            prompt_privacy.check(" ".join(str(arg) for arg in item if isinstance(arg, (str, int, float))))
-            pending.extend(item)
-        elif isinstance(item, str):
-            prompt_privacy.check(item)
+    ledger_privacy.check_payload(value)
 
 
 def _optional_json(value, name: str):

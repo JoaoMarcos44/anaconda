@@ -392,7 +392,7 @@ def _command_field(line: str) -> bool:
     return False
 
 
-def _setting_name(name: str) -> bool:
+def setting_name(name: str) -> bool:
     return credential_name("".join(unaccented(name).split()), extra=_SETTING_NAMES)
 
 
@@ -403,9 +403,9 @@ def configured_positions(text: str, *, operator: bool = False):
             continue
         if not operator and (_placeholder(value) or value in {"dev", "development", "testing", "local"}):
             continue
-        if any(map(_setting_name, names)):
+        if any(map(setting_name, names)):
             yield position
-    for value, position in credential_records.values(text, _setting_name):
+    for value, position in credential_records.values(text, setting_name):
         # A literal in an explicit record may be a short password or even a word such as "test".
         if value and not commands.HIDDEN.fullmatch(value) and (operator or not commands.VARIABLE.fullmatch(value)):
             yield position
