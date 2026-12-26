@@ -1,4 +1,5 @@
 """A patch that was asked for a finding is remembered by both screens: that of the finding and that of the applied patch."""
+from contextlib import closing
 import json
 import subprocess
 
@@ -113,7 +114,6 @@ def test_a_damaged_record_hides_the_patches_and_not_the_finding(tmp_path):
     pid = ledger.record_patch(tmp_path, commit_base="a" * 40, request_sha256="b" * 64, files=["a.py"])
     ledger.transition_patch(tmp_path, pid, "VALIDADO", outcomes={"achados": ["finding_1"]})
     [database] = [path for path in tmp_path.iterdir() if path.suffix in (".db", ".sqlite", ".sqlite3")]
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute("UPDATE anaconda_patches SET motivo='trocado'")
-    conn.close()
     assert finding_patches.fields(tmp_path, "finding_1", str) == []

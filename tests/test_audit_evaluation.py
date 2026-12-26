@@ -1,4 +1,5 @@
 """Evaluate ordinary, sealed audits of inert multi-file Git revisions."""
+from contextlib import closing
 import hashlib
 import json
 import sqlite3
@@ -181,7 +182,7 @@ def test_missing_fields_duplicate_trials_and_unverified_hash_are_rejected(tmp_pa
     path.write_text(json.dumps({"version": 1, "records": [entry]}), encoding="utf-8")
     assert experiment.main(["audit-evaluate", "--profile", str(profile), "--input", str(path)]) == 0
     capsys.readouterr()
-    with sqlite3.connect(_store(profile).path) as conn:
+    with closing(sqlite3.connect(_store(profile).path)) as conn, conn:
         raw, = conn.execute("SELECT data_json FROM anaconda_provider_receipts WHERE receipt_id=?",
                             (report["attempt_id"],)).fetchone()
         receipt = json.loads(raw)

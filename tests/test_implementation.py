@@ -1,7 +1,7 @@
 """Check implementation, application and dismissal using synthetic patches."""
 from __future__ import annotations
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -216,7 +216,7 @@ def test_apply_rejects_modified_record(environment):
     pid = validate(repo, profile)
     record = unique_patch(profile)
     outcomes = {**record["desfechos"], "diff": record["desfechos"]["diff"].replace("a + b", "a ** b")}
-    with sqlite3.connect(ledger._store(profile).path) as conn:
+    with closing(sqlite3.connect(ledger._store(profile).path)) as conn, conn:
         conn.execute("UPDATE anaconda_patches SET desfechos=? WHERE id=?", (json.dumps(outcomes), pid))
     _, out, _, _ = console(repo, profile, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
     assert "integridade" in out
