@@ -244,3 +244,20 @@ def test_pasted_credentials_are_masked_and_removed_from_the_editor(line):
         pipe.send_text("\x1b[A\r")
         assert ui.read("repo", ".", "model") == "/help"
     assert marker[:8] not in screen.getvalue()
+
+
+@pytest.mark.parametrize("line", [
+    "onde a senha é validada?", "/ask como a chave é apagada?", "Como validar se o CPF é válido?",
+    "explain how the password is stored", "onde o token é armazenado no projeto?",
+    "How can I use Bearer tokens?", "What happens when my password expires?", "a senha é obrigatória?",
+    "Como definir API_KEY=<redacted>?", "api_key = <redacted>", "Authorization: Bearer <redacted>",
+    "How does my password manager work?", "the token is not valid", "How do I save my API key safely?",
+    "Como redefinir minha senha com segurança?",
+])
+@pytest.mark.parametrize("paste", [False, True])
+def test_questions_about_credentials_work_when_typed_or_pasted(line, paste):
+    with create_pipe_input() as pipe:
+        output = Vt100_Output(io.StringIO(), lambda: Size(rows=23, columns=90))
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        pipe.send_text(("\x1b[200~" + line + "\x1b[201~" if paste else line) + "\r")
+        assert ui.read("repo", ".", "model") == line

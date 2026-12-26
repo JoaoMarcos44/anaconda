@@ -47,6 +47,18 @@ def absent(path, *values):
     "ghp_{}", "sk-proj-{}", "chaves/ghp_{}.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\n{}",
     "{}@example.invalid", "contato: {}@mail.example.invalid", "cpf: {}", "Meu telefone é {}",
     "pin: {}", "endereço: {}", "Nome: [privado]{}[/privado]", "[private]{}",
+    'config["API key"] = "{}"', '"endereço": "{}"', '"cartão": "{}"', "SENHA_ADMIN -> {}",
+    "AWS_ACCESS_KEY_ID={}", "x-signature: {}", "client secret -> {}", "password_admin={}",
+    "meu RG é {}", "minha credencial: {}", "chave da API -> {}", "refresh token: {}",
+    "CEP: {}", "account number: {}", "Session ID = {}", "my one-time passcode is {}",
+    "one-time code -> {}", "código de verificação {}", "segredo do cliente = {}",
+    "curl -u user:{}", "curl --user user:{}", "https://example.invalid/user/{}@example.org",
+    "token=<redacted>.{}", "senha=<redacted>,{}", "Bearer token.{}", "my password <redacted>+{}",
+    "a senha é validada {}?", "my password is stored {}", "the token is not valid{}",
+    "How do I save my API key safely? token={}", "a senha é: obrigatória{}?", "Bearer token.{}!",
+    "onde a senha é validada{}", "onde a senha é validada-{}", "como o token é: {}",
+    "como a chave é apagada? token={}", "Como a senha é lida? Minha senha é {}",
+    "if the token is stored.{}", "Como a senha é usada? {}@example.org",
     "minha senha {}", "my password {}", "API_KEY {}", "2fa={}", "https://{}@example.invalid/",
 ])
 def test_unknown_values_are_never_in_diagnostics(pattern, marker):
@@ -56,6 +68,10 @@ def test_unknown_values_are_never_in_diagnostics(pattern, marker):
 
 
 @pytest.mark.parametrize("text", [
+    "OTP 135790", "código de acesso 135790", "2FA 135790", "2FA code is 135790", "meu pin é 1234",
+    "MFA 135790", "verificação: 123456", "telefone +1 (123) 456-7890", "(123) 456-7890",
+    "minha senha é validada", "meu token é válido", "a senha é validada-123", "my password is stored",
+    "como o token é válido123", "token=<redacted>.suffix", "API key: <redacted>,tail",
     "senha=123", "password='test'", "password=0000", "AUTHORIZATION: Basic abc", "cpf 000.000.000-00",
     "00.000.000/0000-00", "meu cartão é 4111 1111 1111 1111", "nome 4111111111111111", "123-45-6789",
     "telefone (11) 90000-0000", "11 90000-0000", "555-000-0000", "ghp_" + "x" * 32, "sk-" + "x" * 23, "token=<redacted>suffix",
@@ -75,6 +91,13 @@ def test_long_pastes_are_fully_checked_without_retrying_every_possible_url_start
 
 
 @pytest.mark.parametrize("text", [
+    "onde a senha é validada?", "como a chave é apagada?", "onde o token é armazenado?",
+    "explique como a senha é lida", "como a chave de API é usada?", "Como validar se o CPF é válido?",
+    "como a senha é armazenada no banco?", "onde o endereço é verificado pelo sistema?",
+    "tell me how the password is stored", "what if the auth token is invalid?", "which token is valid?",
+    "if the password is valid, what happens?", "where the password is verified in this project",
+    "por que o token é obrigatório?", "how is the password stored?", "How do I reset my password?",
+    'Veja a pasta "pasta/total@abril.py".', "senha=<redacted>.", "token: '<redacted>'?",
     "Como trocar uma senha?", "Onde validar a chave de API?", "O que é um token?",
     "Which function sets the cookie?", "Como usar auth no login?", "How do I use a password manager?",
     "Corrija forgotPassword() em src/auth.py", 'Compare "src/total@abril.py" e total.py.',

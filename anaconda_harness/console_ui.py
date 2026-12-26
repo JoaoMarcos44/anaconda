@@ -441,6 +441,7 @@ class _ConsoleUI:
 
     def _start_editor(self, source, history) -> None:
         self._masked = self._discard_editor = False
+        self._partial_entry = 0
         clipboard = InMemoryClipboard()
         self._session = PromptSession(
             message=self._message,
@@ -468,12 +469,19 @@ class _ConsoleUI:
     def _protect_input(self, buffer) -> None:
         # Paste and cut can both precede the first render. A cut writes to the clipboard
         # after deletion, so keep it disabled even after the input looks harmless again.
-        if self._masked or prompt_privacy.sensitive_entry(buffer.text):
-            # Deleting just the label must not expose the value. Clear the whole field to start again.
-            self._masked = bool(buffer.text)
-            self._discard_editor = True
-            buffer.history = DummyHistory() if self._masked else self._session.history
-            buffer.reset(document=buffer.document)  # forget undo and redo for the previous text
+        text = buffer.text
+        # "Onde a senha é val" can still become an ordinary question. A deletion locks
+        # the field until it is cleared, so removing a label cannot expose its value.
+        growing = 0 < self._partial_entry < len(text) and buffer.cursor_position == len(text)
+        locked = self._masked and not growing
+        mask = bool(text) and (locked or prompt_privacy.sensitive_entry(text))
+        if not (mask or self._masked):
+            return
+        self._masked = mask
+        self._partial_entry = len(text) if mask and not locked and prompt_privacy.unfinished_entry(text) else 0
+        self._discard_editor = True
+        buffer.history = DummyHistory() if mask else self._session.history
+        buffer.reset(document=buffer.document)  # forget undo and redo for the previous text
 
     def _update_snake(self, app) -> None:
         """Check the rendered buffer because Ctrl+C resets it without a text change event."""
@@ -794,7 +802,8 @@ class _ConsoleUI:
         self._completer.scope_root = scope_root
         self._ctrl_c.disarm()
         try:
-            line = self._session.prompt()
+            # On Windows the first Up key may arrive before the initial render loads history.
+            line = self._session.prompt(pre_run=self._session.default_buffer.load_history_if_not_yet_loaded)
             if self._masked:
                 del line
                 raise prompt_privacy.SensitivePrompt()

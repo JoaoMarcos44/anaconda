@@ -22,7 +22,7 @@ def test_the_next_prompt_forgets_it(monkeypatch, interrupt):
     ui.bring_back("o que faz total()?")
     seen = []
 
-    def prompt():
+    def prompt(*, pre_run=None):
         seen.append(ui._session.history.get_strings())
         if interrupt:
             raise interrupt

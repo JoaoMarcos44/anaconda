@@ -21,48 +21,109 @@ class SensitivePrompt(ValueError):
 
 # Source scanners allow examples, short literals, test tokens and repeated characters.
 # A person pasting a value may have a credential with exactly those properties.
+_ASSIGN = r"""["'\x60]?\s*(?:\]\s*)?(?::=|=>|<-|->|[:=])\s*"""
 _LABEL = re.compile(
-    r"""(?<![\w-])(?:--)?(?P<name>[a-z_$2][\w$-]{0,127})["'\x60]?\s*"""
-    r"""(?:\]\s*)?(?::=|=>|<-|[:=])\s*|(?<!\S)--(?P<flag>[a-z][\w-]{0,127})\s+""", re.I)
+    r"(?<![\w-])(?:--)?(?P<name>[a-z_$2][\w$-]{1,127})" + _ASSIGN
+    + r"|(?<!\S)--(?P<flag>[a-z][\w-]{1,127})\s+", re.I)
 _EXTRA = frozenset({
     "auth", "authorization", "proxyauthorization", "bearer", "cookie", "setcookie", "sessionid",
-    "sessionkey", "sessioncookie", "xauth", "xkey", "signature", "xamzsignature", "sig",
-    "accesskeyid", "passcode", "pin", "otp", "totp", "2fa", "cvv", "cvc", "cpf", "cnpj", "rg",
-    "ssn", "passport", "passaporte", "telefone", "phone", "celular", "cartao", "cardnumber",
-    "creditcard", "endereco", "address", "pix", "iban", "birthdate", "dob", "nascimento", "mfa",
-    "recoverycode", "backupcode", "onetimecode", "securitycode", "chavepix", "accountnumber",
+    "sessionkey", "sessioncookie", "xauth", "xkey", "signature", "xsignature", "xamzsignature", "sig",
+    "accesskeyid", "awsaccesskeyid", "passwordadmin", "passcode", "pin", "otp", "totp", "2fa", "cvv", "cvc",
+    "cpf", "cnpj", "rg", "ssn", "passport", "passaporte", "telefone", "phone", "celular", "cartao", "cardnumber",
+    "creditcard", "endereco", "address", "pix", "iban", "birthdate", "dob", "nascimento", "mfa", "cep",
+    "recoverycode", "backupcode", "onetimecode", "securitycode", "verificationcode", "chavepix", "accountnumber",
 })
+_ACCOUNT = (
+    r"api[ -]key|key api|private key|access (?:key|token)|(?:auth|refresh) token|secret key|client secret|"
+    r"chave (?:de |da )?(?:api|acesso|pix|privada|secreta)|segredo do cliente|session id"
+)
+_PERSONAL = (
+    r"data de nascimento|date of birth|credit card|cart[aã]o de cr[eé]dito|n[uú]mero (?:do cart[aã]o|da conta)|"
+    r"cpf|cnpj|ssn|rg|passaporte|passport|cep|pix|iban|telefone(?: celular)?|celular|phone(?: number)?|"
+    r"endere[cç]o|address|cart[aã]o|(?:card|account) number"
+)
+_CODE = (
+    r"(?:c[oó]digo|token) de (?:acesso|verifica[cç][aã]o|confirma[cç][aã]o|seguran[cç]a|recupera[cç][aã]o)|"
+    r"(?:c[oó]digo|code) 2fa|(?:2fa|mfa|recovery|backup|security|verification) code|"
+    r"one[ -]time (?:code|password|passcode)"
+)
 _PHRASE = re.compile(
-    r"\b(?:api[ -]key|private key|access (?:key|token)|auth token|secret key|client secret|"
-    r"chave (?:de |da )?(?:api|acesso|pix|privada|secreta)|(?:c[oó]digo|token) de (?:acesso|verifica[cç][aã]o)|"
-    r"data de nascimento|date of birth|credit card|cart[aã]o de cr[eé]dito|n[uú]mero do cart[aã]o|"
+    rf"\b(?:{_ACCOUNT}|{_PERSONAL}|{_CODE}|"
     r"senha(?: (?:d[oa]|de) [\w-]{1,32})?|password|passwd|passphrase|secret|segredo|token|"
-    r"cpf|cnpj|ssn|telefone|celular|phone(?: number)?|endere[cç]o|address|pin|otp|cvv|cvc|cart[aã]o|"
-    r"chave|credencial|credential)"
-    r"(?:\s+(?:é|is)\b\s*[:=]?|\s*[:=])\s*", re.I)
+    r"pin|otp|totp|cvv|cvc|chave|credencia(?:l|is)|credentials?|verifica[cç][aã]o)"
+    r"(?:(?P<verb>\s+(?:é|is)\b)\s*(?P<operator>[:=]\s*)?|" + _ASSIGN + r")", re.I)
+_QUESTION = re.compile(r"\b(?:como|onde|quando|por que|se|how|where|when|why|if|whether|which) (?:a |o |the )?$", re.I)
+_ARTICLE = re.compile(r"\b(?:a|o|the) $", re.I)
+_HOW = re.compile(r"\b(?:how|como)(?: [\w-]+){0,5} $", re.I)
+_ADVERB = re.compile(r"(?:com seguran[cç]a|safely|securely|manager (?:works?|stores?|helps?))\??\s*$", re.I)
+_PREDICATE = re.compile(
+    r"(?:(?:validad|verificad|apagad|armazenad|salv|gravad|definid|lid|usad|protegid|gerad|exigid|"
+    r"obrigat[oó]ri|inv[aá]lid|v[aá]lid)[oa]|(?:not )?(?:stored|saved|read|used|checked|verified|validated|"
+    r"deleted|required|encrypted|invalid|valid))(?=$|\s|[.?!,](?:\s|$))", re.I)
 _DISCLOSURE = re.compile(
-    r"\b(?:(?:minha|meu|my)\s+(?:senha|password|token|secret|segredo|chave (?:da |de )?api|api[ -]key)\s+(?:e\s+)?"
-    r"|(?:api[_-]key|access[_-]token|client[_-]secret|db[_-]password|x[_-]api[_-]key)\s+)"
-    r"(?![é:]|is\b|=|<redacted>|(?:do|da|de|for|from|in|está|foi|was|has|expires|expirou)\b)", re.I)
-_BEARER = re.compile(r"\bbearer\s+(?!tokens?\b(?:\s*[?.!]|$))", re.I)
+    rf"\b(?:(?:minha|meu|my)\s+(?:senha|password|token|secret|segredo|{_ACCOUNT}|{_PERSONAL})\s+(?:e\s+)?"
+    rf"|(?:{_CODE}|senha d[oea] [\w-]{{1,32}}|api[_-]key|access[_-]token|client[_-]secret|db[_-]password|x[_-]api[_-]key)\s+"
+    r"|(?:2fa|mfa|otp|totp|pin|cvv|cvc|cpf|cnpj|ssn|cep)\s+(?=\d))"
+    r"(?!é\b|:|is\b|=|(?:do|da|de|for|from|in|está|foi|was|has|expires|expirou)\b)", re.I)
+_USER_LOGIN = re.compile(r"""(?<!\S)(?:-u|--(?:proxy-)?user)(?:\s+|=)["']?[^:/\s]+:""")
+_BEARER = re.compile(r"\bbearer\s+(?!tokens?\b(?:[?.!](?:\s|$)|$))", re.I)
 _EMAIL = re.compile(
-    r"(?<![\w.+/\\-])[\w.!#$%&'*+=?^_\x60{|}~-]{1,64}@(?P<domain>[\w-]{1,63}(?:\.[\w-]{1,63}){0,10}\.[a-z]{2,63})\b", re.I)
+    r"(?<![\w.+-])[\w.!#$%&'*+=?^_\x60{|}~-]{1,64}@(?P<domain>[\w-]{1,63}(?:\.[\w-]{1,63}){0,10}\.[a-z]{2,63})\b", re.I)
 _SELECTOR = re.compile(r"\b(?:defs|callers|calls|imports):[\w.$:#?!*-]{0,128}$", re.I)
 _URL_LOGIN = re.compile(r"://[^/\s?#@]+@")
 _NUMBERS = re.compile(
     r"(?<!\w)(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}|\d{3}-\d{2}-\d{4}|"
-    r"\d{11}|(?!([0-9])\1{12})(?:\d[ -]?){12,18}\d|\+?\d{1,3}[ .-]?\(\d{2,3}\)[ .-]?\d{4,5}[ .-]?\d{4}|"
-    r"\(\d{2,3}\)\s?\d{4,5}[ .-]?\d{4}|(?:\+55[ .-]?)?\d{2} \d{4,5}-\d{4}|\d{3}-\d{3}-\d{4})(?!\w)")
+    r"\d{11}|(?!([0-9])\1{12})(?:\d[ -]?){12,18}\d|\+?\d{1,3}[ .-]?\(\d{2,3}\)[ .-]?\d{3,5}[ .-]?\d{4}|"
+    r"\(\d{2,3}\)\s?\d{3,5}[ .-]?\d{4}|(?:\+55[ .-]?)?\d{2} \d{4,5}-\d{4}|\d{3}-\d{3}-\d{4})(?!\w)")
 _LOCATION = re.compile(r"\.([a-zA-Z0-9]{1,16}):$")
 _FORMAT = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 _PRIVATE = re.compile(r"\[\s*(?:/\s*)?(?:privado|private)\b", re.I)
 _PRIVATE_ARGS = re.compile(r"^\s*/(?:private|privado)(?:\s+|=)\S", re.I)
 _BARE_PRIVATE_ARGS = re.compile(r"^\s*(?:private|privado)(?:\s+|=)\S", re.I)
-_HIDDEN = re.compile(r"""["'\x60]?(?:(?:bearer|basic|token)\s+)?<redacted>["'\x60]?(?=$|[\s,.;!?\)\]}])""", re.I)
+_HIDDEN = re.compile(r"""["'\x60]?(?:(?:bearer|basic|token)\s+)?<redacted>["'\x60]?(?=[,.;!?\)\]}]*(?:\s|$))""", re.I)
 
 
 def _literal(text: str, start: int) -> bool:
     return start < len(text) and not _HIDDEN.match(text, start)
+
+
+def _topic(text: str, match, *, typing: bool = False) -> bool:
+    # "Onde a senha é validada?" asks about the code. "Minha senha é validada" supplies a value.
+    if not match["verb"] or match["operator"]:
+        return False
+    start = match.start()
+    if _QUESTION.search(text, max(0, start - 24), start):
+        return True
+    if not _ARTICLE.search(text, max(0, start - 5), start):
+        return False
+    if typing:
+        return True
+    predicate = _PREDICATE.match(text, match.end())
+    return bool(predicate and (text[predicate.end():] == "?" or
+                predicate.end() == len(text) and text.startswith("not ", match.end())))
+
+
+def _how_to(text: str, match) -> bool:
+    return bool(_HOW.search(text, max(0, match.start() - 48), match.start()))
+
+
+def unfinished_entry(text: str) -> bool:
+    """Allow the operator to finish typing a question or a mask. Never retain a copy of the text."""
+    start = max(0, len(text) - 192)
+    for rule in (_PHRASE, _DISCLOSURE, _BEARER, _LABEL, _USER_LOGIN):
+        for match in rule.finditer(text, start):
+            if len(text) - match.end() > 24:
+                continue
+            part = text[match.end():].lower().lstrip("'\x60\"")
+            if any(mask.startswith(part) for mask in (MASK, "bearer " + MASK, "basic " + MASK, "token " + MASK)):
+                return True
+            if rule is _BEARER and "tokens".startswith(part):
+                return True
+            if rule is _PHRASE and _topic(text, match, typing=True):
+                return True
+            if rule is _DISCLOSURE and (_how_to(text, match) or "expires".startswith(part)):
+                return True
+    return False
 
 
 def _contains_value(text: str) -> bool:
@@ -70,16 +131,33 @@ def _contains_value(text: str) -> bool:
         name = match["name"] or match["flag"]
         if privacy.credential_name(name, extra=_EXTRA) and _literal(text, match.end()):
             return True
-    return any(_literal(text, found.end()) for rule in (_PHRASE, _BEARER, _DISCLOSURE) for found in rule.finditer(text))
+    for match in _PHRASE.finditer(text):
+        if _topic(text, match) and _PREDICATE.match(text, match.end()):
+            continue
+        if _literal(text, match.end()):
+            return True
+    for match in _DISCLOSURE.finditer(text):
+        if _how_to(text, match) and _ADVERB.match(text, match.end()):
+            continue
+        if _literal(text, match.end()):
+            return True
+    for rule in (_BEARER, _USER_LOGIN):
+        if any(_literal(text, match.end()) for match in rule.finditer(text)):
+            return True
+    return False
 
 
 def _contact(text: str) -> bool:
     if _URL_LOGIN.search(text):
         return True
     for match in _EMAIL.finditer(text):
-        # A selector such as callers:total@shop.py is a reference to a source file.
-        if not (language_for(match["domain"]) and _SELECTOR.search(text, max(0, match.start() - 160), match.start())):
-            return True
+        # A path or selector such as callers:total@shop.py is a source reference.
+        start = match.start()
+        if language_for(match["domain"]) and (
+            start and text[start - 1] in "/\\" or _SELECTOR.search(text, max(0, start - 160), start)
+        ):
+            continue
+        return True
     return False
 
 

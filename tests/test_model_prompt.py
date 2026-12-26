@@ -27,7 +27,7 @@ def inspect_prompt(monkeypatch, *, text="", width=80, choosing=True, models=MODE
     with create_pipe_input() as pipe:
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=Output(width))
 
-        def prompt():
+        def prompt(*, pre_run=None):
             ui._session.default_buffer.reset(document=Document(text))
             if interrupt:
                 ui._ctrl_c.press(has_text=False)
@@ -118,7 +118,7 @@ def test_repository_choice_previews_the_checkout_instead_of_a_cached_model(monke
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=Output(width))
         paths = tuple(Path("Projects") / f"shop-{n:02}" for n in range(1, 22))
 
-        def prompt():
+        def prompt(*, pre_run=None):
             assert "Enter" in line(ui._placeholder())
             for text, expected in (("21", "shop-21"), ("22", "Invalid")):
                 ui._session.default_buffer.reset(document=Document(text))
