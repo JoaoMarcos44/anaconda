@@ -5,6 +5,7 @@ import getpass
 import io
 import json
 import sys
+from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 import warnings
@@ -242,6 +243,28 @@ def test_no_exposed_readline_fallback(tmp_path, fake_terminal, monkeypatch):
     assert not list(tmp_path.iterdir())
     send.assert_not_called()
     confirm.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [None, "interrupt", "cleanup"])
+def test_windows_hidden_input_closes_the_console_without_posix_modules(monkeypatch, failure):
+    opened, closed = Mock(return_value=37), Mock()
+    windows = SimpleNamespace(name="nt", open=opened, close=closed, O_RDWR=2, O_BINARY=32768)
+    monkeypatch.setattr(private_prompt, "os", windows)
+    monkeypatch.setitem(sys.modules, "termios", None)
+    monkeypatch.setitem(sys.modules, "tty", None)
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
+    cleanup = Mock(side_effect=OSError if failure == "cleanup" else None)
+    monkeypatch.setattr(private_prompt, "_finish_windows_paste", cleanup)
+    read = Mock(return_value="question", side_effect=KeyboardInterrupt if failure == "interrupt" else None)
+    monkeypatch.setattr(getpass, "getpass", read)
+    if failure:
+        with pytest.raises(KeyboardInterrupt if failure == "interrupt" else ValueError):
+            private_prompt.read_hidden()
+    else:
+        assert private_prompt.read_hidden() == "question"
+    opened.assert_called_once_with("CONIN$", windows.O_RDWR | windows.O_BINARY)
+    cleanup.assert_called_once_with(37)
+    closed.assert_called_once_with(37)
 
 
 def test_continuous_input_cannot_keep_the_console_muted(monkeypatch):

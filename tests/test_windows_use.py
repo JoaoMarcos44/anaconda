@@ -179,7 +179,8 @@ POSIX_NAMES = {
     "select": {"poll", "epoll", "kqueue", "POLLIN", "POLLERR", "POLLHUP"},
 }
 # Each of these runs only where the name exists: behind `os.name`, `sys.platform`, `hasattr` or an `except` that covers Windows.
-GUARDED = {"updater.py", "console_ui.py", "contained_files.py", "launcher.py", "locking.py", "motion.py", "processes.py", "sandbox_git.py", "experiment_resources.py", "repository_discovery.py"}
+GUARDED = {"updater.py", "console_ui.py", "contained_files.py", "launcher.py", "locking.py", "motion.py", "private_prompt.py",
+           "processes.py", "sandbox_git.py", "experiment_resources.py", "repository_discovery.py"}
 SOURCES = sorted(Path(codex.__file__).parent.rglob("*.py"))
 
 
