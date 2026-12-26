@@ -1475,6 +1475,7 @@
  "o escopo mudou": "the scope changed",
  "o escopo é só {}: o resto do projeto não foi lido": "the scope is only {0}: the rest of the project was not read",
  "o histórico local não respondeu": "the local history did not respond",
+ "o nome {} não corresponde à definição em {}": "the name {0} does not match the definition in {1}",
  "o processo de teste terminou antes de o pytest concluir": "the test process ended before pytest finished",
  "o processo dos testes novos na base terminou antes de o pytest concluir (sem RED)": "the process of the new tests on the base ended before pytest finished (no RED)",
  "o projeto exige um teste novo em tests/ para o comportamento solicitado": "the project requires a new test in tests/ for the requested behavior",

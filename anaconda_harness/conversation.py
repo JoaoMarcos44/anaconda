@@ -51,7 +51,7 @@ from .question_target import (
     _guard_java_signature, _question_frames, _question_target, _reordered_caller, _single_symbol,
     quote_paths, separate_scripts,
 )
-from .question_usage import usage_key
+from .question_usage import packaged_name, usage_key
 from .target_context import (
     _UnresolvedName, _WholeFile, _covered_imports as _covered_imports, _cross_file_context,
     _dependency_payload as _dependency_payload, _java_excerpt as _java_excerpt, _java_reference_context,
@@ -590,7 +590,8 @@ class Conversation:
         # A pair of alternatives and two explicitly requested functions can spell the same names.
         last_symbols = self.target[1]
         same_symbols = symbols == last_symbols and _single_symbol(symbols) == _single_symbol(last_symbols)
-        repeats_approved_symbols = self.approved and not paths and bool(symbols) and same_symbols
+        repeats_approved_symbols = (self.approved and not paths and bool(symbols) and same_symbols
+                                     and not (self.target[0] and packaged_name(question)))
         # A pasted trace may spell the same path differently. Resolve the new
         # frames before deciding whether the approved evidence has changed.
         compare_traces = (self.approved and bool(frames) and bool(self._frames) and frames != self._frames

@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from . import lazy_re as re
 from . import chat_context, cross_file, indirect_tests, question_focus, scope_lookup, snapshot as snapshots
+from .architecture import _aliases, _module
 from .chat_context import SourceContext
 from .context_callers import (
     _HOMONYM_LINES, _INFERENCE_MAX_BYTES, _INFERENCE_MAX_FILES, _MAX_HOMONYMS, _batches, _definition_alone,
@@ -108,7 +109,7 @@ def _reaches(index, path, source, target):
     return language_for(path) == language_for(target.path)
 
 
-def _sites(index, files, found, name, targets, deadline):
+def _sites(index, files, found, name, targets, deadline, alternatives=()):
     """(the places that use the name, proven calls first and tests last; whether every file was looked into)."""
     leaf, sites, complete = scope_lookup.split(name)[1], [], True
     links = question_focus.PythonTargets(files, [d for items in found.values() for d in items], index.scope)
@@ -121,7 +122,8 @@ def _sites(index, files, found, name, targets, deadline):
         reached = [target for target in targets if _reaches(index, path, source, target)]
         linked = bool(reached) and PurePosixPath(path).suffix.casefold() in SCRIPT_SUFFIXES
         grouped = defaultdict(set)
-        for use in _uses(path, source, {leaf, *alias.findall(source)}, definitions, leaf):
+        words = {leaf, *alias.findall(source)}
+        for use in _uses(path, source, words, definitions, leaf):
             grouped[question_focus.enclosing(definitions, use)].add(use)
         for definition, uses in sorted(grouped.items(), key=lambda item: min(item[1])):
             if definition is None:
@@ -135,6 +137,12 @@ def _sites(index, files, found, name, targets, deadline):
             rows = next((rows for target in reached if (rows := question_focus.call_rows(
                 source, definition, target.name, target_path=target.path, targets=links))), None)
             proven = rows is not None or linked
+            # A single call proven to reach another Python definition is not coverage of this one.
+            if (not proven and alternatives and len(uses) == 1 and path.casefold().endswith(".py")
+                    and sum(word in words for word in re.findall(r"\w+", lines[min(uses) - 1])) == 1
+                    and any(question_focus.call_rows(source, definition, other.name, target_path=other.path, targets=links)
+                            for other in alternatives)):
+                continue
             if rows is None:
                 rows = {**_definition_rows(source, definition, 0), **_window(lines, uses, definition.start, definition.last)}
             sites.append(_Site(definition, rows, source, frozenset(uses), proven))
@@ -162,6 +170,21 @@ def _elsewhere(found, site, name):
     return bool(_named(found[site.definition.path], name, exact=True))
 
 
+def _module_members(found, name, path, scope):
+    """Match Python module prefixes against actual declarations. An exact class member keeps precedence."""
+    matches = []
+    for file, items in found.items():
+        if (not path or file == path) and any(d.name == name for d in items):
+            return []
+        if not file.casefold().endswith(".py"):
+            continue
+        aliases = _aliases(_module(file), scope)
+        if file == path:
+            aliases.add(PurePosixPath(file).stem)
+        matches.extend(d for d in items if any(name == f"{module}.{d.name}" for module in aliases))
+    return matches
+
+
 def select(index, revision, budget, name, path=None, *, declared=False, tests=False):
     """(context, note) with the definition and the places that use the name, or None to keep the usual selection.
 
@@ -170,10 +193,19 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     `tests`: the question asks which tests cover the name, so only the uses in tests go.
     """
     deadline = time.monotonic() + chat_context._INFERENCE_SECONDS
-    if (search := _files_using(index, name)) is None:
+    # A module rarely spells its own name, even when its callers do.
+    qualified = "." in name and (tests or name.count(".") > 1)
+    lookup = scope_lookup.split(name)[1] if qualified else name
+    if (search := _files_using(index, lookup)) is None:
         return None
     found = {path: question_focus.definitions(path, source) for path, source in search.files.items()}
-    defined = _named([d for definitions in found.values() for d in definitions], name, exact=True)
+    definitions = [d for items in found.values() for d in items]
+    defined = _named(definitions, name, exact=True)
+    if qualified and (members := _module_members(found, name, path, index.scope)):
+        if path and not any(d.path == path for d in members) and any(d.leaf == lookup for d in found.get(path, ())):
+            return SourceContext(revision, (), ""), f"o nome {name} não corresponde à definição em {_shown(path)}"
+        defined = members
+        name = members[0].name
     if declared and not defined and not _declaration(search.files, name):
         return None
     here = [d for d in defined if d.path == path]
@@ -186,7 +218,12 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     targets = here or defined
     if len(targets) > _MAX_HOMONYMS:
         targets = []
-    sites, complete = _sites(index, search.files, found, name, targets, deadline)
+    alternatives = []
+    if tests and targets:
+        alternatives = [d for d in definitions if d.leaf == lookup and d not in targets and d.path.casefold().endswith(".py")]
+        if len(alternatives) > _MAX_HOMONYMS:
+            alternatives = []
+    sites, complete = _sites(index, search.files, found, name, targets, deadline, alternatives)
     if not sites and not targets:
         return None
     through = None
