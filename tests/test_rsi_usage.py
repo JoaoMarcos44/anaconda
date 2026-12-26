@@ -38,7 +38,7 @@ def test_incomplete_reply_never_replaces_larger_counters_with_smaller_estimates(
     monkeypatch.setattr(rsi.implementation, "send", lambda *a, **kw: Reply("no patch", usage))
     proposal = generator(monkeypatch, tmp_path, provider)("request")
     assert proposal.tokens == expected
-    assert proposal.cost_usd == pytest.approx(expected * 10 / 1e6)
+    assert proposal.cost_usd == expected * 10 / 1_000_000
     assert proposal.source == "estimativa_bytes_4"
 
 
@@ -101,18 +101,18 @@ def test_invalid_counters_and_unrepresentable_cost_fall_back_to_estimates(tmp_pa
     assert proposal.tokens == 30 and proposal.cost_usd == 0.0003
 
 
-@pytest.mark.parametrize("provider,usage,price,tokens,cost", [
-    ("codex", {"input_tokens": 40, "cached_input_tokens": 30, "output_tokens": 15}, None, 55, 0.00055),
+@pytest.mark.parametrize("provider,usage,price,tokens,total_cost", [
+    ("codex", {"input_tokens": 40, "cached_input_tokens": 30, "output_tokens": 15}, None, 55, 0.05055),
     ("claude-code", {"input_tokens": 10, "cached_input_tokens": 5, "cache_creation_input_tokens": 4},
-     0.12, 19, 0.12),
-    ("codex", {"output_tokens": 5}, 0.0, 5, 0.0),
-    ("codex", {"input_tokens": 12}, float("nan"), 12, 0.00012),
-    ("claude-code", None, 0.23, 0, 0.23),
-    ("codex", None, None, 0, 0.0),
+     0.12, 19, 0.17),
+    ("codex", {"output_tokens": 5}, 0.0, 5, 0.05),
+    ("codex", {"input_tokens": 12}, float("nan"), 12, 0.05012),
+    ("claude-code", None, 0.23, 0, 0.28),
+    ("codex", None, None, 0, 0.05),
 ])
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_failed_attempt_adds_only_reported_usage_to_previous_cycles(
-        environment, monkeypatch, provider, usage, price, tokens, cost, interrupt):
+        environment, monkeypatch, provider, usage, price, tokens, total_cost, interrupt):
     profile = environment[2]
     failure = KeyboardInterrupt() if interrupt else ProviderError("timeout", "private diagnostic")
     failure.usage = usage
@@ -126,7 +126,7 @@ def test_failed_attempt_adds_only_reported_usage_to_previous_cycles(
     last = journal(profile)[-1]
     assert last["tipo"] == "abortado"
     assert last["dados"] == {"erro": type(failure).__name__, "ciclos": 1,
-                            "tokens": 30 + tokens, "custo_usd": pytest.approx(0.05 + cost)}
+                            "tokens": 30 + tokens, "custo_usd": total_cost}
     assert rsi.verify_journal(rsi.journal_path(profile)) == 4
     assert "private" not in rsi.journal_path(profile).read_text("utf-8")
     assert [p["estado"] for p in ledger.patches(profile)] == ["REJEITADO", "REJEITADO"]
@@ -148,15 +148,15 @@ def test_rejected_model_still_accounts_for_the_receipt(environment, monkeypatch)
 
 @pytest.mark.parametrize("cycles,tokens", [(1.5, 10), (2, 10.5), (True, 10), (1, False)])
 def test_cycle_and_token_limits_are_integer_counts(cycles, tokens):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="orçamento exige ciclos, tokens"):
         rsi.Budget(cycles, tokens, 1.0, 60.0)
 
 
 @pytest.mark.parametrize("tokens,cost", [(-1, 0), (True, 0), (0.1, 1), (1, -1), (0, float("nan")), (1, True)])
 def test_invalid_spending_cannot_extend_the_budget(tmp_path, tokens, cost):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="consumo exige tokens inteiros"):
         rsi.Proposal("", tokens, cost)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="consumo exige tokens inteiros"):
         run((tmp_path, tmp_path, tmp_path), None, reserve_tokens=tokens, reserve_cost=cost)
     assert not rsi.journal_path(tmp_path).exists()
 
@@ -164,5 +164,5 @@ def test_invalid_spending_cannot_extend_the_budget(tmp_path, tokens, cost):
 @pytest.mark.parametrize("options", [{"max_output": 0}, {"max_output": 2.5}, {"usd_per_mtok": -1},
                                      {"usd_per_mtok": True}, {"usd_per_mtok": float("inf")}])
 def test_generator_rejects_invalid_limits_before_preparation(tmp_path, monkeypatch, options):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="--max-output and --usd-per-mtok must be positive and finite"):
         generator(monkeypatch, tmp_path, **options)
