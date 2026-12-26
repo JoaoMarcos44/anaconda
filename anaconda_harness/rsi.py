@@ -213,7 +213,7 @@ def _sha(text: str) -> str:
     return _sha_bytes(text.encode("utf-8"))
 
 
-# --- Sealed dataset ---------------------------------------------------------
+# Sealed dataset
 
 def _dataset_files(folder: Path) -> dict[str, str]:
     return {p.relative_to(folder).as_posix(): _sha_bytes(p.read_bytes())
@@ -223,6 +223,8 @@ def _dataset_files(folder: Path) -> dict[str, str]:
 def seal_dataset(folder: Path) -> Path:
     destination = Path(folder) / MANIFEST
     lines = [f"{sha}  {name}" for name, sha in _dataset_files(Path(folder)).items()]
+    if any("\r" in line or "\n" in line for line in lines):
+        raise IntegrityViolation("Caminho com CR ou LF no conjunto.")
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return destination
 
@@ -234,17 +236,23 @@ REGUA_ALTERADA = SCALE_CHANGED
 
 
 def verify_seal(folder: Path) -> str:
-    """Check MANIFESTO.sha256 against every dataset file and return the manifest digest."""
+    """Verify all files against MANIFESTO.sha256 and return its digest."""
     manifest = Path(folder) / MANIFEST
     if not manifest.is_file():
         raise IntegrityViolation("Conjunto sem MANIFESTO.sha256: selo ausente.")
-    expected = {}
-    for line in manifest.read_text("utf-8").splitlines():
-        sha, _, name = line.partition("  ")
-        expected[name] = sha
-    if expected != _dataset_files(Path(folder)):
-        raise IntegrityViolation("Selo do conjunto quebrado: arquivos divergem do MANIFESTO.sha256.")
-    return _sha_bytes(manifest.read_bytes())
+    try:
+        data = manifest.read_bytes()
+        expected = {}
+        for line in data.splitlines():
+            sha, _, name = line.decode("utf-8").partition("  ")
+            if name in expected:
+                raise IntegrityViolation("Caminhos duplicados não são permitidos.")
+            expected[name] = sha
+        if expected != _dataset_files(Path(folder)) or manifest.read_bytes() != data:
+            raise IntegrityViolation("Selo do conjunto quebrado: arquivos divergem do MANIFESTO.sha256.")
+    except (OSError, UnicodeError):
+        raise IntegrityViolation("Não foi possível conferir o selo do conjunto.") from None
+    return _sha_bytes(data)
 
 
 # Sealed journal
@@ -444,7 +452,7 @@ def metrics_request(data: dict, previous: Sequence[str] = ()) -> str:
     return "\n".join(lines)
 
 
-# --- Cycle ------------------------------------------------------------------
+# Cycle
 
 def _stop(budget: Budget, cycles: int, tokens: int, cost: Fraction,
             reserve_tokens: int = 0, reserve_cost: float = 0.0) -> str | None:
@@ -527,6 +535,7 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
     _remaining()
     if not approve_patch(diff, validation.sha256):
         return [REVIEW_REJECTED], None
+    _check_manifest(ctx)
     _remaining()
     with with_worktree(ctx.root, ctx.commit) as worktree:
         _remaining()
@@ -564,6 +573,8 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
             reasons, candidate = [SensitivePatch.reason], None
         else:
             reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch, target_paths=target_paths)
+        if candidate is None:  # Early rejection can bypass the evaluator's final check.
+            _check_manifest(ctx)
         _remaining()
     except _DeadlineReached:
         reasons, candidate = [TIME_EXPIRED], None
@@ -583,18 +594,21 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
     return CycleResult(patch_id, state, tuple(reasons), candidate)
 
 
-def _verify_dev_set(root: Path, dev_set: Path) -> str:
+def _verify_dev_set(root: Path, dev_set: Path, expected: str | None = None) -> str:
     root = Path(root).resolve()
     dev_set = Path(dev_set).resolve()
     if dev_set.is_relative_to(root) or root.is_relative_to(dev_set):
         raise ValueError("O conjunto selado deve ficar fora do repositório e separado dele.")
-    return verify_seal(dev_set)
+    digest = verify_seal(dev_set)
+    if expected is not None and digest != expected:
+        raise IntegrityViolation("O conjunto de desenvolvimento mudou desde a estimativa. Repita o pedido.")
+    return digest
 
 
-def _prepare(repo: Path, dev_set: Path, data_dir: Path, evaluate, command_suite) -> _Context:
+def _prepare(repo: Path, dev_set: Path, data_dir: Path, evaluate, command_suite, expected_manifest) -> _Context:
     root = repository_root(repo)
     dev_set = Path(dev_set).resolve()
-    manifest_sha = _verify_dev_set(root, dev_set)
+    manifest_sha = _verify_dev_set(root, dev_set, expected_manifest)
     commit = _head(root)
     evaluator, sha = freeze_evaluator(root, commit, data_dir)
     return _Context(root, commit, dev_set, evaluator, sha, evaluate, command_suite, manifest_sha)
@@ -605,7 +619,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                    command_suite: Sequence[str] | None = None,
                    clock: Callable[[], float] = time.monotonic, reserve_tokens: int = 0,
                    reserve_cost: float = 0.0, target_paths: Sequence[str] = (),
-                   expected_commit: str | None = None, deadline: float | None = None) -> Report:
+                   expected_commit: str | None = None, expected_manifest: str | None = None,
+                   deadline: float | None = None) -> Report:
     """Run budgeted cycles from HEAD and leave approved patches pending human application."""
     validate_spending(reserve_tokens, reserve_cost)
     data_dir = Path(data_dir)
@@ -633,7 +648,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         base = None
         try:
             _remaining()
-            ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite)
+            ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite, expected_manifest)
             if expected_commit is not None and ctx.commit != expected_commit:
                 raise ValueError("O commit mudou desde a estimativa. Repita o pedido.")
             _remaining()
@@ -662,11 +677,14 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     generate = partial(generate_patch.send, plan, time.monotonic() + _remaining(), charge)
                 else:
                     generate = partial(generate_patch, request)
+                _check_manifest(ctx)
+                _remaining()
                 with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request)) as patch_id:
                     _remaining()
                     proposal = generate()
                     if not isinstance(generate_patch, _ImplementationGenerator):
                         charge(proposal.tokens, proposal.cost_usd)
+                    _check_manifest(ctx)
                     # External generators can return Proposal directly, bypassing the parser.
                     private_source = not isinstance(proposal.source, str) or prompt_privacy.sensitive(proposal.source)
                     if private_source or proposal.withheld or sensitive_diff(proposal.diff):
@@ -851,8 +869,9 @@ def _cycle(args) -> int:
     except ValueError as error:
         say(str(error), file=sys.stderr)
         return 2
+    manifest = None
     if args.dev_set is not None:
-        _verify_dev_set(repository_root(args.repo), args.dev_set)
+        manifest = _verify_dev_set(repository_root(args.repo), args.dev_set)
     scope = implementation.option_path(args.scope)
     target_paths = tuple(implementation.option_path(path) for path in args.target)
     if any(is_test_path(path) for path in target_paths):
@@ -869,6 +888,9 @@ def _cycle(args) -> int:
         raise ValueError("The estimated budget exceeds the numeric limit.") from None
     if not math.isfinite(reserve_cost):
         raise ValueError("The estimated budget must be finite.")
+    if manifest is not None:
+        _verify_dev_set(preparation.root, args.dev_set, manifest)
+        print(f"{MANIFEST}: {manifest}")
     if args.preview:
         say("Local RSI cycle preview")
         say(f"Commit: {safe_text(preparation.commit)}")
@@ -929,7 +951,7 @@ def _cycle(args) -> int:
                                approve_patch=_approve_patch_cli, budget=budget,
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
                                target_paths=preparation.targets if target_paths else (),
-                               expected_commit=preparation.commit, deadline=deadline)
+                               expected_commit=preparation.commit, expected_manifest=manifest, deadline=deadline)
     if report.base is None:
         say("The RSI deadline expired before baseline evaluation finished. No proposal was requested.")
         return 0

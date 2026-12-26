@@ -12,7 +12,9 @@ Na raiz do ANACONDA, escolha um arquivo de produção do commit atual para estim
 anaconda rsi ciclo --previa --repo . --scope anaconda_harness --alvo anaconda_harness/retrieval.py --provider codex
 ```
 
-`--previa` ou `--preview` mostra o commit, o modelo solicitado, os arquivos selecionados, as dependências usadas apenas pelas assinaturas, a política de envio, a estimativa de tokens e o orçamento. A prévia exige `--repo` e `--scope`. Se você informar `--dev-set`, o programa também confere o selo. Ela não chama o provedor, não inicia a suíte ou o avaliador e não grava uma execução no diário, mesmo com `--authorized`.
+`--previa` ou `--preview` mostra o commit, o modelo solicitado, os arquivos selecionados, as dependências usadas apenas pelas assinaturas, a política de envio, a estimativa de tokens e o orçamento. A prévia exige `--repo` e `--scope`. Se você informar `--dev-set`, o programa também confere o selo e mostra o SHA-256 de `MANIFESTO.sha256`. A prévia não chama o provedor, não inicia a suíte ou o avaliador e não grava uma execução no diário, mesmo com `--authorized`.
+
+A prévia e a execução são comandos independentes. Compare o SHA-256 exibido na prévia com o da estimativa antes de confirmar a execução. Se forem diferentes, repita o planejamento com a versão desejada do conjunto.
 
 A prévia avisa se a reserva do primeiro ciclo ultrapassar `--max-tokens` ou `--max-custo`. Uma reserva igual ao limite cabe no orçamento. O console mostra também valores menores que um centavo de dólar ou um segundo.
 
@@ -30,7 +32,7 @@ Na execução real, o ANACONDA confere o nível no catálogo do Codex antes de e
 
 - Um repositório Git com o ANACONDA em `HEAD`. O ciclo parte do commit atual e mede a base num worktree descartável.
 - Um conjunto de desenvolvimento em uma pasta separada. A pasta de `--dev-set` não pode estar dentro do repositório nem conter o repositório.
-- O conjunto precisa estar selado com um arquivo `MANIFESTO.sha256` na raiz da pasta. Cada linha segue o formato `<sha256>  <caminho relativo>`, com dois espaços, e cobre todos os arquivos da pasta, exceto o próprio manifesto. Qualquer arquivo novo, removido ou alterado quebra o selo e aborta o ciclo.
+- O conjunto precisa estar selado com um arquivo `MANIFESTO.sha256` na raiz da pasta. Cada arquivo, exceto o próprio manifesto, ocupa uma única linha no formato `<sha256>  <caminho relativo>`, com dois espaços. Um caminho repetido invalida o selo, mesmo que os valores sejam iguais. O formato não representa CR ou LF nos nomes, por isso a selagem recusa esses caminhos antes de gravar o manifesto. Qualquer arquivo novo, removido ou alterado quebra o selo e aborta o ciclo.
 - Um provedor autenticado: `claude-code` (padrão) ou `codex`. O ciclo envia pedidos de patch ao provedor escolhido.
 
 ### Selar o conjunto
@@ -41,7 +43,9 @@ Ainda não existe subcomando para selar o conjunto. Use a função `seal_dataset
 C:\caminho\do\repo\.venv\Scripts\python.exe -c "from pathlib import Path; from anaconda_harness.rsi import seal_dataset; print(seal_dataset(Path(r'PASTA')))"
 ```
 
-O nome anterior `selar_conjunto` continua disponível. O comando grava `PASTA\MANIFESTO.sha256` e imprime o caminho do arquivo. Selar de novo reescreve o manifesto e muda o `manifesto_sha256` que o diário registra na entrada `base` de cada execução. Se a pasta for selada de novo durante uma execução, a conferência seguinte do manifesto levanta `IntegrityViolation` (alias `IntegridadeViolada`), o ciclo é interrompido e o diário grava uma entrada `abortado`. Execuções feitas antes e depois de uma nova selagem não são comparáveis. Sele uma vez e não altere a pasta depois disso.
+O nome anterior `selar_conjunto` continua disponível. O comando grava `PASTA\MANIFESTO.sha256` e imprime o caminho do arquivo. O diário registra o SHA-256 desse manifesto no campo `manifesto_sha256` da entrada `base`. Regravar um manifesto com bytes idênticos preserva o valor. Compare resultados apenas quando o conjunto for o mesmo.
+
+A CLI guarda o SHA-256 da estimativa até medir a base, inclusive enquanto espera sua confirmação ou o acesso ao perfil. Na API Python, passe o valor devolvido por `verify_seal(pasta)` em `execute_cycle(..., expected_manifest=valor)` para exigir a mesma versão. Se os arquivos divergirem do selo ou o manifesto mudar durante a execução, a verificação seguinte levanta `IntegrityViolation` (alias `IntegridadeViolada`). O ciclo para e o diário registra `abortado`, com o consumo já informado. Uma nova execução mede a base de novo.
 
 ## Rodar o ciclo
 
