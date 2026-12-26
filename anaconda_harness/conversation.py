@@ -34,7 +34,7 @@ from .chat_context import (
 )
 from .context_callers import (
     _called, _chosen, _definitions, _files_naming, _homonyms, _inferred_target, _name_note, _named, _oversized_note,
-    _with_companions, _with_named_callers, _without_secrets,
+    _with_called, _with_companions, _with_named_callers, _without_secrets,
 )
 from .context_files import (
     _capture_limit, _cited_data_files, _cited_path, _cited_scope, _data_blocks, _imported_names as _imported_names, _is_data,
@@ -187,7 +187,15 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
             (path, source), = files.items()
             if not proven:
                 return context, functions
-            context = _cross_file_context(context, index, revision, path, source, functions[0], budget, question)
+            methods = (java_methods or {}).get(path)
+            if isinstance(methods, java_context.SyntaxMethods):
+                # Only supplement the exact lines the grammar identified, using the existing same-file heuristic.
+                chosen = [d for d in question_focus.definitions(path, source) if functions[0] in (d.leaf, d.name)
+                          and (d.first, d.last) in methods.get(functions[0], ())]
+                if chosen:
+                    context = _with_called(context, chosen, source, budget)
+            else:
+                context = _cross_file_context(context, index, revision, path, source, functions[0], budget, question)
             if (path in python_trees and not oversized and "." not in functions[0]
                     and not question_focus.mentions_code(question, _SOURCE_SUFFIXES, callee=functions[0])):
                 context = _with_python_support(context, path, source, functions[0], budget, python_trees[path])

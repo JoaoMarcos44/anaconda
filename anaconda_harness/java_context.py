@@ -47,6 +47,51 @@ class _MethodSpans(dict):
         self.compact_proven = False
 
 
+class SyntaxMethods(dict):
+    """Methods identified by the local grammar, without JDK dependency information."""
+
+
+def _syntax_methods(sources, names, repo):
+    """Use the isolated outline worker for methods when Java is not installed."""
+    from .forensics import native_outlines
+
+    wanted = set(names)
+    if not wanted or any(name.count(".") > 1 or any(map(_identifier_ignorable, name)) for name in wanted):
+        return None
+    # Java expands these escapes before tokenization and ignores some code points in names.
+    if any("\\u" in source or any(map(_identifier_ignorable, source.removeprefix("\ufeff"))) for source in sources.values()):
+        return None
+    matches = {}
+    for path, outline in native_outlines(sources, repo).items():
+        if outline.get("reason") == "parse_error":
+            matches[path] = None
+            continue
+        if outline["mode"] != "tree_sitter":
+            return None
+        methods = SyntaxMethods()
+        types = [s for s in outline["spans"] if s["kind"] != "method"]
+        for name in wanted:
+            owner, _, leaf = name.rpartition(".")
+            if owner:
+                declared = [s for s in types if s["name"] == owner]
+                if len(declared) > 1:
+                    methods[name] = [(0, 0)]  # The same ambiguity marker as JavaScope.
+                    continue
+                if not declared:
+                    continue
+                # The outline only names the direct owner. Do not guess a nested class's qualified name.
+                if any(s is not declared[0] and s["line"] <= declared[0]["line"] <= s["end_line"] for s in types):
+                    return None
+            for span in outline["spans"]:
+                if span["kind"] != "method" or span["name"] != leaf or owner and span.get("owner") != owner:
+                    continue
+                if not span.get("owner") or span.get("isolated") is False:
+                    return None
+                methods.setdefault(name, []).append((span["line"], span["end_line"]))
+        matches[path] = methods
+    return matches
+
+
 def _verified_bundle():
     jar = _PARSER.with_suffix(".jar")
     try:
@@ -141,11 +186,11 @@ def _keep_closure(cache, key, closure):
 
 
 def find_methods(sources, names, repo, *, require_bundle=False, all_methods=False):
-    """Return spans by path, or None when the selected Java launcher fails."""
+    """Return spans by path, or None when a requested lookup cannot be performed."""
     windows = os.name == "nt"
     java = select("java.exe" if windows else "java", native_windows=windows, excluded_roots=(repo,))
     if java is None:
-        return None
+        return None if require_bundle or all_methods else _syntax_methods(sources, names, repo)
     paths, names = list(sources), tuple(names)
     cache = git_cache.current()
     key = ("java-methods", java, tuple(_digest(sources[path]) for path in paths), names, all_methods, require_bundle)

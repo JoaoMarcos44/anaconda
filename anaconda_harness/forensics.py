@@ -92,7 +92,7 @@ def _outline_key(suffix, text):
     return "outline", suffix, hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _native(sources, repo):
+def native_outlines(sources, repo):
     """Batch only eligible grammars in the same isolated runner used for dependency excerpts."""
     result, pending, roots, cache = {}, {}, {}, git_cache.current()
     for path, source in sources.items():
@@ -170,7 +170,7 @@ def _parse(argv, env, pending, sources, deadline):
 
 def outlines(sources: dict[str, str], repo: Path) -> dict:
     """Describe an already bounded, privacy-checked batch. Never open any source by path."""
-    result = _native(sources, repo)
+    result = native_outlines(sources, repo)
     java = {p: text for p, text in sources.items() if p.casefold().endswith(".java")
             and result[p].get("reason") == "parser_unavailable"}
     if not java:

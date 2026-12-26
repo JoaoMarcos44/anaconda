@@ -554,7 +554,9 @@ Alterações sem commit não são enviadas. Ao pedir `revise minhas mudanças` c
 
 Use `/perguntar Confira calcular() em src/contas/Total.java` no console com o repositório e o escopo selecionados, ou passe a mesma pergunta em `--prompt`. O contexto vem do commit Git autorizado. As propostas de código para esse arquivo são pedidas em Java.
 
-Com JDK 17 ou superior no PATH, o ANACONDA encontra declarações por nome. Se o nome aparecer em arquivos diferentes, cite o caminho. Em um único arquivo, o contexto inclui as sobrecargas do nome escolhido. Quando o arquivo completo exceder o orçamento, o recorte inclui o pacote, os imports e os métodos por linhas originais se couberem. Sem um compilador disponível, indique um arquivo Java que caiba inteiro no orçamento.
+Com JDK 17 ou superior no PATH, o ANACONDA encontra declarações por nome. Se o nome aparecer em arquivos diferentes, cite o caminho. Em um único arquivo, o contexto inclui as sobrecargas do nome escolhido. Quando o arquivo completo exceder o orçamento, o recorte inclui o pacote, os imports e os métodos por linhas originais se couberem.
+
+Se o executável `java` estiver ausente, a conversa pode localizar métodos com a gramática Java instalada com o console. Por exemplo, pergunte `O que faz total()?` ou cite `Loja.total`. Nesse modo, a seleção de auxiliares do mesmo arquivo é por nome. O JDK continua necessário para o rastreamento de dependências Java, nomes qualificados de classes aninhadas e identificadores escritos com escapes Unicode. Quando o recorte não estiver disponível, indique um arquivo Java que caiba inteiro no orçamento.
 
 Em instalações a partir do código-fonte, o ANACONDA tenta compilar o próprio analisador uma vez por processo e reutiliza as classes em memória. Isso também funciona em distribuições modulares do Java 17 ou superior que incluem `jdk.compiler` sem o executável `javac` ou o arquivo `lib/ct.sym`. Se a compilação não estiver disponível, o ANACONDA tenta executar o analisador pelo fonte. Os arquivos do repositório entram como texto para análise. As operações que exigem o JAR verificado continuam a exigir esse arquivo.
 

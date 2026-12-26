@@ -68,11 +68,9 @@ def _resolve_named_targets(files, root, functions, requested):
     python_trees = {}
     resolved = {name: set() for name in functions}
     java_sources = {p: s for p, s in files.items() if p.casefold().endswith(".java")}
-    possible = ({p: s for p, s in java_sources.items() if _may_declare_java(s, functions[0])}
-                if not requested and len(functions) == 1 and len(java_sources) > 1 else {})
-    if len(possible) == 1:
-        # Looking only at the one possible file runs the JVM once, already in its closure mode.
-        java_sources = possible
+    if not requested and len(functions) == 1:
+        # An unrelated Java file needs no runtime. A single possible file goes straight to closure mode.
+        java_sources = {p: s for p, s in java_sources.items() if _may_declare_java(s, functions[0])}
     java_methods = java_context.find_methods(java_sources, functions, root) if java_sources else {}
     if java_methods:
         if not requested:
