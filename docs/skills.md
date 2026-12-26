@@ -166,7 +166,7 @@ Start in an existing directory where `shop` does not exist. Each line below is a
 6. **`/test PATCH_ID`** --- Run reviewed tests in a disposable copy. Testing executes project code with your local permissions. Use a trusted test environment.
 7. **`/apply PATCH_ID`** --- Repeat verification and apply the change to your working tree if it passes. This step leaves the changes uncommitted.
 
-When prompted to test or apply a patch in the console, type `yes` and then the exact short patch ID. Press Enter at either prompt to cancel. Use **`/discard PATCH_ID`** to discard a validated proposal. Use **`/help implement`** for examples, including how to preview a repair after a failed test.
+You can also type **`show the last patch`**, **`test the patch PATCH_ID`** or **`apply the patch PATCH_ID`**. When prompted to test or apply a patch in the console, type `yes` and then the exact short patch ID. If the first eight digits match more than one proposal, the console asks for the full ID including `patch_`. Press Enter at either prompt to cancel. Use **`/discard PATCH_ID`** to discard a validated proposal. Use **`/help implement`** for examples, including how to preview a repair after a failed test.
 
 ### Preview a change to ANACONDA
 

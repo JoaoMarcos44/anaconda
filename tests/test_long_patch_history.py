@@ -95,3 +95,36 @@ def test_filtered_lookups_still_verify_the_returned_record(tmp_path):
     with pytest.raises(ValueError, match="integridade"):
         list(ledger_patches.finding_links(tmp_path))
     assert finding_patches._of(tmp_path, FINDING) == []
+
+
+@pytest.mark.parametrize("loss", ["blank", "earlier", "invalid"])
+def test_application_timestamps_are_verified_before_selecting_the_last_patch(tmp_path, monkeypatch, loss):
+    import json
+
+    head = "a" * 40
+
+    def new(base):
+        pid = ledger.record_patch(tmp_path, commit_base=base, request_sha256="b" * 64)
+        ledger.transition_patch(tmp_path, pid, "VALIDADO")
+        return pid
+
+    latest = new(head)
+    previous = new(head)
+    other = new("c" * 40)
+    stamps = iter(f"2026-02-03T12:0{minute}:00+00:00" for minute in range(3))
+    monkeypatch.setattr(ledger_patches, "_now", lambda: next(stamps))
+    for pid in (previous, latest, other):
+        ledger.transition_patch(tmp_path, pid, "APLICADO")
+    assert ledger_patches.latest_patch(tmp_path, "APLICADO", head)["id"] == latest
+    assert ledger_patches.latest_patch(tmp_path, "APLICADO")["id"] == other
+
+    transitions = ledger.patch_record(tmp_path, latest)["transicoes"]
+    transitions[-1]["em"] = "2025-02-03T11:00:00+00:00"
+    corrupted = {"earlier": json.dumps(transitions), "blank": "[]", "invalid": "["}[loss]
+    store = ledger_patches._store(tmp_path)
+    with store.connect() as conn, store.transaction(conn):
+        conn.execute("UPDATE anaconda_patches SET transicoes=? WHERE id=?", (corrupted, latest))
+
+    assert ledger_patches.latest_patch(tmp_path, "APLICADO", "c" * 40)["id"] == other
+    with pytest.raises(ValueError, match="integridade"):
+        ledger_patches.latest_patch(tmp_path, "APLICADO", head)

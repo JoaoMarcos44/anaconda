@@ -418,9 +418,9 @@ Para gerar a proposta, retire `--previa` e confirme o envio no console. No shell
 
 Use `/patches` para listar as 100 propostas mais recentes do perfil. Com `/patches PATCH_ID`, consulte o diff, o commit base, o modelo e o esforço solicitados quando disponíveis, além dos resultados já registrados. A consulta abrange o histórico inteiro, funciona fora do Git e não executa o candidato. Os oito primeiros caracteres hexadecimais bastam quando identificam um único patch. Se houver mais de um, use o ID completo com o prefixo `patch_`.
 
-No console, `teste o patch` e `aplique o patch` selecionam a proposta mais recente que aguarda revisão no commit atual, assim como `/testar` e `/aplicar` sem ID. Como o descarte é definitivo, `descarte o patch` e `/descartar` sem ID mostram o comando para você conferir. Só `/descartar PATCH_ID` efetiva o descarte.
+No console, `teste o patch` e `aplique o patch` selecionam a proposta mais recente que aguarda revisão no commit atual, assim como `/testar` e `/aplicar` sem ID. Para escolher outra proposta, inclua o ID em `mostre o patch PATCH_ID`, `teste o patch PATCH_ID` ou `aplique o patch PATCH_ID`. Um pedido no plural mostra a lista. Como o descarte é definitivo, `descarte o patch` com ou sem ID e `/descartar` sem ID mostram o comando para você conferir. Só `/descartar PATCH_ID` efetiva o descarte.
 
-Com `/testar PATCH_ID`, revise o diff completo e confirme com `sim` e o ID curto. O teste novo deve falhar na base e passar com a mudança, ou passar nas duas se o pedido mantém o comportamento. Cada versão roda em uma árvore de trabalho descartável. Os testes adicionais também precisam passar. A execução usa sua autoridade local. Revise o código antes de autorizá-la.
+Com `/testar PATCH_ID`, revise o diff completo e confirme com `sim` e o ID solicitado. Se houver mais de um patch com o mesmo ID curto, o console pede o ID completo, inclusive o prefixo `patch_`. O teste novo deve falhar na base e passar com a mudança, ou passar nas duas se o pedido mantém o comportamento. Cada versão roda em uma árvore de trabalho descartável. Os testes adicionais também precisam passar. A execução usa sua autoridade local. Revise o código antes de autorizá-la.
 
 O resultado só conta quando o próprio pytest termina e informa seu código. Um processo encerrado antes disso é recusado, mesmo com código 0. Uma interrupção na base também invalida o resultado. Para demonstrar a falha de uma correção, a base precisa apresentar uma falha de teste ou de coleta nos alvos solicitados.
 
@@ -430,7 +430,7 @@ Se a verificação passar, `/testar` mantém o patch `VALIDADO` e os arquivos do
 
 Se você cancelar com Ctrl+C, ou se algo falhar enquanto os arquivos são gravados, eles voltam ao que eram. Se a janela for fechada ou a energia cair nesse instante, repita `/aplicar PATCH_ID`: o ANACONDA reconhece os arquivos que já receberam a mudança e completa o resto. Arquivos com alterações suas são recusados antes da revisão e dos testes.
 
-Sem terminal interativo, `testar` e `aplicar` exigem `--yes-i-reviewed PATCH_ID` com o ID completo da proposta revisada. Em uma sessão iniciada com `--console`, a confirmação vale somente para o comando inicial. Enter ou Ctrl+C na confirmação do ID curto cancela a operação.
+Sem terminal interativo, `testar` e `aplicar` exigem `--yes-i-reviewed PATCH_ID` com o ID completo da proposta revisada. Em uma sessão iniciada com `--console`, a confirmação vale somente para o comando inicial. Enter ou Ctrl+C na confirmação do ID cancela a operação.
 
 Para medir mudanças no próprio ANACONDA, use a [prévia do ciclo de autoevolução](auto-rsi.md#planejar-sem-enviar).
 

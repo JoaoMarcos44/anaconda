@@ -13,6 +13,7 @@ from . import console_ui, finding_patches, implementation, motion, patch_kind, p
 from .display import Cancelled, readable, safe_text as _safe
 from .i18n import tr
 from .ledger import patch_record, patches
+from .ledger_patches import matching_patch_ids
 from .model_ui import effort_blocks
 from .patch_prompt import build_request
 from .privacy import display_path
@@ -265,7 +266,7 @@ def _show_output(tests: dict, label: str) -> None:
         emit(*([Line(f"(last {_OUTPUT} characters)", "muted")] if clipped else []), Line(output, "muted"))
 
 
-def _show_result(result, kind: str = patch_kind.CHANGE) -> None:
+def _show_result(result, kind: str = patch_kind.CHANGE, *, data_dir=None) -> None:
     rich = _rich()
     if rich:
         blocks = _patch_title(result.patch_id, result.state)
@@ -285,6 +286,8 @@ def _show_result(result, kind: str = patch_kind.CHANGE) -> None:
         _show_output(result.tests, "Tests")
     if result.state == "VALIDADO":
         short = implementation.short_id(result.patch_id)
+        if data_dir is not None and any(pid != result.patch_id for pid in matching_patch_ids(data_dir, short)):
+            short = result.patch_id
         emit(Note("Nothing was applied or executed. Review the diff above.", "warn"),
              Line(f"Next: /apply {short} or /discard {short}" if kind == patch_kind.DOCUMENTS else f"Next: /test {short}, /apply {short} or /discard {short}", "muted"))
     elif result.state == "REJEITADO":
@@ -391,7 +394,7 @@ def offer_patch(session, preparation: implementation.Preparation, *,
         extra = {"effort": session.effort} if session.effort else {}
         result = implementation.implement(preparation, provider=session.provider, model=session.model,
                                            blue=session.blue, data_dir=session.data_dir, **extra)
-    _show_result(result, preparation.kind)
+    _show_result(result, preparation.kind, data_dir=session.data_dir)
     if result.state == "VALIDADO" and preparation.location != session.repo:
         # Follow-up /test and /apply must review this checkout without enabling new chat sources.
         use_sources = session.use_sources
@@ -428,12 +431,22 @@ def _confirm_application(session, patch_id: str, *, test_only: bool = False, doc
                 f"{action}? Type yes to continue (Enter cancels): ")
     if not console_ui.agreed(question):
         raise Cancelled("Cancelled. Nothing was applied.")
-    answer = console_ui.ask("Type the short patch ID to confirm (Enter cancels): ").strip()
+    data_dir = getattr(session, "data_dir", None)
+    full = data_dir is not None and implementation.command_id(data_dir, patch_id) == patch_id
+    answer = console_ui.ask("Type the full patch ID to confirm (Enter cancels): " if full else
+                            "Type the short patch ID to confirm (Enter cancels): ").strip()
     if not answer:
         raise Cancelled("Cancelled. Nothing was applied.")
+    if full:
+        if answer != patch_id:
+            raise ValueError("The full patch ID does not match. Nothing was executed.")
+        return
     if answer != implementation.short_id(patch_id):
         raise ValueError("The short patch ID does not match. Nothing was executed." if test_only else
                          "The short patch ID does not match. Nothing was applied.")
+    # Another session can save a colliding patch while the confirmation prompt is open.
+    if data_dir is not None and implementation.resolve_id(data_dir, answer) != patch_id:
+        raise ValueError("The full patch ID does not match. Nothing was executed.")
 
 
 def _last_check(check: dict) -> Field:
@@ -497,7 +510,7 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
     documents = outcomes.get("pedido") == patch_kind.DOCUMENTS and not outcomes.get("testes_solicitados") and not outcomes.get("arquivos_novos")
     if test_only and documents:
         emit(*blocks)
-        raise ValueError(f"This patch only changes documents, so there is no test to run. Use /apply {implementation.short_id(patch_id)} to review and apply it.")
+        raise ValueError(f"This patch only changes documents, so there is no test to run. Use /apply {implementation.command_id(session.data_dir, patch_id)} to review and apply it.")
     if check := outcomes.get("ultima_verificacao"):
         blocks += [_last_check(check), Note("Tests will be repeated after confirmation.", "info")]
     elif tests := outcomes.get("testes"):
@@ -529,7 +542,7 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         next_step = "/implement again, adjusting the request or --tests=PATH."
         if implementation.failed_on_base_and_candidate({**outcomes, **verification}):
             command = "anaconda implement" if session.one_shot else "/implement"
-            next_step = f"{command} --preview --repair={implementation.short_id(patch_id)} REQUEST."
+            next_step = f"{command} --preview --repair={implementation.command_id(session.data_dir, patch_id)} REQUEST."
         raise ValueError("Patch REJECTED after reviewed tests: " + "; ".join(map(tr, reasons))
                          + ". Next: " + next_step)
     if tests_reviewed := verification.get("testes"):
@@ -537,12 +550,12 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         emit(Note(f"Tests after review: {note.text}", note.kind))
     if test_only:
         emit(Note("Tests completed in the disposable copy without applying the patch to the project.", "ok"),
-             Line(f"To test again and apply, use /apply {implementation.short_id(patch_id)}.", "muted"))
+             Line(f"To test again and apply, use /apply {implementation.command_id(session.data_dir, patch_id)}.", "muted"))
         return
     applied = implementation.apply(session.data_dir, session.repo, patch_id, verification=verification)
     with suppress(KeyboardInterrupt):  # it is done, so "cancelled" would be false
         emit(Note(f"Patch {patch_id} APPLIED to the working tree. Nothing was committed; review with git diff.", "ok"))
-        emit(*_undo_advice(session.repo, applied or record))
+        emit(*_undo_advice(session.repo, applied or record, patch_id))
         if not getattr(session, "one_shot", False):
             emit(Line("After you commit, ask: review the last commit.", "muted"),
                  *finding_patches.to_record(session.data_dir, patch_id, repository_root(session.repo)))
@@ -555,15 +568,14 @@ def _applied_files(repo, record: dict) -> tuple[list[str], list[str]]:
     return [c for c in files if c in existing], [c for c in files if c not in existing]
 
 
-def _undo_advice(repo, record: dict) -> list:
+def _undo_advice(repo, record: dict, reference: str) -> list:
     """Offer whole-file commands only when they still refer to the reviewed changes."""
-    short = implementation.short_id(record["id"])
     files = list(record["arquivos"])
     conflicts = files
     try:
         root = repository_root(repo)
         if implementation._head(root) != record["commit_base"]:
-            return [Note(f"The current commit differs from the base of patch {short}. Check the project and review /patches {short}.", "warn")]
+            return [Note(f"The current commit differs from the base of patch {reference}. Check the project and review /patches {reference}.", "warn")]
         changed, new = _applied_files(root, record)
         staged = implementation._git(root, ["--literal-pathspecs", "diff", "--cached", "--quiet", "HEAD", "--", *files])
         if staged.code == 0 and not staged.timed_out:
@@ -578,7 +590,7 @@ def _undo_advice(repo, record: dict) -> list:
     except (OSError, ValueError, RuntimeError, KeyError):
         pass
     names = _safe(", ".join(conflicts))
-    return [Note(f"Possible undo conflict in {names}. Compare /patches {short} with your files and undo only the patch lines.", "warn")]
+    return [Note(f"Possible undo conflict in {names}. Compare /patches {reference} with your files and undo only the patch lines.", "warn")]
 
 
 def _matches(path, expected: bytes | None) -> bool:

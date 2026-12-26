@@ -43,6 +43,13 @@ _CREATE, _DELETE = r"(?:cri[ae]r?|faca|faz|fazer|make|create|add|adicion[ea]r?)"
 _RENAME, _MODEL = r"(?:renome\w{1,4}|mov[ae]r?|rename|move)", r"(?:troqu?[ea]r?|troca|mud[ea]r?|us[ea]r?|coloqu?[ea]r?|escolh[ae]r?|change|switch|select|choose)"
 
 
+_PATCH_VERB = (r"(?P<one>apli(?:que|car|ca)|apply|test[ae]r?|test|descart[ae]r?|discard|"
+               r"mostr[ae]r?|ver|veja|abr[ae]r?|show(?:\s+me)?|see|open)")
+_PATCH_NOUN = rf"(?:diff\s+(?:do|da|of)\s+{_THE})?(?:patch|diff|proposta|proposal)"
+_PATCH_ID = r"(?:patch_\w+|[0-9a-f]{6,64})"
+_TWO_PATCHES = rf"patch(?:es)?\s+{_PATCH_ID}\s+(?:e|ou|and|or)\s+{_THE}(?:patch\s+)?{_PATCH_ID}"
+
+
 def _pattern(text: str):
     return re.compile(_LEAD + text + _TAIL)
 
@@ -72,7 +79,11 @@ _ACTIONS = {name: _pattern(text) for name, text in {
     "help": (r"(?:o\s+que\s+(?:voce|vc|isso|o\s+anaconda|isto)\s+(?:faz|consegue\s+fazer|pode\s+fazer|sabe\s+fazer)|what\s+can\s+(?:you|it|this)\s+do|what\s+do\s+you\s+do|(?:quais|que)\s+(?:sao\s+)?(?:os\s+)?comandos(?:\s+(?:existem|tem|ha|voce\s+tem|disponiveis|posso\s+usar))?|"
              r"(?:what|which)\s+(?:are\s+the\s+)?commands(?:\s+(?:are\s+there|exist|do\s+you\s+have|can\s+i\s+use))?|(?:list[ae]r?|mostr[ae]r?|list|show)\s+(?:(?:os|the|me)\s+){0,2}(?:comandos|commands)|"
              r"como\s+(?:(?:eu|se|que\s+eu)\s+)?us[oa]r?\s+(?:isso|isto|o\s+anaconda|esse\s+programa|este\s+programa)|how\s+do\s+i\s+use\s+(?:this|it|anaconda))"),
-    "patch": rf"(?P<one>apli(?:que|car|ca)|apply|test[ae]r?|test|descart[ae]r?|discard|mostr[ae]r?|ver|veja|abr[ae]r?|show(?:\s+me)?|see|open)\s+{_THE}(?:patch(?:es)?|diff|proposta|proposal)",
+    "patch": rf"{_PATCH_VERB}\s+{_THE}(?:{_PATCH_NOUN}(?:\s+({_PATCH_ID}))?|(patch_\w+))",
+    "latest_patch": (r"(?:(?:qual\s+(?:e|foi)|(?:what|which)\s+(?:is|was))\s+)?"
+                     r"(?:(?:o|a|the)\s+)?(?:ultim[oa]|latest|last)\s+(?:patch|diff|proposta|proposal)"),
+    "patches": (rf"(?:{_PATCH_VERB}|list[ae]r?|list)\s+(?:(?:ambos|ambas|both)\s+)?{_THE}"
+                rf"(?:patches|diffs|propostas|proposals|{_TWO_PATCHES})"),
     "findings": rf"(?:mostr[ae]r?|ver|veja|list[ae]r?|abr[ae]r?|show|see|list|open)\s+{_THE}(?:achados?|findings?)", "report": rf"(?:mostr[ae]r?|ver|veja|abr[ae]r?|show|see|open)\s+{_THE}(?:relatorio|report)",
     "scope": rf"(?:(?:mud[ae]r?|troque|us[ae]r?|coloque|change|set|use)\s+(?:(?:o|a|the)\s+)?(?:escopo|scope)\s+(?:(?:para|pra|to|em|in)\s+)?|(?:us[ae]r?|trabalh[ae]r?|foqu?[ae]r?|fique|use|work|focus|stay)\s+(?:(?:so|apenas|somente|only|just)\s+)?(?:(?:em|no|na|in|on|a|o|the)\s+){{0,2}}(?:pasta|diretorio|folder|directory)\s+)(?:(?:a|o|the)\s+)?(?:(?:pasta|folder)\s+)?(?:{_NAMED.format('one')}|(?P<all>\.))",
     "project": rf"(?:abr[ae]r?|mud[ae]r?|troque|open|change|switch)\s+(?:(?:de|o|a|to|the|para|pra|another|outro)\s+){{0,3}}(?:projeto|repositorio|repo|project|repository)(?:\s+(?:para|pra|to)?\s*{_FILE.format('one')})?",
@@ -100,8 +111,8 @@ _ACTIONS = {name: _pattern(text) for name, text in {
     "page": r"(?:(?:a\s+|the\s+)?(?:proxima|next)\s+(?:pagina|page)|(?:pagina|page)\s+seguinte)",
 }.items()}
 _SHELL = re.compile(rf"(?:\$\s+|>\s+|PS [^>\n]{{0,120}}>\s*)?(?:(?:rod[ae]r?|execut[ae]r?|run|execute)\s+)?{_FAILS}(?:{_PROGRAM}(?:\s+{_ARGUMENT}|\s+[\w-]+(?=(?:\s+{_ARGUMENT}){{0,12}}\s*$|\s+[\w-]+(?:\s+{_ARGUMENT}){{0,12}}\s*$)){{0,12}}|{_BARE_PROGRAM}(?:\s+{_ARGUMENT}){{0,12}}|(?:rm|rmdir|mkdir|del)(?:\s+-\S+){{0,3}}\s+[\w-]+)\s*", re.IGNORECASE)
-_ASKS = {"help", "usage", "version", "list", "who", "where_history", "lost"}  # the others are orders, as in "pode rodar os testes?", and "commit?" is not clear
-_RUNS = {"history": ("/historico", ""), "copy": ("/copiar", ""), "copy_code": ("/copiar", "codigo"), "page": ("/mais", ""), "leave": ("/sair", ""), "help": ("/ajuda", ""), "findings": ("/findings", ""),
+_ASKS = {"latest_patch", "help", "usage", "version", "list", "who", "where_history", "lost"}  # the others are orders, as in "pode rodar os testes?", and "commit?" is not clear
+_RUNS = {"patches": ("/patches", ""), "history": ("/historico", ""), "copy": ("/copiar", ""), "copy_code": ("/copiar", "codigo"), "page": ("/mais", ""), "leave": ("/sair", ""), "help": ("/ajuda", ""), "findings": ("/findings", ""),
          "report": ("/relatorio", ""), "sources_on": ("/contexto", "on"), "sources_off": ("/contexto", "off"), "clear": ("/limpar", "")}
 # What the folder has at its top, and the command that usually tests such a project.
 _TESTED_BY = (("package.json", "npm test"), ("go.mod", "go test ./..."), ("Cargo.toml", "cargo test"), ("pubspec.yaml", "dart test"), ("pom.xml", "mvn test"),
@@ -149,6 +160,8 @@ def find(text: str) -> tuple[str, tuple[str, ...]] | None:
     for name, pattern in _ACTIONS.items():
         if (match := pattern.fullmatch(folded)) is None or "?" in line and name not in _ASKS and not re.match(r"\W*(?:(?:voce|vc)\s+)?(?:pode|poderia|consegue|can|could|would|will)\b", folded):
             continue
+        if name == "patch" and re.fullmatch(r"(?:aplicar|testar|descartar)\s+patch_\w+", folded):
+            return None  # Keep the existing bare command, including its explicit discard.
         groups = tuple(line[slice(*match.span(number))].strip("\"'`") for number in range(1, (match.re.groups or 0) + 1) if match[number])
         if name == "search" and _READ_FOR.fullmatch(folded[slice(*match.span(1))].strip("\"'`")):
             return None
@@ -185,12 +198,9 @@ def _patch(session, state: str) -> dict | None:
     """Use the current commit for a pending review, as the slash commands do."""
     from .implementation import pending_patch
     from .ledger_patches import latest_patch
-    try:
-        if state == "VALIDADO":
-            return pending_patch(session.data_dir, session.repo)
-        return latest_patch(session.data_dir, state)
-    except (ValueError, LedgerError, OSError, sqlite3.Error):
-        return None
+    if state == "VALIDADO":
+        return pending_patch(session.data_dir, session.repo)
+    return latest_patch(session.data_dir, state)
 
 
 def _next_step(session, name: str, words: tuple[str, ...]) -> list | None:
@@ -201,7 +211,11 @@ def _next_step(session, name: str, words: tuple[str, ...]) -> list | None:
         command = _test_command(session.repo)
         blocks: list = [Note(f"O ANACONDA não roda os testes do projeto. Rode {command} em outro terminal e cole aqui o erro, se algum falhar." if command else
                        "O ANACONDA não roda os testes do projeto. Pergunte “como eu rodo os testes?” para ver o comando.", "info")]
-        if ready := _patch(session, "VALIDADO"):
+        try:
+            ready = _patch(session, "VALIDADO")
+        except (ValueError, LedgerError, OSError, sqlite3.Error):
+            return blocks  # A tip about a pending patch is optional for a general test question.
+        if ready:
             pid = command_id(session.data_dir, ready["id"])
             blocks.append(Line(f"Para testar o patch {pid} em uma cópia do projeto, use /testar {pid}."))
         return blocks
@@ -258,12 +272,13 @@ def _next_step(session, name: str, words: tuple[str, ...]) -> list | None:
 
 def _undo(session, *, explicit: bool = False) -> list | None:
     from . import patch_ui
-    from .implementation import short_id
+    from .implementation import command_id
     if (applied := _patch(session, "APLICADO")) is None:
         # Without a patch, "desfaça" after an answer is about the conversation.
         return None if not explicit and session.chat.history else [Note("Nenhum patch foi aplicado aqui, então não há o que desfazer. /descartar ID recusa uma proposta.", "info")]
-    return [Note(f"O último patch aplicado foi o {short_id(applied['id'])}. O ANACONDA não desfaz arquivos sozinho, porque você pode ter mudado algo depois.", "info"),
-            *patch_ui._undo_advice(session.repo, applied)]
+    pid = command_id(session.data_dir, applied["id"])
+    return [Note(f"O último patch aplicado foi o {pid}. O ANACONDA não desfaz arquivos sozinho, porque você pode ter mudado algo depois.", "info"),
+            *patch_ui._undo_advice(session.repo, applied, pid)]
 
 
 def _repeated(session) -> bool | None:
@@ -274,11 +289,20 @@ def _repeated(session) -> bool | None:
     return True
 
 
-def _patch_command(session, verb: str) -> bool:
-    """Offer the same review or discard hint as a slash command without an ID."""
-    from .implementation import command_id
-    from .ledger_patches import patches
+def _patch_command(session, verb: str, reference: str = "") -> bool:
+    """An explicit ID wins over recency. Discarding always needs a separate command."""
+    from .implementation import command_id, resolve_id
+    from .ledger_patches import patch_record, patches
     command = "/aplicar" if verb.startswith("appl") or verb.startswith("apli") else "/testar" if verb.startswith("test") else "/descartar" if verb.startswith(("descart", "discard")) else "/patches"
+    if reference:
+        if command == "/descartar":
+            record = patch_record(session.data_dir, resolve_id(session.data_dir, reference))
+            if record["estado"] == "VALIDADO":
+                emit(Note(f"Use /discard {reference} to discard this patch.", "info"), Line("Nothing was sent.", "muted"))
+                return True
+            command = "/patches"
+        session.execute_command(command, reference)
+        return True
     newest = _patch(session, "VALIDADO") if command != "/patches" else next(iter(patches(session.data_dir, 1)), None)
     if newest is None and command == "/patches":
         session.execute_command(command, "")
@@ -296,7 +320,7 @@ def _patch_command(session, verb: str) -> bool:
 def in_shell(text: str) -> bool:
     """Whether `anaconda rode os testes` has its answer here whatever the project has, so nothing has to be authorized."""
     found = find(text)
-    return found is not None and found[0] not in {"delete", "move", "undo", "copy", "copy_code", "page", "leave", "repeat", "patch", "apply", "save_code", "scope", "project", "sources_on", "sources_off", "clear", "broken", "who"}
+    return found is not None and found[0] not in {"delete", "move", "undo", "copy", "copy_code", "page", "leave", "repeat", "apply", "save_code", "scope", "project", "sources_on", "sources_off", "clear", "broken", "who"}
 
 
 def answered(session, line: str) -> bool | None:
@@ -324,8 +348,10 @@ def answered(session, line: str) -> bool | None:
     if name in {"scope", "project"} and words and (words[0] in _WHOLE or _there(session, words[0])):
         session.execute_command("/escopo" if name == "scope" else "/repo", "." if words[0] in _WHOLE else _written(words[0]))
         return True
+    if name == "latest_patch":
+        return _patch_command(session, "show")
     if name == "patch":
-        return _patch_command(session, _folded(words[0]))
+        return _patch_command(session, _folded(words[0]), *words[1:])
     if name == "read":
         session.execute_command("/ler", _written(words[0]))
         return True

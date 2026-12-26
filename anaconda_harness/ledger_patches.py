@@ -355,8 +355,12 @@ def matching_patch_ids(data_dir: Path, short: str) -> list[str]:
 def latest_patch(data_dir: Path, state: str, commit: str | None = None) -> dict | None:
     """Filter by state and optionally commit before selecting the newest patch."""
     sql = ("SELECT * FROM anaconda_patches WHERE estado=? AND (? IS NULL OR commit_base=?) "
-           "ORDER BY rowid DESC LIMIT 1")
-    rows = list(_read_patches(data_dir, sql, (state, commit, commit)))
+           "ORDER BY rowid DESC")
+    params = (state, commit, commit)
+    if state == "APLICADO":
+        # Proposals can be applied out of order. Verify each timestamp before comparing it.
+        return max(_read_patches(data_dir, sql, params), key=lambda row: row["transicoes"][-1]["em"], default=None)
+    rows = list(_read_patches(data_dir, sql + " LIMIT 1", params))
     return rows[0] if rows else None
 
 
