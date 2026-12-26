@@ -179,3 +179,36 @@ def test_cli_rejects_private_commands_inside_objectives(session, action, alias, 
         output = capsys.readouterr()
         assert marker not in output.out + output.err
         assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("alias", [r"C:\Program Files\Git\private", "c:/Program Files/Git/PRÍVADO"])
+def test_git_bash_private_commands_cannot_become_objectives(session, alias, capsys, monkeypatch):
+    session.execute("/checkpoint objetivo Conferir o valor")
+    path = ledger._store(session.data_dir).path
+    before = path.read_bytes()
+    marker = uuid4().hex
+    monkeypatch.setenv("MSYSTEM", "MINGW64")
+    monkeypatch.setenv("EXEPATH", r"C:\Program Files\Git\bin")
+    monkeypatch.setattr(Session, "ask", lambda *a, **kw: pytest.fail("unexpected conversation"))
+    for args in (["checkpoint", "objective", alias, marker],
+                 [r"C:\Program Files\Git\checkpoint", "objetivo", f"{alias} {marker}"]):
+        code = cli.main(["--repo", str(session.repo), "--ledger-dir", str(session.data_dir), *args])
+        assert code == 1
+        output = capsys.readouterr()
+        assert marker not in output.out + output.err
+        assert path.read_bytes() == before
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        session.execute(f"/checkpoint objetivo {alias} {marker}")
+    assert session.failed_line == "" and path.read_bytes() == before
+
+
+@pytest.mark.parametrize("msys,goal", [
+    (True, r"D:\Arquivo\Git\private tem o cálculo"), (True, r"C:\Program Files\Git\private\total.py"),
+    (False, r"C:\Program Files\Git\private tem o cálculo"),
+])
+def test_windows_paths_in_objectives_are_literal_outside_command_conversion(session, msys, goal, monkeypatch):
+    monkeypatch.setenv("MSYSTEM", "MINGW64" if msys else "")
+    monkeypatch.setenv("EXEPATH", r"C:\Program Files\Git")
+    assert cli.main(["--repo", str(session.repo), "--ledger-dir", str(session.data_dir),
+                     "checkpoint", "objective", goal]) == 0
+    assert session_state.resume(session.data_dir, session.repo)["objective"] == goal

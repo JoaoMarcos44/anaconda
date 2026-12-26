@@ -695,6 +695,16 @@ def sensitive_path(text: str) -> bool:
 
 
 def _sensitive_forms(text: str, entry: bool) -> bool:
+    # Git Bash may expand both /checkpoint and its nested /private. Check the
+    # original paths before escape decoding can turn a name like \total.py into a tab.
+    if (":\\" in text or ":/" in text) and os.environ.get("MSYSTEM"):
+        from .cli_arguments import _msys_roots
+        paths = text.replace("\\", "/").casefold()
+        restored = paths
+        for root in sorted(_msys_roots(), key=len, reverse=True):
+            restored = restored.replace(root.casefold() + "/", "/")
+        if restored != paths and _private_arguments(_normalized(restored), entry):
+            return True
     return any(form is None or _private_arguments(form, entry) or _identifiable(form, operator=True) or _contains_value(form)
                for form in _inspection_forms(text, structured=True))
 
