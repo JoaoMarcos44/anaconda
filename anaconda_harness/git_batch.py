@@ -15,6 +15,10 @@ OBJECT_ID = re.compile(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 _CURRENT = ContextVar("anaconda_question_git", default=None)
 
 
+class ReadInterrupted(ValueError):
+    """A Git process or pipe stopped before replying, distinct from invalid object data."""
+
+
 @contextmanager
 def for_question():
     """Nested selectors share the reader. Release it before confirmation, including on cancellation."""
@@ -98,7 +102,7 @@ class _Reader:
         except TimeoutError:
             raise ValueError("Git operation timed out") from None
         except OSError:
-            raise ValueError("Git command failed") from None
+            raise ReadInterrupted("Git command failed") from None
 
     def finish(self):
         if self.process is not None:
@@ -132,7 +136,7 @@ def _exchange(process, ids, sizes, first):
         # An unrecognized option exits with 129 before answering the first request.
         if first and process.wait() == 129:
             return None
-        raise ValueError("Git command failed") from None
+        raise ReadInterrupted("Git command failed") from None
 
 
 def _request(process, ids, sizes):

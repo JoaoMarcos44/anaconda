@@ -55,7 +55,12 @@ def test_collect_propagates_deadline_to_the_actual_python_proofs(monkeypatch):
     source = "from dep import V0, V1, V2\ndef target():\n    return V0 + V1 + V2\n"
     dependency = "V0 = 0\nV1 = 1\nV2 = 2\n"
     index = SimpleNamespace(entries={"target.py", "dep.py"}, scope=".")
-    monkeypatch.setattr(cross_file, "read_inventory", lambda *args: SimpleNamespace(files={"dep.py": dependency}))
+
+    def read(selected, paths, *, deadline):
+        assert selected is index and paths == ["dep.py"] and deadline == 1.0
+        return SimpleNamespace(files={"dep.py": dependency})
+
+    monkeypatch.setattr(cross_file, "read_inventory", read)
     clock = [0.0]
     calls = []
     monkeypatch.setattr(cross_file.time, "monotonic", lambda: clock[0])

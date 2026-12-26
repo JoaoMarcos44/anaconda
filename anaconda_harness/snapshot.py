@@ -321,7 +321,9 @@ def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data
         )
     except subprocess.TimeoutExpired:
         raise ValueError("Git operation timed out") from None
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
+        raise git_batch.ReadInterrupted("Git command failed") from None
+    except subprocess.SubprocessError:
         raise ValueError("Git command failed") from None
     return result.stdout
 
@@ -1019,12 +1021,15 @@ def _read_inventory(index: Inventory, paths: list[str], env: dict[str, str], dea
 
 
 def read_inventory(index: Inventory, paths: list[str], *, exact_python: bool = False,
-                   exact_java: bool = False, cache: BlobCache | None = None) -> Snapshot:
-    """Read requested inventoried blobs in order within the capture limits."""
+                   exact_java: bool = False, cache: BlobCache | None = None, deadline: float | None = None) -> Snapshot:
+    """Read requested blobs within the capture limits and the caller's remaining time, if bounded."""
     current = _QUESTION_BLOBS.get()
     transient = current() if current and cache is None else None
-    result = _read_inventory(index, paths, _environment(), time.monotonic() + TIMEOUT_SECONDS, exact_python, exact_java,
-                             cache=transient or cache)
+    limit = time.monotonic() + TIMEOUT_SECONDS
+    if deadline is not None:
+        limit = min(deadline, limit)
+        _remaining(limit)
+    result = _read_inventory(index, paths, _environment(), limit, exact_python, exact_java, cache=transient or cache)
     # A session cache retains only texts that passed the caller's privacy check.
     if transient is not None:
         for path, text in result.files.items():

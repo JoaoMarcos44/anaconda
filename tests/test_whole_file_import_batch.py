@@ -163,19 +163,21 @@ def test_a_warm_primary_never_launches_a_worker_just_for_imports_or_adds_seconds
 def test_optional_early_read_cannot_displace_normal_proof_or_restart_expired_work(tmp_path, batches, monkeypatch, failure):
     target, sibling = _paths(".ts")
     files = {target: _payload(".ts", "newlines"), sibling: SIBLING[".ts"]}
-    attempts, inventory = [], cross_file.read_inventory
+    attempts, deadlines, inventory = [], [], cross_file.read_inventory
 
-    def read(index, paths):
+    def read(index, paths, *, deadline):
         attempts.append(list(paths))
+        deadlines.append(deadline)
         if failure == "deadline":
             monkeypatch.setattr(cross_file, "time", SimpleNamespace(monotonic=lambda: float("inf")))
         if len(attempts) == 1 or failure == "permanent":
             raise OSError("synthetic interrupted read")
-        return inventory(index, paths)
+        return inventory(index, paths, deadline=deadline)
 
     monkeypatch.setattr(cross_file, "read_inventory", read)
     shown = _preview(tmp_path, files)
     assert attempts == [[sibling]] * (1 if failure == "deadline" else 2)
+    assert len(set(deadlines)) == 1 and all(limit == deadlines[0] for _, limit in batches)
     if failure == "temporary":
         assert shown == ((target, (2, 3, 4, 6, 11006)), (sibling, (1, 2)))
         assert [[part[1] for part in batch] for batch, _ in batches] == [[files[target]], [files[sibling]]]

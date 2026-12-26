@@ -377,7 +377,8 @@ def _checks(found, files, private, package, deadline=None):
 
 def _read_options(index, found, package, deadline):
     wanted = list(dict.fromkeys(option for item in found for option, _ in item.options))
-    files = read_inventory(index, wanted).files if wanted else {}
+    limits = {} if deadline is None else {"deadline": deadline}
+    files = read_inventory(index, wanted, **limits).files if wanted else {}
     _in_time(deadline)
     private = {name for name, contents in files.items() if privacy_flags({name: contents})}
     checks, reasons = _checks(found, files, private, package, deadline)
@@ -386,7 +387,7 @@ def _read_options(index, found, package, deadline):
 
 def _script_imports(index, path, imports, deadline):
     """Warm only explicit, checked imports. Leave selection and proof to collect, including new names."""
-    from . import git_cache, snapshot
+    from . import git_batch, git_cache, snapshot
 
     if index is None or not imports or len(imports) > MAX_IMPORTED_SCAN or git_cache.current() is None:
         return ()
@@ -401,7 +402,7 @@ def _script_imports(index, path, imports, deadline):
     _in_time(deadline)
     try:
         files, checks, _ = _read_options(index, found, None, deadline)
-    except OSError:
+    except (OSError, git_batch.ReadInterrupted):
         # A failed optimization must not suppress the normal lookup after parsing the cited file.
         _in_time(deadline)
         return ()
