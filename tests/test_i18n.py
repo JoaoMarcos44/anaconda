@@ -275,6 +275,25 @@ def test_error_hints_match_the_interface_and_where_the_command_runs(english, con
     assert f"Use {switch} claude-other to accept that model." in mismatch
 
 
+@pytest.mark.parametrize("console, doctor, login", [
+    (True, "/doctor", "/login sign-in"),
+    (False, "anaconda doctor", "anaconda login sign-in"),
+])
+def test_joined_provider_errors_keep_the_whole_message_in_english(english, console, doctor, login):
+    checksum = "O executável de Codex difere do checksum esperado. Confira ANACONDA_CODEX_SHA256 na distribuição oficial."
+    message = ("The Codex executable differs from the expected checksum. Check ANACONDA_CODEX_SHA256 in the official distribution. "
+               "This is common after a Codex update. Nothing was sent.")
+    assert human_error(checksum, console=console) == f"{message} See {doctor}."
+    assert human_error(checksum, console=console, in_doctor=True) == message
+    failure = "O Codex registrou uma falha durante a revisão. O provedor recusou a solicitação."
+    assert human_error(failure, console=console, conversation=True) == (
+        "Codex recorded a failure during the chat. The provider refused the request.")
+    auth = "O Codex não confirmou o login pelo ChatGPT. Use /login entrar no ANACONDA."
+    assert human_error(auth, console=console) == f"Codex could not confirm the ChatGPT sign-in. Run {login}."
+    assert human_error("--previa e --novo exigem anaconda criar ou implementar.", console=console) == (
+        "--preview and --new-file require anaconda create or implement.")
+
+
 def test_every_command_spelling_works_in_both_languages(monkeypatch):
     for language in i18n.LANGUAGES:
         monkeypatch.setenv(i18n.ENVIRONMENT, language)
