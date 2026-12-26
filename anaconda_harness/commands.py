@@ -319,11 +319,11 @@ ENGLISH_COMMANDS = {
     "/models": ("/modelos", "", "List Codex models and choose one by number."),
     "/model": ("/modelo", "[ID|N [LEVEL]]", "Select a model by ID or number and an optional effort level."),
     "/effort": ("/esforco", "[LEVEL|auto]", "Show or set the Codex reasoning effort for this model."),
-    "/plan": ("/plano", "[--from-line=N]", "Plan a review locally."),
+    "/plan": ("/plano", "", "Plan a review locally."),
     "/policy": ("/politica", "", "Show the repository policy."),
-    "/privacy": ("/privacidade", "[--from-line=N]", "Check the selected batch locally for sensitive data."),
+    "/privacy": ("/privacidade", "", "Check the selected batch locally for sensitive data."),
     "/attempts": ("/tentativas", "[ID]", "Show review attempts and conversation receipts."),
-    "/audit": ("/auditar", "[--from-line=N]", "Request a model review of the selected sources."),
+    "/audit": ("/auditar", "", "Request a model review of the selected sources."),
     "/resume": ("/retomar", "", "Restore the repository checkpoint."),
     "/history": ("/historico", "", "List saved analyses for this repository."),
     "/status": ("/estado", "FINDING_ID", "Show the state of a finding and possible next steps."),
@@ -371,6 +371,15 @@ ENGLISH_HELP = {
 
 ENGLISH_TOPICS = ENGLISH_HELP.keys() | FOCUS_COMMANDS.keys()
 SUGGESTION_NAMES = COMMANDS.keys() | PORTUGUESE_NAMES.values() | ENGLISH_TOPICS
+
+
+def shown_english_help(name: str) -> tuple[str, str]:
+    """Show local review options without spending chat context on every message."""
+    param, description = ENGLISH_COMMANDS[name][1:] if name in ENGLISH_COMMANDS else ENGLISH_HELP[name]
+    if name in {"/plan", "/privacy", "/audit"}:
+        param = "[--from-line=N]"
+    return param, description
+
 
 _ENGLISH_ARGUMENTS = {
     "/budget": {"preview": "prever", "tokens": "tokens"},

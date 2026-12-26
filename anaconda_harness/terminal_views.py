@@ -11,7 +11,7 @@ from . import motion, theme
 from .commands import (
     COMMANDS, COMMAND_EXAMPLES, COMMAND_GROUPS, ENGLISH_COMMANDS, ENGLISH_HELP, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP,
     KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, english_name, portuguese_name,
-    shown_description, shown_param, unknown_command,
+    shown_description, shown_english_help, shown_param, unknown_command,
 )
 from .display import Cancelled, ErrorContext, human_error, readable, safe_text as _safe, source_error
 from .i18n import language, tr, usage as tr_usage, using, word
@@ -138,7 +138,7 @@ def _usage(name: str) -> tuple[str, str]:
     """The Portuguese name first; the English one stays valid and is named after the description."""
     if language() == "en":
         alias = english_name(name)
-        param, description = ENGLISH_HELP[alias]
+        param, description = shown_english_help(alias)
         return f"{alias} {param}".rstrip(), description
     param, description = shown_param(name), shown_description(name)
     if name in PORTUGUESE_NAMES:

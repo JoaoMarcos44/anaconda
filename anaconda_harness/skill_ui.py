@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from . import theme
-from .commands import COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS, command_name, shown_description, shown_param
+from .commands import (COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS,
+                       command_name, shown_description, shown_english_help, shown_param)
 from .i18n import language, tr
 from .review import SKILLS
 from .theme import Block, Field, Line, Spans, Title, emit
@@ -103,7 +104,7 @@ _HEADINGS = {
 
 
 def _usage(key: str) -> Spans:
-    syntax, purpose = ENGLISH_HELP[key]
+    syntax, purpose = shown_english_help(key)
     if language() == "pt":  # /ajuda already has the Portuguese text
         name = command_name(key)
         syntax, purpose = shown_param(name), shown_description(name)

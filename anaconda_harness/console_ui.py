@@ -31,7 +31,7 @@ from .engineering_context import is_test_path, valid_test_target
 from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS,
                        PORTUGUESE_NAMES, SKILL_HINTS,
                        SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command, parse_command, portuguese_name,
-                       english_name, rsi_shell_action, search_selector, shown_description, shown_param)
+                       english_name, rsi_shell_action, search_selector, shown_description, shown_english_help, shown_param)
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
                             idle_toolbar, welcome_actions, welcome_path)
 from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage, word
@@ -594,14 +594,12 @@ class _ConsoleUI:
         if alias or name in COMMANDS:
             typed = "/" + words[0].removeprefix("/").casefold()
             key = alias or (typed if typed in ENGLISH_HELP else PORTUGUESE_NAMES.get(name, name))
-            if alias:
-                _, param, description = ENGLISH_COMMANDS[alias]
-            elif key in ENGLISH_HELP:
-                param, description = ENGLISH_HELP[key]
+            if alias or key in ENGLISH_HELP:
+                param, description = shown_english_help(key)
             else:
                 param, description = shown_param(name), shown_description(name)
                 if language() == "en":
-                    param, description = ENGLISH_HELP[english_name(name)]
+                    param, description = shown_english_help(english_name(name))
             parts = [("", " "), ("class:bottom-toolbar.key", _safe(key))]
             if param:
                 parts.append(("", " " + _safe(param)))

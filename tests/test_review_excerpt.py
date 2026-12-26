@@ -147,6 +147,9 @@ def test_console_and_cli_show_the_same_range_before_consent(tmp_path, monkeypatc
     simulated(monkeypatch, seen)
     monkeypatch.setattr(terminal, "_confirm_send", lambda: False)
     with i18n.using(lang):
+        for name in names:
+            session.execute(f"/help {name}")
+            assert flag in capsys.readouterr().out
         for name in names[:2]:
             session.execute(f"/{name} {flag}=3950")
             assert label in capsys.readouterr().out.lower().replace(",", "").replace(".", "")
