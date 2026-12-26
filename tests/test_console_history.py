@@ -1,5 +1,7 @@
 """The up arrow: commands stay, and a question that was cancelled or failed comes back once."""
 import pytest
+from prompt_toolkit.input import DummyInput
+from prompt_toolkit.output import DummyOutput
 
 from anaconda_harness.console_history import CommandHistory
 
@@ -13,15 +15,25 @@ def test_only_what_the_arrows_do_not_have_comes_back(line, back):
     assert next(iter(history.load_history_strings())) == (line.strip() if back else "/ajuda")
 
 
-def test_the_next_prompt_forgets_it(monkeypatch):
-    from types import SimpleNamespace
-
+@pytest.mark.parametrize("interrupt", [None, KeyboardInterrupt, EOFError])
+def test_the_next_prompt_forgets_it(monkeypatch, interrupt):
     from anaconda_harness import console_ui, terminal
-    ui = console_ui._ConsoleUI(terminal.completion_commands())
+    ui = console_ui._ConsoleUI(terminal.completion_commands(), input=DummyInput(), output=DummyOutput())
     ui.bring_back("o que faz total()?")
     seen = []
-    monkeypatch.setattr(ui, "_session", SimpleNamespace(history=ui._session.history, prompt=lambda: seen.append(ui._session.history.get_strings()) or "/ajuda"))
-    assert ui.read("repo", ".", "modelo") == "/ajuda"
+
+    def prompt():
+        seen.append(ui._session.history.get_strings())
+        if interrupt:
+            raise interrupt
+        return "/ajuda"
+
+    monkeypatch.setattr(ui._session, "prompt", prompt)
+    if interrupt:
+        with pytest.raises(interrupt):
+            ui.read("repo", ".", "modelo")
+    else:
+        assert ui.read("repo", ".", "modelo") == "/ajuda"
     assert seen == [["o que faz total()?"]] and ui._session.history.get_strings() == []
 
 

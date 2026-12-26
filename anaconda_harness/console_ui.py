@@ -788,9 +788,10 @@ class _ConsoleUI:
         self._completer.current_model = model
         self._completer.scope_root = scope_root
         self._ctrl_c.disarm()
-        line = self._session.prompt()
-        self._session.history.again = ""
-        return line
+        try:
+            return self._session.prompt()
+        finally:
+            self._session.history.again = ""
 
     def bring_back(self, line: str) -> bool:
         """Offer a line that did not run to the up arrow of the next prompt, and say whether it needed that."""
