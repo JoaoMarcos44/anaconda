@@ -133,10 +133,10 @@ def test_undo_gives_a_command_that_every_shell_of_windows_reads(monkeypatch):
 
 
 def test_the_last_column_stays_free_on_windows(monkeypatch):
-    monkeypatch.setattr(theme.shutil, "get_terminal_size", lambda: SimpleNamespace(columns=60))
+    monkeypatch.setenv("COLUMNS", "60")
     widths = []
     for platform in ("linux", "win32"):
-        monkeypatch.setattr(theme.sys, "platform", platform)
+        monkeypatch.setattr(theme, "sys", SimpleNamespace(platform=platform, stdout=sys.stdout))
         widths.append(theme.mode().width)
     assert widths == [60, 59]
 
