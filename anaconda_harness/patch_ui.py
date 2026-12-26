@@ -102,6 +102,8 @@ def _context_blocks(preparation) -> list[theme.Block]:
         if paths:
             blocks.append(Title(label, level=2))
             blocks.extend(Item(_safe(path)) for path in paths)
+    for path, (shown, total) in preparation.excerpts.items():
+        blocks.append(Note(f"Only a part of {_safe(path)} goes, because of its size: {shown:,} of {total:,} lines.", "info"))
     if preparation.withheld:
         blocks.append(Note(f"Fora do pedido por possível segredo: {_few(preparation.withheld)}", "warn"))
     return blocks

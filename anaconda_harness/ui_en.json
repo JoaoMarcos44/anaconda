@@ -1413,6 +1413,7 @@
  "{} deve ser hexadecimal minúsculo de {} caracteres.": "{0} must be lowercase hexadecimal with {1} characters.",
  "{} deve ser uma lista de textos.": "{0} must be a list of texts.",
  "{} em {} se referem uns aos outros em linguagens que permitem isso, como Java e Rust. O maior grupo tem {}.": "{0} in {1} refer to each other in languages that allow it, such as Java and Rust. The largest group has {2}.",
+ "{} em {} é longa demais para um patch. Divida a função antes, ou peça só o código com /perguntar.": "{0} in {1} is too long for a patch. Split the function first, or ask only for the code with /ask.",
  "{} entre {}. Use /escopo PASTA e repita /arquitetura para ver uma por uma.": "{0} between {1}. Use /scope DIRECTORY and repeat /architecture to see each one.",
  "{} enviados de {} do escopo": "{0} sent out of {1} in the scope",
  "{} está fora do que o ANACONDA pode mudar neste projeto.": "{0} is outside what ANACONDA may change in this project.",

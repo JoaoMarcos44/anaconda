@@ -111,7 +111,7 @@ def continued(session, index, text: str) -> Continued | None:
     question, answer = chat.history[-1] if chat.history else ("", "")
     about, label = chat.subject, ""
     choices: tuple[str, ...] = ()
-    eligible = [path for path in index.entries if not engineering_context.is_test_path(path) and not _protected(path)]
+    eligible = [path for path in (*index.entries, *snapshot.large_files(index)) if not engineering_context.is_test_path(path) and not _protected(path)]
     if about is not None and about.name:
         places = name_definitions.find(index, about.name.replace(".", "::"))
         declaring = {path for path, _ in places.locations}

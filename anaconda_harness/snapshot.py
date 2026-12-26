@@ -706,6 +706,11 @@ def project_files(index: Inventory, names: frozenset[str], permits: Callable[[st
     return paths, {path: text for path, text in texts.items() if text is not None}
 
 
+def large_files(index: Inventory) -> dict[str, Entry]:
+    """The files above the capture limit from which a part can go."""
+    return {path: entry for path, entry in index.oversized.items() if path in index.size_limits and entry.size <= MAX_EXCERPT_FILE_BYTES}
+
+
 def oversized_text(index: Inventory, path: str, limit: int) -> tuple[str | None, str]:
     """(text, "") of a file above the capture limit and up to `limit` bytes, for local use, or (None, reason)."""
     entry = index.oversized.get(path)

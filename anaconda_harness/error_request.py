@@ -29,7 +29,8 @@ def files(index, revision, text: str) -> Asked | None:
     if meant == text or meant == error_places.SETUP_QUESTION:
         return None
     kind = patch_kind.of(error_text.before(text))
-    places = [place for place in error_places.cited(text, lambda: index) if place.path in index.entries]
+    readable = {**index.entries, **snapshot.large_files(index)}
+    places = [place for place in error_places.cited(text, lambda: index) if place.path in readable]
     if not places:
         return Asked(find_targets(index, meant), text, kind, ())
     paths = list(dict.fromkeys(place.path for place in places if not _protected(place.path)))

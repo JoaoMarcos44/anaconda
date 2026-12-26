@@ -229,9 +229,7 @@ def find_targets(index: snapshot.Inventory, text: str, *, repository: str | None
     docs = "docs" in terms and not content
     terms.discard("docs")
     candidates = list(index.entries)
-    if explore:
-        candidates.extend(p for p, entry in index.oversized.items()
-                          if p in index.size_limits and entry.size <= snapshot.MAX_EXCERPT_FILE_BYTES)
+    candidates.extend(snapshot.large_files(index))
     eligible = [p for p in candidates if context._safe_path(p) and not patching._protected(p)]
     only_tests = explore and bool(terms & {"test", "tests", "testes", "teste"})
     if explore and not (paths or terms or symbols or docs):

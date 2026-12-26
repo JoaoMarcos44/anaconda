@@ -24,6 +24,7 @@
     "anaconda_harness/sandbox_git.py",
     "anaconda_harness/processes.py",
     "anaconda_harness/implementation.py",
+    "anaconda_harness/patch_sources.py",
     "anaconda_harness/patching.py",
     "anaconda_harness/rsi.py",
     "anaconda_harness/cli.py",

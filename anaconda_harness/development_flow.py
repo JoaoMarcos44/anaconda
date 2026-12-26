@@ -138,7 +138,7 @@ def _changed_files(session: Session, location: Path, scope: str, text: str, inde
     if (asked := asked_changes(text)) is None or names_a_path(text):
         return None
     commit, changed = changes_context.changed_lines(GitScope(location, scope, session.data_dir), asked)
-    changed = {path: lines for path, lines in changed.items() if path in index.entries}
+    changed = {path: lines for path, lines in changed.items() if path in index.entries or path in snapshot.large_files(index)}
     if not changed:
         return None
     emit(Field("Changed files", _count(len(changed), "file", "files")))
