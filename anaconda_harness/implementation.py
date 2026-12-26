@@ -199,7 +199,10 @@ def failed_on_base_and_candidate(outcomes: dict) -> bool:
     When the request keeps the behavior, the new tests pass on the base, and a failure of the candidate alone is what to repair.
     """
     base = outcomes.get("testes_base")
-    passed = patch_kind.keeps_behavior(outcomes.get("pedido")) and isinstance(base, dict) and base.get("codigo") == 0 and base.get("estourou_prazo") is False
+    passed = (patch_kind.keeps_behavior(outcomes.get("pedido")) and isinstance(base, dict)
+              and type(base.get("codigo")) is int and base["codigo"] == 0 and base.get("estourou_prazo") is False)
+    if outcomes.get("pedido") == patch_kind.SAME and not passed:
+        return False
     for key in ("testes",) if passed else ("testes_base", "testes"):
         run = outcomes.get(key)
         if (not isinstance(run, dict) or run.get("estourou_prazo") is not False
@@ -382,24 +385,29 @@ def _blocks_of(diff: str, paths) -> str:
     return "".join(parts)
 
 
-def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str], *, may_pass: bool = False) -> tuple[list[str], dict]:
-    """New tests alone must fail on the baseline (exit 1) or fail collection (exit 2), unless the request keeps the behavior."""
+def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str], *, require_green: bool = False) -> tuple[list[str], dict]:
+    """Require a test or collection failure for changes and a complete pass for refactors."""
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *new_tests]
     with with_worktree(root, commit) as worktree:
         applied = apply_patch(worktree, _blocks_of(diff, new_tests))
         if applied.code != 0 or applied.timed_out:
             return ["git apply dos testes novos falhou no worktree da base"], {"aplicacao_base": _outcome(applied)}
-        base = execute(command, worktree, TEST_TIMEOUT_S)
+        base = execute(command, worktree, TEST_TIMEOUT_S, must_pass=tuple(new_tests), case_files=tuple(new_tests))
     extras = {"testes_base": _outcome(base, command)}
     if base.timed_out:
         return [f"testes novos na base excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
-    if base.code == 0:
-        return ([] if may_pass else ["teste novo não falha na base (sem RED)"]), extras
-    if base.code == UNFINISHED_CODE:
+    if require_green:
+        if base.code != 0:
+            return ["os testes novos precisam passar na base para preservar o comportamento (sem GREEN)"], extras
+    elif base.code == 0:
+        return ["teste novo não falha na base (sem RED)"], extras
+    elif base.code == UNFINISHED_CODE:
         return ["o processo dos testes novos na base terminou antes de o pytest concluir (sem RED)"], extras
-    if base.code not in (1, 2):
+    elif base.code == UNPROVEN_CODE:
+        return ["os testes novos na base não comprovaram uma falha de teste ou de coleta (sem RED)"], extras
+    elif base.code not in (1, 2):
         return [f"testes novos na base terminaram com código {base.code}, não com RED (1 ou 2)"], extras
-    return [], extras
+    return [], {**extras, "_cases": base.cases}
 
 
 def _verification_targets(tests, new: list[str]) -> tuple[list[str], list[str]]:
@@ -427,17 +435,24 @@ def _verify_in_worktree(root: Path, commit: str, tests, diff: str,
     # Without a change in the code, the base commit and the candidate are the same.
     only_tests = kind == patch_kind.TESTS and set(_diff_files(diff)) <= set(new_tests)
     if new_tests and not only_tests:
-        options = {"may_pass": True} if kind == patch_kind.SAME else {}
+        options = {"require_green": True} if kind == patch_kind.SAME else {}
         reasons, extras_base = _red_on_base(root, commit, diff, new_tests, **options)
         if reasons:
             return reasons, extras_base
-    reasons, extras = _green_on_candidate(root, commit, diff, targets, tuple(new_tests))
+    reasons, extras = _green_on_candidate(root, commit, diff, targets, () if only_tests else tuple(new_tests))
+    # Only compare the new files. A genuine collection error on the base can leave one without IDs.
+    before = extras_base.pop("_cases", None)
+    after = extras.pop("_cases", ())
+    if not reasons and before is not None and (len(before) != len(new_tests) or len(before) != len(after)
+            or any(old is not None and old != current for old, current in zip(before, after))):
+        extras["testes"]["codigo"] = UNPROVEN_CODE
+        reasons = ["os casos dos testes novos mudaram entre a base e o candidato (sem GREEN)"]
     return reasons, {**extras_base, **extras}
 
 
 def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str],
                         new_tests: tuple[str, ...] = ()) -> tuple[list[str], dict]:
-    """Every new test has to pass. A skipped test keeps the RED result unanswered."""
+    """Require every new test and every explicit selection to pass without skips."""
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets]
     with with_worktree(root, commit) as worktree:
         applied = apply_patch(worktree, diff)
@@ -445,17 +460,17 @@ def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str],
             return ["git apply --check falhou no worktree descartável"], {"aplicacao": _outcome(applied)}
         if reasons := applied_reasons(worktree, diff):
             return reasons, {"aplicacao": _outcome(applied)}
-        tests = execute(command, worktree, TEST_TIMEOUT_S, must_pass=new_tests)
+        tests = execute(command, worktree, TEST_TIMEOUT_S, must_pass=tuple(targets), case_files=new_tests)
     extras = {"testes": _outcome(tests, command)}
     if tests.timed_out:
         return [f"testes excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
     if tests.code == UNFINISHED_CODE:
         return ["o processo de teste terminou antes de o pytest concluir"], extras
     if tests.code == UNPROVEN_CODE:
-        return ["teste novo pulado ou sem aprovação no candidato (sem GREEN)"], extras
+        return ["teste obrigatório pulado ou sem aprovação no candidato (sem GREEN)"], extras
     if tests.code != 0:
         return [f"testes reprovados (código {tests.code})"], extras
-    return [], extras
+    return [], {**extras, "_cases": tests.cases}
 
 
 _RANGE = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")

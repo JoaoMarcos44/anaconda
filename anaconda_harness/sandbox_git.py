@@ -10,9 +10,9 @@ import sys
 import time
 
 if __name__ != "__main__":  # Keep the supervisor independent of the checkout and site-packages.
-    from contextlib import contextmanager
+    from contextlib import contextmanager, nullcontext
     from contextvars import ContextVar
-    from dataclasses import dataclass, replace
+    from dataclasses import dataclass, field, replace
     import locale
     from pathlib import Path
     import re
@@ -202,6 +202,7 @@ class Outcome:
     output: str
     elapsed: float
     timed_out: bool
+    cases: tuple[bytes | None, ...] = field(default=(), repr=False)
 
 
 def _forbidden(name: str) -> bool:
@@ -456,65 +457,200 @@ def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path
     return [*args, "--remount-ro", "/", "--", *cmd]
 
 
-# pytest reports codes 0 to 5. An offset drawn for each run separates a finished session from a process
+# An offset drawn for each run separates a finished pytest session from a process
 # that the reviewed code ended early, such as os._exit(0) in a module under test. The sandbox and signals
 # (128 to 192) stay outside this range. Candidate code shares the process, so this complements patch review.
 UNFINISHED_CODE = -2
-UNPROVEN_CODE = 6  # pytest succeeded, but a required test file has no passing test or skipped one
+UNPROVEN_CODE = 6  # A required selection lacks evidence for the reported outcome.
 _PYTEST_OFFSETS = range(200, 250)
+_CASE_BYTES = 32
+_CASE_LIMIT = 1024  # 32 new test files, above the normal patch limit.
 _PYTEST = """
-import json, os, sys
+import sys
 if sys.path[:1] == [""]:
     del sys.path[0]
-import pytest
+import hashlib, json, os, pytest
 sys.path.insert(0, os.getcwd())
-offset, required = json.loads(sys.argv.pop(1))
-required = {os.path.realpath(path) for path in required}
+offset, required, case_files, receipt = json.loads(sys.argv.pop(1))
+if not required:
+    raise SystemExit(offset + int(pytest.main(sys.argv[1:])))
+
+def canonical(path):
+    return os.path.normcase(os.path.realpath(path))
+
+required = [(canonical(path), name) for path, _, name in (spec.partition("::") for spec in required)]
+case_files = list(map(canonical, case_files))
+if receipt:
+    receipt = os.path.abspath(receipt)
+
+def covers(path, target):
+    return path == target or path.startswith(target + os.sep)
+
+def matches(node, selector):
+    name = node.partition("::")[2]
+    return not selector or name == selector or ("[" not in selector and name.startswith((selector + "::", selector + "[")))
 
 class Results:
     def __init__(self):
-        self.files, self.passed, self.skipped = {}, set(), set()
+        self.files = {}
+        self.errors, self.skips = set(), set()
+        self.invalid, self.failed, self.subfailures = set(), set(), set()
+        self.phases = {when: set() for when in ("setup", "call", "teardown")}
+        self.calls = {}
+        self.interrupted = False
+        self.finished = None
+
+    def pytest_configure(self, config):
+        # A project's tryfirst wrapper can run outside our own wrappers. Observe the whole chain.
+        undo = config.pluginmanager.add_hookcall_monitoring(self.before, self.after)
+        config.add_cleanup(undo)
+
+    def before(self, name, methods, args):
+        if name == "pytest_runtest_makereport":
+            item, call = args["item"], args["call"]
+            self.calls[item.nodeid, call.when] = call.excinfo is not None
+
+    def after(self, outcome, name, methods, args):
+        if outcome.exception is not None:
+            return
+        if name == "pytest_sessionfinish":
+            self.finished = args["exitstatus"]
+        elif name == "pytest_runtest_makereport":
+            self.check_report(args["item"], args["call"], outcome.get_result())
+        elif name == "pytest_runtest_logreport":
+            self.record(args["report"])
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_make_collect_report(self, collector):
+        report = yield
+        if report.skipped:
+            self.skips.add(canonical(collector.path))
+        return report
+
+    def pytest_exception_interact(self, node, call):
+        # During collection even pytest.exit can become a failed report instead of an interrupt.
+        if isinstance(call.excinfo.value, (KeyboardInterrupt, SystemExit, pytest.exit.Exception, pytest.xfail.Exception)):
+            self.interrupted = True
+        elif call.when == "collect":
+            self.errors.add(canonical(node.path))
+
+    def pytest_keyboard_interrupt(self, excinfo):
+        # pytest also uses Interrupted when collection fails before the first test.
+        if not (self.errors and isinstance(excinfo.value, pytest.Session.Interrupted)):
+            self.interrupted = True
 
     def pytest_itemcollected(self, item):
-        self.files[item.nodeid] = os.path.realpath(item.path)
+        self.files[item.nodeid] = canonical(item.path)
 
-    def pytest_runtest_logreport(self, report):
-        if report.skipped or hasattr(report, "wasxfail"):
-            self.skipped.add(report.nodeid)
-        elif report.passed and report.when == "call":
-            self.passed.add(report.nodeid)
+    def pytest_deselected(self, items):
+        self.invalid.update(item.nodeid for item in items)
 
-    def proven(self):
-        pending = [node for node, path in self.files.items() if path in required
-                   and (node in self.skipped or node not in self.passed)]
-        return not pending and required <= {self.files.get(node) for node in self.passed}
+    def check_report(self, item, call, report):
+        key = item.nodeid, call.when
+        if not self.calls[key] and call.excinfo is not None:
+            # The unittest adapter attaches exceptions here, including unexpected successes.
+            self.calls[key] = True
+            subjects = (getattr(item, "obj", None), getattr(item, "cls", None))
+            if any(getattr(obj, "__unittest_expecting_failure__", False) for obj in subjects):
+                self.invalid.add(item.nodeid)
+        # A hook can hide an exception. Conversely a strict XPASS reports failure without one.
+        if report.failed != self.calls[key] or hasattr(report, "wasxfail"):
+            self.invalid.add(item.nodeid)
+
+    def record(self, report):
+        node = report.nodeid
+        subtest = isinstance(report, getattr(pytest, "SubtestReport", ()))
+        if not subtest:
+            self.phases[report.when].add(node)
+        raised = self.calls.pop((node, report.when), None)
+        if hasattr(report, "wasxfail"):
+            self.invalid.add(node)
+        elif report.failed and report.when == "call":
+            # pytest 9 can mark a passing parent as failed when it reports a failed subtest.
+            if raised:
+                self.failed.add(node)
+                if subtest:
+                    self.subfailures.add(node)
+            elif raised is None or subtest or node not in self.subfailures:
+                self.invalid.add(node)
+        elif not report.passed or raised is not False:
+            self.invalid.add(node)
+
+    def proven(self, code):
+        if self.interrupted or self.finished != code or (code == 2 and not self.errors):
+            return False
+        self.invalid.update(node for node, phase in self.calls)
+        completed = set.intersection(*self.phases.values())
+        red = False
+        for target, selector in required:
+            nodes = {node for node, path in self.files.items() if covers(path, target) and matches(node, selector)}
+            error = any(covers(path, target) for path in self.errors)
+            if (not nodes and not error) or nodes & self.invalid or any(covers(path, target) for path in self.skips):
+                return False
+            if code != 2 and not nodes <= completed:
+                return False
+            if error or nodes & self.failed:
+                red = True
+        return red == (code != 0)
+
+    def signature(self, path):
+        # A new module may not yet exist on the base. Only that file can lack a case list.
+        names = sorted(node.partition("::")[2] for node, file in self.files.items() if file == path)
+        if not names and path in self.errors:
+            return bytes(32)
+        return hashlib.sha256(json.dumps(names).encode("ascii")).digest()
 
 results = Results()
 code = int(pytest.main(sys.argv[1:], plugins=[results]))
-raise SystemExit(offset + (code if code or results.proven() else %d))
+if code in (0, 1, 2):
+    if not results.proven(code):
+        code = %d
+    elif receipt:
+        with open(receipt, "r+b") as stream:
+            for path in case_files:
+                stream.write(results.signature(path))
+raise SystemExit(offset + code)
 """ % UNPROVEN_CODE
 
 
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                      evaluation: tuple[Path, Path, Path] | None = None,
-                     must_pass: tuple[str, ...] = ()) -> Outcome:
-    """Run approved patch tests or the frozen evaluator. Require pytest to reach its own exit status.
+                     must_pass: tuple[str, ...] = (), case_files: tuple[str, ...] = ()) -> Outcome:
+    """Require complete pytest results for each named file, directory or node selector.
 
-    Every test collected from the ``must_pass`` files has to pass. pytest alone also succeeds when they are skipped.
+    Only reviewed patches compare case identities. The child writes one binary digest per new
+    file to a private, already open file in the disposable checkout, independent of stdout.
     """
     if cmd[1:3] != ["-m", "pytest"]:
-        if must_pass:
+        if must_pass or case_files:
             raise ValueError("must_pass requires a python -m pytest command.")
         return _execute_isolated(cmd, cwd, timeout_s, evaluation)
+    size = _CASE_BYTES * len(case_files)
+    if size > _CASE_LIMIT or not set(case_files) <= set(must_pass):
+        raise ValueError("case_files must be a bounded subset of must_pass.")
     offset = secrets.choice(_PYTEST_OFFSETS)
-    runner = [cmd[0], "-c", _PYTEST, json.dumps([offset, list(must_pass)])]
-    result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
-    if result.timed_out:
-        return result
-    if 0 <= result.code - offset <= UNPROVEN_CODE:
-        return replace(result, code=result.code - offset)
-    note = f"\n[o processo terminou com código {result.code} antes de o pytest concluir]"
-    return replace(result, code=UNFINISHED_CODE, output=result.output + note)
+    receipt = (tempfile.NamedTemporaryFile(dir=cwd, prefix=".anaconda-cases-", delete_on_close=False)
+               if size else nullcontext())
+    with receipt as stream:
+        name = Path(stream.name).name if stream else None
+        runner = [cmd[0], "-c", _PYTEST, json.dumps([offset, must_pass, case_files, name])]
+        result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
+        if result.timed_out:
+            return result
+        code = result.code - offset
+        if not 0 <= code <= UNPROVEN_CODE:
+            note = f"\n[o processo terminou com código {result.code} antes de o pytest concluir]"
+            return replace(result, code=UNFINISHED_CODE, output=result.output + note)
+        if stream and code in (0, 1, 2):
+            data = stream.read(size + 1)
+            if len(data) != size:
+                return replace(result, code=UNPROVEN_CODE)
+            chunks = (data[i:i + _CASE_BYTES] for i in range(0, size, _CASE_BYTES))
+            cases = tuple(digest if any(digest) else None for digest in chunks)
+            if code == 0 and None in cases:
+                return replace(result, code=UNPROVEN_CODE)
+            return replace(result, code=code, cases=cases)
+        return replace(result, code=code)
 
 
 def _execute_isolated(cmd: list[str], cwd: Path, timeout_s: float,

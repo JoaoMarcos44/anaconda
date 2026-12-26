@@ -1022,6 +1022,7 @@
  "calibration thresholds exceed the group-threshold report limit": "os limiares da calibração passam do limite do relatório por grupo",
  "calibration thresholds must be 1 to 20 distinct finite numbers between 0 and 1": "os limiares da calibração precisam ser de 1 a 20 números distintos entre 0 e 1",
  "calls: follows Python functions. In other languages, use callers:NAME for the uses of a function.": "calls: segue funções Python. Em outras linguagens, use callers:NOME para ver os usos de uma função.",
+ "case_files must be a bounded subset of must_pass.": "case_files deve ser um subconjunto de must_pass dentro do limite permitido.",
  "cases must be a non-empty object": "cases precisa ser um objeto JSON preenchido",
  "check anaconda budget and set --budget-bytes": "confira anaconda orcamento e defina --budget-bytes",
  "check local source citations and hashes against HEAD": "conferir as citações e os hashes com o HEAD",

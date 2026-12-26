@@ -397,7 +397,7 @@ No console, separe a opção do caminho com `=` ou espaço e coloque as opções
 
 Depois de uma pergunta sobre uma função, `corrija isso`, `refatore ela` ou `adicione testes` preparam o patch dessa função. A última resposta vai junto, para o modelo saber qual problema a conversa achou, e a tela mostra o assunto e o tamanho antes de pedir a confirmação. Para receber só uma resposta, use `/perguntar corrija isso`.
 
-O tipo do pedido decide o que os testes novos provam:
+A verificação dos testes novos depende do tipo de pedido.
 
 | Pedido | Testes novos |
 | --- | --- |
@@ -422,7 +422,9 @@ No console, `teste o patch` e `aplique o patch` selecionam a proposta mais recen
 
 Com `/testar PATCH_ID`, revise o diff completo e confirme com `sim` e o ID curto. O teste novo deve falhar na base e passar com a mudança, ou passar nas duas se o pedido mantém o comportamento. Cada versão roda em uma árvore de trabalho descartável. Os testes adicionais também precisam passar. A execução usa sua autoridade local. Revise o código antes de autorizá-la.
 
-O resultado só conta quando o próprio pytest termina e informa seu código. Um processo encerrado antes disso é recusado, mesmo com código 0. Todos os testes coletados nos arquivos novos precisam passar. Um teste novo pulado também rejeita a proposta. Candidato e pytest compartilham o processo, por isso a revisão do diff continua necessária.
+O resultado só conta quando o próprio pytest termina e informa seu código. Um processo encerrado antes disso é recusado, mesmo com código 0. Uma interrupção na base também invalida o resultado. Para demonstrar a falha de uma correção, a base precisa apresentar uma falha de teste ou de coleta nos alvos solicitados.
+
+No candidato, todos os testes novos e os alvos adicionais escolhidos precisam ser coletados, executados e aprovados. Uma seleção vazia, um teste obrigatório pulado, excluído da seleção ou marcado como falha esperada invalida a verificação. Quando a base consegue coletar os casos de um arquivo novo, o candidato precisa executar os mesmos casos, inclusive os parâmetros. A comparação usa resumos temporários na árvore descartável. Os identificadores dos casos não são gravados no recibo. Candidato e pytest compartilham o processo, por isso a revisão do diff continua necessária.
 
 Se a verificação passar, `/testar` mantém o patch `VALIDADO` e os arquivos do projeto intactos. O histórico guarda a hora e os códigos de saída da última verificação bem-sucedida. Por exemplo, `base 1 · candidato 0` indica que o teste detectou o problema na base e passou após a mudança. Uma reprovação muda o estado para `REJEITADO`. Para gravar a mudança, use `/aplicar PATCH_ID` e reveja o diff. O ANACONDA repete os testes antes de alterar a árvore de trabalho, sem fazer commit. Nenhum dos dois comandos pede outra resposta ao modelo.
 
