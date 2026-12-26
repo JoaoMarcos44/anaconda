@@ -11,7 +11,7 @@ license-files = ["THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "packaging>=24.2",  # compare editable installation metadata even when pip is absent
-    "prompt-toolkit>=3.0.48,<4",
+    "prompt-toolkit>=3.0.52,<4",  # PromptSession(show_frame=...) draws the console input frame
     "wcwidth>=0.1.4",  # theme.cells measures with it directly (already required by prompt-toolkit)
     "tree-sitter==0.25.2",
     "tree-sitter-go==0.25.0",
