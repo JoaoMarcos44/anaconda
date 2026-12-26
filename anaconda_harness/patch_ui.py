@@ -542,7 +542,7 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
     applied = implementation.apply(session.data_dir, session.repo, patch_id, verification=verification)
     with suppress(KeyboardInterrupt):  # it is done, so "cancelled" would be false
         emit(Note(f"Patch {patch_id} APPLIED to the working tree. Nothing was committed; review with git diff.", "ok"))
-        emit(*_undo_blocks(*_applied_files(session.repo, applied or record)))
+        emit(*_undo_advice(session.repo, applied or record))
         if not getattr(session, "one_shot", False):
             emit(Line("After you commit, ask: review the last commit.", "muted"),
                  *finding_patches.to_record(session.data_dir, patch_id, repository_root(session.repo)))
@@ -553,6 +553,43 @@ def _applied_files(repo, record: dict) -> tuple[list[str], list[str]]:
     files = list(record.get("arquivos") or [])
     existing = set(implementation._existing_in_head(repository_root(repo), files))
     return [c for c in files if c in existing], [c for c in files if c not in existing]
+
+
+def _undo_advice(repo, record: dict) -> list:
+    """Offer whole-file commands only when they still refer to the reviewed changes."""
+    short = implementation.short_id(record["id"])
+    files = list(record["arquivos"])
+    conflicts = files
+    try:
+        root = repository_root(repo)
+        if implementation._head(root) != record["commit_base"]:
+            return [Note(f"The current commit differs from the base of patch {short}. Check the project and review /patches {short}.", "warn")]
+        changed, new = _applied_files(root, record)
+        staged = implementation._git(root, ["--literal-pathspecs", "diff", "--cached", "--quiet", "HEAD", "--", *files])
+        if staged.code == 0 and not staged.timed_out:
+            if diff := implementation.recorded_diff(record):
+                parts = implementation._parts(root, files, changed, diff)
+                expected = implementation._postimages(root, record["commit_base"], parts)
+                conflicts = [name for name in files if not _matches(root / name, expected[root / name])]
+            else:  # A legacy record without a diff cannot identify any local changes as its own.
+                conflicts = implementation._check_tree(root, [], changed) + [name for name in new if (root / name).exists()]
+            if not conflicts:
+                return _undo_blocks(changed, new)
+    except (OSError, ValueError, RuntimeError, KeyError):
+        pass
+    names = _safe(", ".join(conflicts))
+    return [Note(f"Possible undo conflict in {names}. Compare /patches {short} with your files and undo only the patch lines.", "warn")]
+
+
+def _matches(path, expected: bytes | None) -> bool:
+    from .contained_files import regular_file
+    try:
+        with regular_file(path, single_link=True) as stream:
+            return expected is not None and stream.read(len(expected) + 1) == expected
+    except FileNotFoundError:
+        return expected is None
+    except OSError:
+        return False
 
 
 def _cited(path: str) -> str:
@@ -566,6 +603,8 @@ def _undo_blocks(changed: list[str], new: list[str]) -> list:
     if new:
         blocks.append(Field("New files", _safe(", ".join(new))))
     blocks.append(Line("Review: git diff", "muted"))
+    if changed or new:
+        blocks.append(Line("Before undoing, check git status --short. Only restore or remove files that still match the patch.", "muted"))
     if changed:
         if os.name == "posix":
             blocks.append(Line(_safe(f"Undo (sh/Bash): git --literal-pathspecs restore -- "

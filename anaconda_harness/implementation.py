@@ -796,6 +796,20 @@ def files_to_write(root: Path, record: dict, diff: str) -> tuple[list[str], list
     return [path for path in existing if path not in written], [path for path in files if path not in existing and path not in written]
 
 
+def _postimages(root: Path, commit: str, parts: list[_Part]) -> dict[Path, bytes | None]:
+    """Reconstruct the patch's own bytes away from a possibly edited working tree."""
+    expected = {}
+    with with_worktree(root, commit) as worktree:
+        for part in parts:
+            done = _git(worktree, [*part.options, *_APPLY, "-"], part.diff.encode("utf-8"))
+            if done.code != 0 or done.timed_out:
+                raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
+            for path in _diff_files(part.diff):
+                output = worktree / path
+                expected[root / path] = output.read_bytes() if output.is_file() else None
+    return expected
+
+
 def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | None = None) -> dict:
     """Apply to the working tree and record APLICADO. Leave the index and commit history unchanged."""
     with audit_lock(data_dir):
@@ -807,13 +821,25 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
         files = [*existing, *new]
         parts = _parts(root, files, existing, _blocks_of(diff, files)) if files else []
         fields = {"outcomes": {**(record["desfechos"] or {}), **verification}} if verification else {}
+        for part in parts:  # A read-only refusal must never trigger a write to the project.
+            checked = _git(root, [*part.options, *_APPLY, "--check", "-"], part.diff.encode("utf-8"))
+            if checked.code != 0 or checked.timed_out:
+                raise ValueError("git apply recusou o patch na árvore de trabalho: " + checked.output[-500:].strip())
         kept = Kept(root, existing, new)
+        attempted = []
+        interrupted = None
         try:
-            for check in (["--check"], []):
-                for part in parts:
-                    done = _git(root, [*part.options, *_APPLY, *check, "-"], part.diff.encode("utf-8"))
-                    if done.code != 0 or done.timed_out:
-                        raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
+            for part in parts:
+                interrupted = part
+                attempted.append(part)
+                done = _git(root, [*part.options, *_APPLY, "-"], part.diff.encode("utf-8"))
+                # A normal refusal writes nothing. A fatal I/O error or signal can leave a prefix on disk.
+                if not done.timed_out and done.code in (0, 1):
+                    interrupted = None
+                    if done.code == 1:
+                        attempted.pop()
+                if done.code != 0 or done.timed_out:
+                    raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
             applied = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
             if applied is None:
                 raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
@@ -822,7 +848,16 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
                 with suppress(Exception, KeyboardInterrupt):
                     if (complete := patch_record(data_dir, patch_id))["estado"] == "APLICADO":
                         return complete  # Ctrl+C came when everything was already done
-            if failed := kept.put_back():
+            if not attempted:
+                raise
+            partial = kept.interrupted_files(interrupted.existing) if interrupted else None
+            try:
+                expected = _postimages(root, record["commit_base"], attempted)
+            except (KeyboardInterrupt, OSError, RuntimeError, ValueError):
+                failed = [path for part in attempted for path in _diff_files(part.diff)]
+            else:
+                failed = kept.put_back(expected, partial)
+            if failed:
                 raise ValueError(f"A aplicação parou no meio e estes arquivos não voltaram ao que eram: {', '.join(failed)}. Revise com git diff.") from exc
             raise
         return applied

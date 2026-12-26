@@ -61,7 +61,7 @@ _ACTIONS = {name: _pattern(text) for name, text in {
     "move": rf"{_RENAME}\s+{_THE}(?:(?:arquivo|pasta|file|folder)\s+)?{_FILE.format('one')}\s+(?:para|pra|to|as|como)\s+{_NAMED.format('two')}",
     "delete": rf"{_DELETE}\s+{_THE}(?:(?:arquivo|pasta|diretorio|file|folder|directory)\s+)?{_FILE.format('one')}",
     "uncommit": rf"(?:desfaz(?:er)?|desfaca|undo|revert[ae]?r?)\s+{_THE}commit",
-    "undo": rf"(?:desfaz(?:er)?|desfaca|undo|volt[ae]r?\s+atras|revert[ae]?r?|rollback|roll\s+back)(?:\s+{_THE}(?:mudancas?|alterac(?:ao|oes)|patch|changes?|aplicacao|isso|isto|that|it))?",
+    "undo": rf"(?:desfaz(?:er)?|desfaca|undo|volt[ae]r?\s+atras|revert[ae]?r?|rollback|roll\s+back)(?:\s+{_THE}(?:mudancas?|alterac(?:ao|oes)|(?P<one>patch)|changes?|aplicacao|isso|isto|that|it))?",
     "install": rf"(?:instal[ae]r?|install)\s+{_THE}(?P<one>[\w@/.-]*\w)",
     "cd": rf"(?:cd|chdir|set-location)\s+{_NAMED.format('one')}",
     "apply": rf"(?:apli(?:que|car|ca)|apply|us[ae]r?|use|coloqu?[ae]r?|coloca|ponha|put|substitu\w{{1,3}}|troqu?[ae]r?|replace|insir[ae]|insert)\s+(?:isso|isto|it|this|that|{_THE}(?:codigo|code|correcao|fix|funcao|function|mudancas?|changes?|sugest(?:ao|oes)|suggestions?)(?:\s+(?P<number>\d{{1,2}}))?(?:\s+(?:da|de|of|from)\s+(?:the\s+)?(?:resposta|answer))?)(?:\s+(?:em|no|na|in|to|at|into)\s+(?:(?:o|a|the)\s+)?(?:(?:arquivo|file)\s+)?(?:{_FILE.format('one')}|arquivo|file))?",
@@ -207,7 +207,7 @@ def _next_step(session, name: str, words: tuple[str, ...]) -> list | None:
         return blocks
     if name == "undo":
         from . import apply_answer
-        return [] if apply_answer.undo(session) else _undo(session)
+        return [] if not words and apply_answer.undo(session) else _undo(session, explicit=bool(words))
     if name in {"delete", "move"} and not _there(session, words[0]):
         return None
     if name in {"scope", "project"} and words and name == "scope":
@@ -256,18 +256,14 @@ def _next_step(session, name: str, words: tuple[str, ...]) -> list | None:
     return [Note(text, "info")] if text else None
 
 
-def _undo(session) -> list | None:
+def _undo(session, *, explicit: bool = False) -> list | None:
     from . import patch_ui
     from .implementation import short_id
     if (applied := _patch(session, "APLICADO")) is None:
         # Without a patch, "desfaça" after an answer is about the conversation.
-        return None if session.chat.history else [Note("Nenhum patch foi aplicado aqui, então não há o que desfazer. /descartar ID recusa uma proposta.", "info")]
-    try:
-        changed, new = patch_ui._applied_files(session.repo, applied)
-    except (ValueError, OSError):
-        return None
+        return None if not explicit and session.chat.history else [Note("Nenhum patch foi aplicado aqui, então não há o que desfazer. /descartar ID recusa uma proposta.", "info")]
     return [Note(f"O último patch aplicado foi o {short_id(applied['id'])}. O ANACONDA não desfaz arquivos sozinho, porque você pode ter mudado algo depois.", "info"),
-            *patch_ui._undo_blocks(changed, new)]
+            *patch_ui._undo_advice(session.repo, applied)]
 
 
 def _repeated(session) -> bool | None:

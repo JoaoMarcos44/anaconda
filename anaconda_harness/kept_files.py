@@ -9,6 +9,8 @@ import stat
 import time
 from typing import NamedTuple
 
+from .contained_files import regular_file
+
 _LATE_WRITE = 0.3
 _TRIES = 5  # on Windows an antivirus or an editor can hold a file for a moment
 
@@ -26,24 +28,57 @@ class Kept:
         self.folders = sorted(folders, key=lambda folder: len(folder.parts), reverse=True)
         self.root = root
 
-    def put_back(self) -> list[str]:
+    def interrupted_files(self, paths: list[str]) -> dict:
+        """A later save during reconstruction is not a partial Git write, even if it is a prefix."""
+        return {self.root / name: _stamp(self.root / name) for name in paths}
+
+    def put_back(self, expected: dict[Path, bytes | None] | None = None, partial=None) -> list[str]:
         """Leave each file as it was and return the paths where it was not possible. A second Ctrl+C does not stop it."""
         for _ in range(_TRIES):
             with suppress(KeyboardInterrupt):
-                failed = self._put_back()
+                failed = self._put_back(expected, partial)
                 if os.name == "nt":  # git.exe starts another program there, which can write for a moment after git.exe ended
                     time.sleep(_LATE_WRITE)
-                    failed = self._put_back()
+                    failed = self._put_back(expected, partial)
                 return failed
-        return self._put_back()
+        return self._put_back(expected, partial)
 
-    def _put_back(self) -> list[str]:
-        failed = [path for path, before in self.files.items() if not _tried(path, lambda path=path, before=before: _write(path, before))]
-        failed += [path for path in self.new if not _tried(path, lambda path=path: path.unlink(missing_ok=True))]
+    def _put_back(self, expected, partial) -> list[str]:
+        def restore(path):
+            before = self.files.get(path)
+            if expected is not None:
+                if path not in expected:
+                    return  # Git never attempted this file.
+                target = expected[path]
+                try:
+                    with regular_file(path, single_link=True) as stream:
+                        current = stream.read(max(len(target or b""), len(before.contents) if before else 0) + 1)
+                except FileNotFoundError:
+                    current = None
+                if current == (before.contents if before else None):
+                    return
+                if partial and path in partial and partial[path] != _stamp(path):
+                    raise _Conflict
+                if current != target and not (partial and path in partial and target and current and target.startswith(current)):
+                    raise _Conflict
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                _write(path, before)
+
+        failed = [path for path in (*self.files, *self.new) if not _tried(path, lambda path=path: restore(path))]
         for folder in self.folders:
             with suppress(OSError):
                 folder.rmdir()  # only an empty one, which the patch created
         return [path.relative_to(self.root).as_posix() for path in failed]
+
+
+def _stamp(path: Path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _write(path: Path, before: _File) -> None:
@@ -64,11 +99,17 @@ def _write(path: Path, before: _File) -> None:
     chmod(path, before.mode)
 
 
+class _Conflict(Exception):
+    """Another writer changed the file after the patch."""
+
+
 def _tried(path: Path, action) -> bool:
     for attempt in range(_TRIES):
         try:
             action()
             return True
+        except _Conflict:
+            return False
         except OSError:
             time.sleep(0.05 * (attempt + 1))
     return False
