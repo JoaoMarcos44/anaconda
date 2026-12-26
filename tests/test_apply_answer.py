@@ -80,6 +80,43 @@ def test_the_journey_shows_the_diff_writes_and_goes_back(tmp_path, monkeypatch, 
     assert target.read_bytes() == before and "De volta ao que era antes: web/preco.ts" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("endings", [("\r\n", "\n"), ("\r",), ("\n", "\r\n", "\r")])
+def test_mixed_newlines_and_missing_final_newline_survive_apply_and_undo(tmp_path, monkeypatch, endings):
+    made = console(tmp_path, monkeypatch)
+    target = tmp_path / "repo/web/preco.ts"
+    rows = TS.rstrip("\n").split("\n")
+    content = "".join(row + endings[i % len(endings)] for i, row in enumerate(rows[:-1])) + rows[-1]
+    before = content.encode("utf-8-sig")
+    target.write_bytes(before)
+    made.session.execute("aplique isso")
+    assert target.read_bytes() == before.replace(b"return v - v * p / 100;", b"return Math.max(0, v - v * p / 100);")
+    made.session.execute("desfaça")
+    assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize("eof", ["", "\r\n"])
+def test_growing_a_function_and_inserting_another_keep_surrounding_lines(eof):
+    prefix = "// licença\n// domínio\r\n"
+    suffix = "// registro\nconst chave = 4;" + eof
+    before = prefix + "function a() { return 1; }\r\n" + suffix
+    change = "function a() {\n  return 2;\n}\nfunction b() { return 3; }"
+    changed, _ = apply_answer.replaced("a.js", before, change, allow_insert=True)
+    assert changed == prefix + "function a() {\r\n  return 2;\r\n}\r\n\r\nfunction b() { return 3; }\r\n" + suffix
+
+
+def test_appending_without_a_final_newline_keeps_the_same_convention():
+    before = "// nome\r\nconst a = 0;"
+    changed, _ = apply_answer.replaced("a.js", before, "function b() { return 1; }", allow_insert=True)
+    assert changed == before + "\r\n\r\nfunction b() { return 1; }"
+
+
+def test_a_new_blank_line_does_not_merge_a_cr_and_an_lf():
+    before = "function a() {\r  return 1;\n}\n"
+    change = "function a() {\n\n  return 2;\n}"
+    changed, _ = apply_answer.replaced("a.js", before, change)
+    assert changed.splitlines() == change.splitlines()
+
+
 def test_without_the_word_yes_nothing_is_written(tmp_path, monkeypatch):
     made = console(tmp_path, monkeypatch, question="o que faz abater() em web/preco.ts?")
     monkeypatch.setattr(apply_answer.console_ui, "agreed", lambda *_: False)

@@ -186,10 +186,45 @@ def _insertion(suffix, text, rows, here, new, previous, body):
     return len(rows) - int(rows[-1] == ""), "", new.owner
 
 
+def _lf(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _splice(original, rows, edits):
+    """Edit physical rows and their separators together. Never rewrite unrelated line endings."""
+    result = list(rows)
+    endings = re.findall(r"\r\n?|\n", original) if "\r" in original else []
+    for first, after, new_lines in sorted(edits, key=lambda edit: edit[:2], reverse=True):
+        start, stop = first - 1, after - 1
+        result[start:stop] = new_lines
+        if not endings:
+            continue
+        if start == stop:
+            # Inherit the style of the line that anchors this insertion.
+            anchor = min(start, len(endings))
+            separator = endings[anchor - 1] if anchor else endings[0]
+            endings[start:start] = [separator] * len(new_lines)
+        else:
+            # Keep the separator after a replacement, even when the function shrinks.
+            needed = len(new_lines) - 1
+            kept = endings[start:min(stop - 1, start + needed)]
+            separator = endings[min(start, len(endings) - 1)]
+            endings[start:stop - 1] = kept + [separator] * (needed - len(kept))
+    if not endings:
+        return "\n".join(result)
+    # CR followed by a newly blank LF line would be read as a single CRLF.
+    for pos in range(1, len(endings)):
+        if not result[pos] and endings[pos - 1] == "\r" and endings[pos] == "\n":
+            endings[pos] = "\r\n"
+    endings.append("")
+    return "".join(line + ending for line, ending in zip(result, endings, strict=True))
+
+
 def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> tuple[str, Change]:
     """The file with the functions of the code in the place of its own, or a ValueError that says why not."""
     suffix = PurePosixPath(path).suffix.casefold()
     shown = _path_label(path)
+    original, text, code = text, _lf(text), _lf(code)
     if _CUT.search(code):
         raise ValueError("O código da resposta está abreviado, com partes como “...”. Peça a função inteira.")
     wanted, lines, rows = _places(suffix, code), code.split("\n"), text.split("\n")
@@ -233,11 +268,8 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
             expected[owner, new.name] += 1
             inserted.append((owner, new.name))
     edits.extend((at + 1, at + 1, lines) for at, lines in additions.items())
-    result = list(rows)
-    for first, after, new_lines in sorted(edits, key=lambda edit: edit[:2], reverse=True):
-        result[first - 1:after - 1] = new_lines
-    changed = "\n".join(result)
-    kept = Counter((item.owner, item.leaf) for item in question_focus.definitions(path, changed))
+    changed = _splice(original, rows, edits)
+    kept = Counter((item.owner, item.leaf) for item in question_focus.definitions(path, _lf(changed)))
     if expected != kept:
         raise ValueError("O código da resposta não fecha todas as chaves. Peça a função inteira.")
     inside = {number for new, _ in pairs for number in range(new.first, new.last + 1)}
@@ -251,11 +283,10 @@ class _File(NamedTuple):
     """A file as it is in the folder, and how to write it back."""
     path: str
     text: str
-    crlf: bool
     bom: bool
 
     def contents(self, text: str) -> bytes:
-        return (b"\xef\xbb\xbf" if self.bom else b"") + (text.replace("\n", "\r\n") if self.crlf else text).encode("utf-8")
+        return text.encode("utf-8-sig" if self.bom else "utf-8")
 
 
 def _target(session, root: Path, path: str) -> Path:
@@ -275,8 +306,7 @@ def _opened(session, root: Path, path: str) -> _File:
         text = data.removeprefix(b"\xef\xbb\xbf").decode("utf-8")
     except (OSError, ValueError):
         raise ValueError(f"Não foi possível ler {_path_label(path)} como texto UTF-8.") from None
-    crlf = text.count("\r\n") * 2 > text.count("\n")
-    return _File(path, text.replace("\r\n", "\n"), crlf, data.startswith(b"\xef\xbb\xbf"))
+    return _File(path, text, data.startswith(b"\xef\xbb\xbf"))
 
 
 def _edited_since(session, root: Path, file: _File, names) -> str:
@@ -303,7 +333,7 @@ def _edited_since(session, root: Path, file: _File, names) -> str:
     def texts(content: str) -> dict:
         rows = physical_lines(content)
         return {(item.owner, item.leaf): [row.rstrip() for row in rows[item.start - 1:item.last]] for item in question_focus.definitions(file.path, content) if item.leaf in names}
-    before, now = texts(source.replace("\r\n", "\n")), texts(file.text)
+    before, now = texts(_lf(source.removeprefix("\ufeff"))), texts(_lf(file.text))
     return next((key[1] for key in (*now, *before) if before.get(key) != now.get(key)), "")
 
 
@@ -322,7 +352,7 @@ def _targets(session, root: Path, suffix: str, code: str, cited: str, number: in
             text = _opened(session, root, path).text
         except ValueError:
             continue
-        if wanted & {item.leaf for item in question_focus.definitions(path, text)}:
+        if wanted & {item.leaf for item in question_focus.definitions(path, _lf(text))}:
             found.append(path)
             if path == cited:
                 return found
@@ -348,7 +378,7 @@ def _check_insertions(root, change, text):
     suffix = PurePosixPath(change.path).suffix.casefold()
     if change.inserted and suffix in SCRIPT_SUFFIXES:
         from .typescript_context import insertion_status
-        status = insertion_status(root, suffix, text, change.inserted)
+        status = insertion_status(root, suffix, _lf(text), change.inserted)
         if status == "syntax":
             raise ValueError("O arquivo ficaria com um erro de sintaxe. Confira o código e peça a função inteira.")
         if status == "conflict":
@@ -408,7 +438,7 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
 def _diff(planned: Planned) -> str:
     parts: list = []
     for path, (file, text) in planned.files.items():
-        parts += difflib.unified_diff(file.text.split("\n"), text.split("\n"), f"a/{path}", f"b/{path}", lineterm="")
+        parts += difflib.unified_diff(_lf(file.text).split("\n"), _lf(text).split("\n"), f"a/{path}", f"b/{path}", lineterm="")
     return "\n".join(parts) + "\n"
 
 
