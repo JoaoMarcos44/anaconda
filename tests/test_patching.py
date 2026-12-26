@@ -168,7 +168,7 @@ def test_protected_file_list_contains_contract() -> None:
     data = json.loads(Path(patching.__file__).with_name("rsi_protegidos.json").read_text("utf-8"))
     assert set(data["protegidos"]) == set(protected())
     for module in ("policy", "privacy", "snapshot", "integrity", "ledger", "windows_job",
-                   "executables", "patching", "rsi", "sandbox_git", "processes", "implementation",
+                   "executables", "patching", "rsi", "rsi_budget", "sandbox_git", "processes", "implementation",
                    "cli", "repository_actions", "providers", "review", "patch_ui", "engineering_context",
                    "contained_files", "locking", "provenance", "provider_usage", "codex", "claude_code"):
         assert patching._protected(f"anaconda_harness/{module}.py")
@@ -322,7 +322,7 @@ def test_protect_pytest_config_in_any_directory(folder: str, name: str) -> None:
     rejected(edit(path), "arquivo protegido", inventory=INVENTORY | {path})
 
 
-@pytest.mark.parametrize("module", ["sandbox_git", "processes", "implementation", "patching", "rsi",
+@pytest.mark.parametrize("module", ["sandbox_git", "processes", "implementation", "patching", "rsi", "rsi_budget",
                                     # Citation checks, the privacy gate, human approval and what counts as a test.
                                     "cli", "repository_actions", "providers", "review", "patch_ui", "engineering_context",
                                     # Contained paths, the single audit, model identity and the spent budget.

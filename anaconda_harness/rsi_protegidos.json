@@ -27,6 +27,7 @@
     "anaconda_harness/patch_sources.py",
     "anaconda_harness/patching.py",
     "anaconda_harness/rsi.py",
+    "anaconda_harness/rsi_budget.py",
     "anaconda_harness/cli.py",
     "anaconda_harness/repository_actions.py",
     "anaconda_harness/providers.py",

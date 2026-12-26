@@ -845,6 +845,7 @@
  "O commit pós-correção diverge do recibo importado.": "The commit after the fix differs from the imported receipt.",
  "O conjunto original precisa de uma falha observada com o mesmo failure_id.": "The original set needs an observed failure with the same failure_id.",
  "O conjunto selado deve ficar fora do repositório e separado dele.": "The sealed set must stay outside the repository and apart from it.",
+ "O consumo exige tokens inteiros e custo finito, ambos não negativos.": "Usage requires a whole number of tokens and a finite cost. Both must be nonnegative.",
  "O contexto e os contratos sustentam a hipótese ou existe outra explicação?": "Do the context and the contracts support the hypothesis, or is there another explanation?",
  "O contexto mudou. Repita a pergunta para conferir a nova seleção.": "The context changed. Repeat the question to check the new selection.",
  "O conteúdo Markdown deve ser texto.": "The Markdown content must be text.",

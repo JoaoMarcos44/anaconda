@@ -62,7 +62,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--max-cost USD` ou `--max-custo USD` | `5.0` | Teto de custo estimado em dólares. |
 | `--deadline S` ou `--prazo S` | `7200` | Prazo total em segundos a partir da confirmação. Os pedidos ao Codex e ao Claude Code usam o menor entre o tempo restante e o limite do cliente, inclusive sem `--effort`. |
 | `--usd-per-mtok USD` ou `--usd-por-mtok USD` | estimativa conservadora de `rsi.py` | Preço por milhão de tokens usado na estimativa de custo. |
-| `--max-output N` ou `--max-saida N` | `32000` (`MAX_OUTPUT_TOKENS`) | Saída máxima prevista por ciclo, usada só na reserva de orçamento. Valor menor que 1 termina com código 2 e nada é enviado. |
+| `--max-output N` ou `--max-saida N` | `32000` (`MAX_OUTPUT_TOKENS`) | Saída máxima prevista por ciclo. Serve para a reserva e para estimar o gasto quando faltam contadores. Valor menor que 1 termina com código 2 e nada é enviado. |
 | `--provider` | `claude-code` | Provedor do patch: `claude-code` ou `codex`. |
 | `--model ID` | modelo padrão do provedor | Modelo solicitado. |
 | `--effort NÍVEL` ou `--esforco NÍVEL` | escolha do cliente | Nível anunciado pelo Codex para o modelo. `persistent` exige `gpt-6.3-astra`. |
@@ -144,6 +144,10 @@ O código do candidato roda no mesmo processo do avaliador. Um candidato pode, e
 O orçamento é conferido antes de cada ciclo. A reserva inicial é a entrada estimada mais `--max-saida`. Antes do envio, o ANACONDA refaz a estimativa com as métricas e os motivos de rejeição já incluídos no pedido. Para tokens e custo, vale sempre o maior valor entre a reserva anterior, a estimativa atual e o maior consumo observado em um ciclo.
 
 Se a soma do gasto com a reserva ultrapassar um dos tetos, o terminal mostra a reserva que não coube. O pedido fica sem envio e nenhuma tentativa de patch é aberta para ele. A saída máxima não é imposta ao provedor, então uma única resposta ainda pode ultrapassar o teto.
+
+Com contadores completos, o ANACONDA usa os tokens informados, inclusive quando o total é zero. O Claude Code informa separadamente a leitura e a gravação de cache. O Codex já inclui a leitura na entrada. Em respostas concluídas com contadores incompletos, o ANACONDA usa o maior valor entre a estimativa e o consumo conhecido em cada parte, entrada e saída. Por exemplo, com previsão de 20 tokens de entrada e 10 de saída, um recibo que informa apenas 250 de entrada leva a uma estimativa de 260 tokens.
+
+Se o cliente falhar ou a geração for interrompida, a entrada `abortado` soma aos ciclos anteriores apenas os tokens já informados pelo cliente. O custo vem do recibo, quando disponível, ou da tarifa aplicada aos tokens conhecidos. Sem recibo nem contadores, o diário mantém o total anterior. Esse total pode ficar abaixo da cobrança efetiva do provedor.
 
 O prazo começa na confirmação inicial. A preparação, a avaliação da base, o pedido ao provedor, a revisão do diff e os testes compartilham esse tempo. A suíte e o avaliador recebem o menor valor entre seus limites individuais e o tempo restante. O terminal deixa você terminar a resposta à revisão. Se o prazo já passou, a aprovação não inicia os testes. A limpeza das cópias de trabalho e a gravação do diário ainda podem levar alguns segundos.
 

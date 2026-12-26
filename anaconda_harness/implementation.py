@@ -23,7 +23,7 @@ from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_r
 from .patching import Limits, Validation, _git_path, _invalid_path, _protected, applied_reasons, validate_patch
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, require_identity
-from .review import validate_settings
+from .review import ProviderError, validate_settings
 from .sandbox_git import (
     UNFINISHED_CODE, UNPROVEN_CODE, Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree,
 )
@@ -323,7 +323,11 @@ def send(prompt: str, provider: str, model: str, blue: bool, *, effort: str | No
     reply = providers.get(provider).complete(prompt, model, authorized=True, blue=blue, effort=effort, deadline=deadline,
                                              schema=PATCH_SCHEMA)
     if reply.execution["identity_status"] == "mismatch":
-        require_identity(model, reply.execution)
+        try:
+            require_identity(model, reply.execution)
+        except ProviderError as error:
+            error.execution, error.usage = reply.execution, reply.usage
+            raise
     return reply
 
 

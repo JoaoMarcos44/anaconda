@@ -33,8 +33,8 @@ from .patch_prompt import extract_response
 from .patching import applied_reasons, validate_patch
 from .policy import policy_for
 from .processes import temporary_workdir
-from .provider_usage import ESTIMATED_COST, TOTAL, token_counts
-from .review import validate_settings
+from .review import ProviderError, validate_settings
+from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_estimates, validate_spending
 from .sandbox_git import SandboxError, _git, apply_patch, execute_reviewed as execute, with_worktree
 from .snapshot import repository_root, tree_paths
 
@@ -135,28 +135,6 @@ def _consistent(overall: dict, lines: list) -> bool:
 
 
 @dataclass(frozen=True)
-class Budget:
-    max_cycles: int
-    max_tokens: int
-    max_cost_usd: float
-    timeout_s: float
-
-    def to_record(self) -> dict:
-        """Preserve the journal format used by existing installations."""
-        return {"max_ciclos": self.max_cycles, "max_tokens": self.max_tokens,
-                "max_custo_usd": self.max_cost_usd, "prazo_s": self.timeout_s}
-
-    def __post_init__(self):
-        values = (self.max_cycles, self.max_tokens, self.max_cost_usd, self.timeout_s)
-        try:
-            valid = all(not isinstance(value, bool) and math.isfinite(value) and value > 0 for value in values)
-        except (OverflowError, TypeError):
-            valid = False
-        if not valid or self.max_cycles < 1 or self.max_tokens < 1:
-            raise ValueError("O orçamento exige ciclos, tokens, custo e prazo positivos e finitos.")
-
-
-@dataclass(frozen=True)
 class Metrics:
     complete: int
     essential_recall: float
@@ -205,14 +183,6 @@ class Guard:
         if c > b:
             return True, "melhora lexicográfica estrita (completos, recall essencial, precisão, -bytes)"
         return False, "sem melhora estrita em (completos, recall essencial, precisão, -bytes)"
-
-
-@dataclass(frozen=True)
-class Proposal:
-    diff: str
-    tokens: int = 0
-    cost_usd: float = 0.0
-    source: str = "recibo"  # recibo | estimativa_tarifa | estimativa_bytes_4
 
 
 @dataclass(frozen=True)
@@ -619,6 +589,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                    reserve_cost: float = 0.0, target_paths: Sequence[str] = (),
                    expected_commit: str | None = None, deadline: float | None = None) -> Report:
     """Run budgeted cycles from HEAD and leave approved patches pending human application."""
+    validate_spending(reserve_tokens, reserve_cost)
     data_dir = Path(data_dir)
     with _cycle_time(budget.timeout_s, clock, deadline), audit_lock(data_dir):
         journal_hash = record(data_dir, "inicio", {"orcamento": budget.to_record(), "limitacoes": list(LIMITATIONS)})
@@ -649,7 +620,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     plan = generate_patch.prepare(request)
                     needed = plan.estimated_tokens + generate_patch.max_output
                     reserve = max(reserve, needed)
-                    reserve_cost = max(reserve_cost, _estimated_cost(needed, generate_patch.usd_per_mtok))
+                    reserve_cost = max(reserve_cost, estimated_cost(needed, generate_patch.usd_per_mtok))
                     stop = _stop(budget, len(cycles), tokens, cost, reserve, reserve_cost)
                     if stop is not None:
                         break
@@ -658,7 +629,14 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     generate = partial(generate_patch, request)
                 with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request)) as patch_id:
                     _remaining()
-                    proposal = generate()
+                    try:
+                        proposal = generate()
+                    except (ProviderError, KeyboardInterrupt) as failure:
+                        if isinstance(generate_patch, _ImplementationGenerator):
+                            used, price, _ = spending(failure, generate_patch.provider, generate_patch.usd_per_mtok)
+                            tokens += used
+                            cost += Decimal(str(price))
+                        raise
                     # The reply has already been paid for, even if review or evaluation is interrupted.
                     tokens += proposal.tokens
                     cost += Decimal(str(proposal.cost_usd))
@@ -694,15 +672,6 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
 
 # Patch generation and CLI
 
-def _valid_cost(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
-
-
-def _estimated_cost(tokens: int, usd_per_mtok: float) -> float:
-    """Round once, so that a reservation equal to the configured ceiling fits."""
-    return float(Decimal(tokens) * Decimal(str(usd_per_mtok)) / 1_000_000)
-
-
 @dataclass(frozen=True)
 class _ImplementationGenerator:
     """Allow a cycle to check the exact preparation without building the prompt twice."""
@@ -710,6 +679,7 @@ class _ImplementationGenerator:
     send: Callable[[implementation.Preparation], Proposal]
     max_output: int
     usd_per_mtok: float
+    provider: str
 
     def __call__(self, request: str) -> Proposal:
         return self.send(self.prepare(request))
@@ -720,6 +690,7 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
                               max_output: int = MAX_OUTPUT_TOKENS, target_paths: Sequence[str] = (),
                               expected_commit: str | None = None, expected_targets: Sequence[str] | None = None,
                               effort: str | None = None, deadline: float | None = None):
+    validate_estimates(max_output, usd_per_mtok)
     target_paths = tuple(target_paths)
     expected_targets = tuple(expected_targets) if expected_targets is not None else target_paths
     if effort is not None and deadline is None:
@@ -745,21 +716,14 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
             reply = implementation.send(preparation.prompt, provider, model, blue, effort=effort, deadline=deadline)
         else:
             reply = implementation.send(preparation.prompt, provider, model, blue)
-        total = token_counts(reply.usage, provider)[TOTAL]
-        # If usage is missing, reserve estimated input and the configured output limit.
-        tokens = total if total is not None else preparation.estimated_tokens + max_output
-        receipt = (reply.execution or {}).get(ESTIMATED_COST)
-        if _valid_cost(receipt):
-            cost, source = float(receipt), "recibo"
-        else:
-            cost = _estimated_cost(tokens, usd_per_mtok)
-            source = "estimativa_tarifa" if total is not None else "estimativa_bytes_4"
+        tokens, cost, source = spending(reply, provider, usd_per_mtok,
+                                        estimated_input=preparation.estimated_tokens, max_output=max_output)
         try:
             diff = extract_response(reply.text).patch
         except ValueError:
             diff = ""
         return Proposal(diff, tokens, cost, source)
-    return _ImplementationGenerator(prepare, send, max_output, usd_per_mtok)
+    return _ImplementationGenerator(prepare, send, max_output, usd_per_mtok, provider)
 
 
 def _status(args) -> int:
@@ -841,8 +805,10 @@ def _cycle(args) -> int:
     if args.effort is not None:
         codex_models.validate_effort(args.provider, model, args.effort)
     budget = Budget(args.max_cycles, args.max_tokens, args.max_cost, args.deadline)
-    if args.max_output < 1 or not math.isfinite(args.usd_per_mtok) or args.usd_per_mtok <= 0:
-        say("--max-output and --usd-per-mtok must be positive and finite. Nothing was sent.", file=sys.stderr)
+    try:
+        validate_estimates(args.max_output, args.usd_per_mtok)
+    except ValueError as error:
+        say(str(error), file=sys.stderr)
         return 2
     if args.dev_set is not None:
         _verify_dev_set(repository_root(args.repo), args.dev_set)
@@ -857,7 +823,7 @@ def _cycle(args) -> int:
     estimated = preparation.estimated_tokens
     reserve = estimated + args.max_output  # Estimated input plus configured maximum output.
     try:
-        reserve_cost = _estimated_cost(reserve, args.usd_per_mtok)
+        reserve_cost = estimated_cost(reserve, args.usd_per_mtok)
     except OverflowError:
         raise ValueError("The estimated budget exceeds the numeric limit.") from None
     if not math.isfinite(reserve_cost):
