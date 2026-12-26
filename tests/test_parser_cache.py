@@ -201,10 +201,11 @@ def test_a_failed_parser_leaves_the_exit_code(tmp_path):
     assert done.returncode == 1 and done.stdout == b""
 
 
-def test_a_virtual_environment_of_windows_adds_no_program(monkeypatch):
+def test_a_virtual_environment_of_windows_adds_no_program(tmp_path, monkeypatch):
     monkeypatch.setattr(typescript_context, "os", type("nt", (), {"name": "nt"}))
-    monkeypatch.setattr(typescript_context.sys, "_base_executable", "/base/python")
-    assert typescript_context._interpreter() == "/base/python"
+    base = str(tmp_path / "Python base" / "python.exe")
+    monkeypatch.setattr(typescript_context.sys, "_base_executable", base)
+    assert typescript_context._interpreter() == base
     monkeypatch.setattr(typescript_context.sys, "_base_executable", "python")
     with pytest.raises(OSError):
         typescript_context._interpreter()
