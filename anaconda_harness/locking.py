@@ -26,14 +26,15 @@ def _open_lock(path: Path) -> int:
         if os.name == "nt":
             # The Windows CRT can follow a dangling symlink with O_CREAT|O_EXCL.
             # On Windows rename refuses an existing name, including a reparse point.
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".anaconda-lock-", delete=False) as stream:
-                temporary = Path(stream.name)
+            temporary = None
             try:
-                when_free(lambda: temporary.rename(path))
-            except FileExistsError:
-                pass
+                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".anaconda-lock-", delete=False) as stream:
+                    temporary = Path(stream.name)
+                with suppress(FileExistsError):
+                    when_free(lambda: temporary.rename(path))
             finally:
-                discard(temporary)
+                if temporary is not None:
+                    discard(temporary)
         else:
             try:
                 return os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)

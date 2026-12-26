@@ -115,7 +115,13 @@ def temporary_workdir(*, prefix):
     try:
         yield directory.name
     finally:
-        if not _remove_when_released(directory.cleanup, 2.0):
+        try:
+            removed = _remove_when_released(directory.cleanup, 2.0)
+        except KeyboardInterrupt:
+            # TemporaryDirectory may already have detached its finalizer.
+            _remove_at_exit(directory.name)
+            raise
+        if not removed:
             atexit.register(_remove_at_exit, directory.name)
 
 

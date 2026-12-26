@@ -693,14 +693,18 @@ def _save_cache(folder: Path | None, key: str, response: Response, prompt: str, 
              "modelo": provider.model, "texto": response.text,
              "tokens_entrada": response.input_tokens, "tokens_saida": response.output_tokens}
     data["assinatura"] = _signature(secret, data)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder, suffix=".tmp", delete=False) as flow:
-        flow.write(json.dumps(data, ensure_ascii=False))
-        temporary = flow.name
+    content = json.dumps(data, ensure_ascii=False)
+    temporary = None
     try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder, suffix=".tmp", delete=False) as flow:
+            temporary = flow.name
+            if flow.write(content) != len(content):
+                raise OSError("Incomplete cache write.")
         when_free(lambda: os.replace(temporary, folder / f"{key}.json"))
-    except OSError:
-        discard(temporary)
-        raise
+        temporary = None
+    finally:
+        if temporary is not None:
+            discard(temporary)
 
 
 # --- Entry point --------------------------------------------------------------------------------------

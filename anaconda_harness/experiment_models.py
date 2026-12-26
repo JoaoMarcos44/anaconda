@@ -5,13 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import tempfile
 import time
 
 from . import codex, providers
 from .experiment_data import SCHEMA, digest
 from .local_tools import MAX_BENCHMARK_BYTES, _read_json
-from .processes import capture
+from .processes import capture, temporary_workdir
 from .prompt_privacy import sensitive
 from .review import ProviderError, unique_object, validate_settings
 
@@ -22,7 +21,7 @@ def _local_codex_metadata(args, limit, timeout):
         if len(value) > limit:
             raise ProviderError("output_limit", "Os metadados do cliente excederam o limite.")
         return value
-    with tempfile.TemporaryDirectory(prefix="anaconda-catalog-") as folder:
+    with temporary_workdir(prefix="anaconda-catalog-") as folder:
         return capture([*codex.executable(), *args], folder, b"", read, time.monotonic() + timeout, label="Codex")
 
 

@@ -10,7 +10,6 @@ import platform
 import random
 import statistics
 import sys
-import tempfile
 import time
 from uuid import uuid4
 
@@ -27,6 +26,7 @@ from .experiment_score import LEGACY_TOKEN_FIELDS, adjudicate, summarize
 from .integrity import merkle
 from .bounded_io import regular_input
 from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version
+from .processes import temporary_workdir
 from .provenance import (Reply, adapter_metrics, begin, failure_category, finish, identity, invalid_reply,
                          measured_usage, require_identity)
 from .provider_usage import ESTIMATED_COST, TOKEN_FIELDS, cost_sum
@@ -491,7 +491,7 @@ def _main(argv=None):
             if args.list_pairs:
                 value = list_pairs(args.suite)
             else:
-                with tempfile.TemporaryDirectory(prefix="anaconda-context-") as tmp:
+                with temporary_workdir(prefix="anaconda-context-") as tmp:
                     value = check_callers(Path(tmp), args.budget_bytes, suite=args.suite,
                                           count_tokens=args.count_tokens, pair=args.pair)
                 if args.summary:
@@ -499,7 +499,7 @@ def _main(argv=None):
         elif args.operation == "offline":
             if args.source_bytes < 0:
                 raise ValueError("O orçamento deve ser não negativo.")
-            with tempfile.TemporaryDirectory(prefix="anaconda-offline-") as tmp:
+            with temporary_workdir(prefix="anaconda-offline-") as tmp:
                 value = offline(Path(tmp), args.source_bytes)
         else:
             if args.operation == "run" and (not args.authorized or not (args.model or args.claude_model)):
@@ -516,7 +516,7 @@ def _main(argv=None):
                     context_ablations=args.context_ablations,
                 )
             if args.operation == "run":
-                with tempfile.TemporaryDirectory(prefix="anaconda-experiment-") as tmp:
+                with temporary_workdir(prefix="anaconda-experiment-") as tmp:
                     value = run(value, Path(tmp), args.output, args.max_calls)
         print(json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False))
         return int(args.operation == "run" and value["state"].startswith("stopped_"))
