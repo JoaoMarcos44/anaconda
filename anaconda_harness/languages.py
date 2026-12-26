@@ -3,6 +3,7 @@
 This catalog describes filenames; it does not validate contents or authorize
 access to a file. In particular, some extensions have more than one use.
 """
+from . import lazy_re as re
 
 _EXTENSION_LANGUAGES = {
     ".adb": "Ada",
@@ -176,23 +177,27 @@ def language_selection(values):
     return tuple(sorted(selected))
 
 
+_FILTER = re.compile(r"""(--(?:linguagem|language|lote|batch))(?:=|\s+|$)(?:"([^"]*)"|'([^']*)'|(\S*))(?=\s|$)""")
+
+
+def starts_with_filter(value: str) -> bool:
+    """A filter marks a local command even when the value is missing or invalid."""
+    return bool(_FILTER.match(value))
+
+
 def filter_argument(value):
     """Separate the leading `languages` and `batch` filters from the console path or query."""
     tokens, batch = [], None
-    while value:
-        option, _, remainder = value.partition(" ")
-        name, equal, token = option.partition("=")
-        if name not in ("--linguagem", "--language", "--lote", "--batch"):
-            break
-        if not equal:
-            token, _, remainder = remainder.lstrip().partition(" ")
+    while value and (option := _FILTER.match(value)):
+        name, double, single, plain = option.groups()
+        token = double or single or plain or ""
         if name in ("--lote", "--batch"):
             if batch or not token.isascii() or not token.isdecimal() or len(token) > 18 or not int(token):
                 raise ValueError("Choose one batch number, starting at 1.")
             batch = int(token)
         else:
             tokens.extend(language_selection([token]))
-        value = remainder.lstrip() or None
+        value = value[option.end():].lstrip() or None
     filters = {"languages": language_selection(tokens)} if tokens else {}
     return filters | ({"batch": batch} if batch else {}), value
 

@@ -959,6 +959,7 @@
  "Use one shortcut or /skill NAME for your next questions and reviews.": "Use um atalho ou /skill NOME nas próximas perguntas e revisões.",
  "Use persistent only if the Codex catalog lists it for this model.": "Use persistent só se o catálogo do Codex o listar para este modelo.",
  "Use these sources for this chat?": "Usar estas fontes nesta conversa?",
+ "Use your shell for this local command. Nothing was sent.": "Rode este comando local no terminal. Nada foi enviado.",
  "Use {} by itself, then ask a question. See /skill for examples.": "Use {0} sozinho e depois faça a pergunta. Veja exemplos em /skill.",
  "Use {} for that. To send the word as a question, use /ask {}.": "Use {0} para isso. Para enviar a palavra como pergunta, use /perguntar {1}.",
  "Use {} {}.": "Use {0} {1}.",

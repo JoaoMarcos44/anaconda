@@ -6,7 +6,7 @@ import unicodedata
 from . import lazy_re as re
 from ._syntax import module_refs
 from .i18n import language
-from .languages import language_for
+from .languages import language_for, starts_with_filter
 from .review import SKILLS
 
 
@@ -472,6 +472,23 @@ def _reads_as_sentence(word: str, value: str) -> bool:
     return not COMMANDS[command_name(word)][0] or not _ONE_ARGUMENT.fullmatch(value)
 
 
+_LOCAL_INSPECTIONS = frozenset({"/analisar", "/indexar", "/buscar", "/ler", "/fatiar", "/arquitetura"})
+_PREVIEW_ACTIONS = frozenset({"prever", "preview", "tokens"})
+
+
+def _local_shell_command(value: str) -> bool:
+    """A pasted shell command can refer to another repository or scope."""
+    verb, *args = value.split(maxsplit=1)
+    name = command_name(verb)
+    if name == "/orcamento":
+        return bool(args and args[0].split(maxsplit=1)[0].casefold() in _PREVIEW_ACTIONS)
+    if verb.startswith("--"):
+        # The options of the repository can precede the action.
+        return any(word.partition("=")[0] in {"--analyze", "--forense", "--forensic", "--index", "--search"}
+                   or command_name(word) in _LOCAL_INSPECTIONS for word in value.split())
+    return name in _LOCAL_INSPECTIONS and not value.endswith("?")
+
+
 def explicit_command(word: str) -> str:
     """Keep a suggested or recalled verb local when the user adds an argument."""
     if not word.startswith(("/", "-")) and (_bare(word) in _PORTUGUESE_ALIASES or english_alias(word)
@@ -560,6 +577,14 @@ def parse_command(line: str) -> tuple[str, str] | None:
     name = command_name(parts[0])
     value = parts[1] if len(parts) == 2 else ""
     key = "/" + parts[0].removeprefix("/").casefold()
+    if name in {"/analisar", "/indexar", "/buscar"} and starts_with_filter(value):
+        return name, value
+    if name == "/analisar" and value and _ONE_ARGUMENT.fullmatch(value) and language_for(value.strip("\"'")):
+        return name, value
+    if name == "/orcamento" and value and value.split(maxsplit=1)[0].casefold() in _PREVIEW_ACTIONS:
+        return name, _english_arguments("/budget", value)
+    if name in {"/anaconda", "/anaconda-audit"} and value and _local_shell_command(value):
+        raise ValueError("Use your shell for this local command. Nothing was sent.")
     if key == "/help":
         if language() == "pt":  # /ajuda english still opens the English list
             return "/ajuda", value
