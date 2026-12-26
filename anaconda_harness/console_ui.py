@@ -383,12 +383,14 @@ class _CtrlC:
         self.armed_at = None
 
 
-def _field_separator(event) -> None:
+def _field_separator(event) -> bool:
     # A console can deliver a pasted Tab before its value. Keep a separator after a
     # sensitive label so the privacy check still sees two fields on the next edit.
     buffer = event.current_buffer
     if prompt_privacy.ends_in_field(buffer.document.text_before_cursor):
         buffer.insert_text("\t")
+        return True
+    return False
 
 
 def _console_bindings(ctrl_c: _CtrlC) -> KeyBindings:
@@ -396,6 +398,9 @@ def _console_bindings(ctrl_c: _CtrlC) -> KeyBindings:
 
     @bindings.add("tab")
     def _(event):
+        # A path like token_parser.py must never turn "token<Tab>value" into a single word.
+        if _field_separator(event):
+            return
         buffer = event.current_buffer
         if buffer.complete_state:
             buffer.complete_next()
@@ -408,8 +413,6 @@ def _console_bindings(ctrl_c: _CtrlC) -> KeyBindings:
             buffer.apply_completion(first[0])
         elif first:
             buffer.start_completion(insert_common_part=True)
-        else:
-            _field_separator(event)
 
     @bindings.add("c-c")
     def _(event):
@@ -810,7 +813,10 @@ class _ConsoleUI:
         Windows console and keep collecting lines; this reader never does.
         """
         bindings = KeyBindings()
-        bindings.add("tab")(_field_separator)
+
+        @bindings.add("tab")
+        def _(event):
+            _field_separator(event)
 
         @bindings.add("c-c")
         def _(event):
