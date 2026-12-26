@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 from . import (
     asked_actions, changes_context, chat_context, chat_history, dependency_context, document_context, error_places, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, project_context,
-    prompt_privacy, providers, question_focus, scope_lookup, snapshot as snapshots, type_context, value_lines, word_context,
+    git_batch, prompt_privacy, providers, question_focus, scope_lookup, snapshot as snapshots, type_context, value_lines, word_context,
 )
 from .chat_prompt import Prompt, PromptPreview, _messages, _within_confirmed as _within_confirmed, source_budget
 from .display import Cancelled
@@ -276,6 +276,7 @@ def _index(revision):
     return inventory(revision.location, revision.scope, permits=revision.policy.includes, include_config=revision.include_config)
 
 
+@git_batch.for_question()
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
                    question: str = "", previous: SourceContext | None = None,
                    plan_limit: int | None = None, cited_paths=(), names=(), other_subject=False) -> SourceContext:
@@ -684,8 +685,7 @@ class Conversation:
         if not question.strip():
             raise ValueError("Digite uma pergunta.")
         prompt_privacy.check(question)
-        standalone = source is not None and git_cache.current() is None
-        with git_cache.during(git_cache.GitCache()) if standalone else nullcontext():
+        with git_batch.for_question() if source is not None else nullcontext():
             revision = source.revision() if source else None
             try:
                 self._bind(settings, revision, question)

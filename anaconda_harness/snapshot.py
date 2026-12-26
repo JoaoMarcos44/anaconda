@@ -19,7 +19,7 @@ from threading import Event, Thread
 import time
 import unicodedata
 
-from . import git_cache
+from . import git_batch, git_cache
 from .executables import select as select_executable
 from .languages import SOURCE_EXTENSIONS as SOURCE_EXTENSIONS, language_for, language_rounds
 
@@ -58,7 +58,7 @@ _SECRET_LABELS = frozenset({
     "token", "tokens", "senha", "senhas", "segredo", "segredos", "credencial", "credenciais", "chave", "chaves",
 })
 _SECRET_SUFFIXES = (".age", ".asc", ".gpg", ".jks", ".kdbx", ".key", ".keystore", ".p12", ".pfx", ".pem")
-_OBJECT_ID = re.compile(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+_OBJECT_ID = git_batch.OBJECT_ID
 
 
 @dataclass(frozen=True)
@@ -296,8 +296,11 @@ def _remaining(deadline: float) -> float:
 
 def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data: bytes | None = None) -> bytes:
     try:
+        command = [_git_executable(repo), "--no-pager", "-C", str(repo)]
+        if data is not None and (result := git_batch.read(command, args, data, env, deadline)) is not None:
+            return result
         result = subprocess.run(
-            [_git_executable(repo), "--no-pager", "-C", str(repo), *args],
+            [*command, *args],
             input=data,
             stdin=subprocess.DEVNULL if data is None else None,
             stdout=subprocess.PIPE,
@@ -592,7 +595,7 @@ def _sizes(repo: Path, oids: list[bytes], env: dict[str, str], deadline: float) 
     found = []
     if missing:
         request = b"".join(oid + b"\n" for oid in missing)
-        response = _run(repo, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], env, deadline, request)
+        response = _run(repo, ["cat-file", git_batch.CHECK], env, deadline, request)
         lines = response.splitlines()
         if len(lines) != len(missing):
             raise ValueError("Git objects could not be inspected")

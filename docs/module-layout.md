@@ -78,6 +78,7 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Name the packages from outside that the code imports | `external_imports.py` |
 | Send the documents that a question names | `document_context.py` |
 | Keep what a console session already read from Git and what the parsers answered, so each command starts fewer programs | `git_cache.py` |
+| Share one Git object reader for file sizes and selected content until a question is ready for confirmation | `git_batch.py` |
 | Suggest the file for a name without its folder, a typo or a function name | `nearby.py` |
 | Compile a regular expression when it is first used, to open the program faster | `lazy_re.py` |
 | Turn paths typed as in Windows, or with other letter case, into the ones of the commit | `path_spelling.py`, `question_target.posix_paths` |

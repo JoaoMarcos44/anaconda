@@ -17,6 +17,7 @@
     "anaconda_harness/private_prompt.py",
     "anaconda_harness/credential_text.py",
     "anaconda_harness/snapshot.py",
+    "anaconda_harness/git_batch.py",
     "anaconda_harness/integrity.py",
     "anaconda_harness/experiment_tokens.py",
     "anaconda_harness/ledger.py",
