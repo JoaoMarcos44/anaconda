@@ -1,6 +1,7 @@
 """Concurrent clients share a synthetic profile, without a provider or a repository."""
 from concurrent.futures import ThreadPoolExecutor
 import errno
+import os
 from threading import Barrier
 
 import pytest
@@ -220,3 +221,32 @@ def test_aborted_patch_write_preserves_the_original_and_allows_retry(tmp_path):
         conn.execute("DROP TRIGGER stop_patch")
     accepted = ledger.transition_patch(tmp_path, pid, "VALIDADO")
     assert ledger.patch_record(tmp_path, pid) == accepted
+
+@pytest.mark.parametrize("busy_first", [False, True])
+def test_noncontention_permission_error_is_not_a_wait_condition(tmp_path, monkeypatch, busy_first):
+    failures = ([BlockingIOError()] if busy_first else []) + [PermissionError(errno.EACCES, "denied")]
+
+    def take(handle):
+        raise failures.pop(0)
+
+    monkeypatch.setattr(locking, "_take", take)
+    with pytest.raises(PermissionError) as error, locking.patient(), locking.audit_lock(tmp_path, remaining=lambda: len(failures)):
+        pytest.fail("a denied operation must not acquire the lock")
+    assert error.value.errno == errno.EACCES and not failures
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the Windows CRT locks a byte of the shared file")
+def test_lock_is_compatible_with_a_profile_held_by_an_older_windows_console(tmp_path):
+    import msvcrt
+
+    path = tmp_path / ".anaconda.lock"
+    with path.open("x+b") as legacy:
+        msvcrt.locking(legacy.fileno(), msvcrt.LK_NBLCK, 1)
+        with pytest.raises(ValueError, match="Outro ANACONDA"):
+            with locking.audit_lock(tmp_path):
+                pytest.fail("a new session entered an old console's lock")
+    with locking.audit_lock(tmp_path), path.open("r+b") as legacy:
+        with pytest.raises(OSError):
+            msvcrt.locking(legacy.fileno(), msvcrt.LK_NBLCK, 1)
+    with path.open("r+b") as released:
+        msvcrt.locking(released.fileno(), msvcrt.LK_NBLCK, 1)

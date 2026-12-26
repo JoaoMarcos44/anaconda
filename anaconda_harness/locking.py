@@ -2,6 +2,7 @@
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from functools import cache
 import os
 from pathlib import Path
 import stat
@@ -55,11 +56,28 @@ def ignore_default_profile(data_dir: Path) -> None:
         pass
 
 
+@cache
+def _windows_lock_file():
+    import ctypes
+    from ctypes import wintypes
+    lock = ctypes.WinDLL("kernel32", use_last_error=True).LockFile
+    lock.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD)
+    lock.restype = wintypes.BOOL
+    return lock
+
+
 def _take(handle) -> None:
     handle.seek(0)
     if os.name == "nt":
+        import ctypes
         import msvcrt
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        # Lock the same byte as older clients. The CRT may discard the
+        # Windows error, making a busy profile indistinguishable from an I/O failure.
+        if not _windows_lock_file()(msvcrt.get_osfhandle(handle.fileno()), 0, 0, 1, 0):
+            code = ctypes.get_last_error()
+            if code == 33:  # ERROR_LOCK_VIOLATION
+                raise BlockingIOError(_BUSY)
+            raise ctypes.WinError(code)
     else:
         import fcntl
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -80,7 +98,7 @@ def _taken_later(handle, *, remaining: Callable[[], float] | None = None) -> boo
             time.sleep(delay)
             if remaining is not None and (remaining() <= 0 or time.monotonic() >= deadline):
                 return False
-            with suppress(BlockingIOError, PermissionError):
+            with suppress(BlockingIOError):
                 _take(handle)
                 return True
         return False
@@ -114,7 +132,7 @@ def audit_lock(data_dir: Path, *, remaining: Callable[[], float] | None = None):
         key = path.resolve(strict=True)
         try:
             _take(handle)
-        except (BlockingIOError, PermissionError) as exc:  # flock reports EAGAIN, msvcrt reports EACCES
+        except BlockingIOError as exc:
             # The same program would wait for itself for ever.
             options = {"remaining": remaining} if remaining is not None else {}
             if not _PATIENT.get() or key in _HELD or not _taken_later(handle, **options):
