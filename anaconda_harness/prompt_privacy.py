@@ -48,11 +48,6 @@ _PRIVATE = re.compile(r"\[\s*(?:/\s*)?(?:privado|private)\b", re.I)
 _COMMAND_ARGS = re.compile(r"^\s*(?P<slash>/?)(?P<name>[^\s/:=]++)(?:\s++|[:=]\s*+)\S")
 # Only unwrap emphasis around words and operators. Never strip punctuation out of a value like "a*b".
 _EMPHASIS = re.compile(r"(?<![\w*])(\*{1,3})([\w$][\w$ .-]{0,95}(?:\[\d{0,8}\])?|[:=])\1(?!\*)")
-# Inspect pasted markup locally without parsing a document or resolving entities.
-_ELEMENT = re.compile(r"(?<!\w)<((?:[\w.-]{1,64}:)?([a-z_][\w.-]{0,127}))((?:\s[^<>]{0,2048})?/?)>", re.I)
-_FIELD = re.compile(r"""\b(?:name|key|id|type)\s*=\s*["']?([\w.-]{1,128})""", re.I)
-_VALUE = re.compile(r"""\bvalue\s*=\s*(?:"\s*[^"\s]|'\s*[^'\s]|[^\s/>"'])""", re.I)
-_CONTENT = re.compile(r"\s*(?:<!\[CDATA\[)?[^<\s][^<]*")
 _TABLE = re.compile(r"\|([\w$ \t.-]{1,128})(?=\|([^|\r\n]*))")
 # Only a cookie pair supplies a value. curl also accepts file names in the same option.
 _CURL = re.compile(r"\bcurl(?:\.exe)?[ \t]+$", re.I)
@@ -468,31 +463,12 @@ def _inspection_forms(text: str, *, structured: bool = False):
         text = _normalized(decoded)
 
 
-def _marked_up_value(text: str) -> bool:
-    for element in _ELEMENT.finditer(text):
-        tag, name, attributes = element.groups()
-        if not (_field_name(name)
-                or any(_field_name(field[1]) for field in _FIELD.finditer(attributes))):
-            continue
-        if _VALUE.search(attributes):
-            return True
-        if attributes.endswith("/") or name.casefold() == "input":
-            continue
-        # A placeholder in prose ("Explain <token> here.") has no body.
-        content = _CONTENT.match(text, element.end())
-        if content and (text.startswith("</" + tag, content.end()) or
-                        text[element.end()] not in " \t\r\n.,:;!?)}]'\"\x60"):
-            return True
-    return False
-
-
 def _identifiable(text: str, *, operator: bool = False) -> bool:
     if next(privacy.configured_positions(text, operator=operator), None) is not None:
         return True
     # Only exact tags may omit a span. A near match must stop the turn instead.
     return bool("[" in text and _PRIVATE.search(privacy.unaccented(text)) or privacy.credential_format(text)
-                or "@" in text and _contact(text) or _personal_number(text)
-                or "<" in text and _marked_up_value(text))
+                or "@" in text and _contact(text) or _personal_number(text))
 
 
 _CODE_REFERENCE = re.compile(

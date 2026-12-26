@@ -675,6 +675,8 @@ Campos como `senha atual`, `código de login`, `chave de recuperação`, `nome d
 
 O filtro reconhece também valores literais usados ao ler ou gravar configurações. Por exemplo, uma senha escrita como valor padrão em `settings.get` ou um CPF informado a `params.set` podem causar a recusa. A consulta `settings.get("api_key")` só usa o nome do campo e pode ser analisada.
 
+Em arquivos JSON, YAML, INI e TOML, o filtro também relaciona campos separados no mesmo registro. Por exemplo, se `name` identificar `API_KEY` e `value` trouxer uma chave escrita diretamente, ele aponta a linha do valor, mesmo quando ela vem primeiro. A verificação inclui alguns atributos e conteúdos de XML e HTML. Em código, uma referência simples como `${ENV}` pode permanecer. Ao colar uma configuração na conversa, use `/privado` e marque o trecho confidencial. A identificação automática é parcial.
+
 Ao salvar um checkpoint ou uma investigação, o harness verifica a raiz, o escopo, os identificadores e os caminhos informados. Um campo obrigatório com possível dado sensível impede a gravação. Se o problema estiver só na página de leitura, o checkpoint guarda o restante sem a página. Ao renovar o checkpoint, o objetivo anterior só permanece quando ainda é válido para o mesmo commit, escopo e investigação.
 
 A consulta e a exportação de uma investigação verificam também os campos do operador nas revisões anteriores. Se encontrar um dado protegido, o programa recusa a operação antes de gravar uma nova revisão. Essa verificação preserva o histórico existente. Ela não remove dados gravados por uma versão anterior.

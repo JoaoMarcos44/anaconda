@@ -6,7 +6,7 @@ from itertools import chain
 import tomllib
 import unicodedata
 
-from . import credential_commands as commands, credential_fields, credential_text, lazy_re as re
+from . import credential_commands as commands, credential_fields, credential_records, credential_text, lazy_re as re
 from .integrity import unique_object
 from .languages import language_for
 
@@ -327,7 +327,7 @@ FIELD_NAMES = frozenset({
     "cnh", "fone", "cel", "whatsapp", "datadenascimento", "nomecompleto", "nomedamae", "titulodeeleitor",
     "tokenpessoal", "chavepessoal", "credencialdeacesso", "pindeacesso", "telefoneresidencial",
     "fullname", "phonenumber", "dateofbirth", "numerodocartao", "numerodaconta",
-    "matricula", "enderecoresidencial", "senhatemporaria", "senhaprovisoria", "chavedeseguranca", "tokendesessao",
+    "datanascimento", "matricula", "enderecoresidencial", "senhatemporaria", "senhaprovisoria", "chavedeseguranca", "tokendesessao",
 })
 _SETTING_NAMES = FIELD_NAMES | {"email", "emailaddress"}
 _COMMAND_NAMES = frozenset({"awsaccesskeyid", "accesskeyid", "authorization", "sessionid", "sessionkey"})
@@ -392,6 +392,10 @@ def _command_field(line: str) -> bool:
     return False
 
 
+def _setting_name(name: str) -> bool:
+    return credential_name("".join(unaccented(name).split()), extra=_SETTING_NAMES)
+
+
 def configured_positions(text: str, *, operator: bool = False):
     """Identify literal settings by position. Never put the value in a finding."""
     for names, value, position in commands.configuration_values(text):
@@ -399,7 +403,11 @@ def configured_positions(text: str, *, operator: bool = False):
             continue
         if not operator and (_placeholder(value) or value in {"dev", "development", "testing", "local"}):
             continue
-        if any(credential_name("".join(unaccented(name).split()), extra=_SETTING_NAMES) for name in names):
+        if any(map(_setting_name, names)):
+            yield position
+    for value, position in credential_records.values(text, _setting_name):
+        # A literal in an explicit record may be a short password or even a word such as "test".
+        if value and not commands.HIDDEN.fullmatch(value) and (operator or not commands.VARIABLE.fullmatch(value)):
             yield position
 
 
