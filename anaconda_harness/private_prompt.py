@@ -124,7 +124,7 @@ def ask(session, *, authorized: bool) -> None:
         raise Cancelled("Cancelado. Nada foi enviado.")
     chat = Conversation()
     try:
-        with _working("Preparing question", prompt=True):
+        with prompt_privacy.private_turn(), _working("Preparing question", prompt=True):
             result = chat.ask(question, settings, confirm=lambda _: True, data_dir=session.data_dir)
     finally:
         chat.clear()

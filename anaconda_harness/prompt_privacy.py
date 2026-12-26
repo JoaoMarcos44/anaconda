@@ -1,6 +1,8 @@
 """Local checks for operator text. No snippets, matched values or fingerprints leave this module."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import sys
 import unicodedata
 
@@ -11,6 +13,25 @@ from .languages import language_for
 
 BLOCKED = "Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar."
 MASK = "<redacted>"
+_PRIVATE_TURN = ContextVar("anaconda_private_turn", default=lambda: False)
+
+
+@contextmanager
+def private_turn():
+    """Keep a hidden turn's reply in memory even if it echoes the question."""
+    # A copied context may outlive the request. Keep only its active scopes.
+    previous = _PRIVATE_TURN.get()
+    active = True
+    token = _PRIVATE_TURN.set(lambda: active or previous())
+    try:
+        yield
+    finally:
+        active = False
+        _PRIVATE_TURN.reset(token)
+
+
+def in_private_turn() -> bool:
+    return _PRIVATE_TURN.get()()
 
 
 class SensitivePrompt(ValueError):
