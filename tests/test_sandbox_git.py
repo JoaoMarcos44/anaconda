@@ -701,25 +701,35 @@ def test_guest_gate_preserves_stricter_limits(monkeypatch, limits):
     read, write = os.pipe()
     with os.fdopen(read, "rb", buffering=0) as info, os.fdopen(write, "wb", buffering=0) as sender:
         sender.write(json.dumps({"child-pid": os.getpid()}).encode())
-        process = SimpleNamespace(pid=os.getppid(), poll=lambda: None)
+        process = SimpleNamespace(pid=os.getppid())
         sandbox_git._limit_guest(process, info, time.monotonic() + 3)
     cap = limits[0] if limits[0] > 0 else 1 + sandbox_git.SANDBOX_EXTRA_TASKS
     assert applied == [(cap, cap)]
 
 
 @_LINUX
-def test_unconfirmed_guest_cannot_start_the_command(tmp_path, monkeypatch):
+def test_unconfirmed_guest_cannot_start_the_command(tmp_path, monkeypatch, adopt_timeout_grandchild):
     work = tmp_path / "candidate"
     work.mkdir()
     command = [sys.executable, "-c", "from pathlib import Path; Path('started').touch()"]
     monkeypatch.chdir(tmp_path)
 
-    def unavailable(process, info, deadline):
-        assert info.read(4096)
+    from contextlib import suppress
+    import resource
+
+    children = []
+
+    def unavailable(pid, name):
+        children.append(pid)
         raise OSError("unavailable")
 
-    monkeypatch.setattr(sandbox_git, "_limit_guest", unavailable)
+    monkeypatch.setattr(resource, "prlimit", unavailable)
     assert sandbox_git._run_bubblewrap(15, sandbox_git._linux_command(command, work, None)) == 1
+    pid, = children
+    assert _exits_within(pid, 3), "The blocked guest survived its launcher"
+    if adopt_timeout_grandchild:
+        with suppress(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
     assert not (work / "started").exists()
 
 

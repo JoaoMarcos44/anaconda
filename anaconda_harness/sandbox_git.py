@@ -102,7 +102,7 @@ def _limit_guest(process, info, deadline: float) -> None:
         raise ValueError("invalid Bubblewrap child")
     with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as details:
         parent = next((row.split()[1] for row in details if row.startswith("PPid:")), None)
-    if parent != str(process.pid) or process.poll() is not None:
+    if parent != str(process.pid):
         raise ValueError("unconfirmed Bubblewrap child")
     # PID 1 reaps children. Its own slot does not belong to the reviewed command.
     limits = resource.prlimit(pid, resource.RLIMIT_NPROC)
@@ -111,7 +111,8 @@ def _limit_guest(process, info, deadline: float) -> None:
 
 
 def _run_bubblewrap(timeout_s: float, argv: list[str]) -> int:
-    from contextlib import ExitStack
+    from contextlib import ExitStack, suppress
+    import signal
 
     def pipe(stack):
         read, write = os.pipe()
@@ -124,7 +125,7 @@ def _run_bubblewrap(timeout_s: float, argv: list[str]) -> int:
         keep = status.fileno(), report.fileno(), gate.fileno()
         command = [argv[0], "--json-status-fd", str(keep[0]), "--info-fd", str(keep[1]),
                    "--block-fd", str(keep[2]), *argv[1:]]
-        with subprocess.Popen(command, pass_fds=keep) as process:
+        with subprocess.Popen(command, pass_fds=keep, process_group=0) as process:
             deadline = time.monotonic() + timeout_s
             try:
                 report.close()
@@ -141,9 +142,11 @@ def _run_bubblewrap(timeout_s: float, argv: list[str]) -> int:
             except (OSError, ValueError, TypeError, KeyError, OverflowError):
                 return 1
             finally:
-                # On setup failure stop the launcher before closing the gate.
-                if process.poll() is None:
-                    process.kill()
+                # EOF also opens --block-fd. Stop the entire group while the gate is
+                # still held. The namespace child may not have set --die-with-parent yet.
+                if process.returncode is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
 
 
 def _supervise_linux(timeout_s: float, argv: list[str]) -> int:
