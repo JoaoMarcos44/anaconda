@@ -269,9 +269,10 @@ def _dependency_entry(entry):
     return _dependency_suffix(path), source, name, tuple(rest[0] or ()) if rest else ()
 
 
-def resolve_batch(entries, *, repo=None, deadline=float("inf")):
+def resolve_batch(entries, *, repo=None, deadline=float("inf"), prefetch=()):
     """Resolve `(path, source, name[, members])` targets in one parser process; an unproven one is `({}, ())`.
 
+    Extra imports may fill the current cache but never start a process or extend its timeout on their own.
     Raises when the process itself fails, so the caller can tell that from targets the parser could not prove.
     """
     from .git_cache import current
@@ -281,21 +282,27 @@ def resolve_batch(entries, *, repo=None, deadline=float("inf")):
 
     cache, keys = current(), {}
     entries = [_dependency_entry(entry) for entry in entries]
-    results = [({}, ())] * len(entries)
+    requested = len(entries)
+    if cache is not None:
+        entries.extend(_dependency_entry(entry) for entry in prefetch)
+    results = [({}, ())] * requested
     repo = Path(__file__).resolve().parents[1] if repo is None else Path(repo)
     paths = {grammar: _parser_path(repo, grammar) for grammar in {_GRAMMARS[entry[0]] for entry in entries}}
     accepted = [index for index, (suffix, source, _, _) in enumerate(entries)
                 if paths[_GRAMMARS[suffix]] and len(source.encode("utf-8")) <= MAX_FILE_BYTES]
-    lines = {entries[index][:2]: physical_lines(entries[index][1]) for index in accepted}
+    sources = dict.fromkeys(entries[index][:2] for index in accepted)
+    lines = {key: physical_lines(key[1]) for key in sources}
     if cache is not None:
         for index in accepted:
             suffix, source, name, members = entries[index]
             keys[index] = _dependency_key(suffix, source.encode("utf-8"), name, members, paths[_GRAMMARS[suffix]])
             if (kept := cache.answer(keys[index])) is not None:
-                results[index] = {line: lines[suffix, source][line - 1] for line in kept[0]}, kept[1]
+                if index < requested:
+                    results[index] = {line: lines[suffix, source][line - 1] for line in kept[0]}, kept[1]
                 del keys[index]
         accepted = list(keys)
-    if not accepted:
+    pending = sum(index < requested for index in accepted)
+    if not pending:
         return results
     groups = {}
     for index in accepted:
@@ -319,7 +326,7 @@ def resolve_batch(entries, *, repo=None, deadline=float("inf")):
     argv = [_interpreter(), "-I", "-S", "-B", str(Path(__file__).resolve()), "--deps-batch",
             *sorted({path for path in paths.values() if path})]
     with temporary_workdir(prefix="anaconda-dependencias-") as work:
-        found = capture(argv, work, payload, read, min(deadline, time.monotonic() + 5 + len(accepted)),
+        found = capture(argv, work, payload, read, min(deadline, time.monotonic() + 5 + pending),
                         label="Dependências", env=env)
     for index, key in keys.items():
         _keep_dependencies(cache, key, found[index])

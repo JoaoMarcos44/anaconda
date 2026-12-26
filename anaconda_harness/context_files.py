@@ -126,13 +126,13 @@ def _imported_names(path, source):
     return list(dict.fromkeys(found))[:_MAX_IMPORTED_NAMES]
 
 
-def _file_unresolved(path, source, root, deadline):
+def _file_unresolved(path, source, root, deadline, *, index=None):
     """Names a whole file uses from elsewhere: its repository imports plus what its first functions call."""
     found = list(_imported_names(path, source))
     if path.casefold().endswith(_DEFINITION_SCRIPTS):
         names = [definition.name for definition in question_focus.definitions(path, source)[:_WHOLE_DEFINITIONS]]
         _check_deadline(deadline)
-        cross_file.prepare_targets(path, source, names, root, deadline, have_imports=bool(found))
+        cross_file.prepare_targets(path, source, names, root, deadline, index=index, imports=found)
         for name in names:
             _check_deadline(deadline)
             found.extend(cross_file.unresolved_names(path, source, name, root) or ())
@@ -148,7 +148,7 @@ def _whole_file_dependencies(index, revision, files, question=""):
             for path, source in files.items():
                 if not cross_file.has_candidates(path, index.entries):
                     continue
-                unresolved = _file_unresolved(path, source, revision.root, deadline)
+                unresolved = _file_unresolved(path, source, revision.root, deadline, index=index)
                 if not unresolved:
                     continue
                 _check_deadline(deadline)

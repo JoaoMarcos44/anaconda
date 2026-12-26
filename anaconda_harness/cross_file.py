@@ -375,6 +375,39 @@ def _checks(found, files, private, package, deadline=None):
     return checks, reasons
 
 
+def _read_options(index, found, package, deadline):
+    wanted = list(dict.fromkeys(option for item in found for option, _ in item.options))
+    files = read_inventory(index, wanted).files if wanted else {}
+    _in_time(deadline)
+    private = {name for name, contents in files.items() if privacy_flags({name: contents})}
+    checks, reasons = _checks(found, files, private, package, deadline)
+    return files, checks, reasons
+
+
+def _script_imports(index, path, imports, deadline):
+    """Warm only explicit, checked imports. Leave selection and proof to collect, including new names."""
+    from . import git_cache, snapshot
+
+    if index is None or not imports or len(imports) > MAX_IMPORTED_SCAN or git_cache.current() is None:
+        return ()
+    # The final proof can change the order of candidates. Only read ahead when even a different
+    # order would still fit the same capture budget, including names the parser has yet to discover.
+    if (len(index.entries) > snapshot.MAX_FILES
+            or sum(entry.size for entry in index.entries.values()) > snapshot.MAX_TOTAL_BYTES):
+        return ()
+    found, _ = resolve(path, imports, index.entries, index.scope)
+    if any(len(item.options) != 1 for item in found) or len({item.options[0][0] for item in found}) > MAX_FILES:
+        return ()
+    _in_time(deadline)
+    try:
+        files, checks, _ = _read_options(index, found, None, deadline)
+    except OSError:
+        # A failed optimization must not suppress the normal lookup after parsing the cited file.
+        _in_time(deadline)
+        return ()
+    return [(option, files[option], symbol) for _, option, symbol, _ in checks]
+
+
 def collect(index, path, source, unresolved, root, *, name=None, question="", deadline=None):
     """Read candidate files once and keep the single proven definition of each name, up to MAX_FILES files.
 
@@ -389,12 +422,8 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
     extra = {(item.name, item.kind) for item in extras}
     found = sorted(found, key=lambda item: (item.name, item.kind) in extra)
     omitted = [item for item in omitted if (item.name, item.kind) not in extra]
-    wanted = list(dict.fromkeys(option for item in found for option, _ in item.options))
-    files = read_inventory(index, wanted).files if wanted else {}
-    _in_time(deadline)
-    private = {name for name in files if privacy_flags({name: files[name]})}
     package = _GO_PACKAGE.search(source) if path.endswith(".go") else None
-    checks, reasons = _checks(found, files, private, package, deadline)
+    files, checks, reasons = _read_options(index, found, package, deadline)
     proven = dependency_batch([(option, files[option], symbol) for _, option, symbol, _ in checks], root,
                               deadline=deadline)
     proofs = [[] for _ in found]
@@ -597,7 +626,7 @@ def _unresolved(rows, unresolved):
     return tuple(Unresolved(*item) for item in unresolved) if rows else None
 
 
-def prepare_targets(path, source, names, root, deadline, *, have_imports=False):
+def prepare_targets(path, source, names, root, deadline, *, have_imports=False, index=None, imports=()):
     """Resolve a file in one process. Split a failed batch once before isolating individual names."""
     cache = _CACHE.get()()
     if cache is None or _LANGUAGES.get(PurePosixPath(path).suffix.casefold()) != "script":
@@ -605,16 +634,17 @@ def prepare_targets(path, source, names, root, deadline, *, have_imports=False):
     keys = {name: _cache_key("target", path, source, name) for name in dict.fromkeys(names)}
     pending = [name for name, key in keys.items() if key not in cache]
 
-    def resolve(group, limit, *, split=False):
+    def resolve(group, limit, *, split=False, prefetch=()):
         try:
+            options = {"prefetch": prefetch} if prefetch else {}
             found = _language("typescript_context").resolve_batch(
-                [(path, source, name) for name in group], repo=root, deadline=limit)
+                [(path, source, name) for name in group], repo=root, deadline=limit, **options)
         except (OSError, ProviderError, ValueError, RecursionError):
-            if len(group) == 1:
+            if len(group) == 1 and not prefetch:
                 return
             # If we already have imports to verify, reserve half the remaining
             # time for reading and proving those definitions after a failure.
-            if split and have_imports:
+            if split and (imports or have_imports):
                 now = time.monotonic()
                 limit = min(limit, now + (limit - now) / 2)
             # Avoid one process per function when only the large request failed.
@@ -628,7 +658,7 @@ def prepare_targets(path, source, names, root, deadline, *, have_imports=False):
             cache[keys[name]] = _unresolved(rows, unresolved)
 
     if pending:
-        resolve(pending, deadline, split=True)
+        resolve(pending, deadline, split=True, prefetch=_script_imports(index, path, imports, deadline))
         # An unbounded lookup for an abandoned name would spend the time we just reserved.
         for name in pending:
             cache.setdefault(keys[name], None)
