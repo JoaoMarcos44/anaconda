@@ -361,4 +361,12 @@ O prazo padrão é de 900 segundos por lote, incluindo os descendentes. Um erro,
 
 Os picos de memória e tarefas dependem da disponibilidade das métricas do cgroup v2 e incluem outros processos do grupo. A contagem de zumbis sob o PID 1 também pode incluir outros programas. O executor deixa os registros preexistentes e o PID 1 intactos.
 
+Em um Linux compartilhado, você pode limitar a contagem de zumbis aos processos da suíte. Se o sistema permitir, use `unshare` do util-linux para dar à suíte sua própria árvore de processos e sua própria visão de `/proc`. O executor continua recusando descendentes adotados e zumbis nesse ambiente. O comando abaixo verifica o próprio executor.
+
+```sh
+unshare --user --map-current-user --pid --fork --mount-proc -- python tools/run_local_tests.py --require-all-passed --batch-size 2 test_local_test_runner.py test_local_runner_edges.py
+```
+
+Esse comando usa o UID e o GID atuais. Ele não isola os arquivos do checkout nem as métricas do cgroup.
+
 Consulte as [mudanças de nomes na API Python](docs/python-names.md) para atualizar scripts que importam módulos internos.
