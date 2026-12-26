@@ -99,6 +99,7 @@ def test_no_method_without_one_clear_class_body(before):
 @pytest.mark.parametrize("path, before, code", [
     ("a.ts", "class A {\n  total() { return 2; }\n}\n", "function total() { return 3; }"),
     ("a.go", "package a\nfunc (x A) total() int { return 2 }\n", "func total() int { return 3 }"),
+    ("a.rs", "impl A {\n    fn total(&self) -> i32 { 2 }\n}\n", "fn total() -> i32 { 3 }"),
 ])
 def test_a_free_function_and_a_method_with_the_same_name_are_distinct(path, before, code):
     changed, change = apply_answer.replaced(path, before, code, allow_insert=True)
@@ -113,6 +114,77 @@ def script_plan(tmp_path, text, code, suffix="ts"):
     result = apply_answer.plan(session, 1, path)
     assert (repo / path).read_text() == text
     return result
+
+
+@pytest.mark.parametrize("suffix, text, code", [
+    ("go", "package shop\n", "func dobro(x int) int { return x + }"),
+    ("rs", "const X: i32 = 3;\n", "fn dobro(x: i32) -> i32 { x + }"),
+    ("java", "class Shop {\n}\n", "int dobro(int x) { return x + ; }"),
+])
+def test_a_new_function_with_invalid_syntax_is_not_offered_for_writing(tmp_path, suffix, text, code):
+    result = script_plan(tmp_path, text, code, suffix)
+    assert not result.files and "sintaxe" in result.refused[0][1]
+
+
+@pytest.mark.parametrize("declaration", [
+    'import dobro "fmt"', 'import ("fmt"\n dobro "io")', "const dobro = 4", "type dobro = int",
+    "var (\n outro, dobro int\n)", "type dobro struct { n int }",
+])
+def test_new_go_function_cannot_shadow_a_file_binding(tmp_path, declaration):
+    result = script_plan(tmp_path, f"package shop\n{declaration}\n", "func dobro(x int) int { return x * 2 }", "go")
+    assert not result.files and "nome único" in result.refused[0][1]
+
+
+@pytest.mark.parametrize("field", ["preco, dobro int", "dobro", "*dobro", "mod.dobro", "dobro[int]"])
+def test_new_go_method_cannot_hide_a_field_of_its_receiver(tmp_path, field):
+    result = script_plan(tmp_path, f"package shop\ntype Shop struct {{ {field} }}\n",
+                         "func (s *Shop) dobro(x int) int { return x * 2 }", "go")
+    assert not result.files and "nome único" in result.refused[0][1]
+
+
+@pytest.mark.parametrize("declaration", [
+    "const dobro: i32 = 3;", "static dobro: i32 = 3;", "struct dobro;", "struct dobro(i32);",
+    "use store::{preco as dobro, venda};", "use calculation::dobro;",
+])
+def test_new_rust_function_cannot_shadow_a_binding_in_its_module(tmp_path, declaration):
+    result = script_plan(tmp_path, declaration + "\n", "fn dobro(x: i32) -> i32 { x * 2 }", "rs")
+    assert not result.files and "nome único" in result.refused[0][1]
+
+
+def test_inherent_rust_method_cannot_land_in_a_trait_implementation(tmp_path):
+    before = "impl Price for A {\n    fn price(&self) -> i32 { 2 }\n}\n"
+    result = script_plan(tmp_path, before, "impl A {\n    fn dobro(&self) {}\n}", "rs")
+    assert not result.files and result.refused
+
+
+@pytest.mark.parametrize("receiver", ["&self", "&'a mut self", "self: Box<Self>"])
+def test_multiline_rust_receiver_is_not_a_free_function(tmp_path, receiver):
+    source = "struct A;\nimpl A {\n    fn value(&self) -> i32 { 1 }\n}\n"
+    params = "<'a>" if "'a" in receiver else ""
+    code = f"fn dobro{params}(\n    {receiver},\n) -> i32 {{ self.value() * 2 }}"
+    result = script_plan(tmp_path, source, code, "rs")
+    assert result.changes[0].inserted == (("A", "dobro"),)
+    assert result.files["src/shop.rs"][1].endswith("}\n}\n")
+
+
+def test_rust_module_paths_and_comments_do_not_make_a_receiver(tmp_path):
+    source = "struct A;\nimpl A {\n    fn value(&self) -> i32 { 1 }\n}\n"
+    code = "fn dobro(/* (self) */ x: i32) -> i32 { self::value(x) * 2 }"
+    result = script_plan(tmp_path, source, code, "rs")
+    assert result.changes[0].inserted == (("", "dobro"),)
+    assert result.files["src/shop.rs"][1].endswith(code + "\n")
+
+
+@pytest.mark.parametrize("suffix, text, code", [
+    ("java", "class Shop {\n    int dobro;\n}\n", "int dobro() { return dobro * 2; }"),
+    ("go", "package a\nfunc value() int { dobro := 3; return dobro }\n", "func dobro() int { return 4 }"),
+    ("go", "package a\ntype A struct { dobro int }\ntype B struct {}\n", "func (b B) dobro() int { return 3 }"),
+    ("rs", "type dobro = i32;\n", "fn dobro(n: i32) -> i32 { 2 * n }"),
+    ("rs", "struct A;\nimpl A {\n    fn valor(&self) {}\n}\n", "impl A {\n    fn dobro(&self) {}\n}"),
+])
+def test_new_function_can_share_a_name_in_a_different_scope_or_namespace(tmp_path, suffix, text, code):
+    result = script_plan(tmp_path, text, code, suffix)
+    assert result.files and not result.refused and result.changes[0].inserts
 
 
 @pytest.mark.parametrize("text", [

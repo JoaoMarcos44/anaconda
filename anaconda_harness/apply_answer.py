@@ -87,6 +87,16 @@ def _blocks(answer: str, *, complete: bool = False) -> list[tuple[str, str, str]
     return found
 
 
+def _rust_receiver(masked, item):
+    """A Rust method takes self as its first parameter. A path like self::value is not a receiver."""
+    header = list(masked[item.first - 1:item.signature_end])
+    if not header:
+        return False
+    if item.body_columns:
+        header[-1] = header[-1][:item.body_columns[0]]
+    return bool(re.search(r"\(\s*(?:&\s*(?:'\w+\s+)?)?(?:mut\s+)?self\b(?!\s*::)", "\n".join(header)))
+
+
 def _places(suffix: str, code: str, *, whole: bool = False) -> list[_Place]:
     """The functions of a piece of code, also when it is one method without its class or PHP without its tag."""
     for before, after in (("", ""), ("class Aqui {\n", "\n}\n")) if suffix in _IN_A_CLASS and not whole else (("", ""),):
@@ -95,6 +105,7 @@ def _places(suffix: str, code: str, *, whole: bool = False) -> list[_Place]:
         found = question_focus.definitions(f"resposta{suffix}", tag + before + code + after)
         if found:
             rows, places = code.split("\n"), []
+            rust = _masked(suffix, code) if suffix == ".rs" and not whole else None
             for item in found:
                 start, end = item.start - shift, item.last - shift
                 if start < 1 or end > len(rows):
@@ -104,7 +115,7 @@ def _places(suffix: str, code: str, *, whole: bool = False) -> list[_Place]:
                 header = rows[item.first - shift - 1]
                 member = bool(before or suffix in {".cs", ".java"}
                               or suffix == ".php" and re.match(r"\s*(?:public|private|protected|static|final)\b", header)
-                              or suffix == ".rs" and re.search(r"\bself\b", header))
+                              or rust and _rust_receiver(rust, item))
                 places.append(_Place(item.leaf, "" if before else item.owner, start, end, member, shared))
             return places
     return []
@@ -234,7 +245,7 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
     pairs: list[tuple[_Place, _Place | None]] = []
     for new in wanted:
         same = [old for old in here if old.name == new.name and new.owner in ("", old.owner)]
-        if not new.owner and (suffix in SCRIPT_SUFFIXES or suffix == ".go"):
+        if not new.owner and (suffix in SCRIPT_SUFFIXES or suffix in {".go", ".rs"}):
             same = [old for old in same if bool(old.owner) == new.member]
         if len(same) > 1:
             raise ValueError(f"{shown} tem {len(same)} funções com o nome {new.name}. Troque à mão, com /copiar.")
@@ -376,7 +387,7 @@ class Planned(NamedTuple):
 
 def _check_insertions(root, change, text):
     suffix = PurePosixPath(change.path).suffix.casefold()
-    if change.inserted and suffix in SCRIPT_SUFFIXES:
+    if change.inserted and (suffix in SCRIPT_SUFFIXES or suffix in {".go", ".rs", ".java"}):
         from .typescript_context import insertion_status
         status = insertion_status(root, suffix, _lf(text), change.inserted)
         if status == "syntax":
@@ -384,7 +395,7 @@ def _check_insertions(root, change, text):
         if status == "conflict":
             raise ValueError("Não foi possível confirmar um nome único para cada função nova. Confira os nomes e as importações.")
         if status != "ok":
-            raise ValueError("Não consegui verificar a inserção com o parser de TypeScript. Use /copiar para conferir o código.")
+            raise ValueError(f"Não consegui verificar a inserção com o parser de {language_for(change.path)}. Use /copiar para conferir o código.")
 
 
 def plan(session, number: int | None = None, path: str = "") -> Planned | None:

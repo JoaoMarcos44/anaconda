@@ -662,7 +662,7 @@
  "Nomes usam a raiz, o escopo e a convenção src; colisões são ambíguas e a resolução real pode diferir.": "Names use the root, the scope and the src convention. Collisions are ambiguous, and the real resolution can differ.",
  "Nota": "Note",
  "Não consegui comparar {} com o commit da conversa. Pergunte de novo.": "I couldn't compare {0} with the commit used in this chat. Ask again.",
- "Não consegui verificar a inserção com o parser de TypeScript. Use /copiar para conferir o código.": "The TypeScript parser could not verify the insertion. Use /copy to inspect the code.",
+ "Não consegui verificar a inserção com o parser de {}. Use /copiar para conferir o código.": "The {0} parser could not verify the insertion. Use /copy to inspect the code.",
  "Não deu para saber qual era o projeto. Confira em /politica se as regras de envio estão como você quer.": "It was not possible to know which project it was. Check in /policy whether the rules for sending are as you want.",
  "Não encontrei `{}` neste repositório. Informe uma branch, tag ou commit que exista.": "I did not find `{0}` in this repository. Give a branch, tag or commit that exists.",
  "Não encontrei o commit `{}` neste repositório.": "I did not find the commit `{0}` in this repository.",

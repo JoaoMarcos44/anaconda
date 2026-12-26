@@ -104,6 +104,10 @@ def _interpreter():
     return executable
 
 
+_NATIVE_PARSERS = {".go": ("Go", "tree_sitter_go"), ".rs": ("Rust", "tree_sitter_rust")}
+_INSERTION_PARSERS = {**_NATIVE_PARSERS, ".java": ("Java", "tree_sitter_java")}
+
+
 def insertion_status(repo, suffix, source, names):
     """Parse the proposed file as data in the bounded worker. Cache only the verdict."""
     from hashlib import sha256
@@ -112,20 +116,22 @@ def insertion_status(repo, suffix, source, names):
     from .review import ProviderError
 
     # JSX also occurs in plain .js files. Keep TypeScript angle-bracket assertions in non-TSX files.
-    grammar = ".ts" if suffix in {".ts", ".mts", ".cts"} else ".tsx"
+    label, module = _INSERTION_PARSERS.get(suffix, ("TypeScript", None))
+    grammar = suffix if module else ".ts" if suffix in {".ts", ".mts", ".cts"} else ".tsx"
     data = json.dumps((grammar, source, names), ensure_ascii=False, separators=(",", ":")).encode()
     cache = current()
     try:
-        if not (root := _parser_path(repo)):
+        root = _parser_path(repo, module) if module else _parser_path(repo)
+        if not root:
             return None
-        key = ("script_insertions", root, sha256(data).digest())
+        key = ("insertions", root, sha256(data).digest())
         if cache is not None and (kept := cache.answer(key)):
             return kept[0]
         argv = [_interpreter(), "-I", "-S", "-B", str(Path(__file__).resolve()), "--check-insertions", root]
         env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR"}}
         with temporary_workdir(prefix="anaconda-insert-") as work:
             status = capture(argv, work, data, lambda stream: stream.read(32).strip(), time.monotonic() + 5,
-                             env=env, label="TypeScript", resource_limits=ProcessLimits(256 * 1024 * 1024, 2))
+                             env=env, label=label, resource_limits=ProcessLimits(256 * 1024 * 1024, 2))
         if status not in {b"ok", b"syntax", b"conflict"}:
             return None
         answer = status.decode()
@@ -134,9 +140,6 @@ def insertion_status(repo, suffix, source, names):
         return answer
     except (OSError, ProviderError, ValueError):
         return None
-
-
-_NATIVE_PARSERS = {".go": ("Go", "tree_sitter_go"), ".rs": ("Rust", "tree_sitter_rust")}
 
 
 def _excerpt_key(suffix, data, symbol, parser_path, relevant):
