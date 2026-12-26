@@ -21,7 +21,7 @@ from .integrity import verify_seal
 from .ledger import load, recent_attempts
 from .local_tools import _read_json, benchmark, benchmark_cases, doctor
 from .locking import patient
-from .privacy import display_path, unaccented
+from .privacy import display_path, path_token, public_preview, unaccented
 from .repository_actions import RepositoryRequest, verify as verify
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
 from .slicing import committed_slice
@@ -45,17 +45,6 @@ def _fail(text: str) -> None:
         theme.emit(theme.Note(text, kind="error"), stream=sys.stderr)
     else:
         print(text, file=sys.stderr)
-
-
-def _public_preview(value):
-    """Mask recognized tokens in display values throughout unsealed plan, index and policy JSON."""
-    if isinstance(value, str):
-        return display_path(value)
-    if isinstance(value, list):
-        return [_public_preview(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _public_preview(item) for key, item in value.items()}
-    return value
 
 
 def _commit_paths(args) -> None:
@@ -199,7 +188,7 @@ def _sensitive_option(dest: str, value: str) -> bool:
     if _explicit_private(value):
         return True
     # Git paths containing known provider tokens already have a redacted local preview.
-    if dest in _GIT_PATHS and display_path(value) != value:
+    if dest in _GIT_PATHS and path_token(value):
         return False
     # "private" can start a code sample in prose, but a report ID cannot be a private command.
     return prompt_privacy.sensitive(value, entry=dest not in {"prompt", "note", "search"})
@@ -470,7 +459,7 @@ def _run(argv, *, ast_cache, on_json) -> int:
             print(json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False))
         else:
             if args.index or args.plan or args.policy or args.set_policy:
-                result = _public_preview(result)
+                result = public_preview(result)
             if not human_view:
                 print(json.dumps(result, ensure_ascii=True, indent=2))
             elif args.doctor:

@@ -552,7 +552,7 @@ def sensitive(text: str, *, entry: bool = False) -> bool:
     """Check one message, before processing, retaining, or forwarding it. Never cache inputs."""
     if not text:
         return False
-    if privacy.privacy_flags({"message": text}):
+    if privacy._content_flags("message", text):
         return True
     return any(form is None or _private_arguments(form, entry) or _identifiable(form, operator=True) or _contains_value(form)
                for form in _inspection_forms(text, structured=True))

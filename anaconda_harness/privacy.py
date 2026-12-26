@@ -540,11 +540,35 @@ def _config_flag(path, source):
     return None
 
 
+def path_token(path: str) -> bool:
+    """Recognize provider tokens even when embedded in a filename."""
+    return bool(_PRIVATE_KEY.search(path) or any(
+        not _placeholder(match.group()) for match in _PATH_TOKEN.finditer(path)))
+
+
+_PLAIN_NAME = re.compile(r"[A-Za-z_./\\-]+")
+
+
 def display_path(path: str) -> str:
-    """Withhold a path containing a recognized credential, including embedded filename tokens."""
-    if _PRIVATE_KEY.search(path) or any(not _placeholder(match.group()) for match in _PATH_TOKEN.finditer(path)):
+    """Withhold a credential, a personal identifier or an explicit disclosure in a Git path."""
+    if path_token(path):
         return "[caminho oculto]"
+    if not _PLAIN_NAME.fullmatch(path):
+        from .prompt_privacy import sensitive
+        if sensitive(path):
+            return "[caminho oculto]"
     return path
+
+
+def public_preview(value):
+    """Hide private paths in plan, index and policy values before printing or retaining them."""
+    if isinstance(value, str):
+        return display_path(value)
+    if isinstance(value, list):
+        return [public_preview(item) for item in value]
+    if isinstance(value, dict):
+        return {key: public_preview(item) for key, item in value.items()}
+    return value
 
 
 def _source_segments(text: str):
@@ -585,24 +609,30 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
         if shown != path:
             flags.append({"path": shown, "line": None, "rule": SENSITIVE_PATH_RULE})
             continue
-        previous, source = len(flags), files[path]
-        # Look for the literals that each rule needs in the whole text, then only in the lines that have them.
-        keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
-        names, urls = _name_lines(source), "@" in source
-        value_lines = _value_lines(source)
-        lines = _source_segments(source) if keys or tokens or names or urls or value_lines else ()
-        for number, line in lines:
-            if keys and _PRIVATE_KEY.search(line):
-                flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
-            if tokens and _TOKEN_HINTS.search(line) and _has_token(line):
-                flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
-            if number in value_lines or number in names and _has_assignment(line, path):
-                value_lines.discard(number)
-                flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
-            if urls and _has_credential_url(line):
-                flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})
-        if len(flags) == previous and (rule := _config_flag(path, source)):
-            flags.append({"path": shown, "line": None, "rule": rule})
+        flags.extend(_content_flags(path, files[path]))
+    return flags
+
+
+def _content_flags(path: str, source: str) -> list[dict]:
+    """Inspect content independently of the path used to label it."""
+    flags = []
+    # Look for the literals that each rule needs in the whole text, then only in the lines that have them.
+    keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
+    names, urls = _name_lines(source), "@" in source
+    value_lines = _value_lines(source)
+    lines = _source_segments(source) if keys or tokens or names or urls or value_lines else ()
+    for number, line in lines:
+        if keys and _PRIVATE_KEY.search(line):
+            flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
+        if tokens and _TOKEN_HINTS.search(line) and _has_token(line):
+            flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
+        if number in value_lines or number in names and _has_assignment(line, path):
+            value_lines.discard(number)
+            flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
+        if urls and _has_credential_url(line):
+            flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})
+    if not flags and (rule := _config_flag(path, source)):
+        flags.append({"path": path, "line": None, "rule": rule})
     return flags
 
 

@@ -13,7 +13,7 @@ from .integrity import BROKEN_EVIDENCE
 from .ledger import _store, _verified_report, load
 from .ledger_store import _audit_metadata
 from .path_spelling import directory_scope
-from .reporting import markdown
+from .reporting import markdown, visit_report_paths
 from .provenance import evidence_reference
 from .snapshot import _scope
 from .workflow import _has_table, _missing, audit_decisions
@@ -57,50 +57,7 @@ def check_report_paths(report, boundary: str) -> None:
         if path != boundary and not path.startswith(boundary + "/"):
             raise OutsideAuthorizedDirectory("A auditoria ultrapassa o diretório autorizado.")
 
-    def paths(value):
-        if not isinstance(value, list):
-            raise ValueError("Caminhos da auditoria inválidos.")
-        for path in value:
-            check(path)
-
-    check(report.get("scope"))
-    coverage = report.get("coverage") or {}
-    context = report.get("context_selection") or {}
-    if not isinstance(coverage, dict) or not isinstance(context, dict):
-        raise ValueError("Contexto da auditoria inválido.")
-    for key in ("submitted", "scanned"):
-        if key in coverage:
-            paths(coverage[key])
-    for key in ("digests", "git_blobs", "scanned_git_blobs"):
-        if key in coverage:
-            if not isinstance(coverage[key], dict):
-                raise ValueError("Caminhos da auditoria inválidos.")
-            paths(list(coverage[key]))
-    if "forensics" in report:
-        evidence = report["forensics"]
-        if not isinstance(evidence, dict) or not isinstance(evidence.get("files"), list):
-            raise ValueError("Inventário de fontes inválido.")
-        for row in evidence["files"]:
-            if not isinstance(row, dict) or not isinstance(row.get("path"), str):
-                raise ValueError("Referência de fonte inválida.")
-            check(row["path"])
-    for key in ("targets", "configs", "selected"):
-        if key in context:
-            paths(context[key])
-    for key in ("origins", "dependencies", "omissions"):
-        if key in context:
-            if not isinstance(context[key], list):
-                raise ValueError("Contexto da auditoria inválido.")
-            for item in context[key]:
-                if not isinstance(item, dict):
-                    raise ValueError("Contexto da auditoria inválido.")
-                for field in ("path", "source", "target"):
-                    if field in item:
-                        check(item[field])
-    for finding in report["findings"]:
-        check(finding["path"])
-        for reference in finding.get("references", []):
-            check(reference["path"])
+    visit_report_paths(report, check)
 
 
 def _report_in_directory(data_dir, repo, report, directory) -> None:

@@ -20,7 +20,8 @@ from .languages import language_for
 from .locking import audit_lock
 from .planning import inventory_order, plan
 from .policy import ScopePolicy, policy_for, set_policy
-from .privacy import display_path, privacy_flags
+from .privacy import SENSITIVE_PATH_RULE, display_path, privacy_flags, public_preview
+from .prompt_privacy import SensitivePrompt
 from .provenance import digest, require_identity
 from .reporting import compare_evidence, source_digests
 from .retrieval import search_index, search_locations
@@ -99,6 +100,10 @@ def run(request: RepositoryRequest, *, ast_cache=None, lookup_cache=None) -> dic
         raise ValueError("A linha inicial só se aplica a um plano, uma prévia ou uma auditoria.")
     if request.action == "set_policy":
         return _set_policy(request, root)
+    if request.action in {"audit", "analyze"}:
+        # The receipt records both fields even when the selected files are harmless.
+        if any(display_path(value) != value for value in (str(root), request.scope) if value):
+            raise SensitivePrompt()
     with audit_lock(request.profile) if request.action in {"audit", "analyze"} else nullcontext():
         policy = policy_for(request.profile, root)
         if request.action == "policy":
@@ -312,8 +317,12 @@ def _review(request, context):
     selection_id = digest([context.stamp, destination, policy.binding(), render(selected),
                            selection.get("context_selection")])
     if request.action == "privacy":
-        return {**context.stamp, "repository": display_path(context.stamp["repository"]),
-                "scope": display_path(index.scope), **destination, **capability, "mode": "offline_privacy",
+        root, scope = context.stamp["repository"], index.scope
+        shown_root, shown_scope = display_path(root), display_path(scope)
+        if (shown_root, shown_scope) != (root, scope) and not any(f["rule"] == SENSITIVE_PATH_RULE for f in flags):
+            flags.append({"path": "[caminho oculto]", "line": None, "rule": SENSITIVE_PATH_RULE})
+        return {**context.stamp, "repository": shown_root,
+                "scope": shown_scope, **destination, **capability, "mode": "offline_privacy",
                 "selected": [display_path(p) for p in selected], "skipped": skipped,
                 "selection_status": base["selection_status"], "exhausted_budgets": exhausted,
                 "selection_id": selection_id, "flags": flags, **blockers,
@@ -329,6 +338,9 @@ def _review(request, context):
         raise ValueError("Nenhuma fonte cabe no escopo e orçamento. Omissões: " + json.dumps(skipped))
     if request.expected_selection is not None and selection_id != request.expected_selection:
         raise ValueError("O lote, o commit ou o destino mudou. Confira uma nova prévia antes de enviar.")
+    if "planning" in base:
+        # A partial review still records modules and imports that did not fit in the prompt.
+        base["planning"] = public_preview(base["planning"])
     return _audit(request, context, selected, options, destination, selection_id, base, coverage={
         "submitted": list(selected), "skipped": skipped, "digests": digests, "git_blobs": git_blobs,
         "source_bytes": source_bytes})

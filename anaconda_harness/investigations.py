@@ -18,7 +18,7 @@ from .inspection import OutsideAuthorizedDirectory, check_report_paths
 from .integrity import BROKEN_EVIDENCE, LOCAL_METHODS
 from .ledger import _has_table, _missing, _store, load, recent_attempts
 from .ledger_store import _object
-from .privacy import display_path
+from .privacy import display_path, path_token
 from .prompt_privacy import SensitivePrompt, check, sensitive, sensitive_entry
 
 
@@ -40,7 +40,7 @@ def _stamp():
 
 
 def _id(value, name):
-    if not isinstance(value, str) or not _ID.fullmatch(value) or display_path(value) != value:
+    if not isinstance(value, str) or not _ID.fullmatch(value) or path_token(value):
         raise ValueError(f"invalid {name}")
     if sensitive_entry(value):
         raise SensitivePrompt()

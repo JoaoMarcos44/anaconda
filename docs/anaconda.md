@@ -653,6 +653,10 @@ Se a raiz ou uma regra contiver dados que a verificação considera sensíveis, 
 
 O resumo permite comparar caminhos, reconhecer repetições e testar nomes previsíveis. Evite incluir segredos em nomes de arquivos e opções do shell. A leitura de uma política antiga preserva o banco. Ao substituí-la com `--set-policy`, a nova gravação usa o formato protegido. Isso não apaga dados antigos de cópias, páginas livres ou históricos externos. Use a versão atual do harness para reabrir perfis com regras ocultas.
 
+A análise local e a auditoria precisam registrar a raiz e o escopo. Se a verificação detectar um dado sensível em um desses caminhos, a operação para antes de gravar o relatório ou chamar o provedor. Para prosseguir, retire o dado do caminho e confira a seleção com `--privacy`.
+
+Quando um nome sensível aparece em um arquivo dentro de um escopo maior, `--analyze` omite o arquivo e conta a omissão em `privacy`. Uma auditoria que incluir esse arquivo é bloqueada. Se o arquivo ficar fora do limite de bytes, o plano salvo oculta seu nome e conserva a contagem. A verificação alcança também os nomes usados como chaves nos mapas de cobertura.
+
 Se o banco do histórico local estiver danificado, os comandos informam o caminho e param sem alterar o arquivo. Restaure uma cópia ou mova o arquivo para começar outro histórico. O histórico novo não contém a política anterior. Defina a política de novo antes de permitir envios.
 
 ### Pergunta privada

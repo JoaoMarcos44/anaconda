@@ -33,8 +33,36 @@ from .ledger_patches import (
     verify_patch as verify_patch,
 )
 from .ledger_store import _audit_metadata, _create_tables, _has_table, _json, _missing, _object, _store
+from .privacy import display_path
+from .prompt_privacy import SensitivePrompt
 from .provenance import require_identity
+from .reporting import visit_report_paths
 from .review import ProviderError
+
+
+def _check_locations(report: dict) -> None:
+    """Do not retain recognized secrets as path values or as keys of coverage maps."""
+    checked = set()
+
+    def check(path):
+        if isinstance(path, str) and path not in checked:
+            if display_path(path) != path:
+                raise SensitivePrompt()
+            checked.add(path)
+
+    check(report.get("repository"))
+    # A plan also lists unselected files and local imports. Both keys and values can be paths.
+    pending = [report.get("planning"), report.get("policy")]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            pending.extend(item)
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+        else:
+            check(item)
+    visit_report_paths(report, check)
 
 
 def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, str]]]:
@@ -118,6 +146,7 @@ def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, st
         finding["finding_id"] = finding_id
         prepared.append((finding_id, identity, legacy_id, legacy_identity,
                          finding["observation"], _json(finding)))
+    _check_locations({**report, "findings": findings})
     return report, prepared
 
 
@@ -226,6 +255,7 @@ def _verified_report(conn, audit_id, metadata):
     if anchor is not None and report.get("evidence_seal") is None:
         raise ValueError("Selo de integridade ausente.")
     verify_seal(report, anchor[0] if anchor is not None else None)
+    _check_locations(report)
     return report
 
 
