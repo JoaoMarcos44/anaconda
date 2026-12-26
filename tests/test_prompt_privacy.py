@@ -110,6 +110,67 @@ def test_escaped_values_cannot_return_in_replies_private_questions_or_quoted_cod
     assert result.get("answer_withheld") and marker not in json.dumps(result)
 
 
+@pytest.mark.parametrize("table", [
+    "login\tsenha\nana\t{}", "id;token;email\r\na;{};b", "u|MFA\nana|{}",
+    '"user","password"\n"ana","{}"', '"CPF"\t"conta"\n"{}"\t"demo"',
+    "login\tpassword\nana\t{}.py", "password\t{}.py\nowner\tana",
+    "token\t{}", "chave_pix\t{}", "user\tcpf\nana\t<redacted>\nbia\t{}",
+    '"user",access_token,host\n"ana",{},a',
+])
+def test_escaped_spreadsheet_values_in_logs_never_reach_chat_or_history(table, marker, client, tmp_path):
+    from urllib.parse import quote
+
+    row = table.format(marker)
+    log = json.dumps({"message": row})
+    state = terminal.Session(data_dir=tmp_path)
+    history = CommandHistory()
+    escaped = row.replace("\t", r"\t").replace("\n", r"\n").replace("\r", r"\r")
+    for text in (json.dumps(row), json.dumps(row)[1:-1], log, quote(log), escaped, json.dumps({"log": log}), "Veja o log " + log):
+        with pytest.raises(prompt_privacy.SensitivePrompt):
+            state.execute("/ask " + text)
+        with pytest.raises(prompt_privacy.SensitivePrompt):
+            prompt_privacy.without_private("Veja [privado]teste[/privado] " + text)
+        history.append_string("/read " + text)
+        assert not history.get_strings() and not state.failed_line
+        assert prompt_privacy.reply(text).get("answer_withheld")
+    client.assert_not_called()
+    assert not state.chat.history and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("table", [
+    "user\taccess_token\tid\nana\t<redacted>\t1", "senha\tlogin\n<redacted>\tana",
+    "login|senha|id\nana|<redacted>|1", "usuario;CPF\nmaria;<redacted>",
+    'user,"password"\n"last, first",<redacted>',
+])
+def test_escaped_masked_spreadsheets_keep_the_original_question(table, marker):
+    log = json.dumps({"text": table})
+    for text in (log, json.dumps(table), "Veja " + log):
+        assert prompt_privacy.without_private(text) == text
+        assert prompt_privacy.reply(text) == {"answer": text}
+        assert prompt_privacy.sensitive(text + " senha=" + marker)
+
+
+@pytest.mark.parametrize("path", [
+    r"token\test.py", r"/read token\token.cs", r"auth\telemetry.ts", r"cpf\test.ps1",
+    r"credentials\traffic.toml", r"password\tar@alpha.py", r"secret\test.md", r"address\trace.go:34",
+])
+def test_a_single_windows_path_is_not_a_pair_of_spreadsheet_cells(path):
+    log = json.dumps({"text": path})
+    for text in (path, log, json.dumps({"log": log})):
+        prompt_privacy.check(text)
+        assert not prompt_privacy.sensitive_entry(text)
+
+
+@pytest.mark.parametrize("flag", ["--token ", "--password ", "--api-key ", "-u user:", "--user user:"])
+def test_credentials_in_quoted_arguments_alongside_masked_logs_are_still_blocked(flag, marker):
+    log = json.dumps({"table": "login|senha|id\nana|<redacted>|1"})
+    value = flag + marker
+    for text in (json.dumps(value), json.dumps({"entry": value}), "'" + value + "'", ":" + value):
+        assert prompt_privacy.sensitive(text)
+        assert prompt_privacy.sensitive(log + "\t" + text)
+        assert prompt_privacy.sensitive(text + " " + log)
+
+
 def test_inspection_leaves_an_accepted_question_untouched():
     line = r'Analise o log {\"name\":\"Jo\u00e3o\"} e o caminho &lt;docs%20A&gt;.'
     assert prompt_privacy.without_private(line) == line
@@ -159,7 +220,8 @@ def test_empty_placeholders_and_questions_about_structured_fields_are_safe(text)
     "Authorization: Bearer {}", "Authorization: Basic {}", "Bearer {}", "Cookie: sid={}",
     "--password {}", "curl --api-key={}", "https://example.invalid/?token={}", "http://dev:{}@localhost/",
     "ghp_{}", "sk-proj-{}", "chaves/ghp_{}.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\n{}",
-    "{}@example.invalid", "contato: {}@mail.example.invalid", "cpf: {}", "Meu telefone é {}",
+    "{}@example.invalid", "contato: {}@mail.example.invalid", "_{}@example.invalid_", "__{}@mail.example.invalid__",
+    "_--token {}_", "__-u user:{}__", "cpf: {}", "Meu telefone é {}",
     "pin: {}", "endereço: {}", "Nome: [privado]{}[/privado]", "[private]{}",
     'config["API key"] = "{}"', '"endereço": "{}"', '"cartão": "{}"', "SENHA_ADMIN -> {}",
     "AWS_ACCESS_KEY_ID={}", "x-signature: {}", "client secret -> {}", "password_admin={}",
@@ -239,6 +301,14 @@ def test_dashes_in_a_password_cell_are_not_a_markdown_header(value):
 def test_an_oversized_spreadsheet_cell_is_never_ignored(prefix):
     with pytest.raises(prompt_privacy.SensitivePrompt):
         prompt_privacy.check(prefix + "v" * (150 * 1024))
+
+
+def test_many_attached_user_options_do_not_rescan_the_line_or_hide_a_later_login(marker):
+    prefix = '"-u' * 16_000
+    started = time.thread_time()
+    assert not prompt_privacy.sensitive_entry(prefix)
+    assert prompt_privacy.sensitive_entry(prefix + '"--user example:' + marker)
+    assert time.thread_time() - started < 2
 
 
 def test_long_pastes_are_fully_checked_without_retrying_every_possible_url_start():

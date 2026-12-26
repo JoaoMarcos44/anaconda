@@ -661,7 +661,7 @@ Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto re
 
 A verificação local também vale para perguntas comuns, prévias, pedidos de patch, objetivos de checkpoint e notas de investigação. Ela procura formatos conhecidos de tokens, chaves privadas, senhas, cabeçalhos de autenticação, endereços de e-mail e números de documento ou cartão. Reconhece também CNPJ alfanumérico com pontuação e opções de comandos como `curl -u` e `redis-cli -a`.
 
-O programa procura campos como `senha`, `API_KEY` e `nome completo` em texto formatado, XML, HTML e tabelas. Na colagem de uma planilha, verifica as colunas identificadas pelo cabeçalho, inclusive depois de uma linha vazia. A verificação reconhece vírgulas, ponto e vírgula, tabulações e barras verticais de tabelas Markdown. Antes de colar, troque os valores reais por `<redacted>`. Por exemplo, para perguntar sobre a importação de um CSV, use dados fictícios como estes.
+O programa procura campos como `senha`, `API_KEY` e `nome completo` em texto formatado, XML, HTML e tabelas. Na colagem de uma planilha, verifica as colunas identificadas pelo cabeçalho, inclusive depois de uma linha vazia. A verificação reconhece vírgulas, ponto e vírgula, tabulações e barras verticais de tabelas Markdown. Também verifica tabelas em mensagens JSON que representam tabulações e quebras de linha como `\t` e `\n`. Antes de colar, troque os valores reais por `<redacted>`. Por exemplo, para perguntar sobre a importação de um CSV, use dados fictícios como estes.
 
 ```csv
 usuario,senha

@@ -25,7 +25,7 @@ class SensitivePrompt(ValueError):
 _ASSIGN = r"""["'\x60]?\s*(?:\]\s*)?(?::=|=>|<-|->|[:=])\s*"""
 _LABEL = re.compile(
     r"(?<![\w-])(?:--)?(?P<name>[a-z_$2][\w$-]{1,127})" + _ASSIGN
-    + r"|(?<!\S)--(?P<flag>[a-z][\w-]{1,127})\s+", re.I)
+    + r"|--(?P<flag>[a-z][\w-]{1,127})\s+", re.I)
 _EXTRA = frozenset({
     "auth", "authorization", "proxyauthorization", "bearer", "cookie", "setcookie", "sessionid",
     "sessionkey", "sessioncookie", "xauth", "xkey", "signature", "xsignature", "xamzsignature", "sig",
@@ -81,7 +81,10 @@ _DISCLOSURE = re.compile(
     r"db[_-]password|x[_-]api[_-]key)\s++"
     r"|(?:2fa|mfa|otp|totp|pin|cvv|cvc|cpf|cnpj|ssn|cep)\s+(?=\d))"
     r"(?!:|=|(?:" + "|".join(_CONNECTORS) + r")(?=\s|$|[.?!,](?:\s|$))|" + _ADJECTIVE + r"(?=\s|$))", re.I)
-_USER_LOGIN = re.compile(r"""(?<!\S)(?:-u(?:\s+|=)?|--(?:proxy-)?user(?:\s+|=))["']?[^:/\s]*:""")
+_LOGIN_FLAG = r"(?<![\w-])_*(?:-u|--(?:proxy-)?user(?=\s|=))"
+# For an attached username, all flags in the same run would reach the
+# same colon. Start once per run and commit to the first flag.
+_USER_LOGIN = re.compile(rf"(?:{_LOGIN_FLAG}\s++|(?<![^\s:/])(?>[^\s:/]*?{_LOGIN_FLAG}))[^:/\s]*:")
 _COMMAND = re.compile(
     r"\b(?:redis-cli(?:\.exe)?(?:[ \t]+\S{1,256}){0,12}[ \t]+-a|"
     r"env\s+(?:secret|password|token|api[_-]key)|npm\s+config\s+set\s+(?:\S{1,256}:)?_auth(?:token)?|"
@@ -95,7 +98,7 @@ _BEARER = re.compile(r"\bbearer\s+(?!tokens?\b(?:[?.!](?:\s|$)|$))", re.I)
 # Treat even an overlong local part as private. Start once per run of possible mailbox characters.
 _MAIL_CHAR = r"[\w.!#$%&'*+=?^_\x60{|}~-]"
 _EMAIL = re.compile(
-    rf"(?<!{_MAIL_CHAR}){_MAIL_CHAR}++@" + r"(?P<domain>[\w-]{1,63}(?:\.[\w-]{1,63}){0,10}\.[a-z]{2,63})\b", re.I)
+    rf"(?<!{_MAIL_CHAR}){_MAIL_CHAR}++@" + r"(?P<domain>[\w-]{1,63}(?:\.[\w-]{1,63}){0,10}\.[a-z]{2,63})(?:\b|(?=_))", re.I)
 _SELECTOR = re.compile(r"\b(?:defs|callers|calls|imports):[\w.$:#?!*-]{0,128}$", re.I)
 _URL_LOGIN = re.compile(r"://[^/\s?#@]+@")
 _NUMBERS = re.compile(
@@ -406,22 +409,75 @@ def _unescape(match) -> str:
     return " " if value[1] in "nrt" else value[1]
 
 
-def _inspection_forms(text: str):
+# In a pasted JSON log the double quotes wrap the whole table, including
+# separators. An ordinary CSV reader would treat it as a single quoted cell.
+_SEPARATOR_ESCAPE = re.compile(r"\\(?:[nrt]|u000[9aAdD]|x0[9aAdD])")
+_QUOTED = re.compile(r'(?<![^\s:=,\[({])"((?:[^"\\]++|\\.)*+)"')
+_SEPARATORS = {r"\n": "\n", r"\r": "\r", r"\t": "\t"}
+_WINDOWS_MEMBER = re.compile(r"""\\(t[\w@+.-]{0,250}\.(\w{1,16}))(?::\d+)?["'\]}.?!]*$""")
+
+
+def _single_file(text: str) -> bool:
+    # token\test.py is a path. Real tabs and multi-cell input still need the table check.
+    if text.count("\\") != 1 or any(c in text for c in "\t\r\n"):
+        return False
+    match = _WINDOWS_MEMBER.search(text)
+    return bool(match and (language_for(match[1]) or match[2].lower() in {
+        "json", "toml", "yaml", "yml", "xml", "properties", "ini", "cfg", "conf", "md", "txt",
+    }))
+
+
+def _log_parts(text: str):
+    start = 0
+    for quoted in _QUOTED.finditer(text):
+        # Leave a lone delimiter between quoted CSV fields in place.
+        if _SEPARATOR_ESCAPE.search(quoted[1]) and not _SEPARATOR_ESCAPE.fullmatch(quoted[1]):
+            yield text[start:quoted.start(1)]
+            yield quoted[1]
+            start = quoted.end(1)
+    yield text[start:]
+
+
+def _checked_log(text: str) -> str | None:
+    if "\\" not in text or not _SEPARATOR_ESCAPE.search(text):
+        return text
+    parts = []
+    for part in _log_parts(text):
+        if _SEPARATOR_ESCAPE.search(part) and not _single_file(part):
+            decoded = _normalized(_ESCAPED.sub(lambda m: _SEPARATORS.get(m[0]) or _unescape(m), part))
+            checked = _checked_table(decoded)
+            if checked is None:
+                return None
+            # Only replace verified headings in the inspection copy. Other
+            # strings still need the usual checks for prose, paths and URLs.
+            if checked != decoded:
+                part = checked
+        parts.append(part)
+    return "".join(parts)
+
+
+def _inspection_forms(text: str, *, tables: bool = False):
     text = _normalized(text)
-    yield text
-    for _ in range(2):
-        if not ("%" in text or "\\" in text or "&" in text):
+    for level in range(3):
+        if tables:
+            text = _checked_log(text)
+        yield text
+        if level == 2 or not text or not ("%" in text or "\\" in text or "&" in text):
             break
         decoded = text
         if "%" in text:
             from urllib.parse import unquote
             decoded = unquote(text)
+            if tables and decoded != text:
+                decoded = _checked_log(decoded)
+                if decoded is None:
+                    yield None
+                    return
         if "\\" in decoded or "&" in decoded:
             decoded = _ESCAPED.sub(_unescape, decoded)
         if decoded == text:
             break
         text = _normalized(decoded)
-        yield text
 
 
 def _marked_up_value(text: str) -> bool:
@@ -473,8 +529,8 @@ def sensitive(text: str, *, entry: bool = False) -> bool:
         return False
     if privacy.privacy_flags({"message": text}):
         return True
-    return any(_private_arguments(form, entry) or _identifiable(form) or _contains_value(form)
-               for form in _inspection_forms(text))
+    return any(form is None or _private_arguments(form, entry) or _identifiable(form) or _contains_value(form)
+               for form in _inspection_forms(text, tables=True))
 
 
 def sensitive_entry(text: str) -> bool:
