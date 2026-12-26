@@ -61,6 +61,8 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Task | Starting point |
 | --- | --- |
 | Fit the message history in the prompt and tell what a confirmation covered | `chat_prompt.py` |
+| Check operator text before dispatch, recall, compaction and storage | `prompt_privacy.py` |
+| Read one hidden question and send only the unmarked text in an isolated chat | `private_prompt.py` |
 | Inspect settings, revision identity, source envelopes or byte accounting | `chat_context.py` |
 | Interpret a file, symbol, signature or traceback in a question | `question_target.py` |
 | Select a language-specific target excerpt and fit dependencies | `target_context.py` |

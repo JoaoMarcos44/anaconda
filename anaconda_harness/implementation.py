@@ -13,7 +13,7 @@ from typing import NamedTuple, TypedDict
 import unicodedata
 
 from . import lazy_re as re
-from . import engineering_context, patch_kind, patch_sources, plain_names, providers, scope_lookup, snapshot
+from . import engineering_context, patch_kind, patch_sources, plain_names, prompt_privacy, providers, scope_lookup, snapshot
 from .kept_files import Kept
 from .ledger import patch_attempt, patch_record, transition_patch, verify_patch
 from .ledger_patches import latest_patch, matching_patch_ids, record_verification
@@ -248,6 +248,7 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
 
     `kind` comes from the request, unless the caller added its own text to it or always needs a test that fails first.
     """
+    prompt_privacy.check(request)
     location = _repository_location(repo)
     root = repository_root(location)
     policy = policy_for(data_dir, root)
@@ -535,6 +536,7 @@ def implement(preparation: Preparation, *, provider: str, model: str, blue: bool
     """Send the request and validate the diff without applying or executing provider output."""
     if preparation.preview:
         raise ValueError("Uma prévia é apenas local. Prepare o pedido novamente para enviar.")
+    prompt_privacy.check(preparation.request)
     with audit_lock(data_dir):
         current_policy = policy_for(data_dir, preparation.root)
         if current_policy != preparation.policy:

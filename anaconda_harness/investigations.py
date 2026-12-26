@@ -18,7 +18,8 @@ from .inspection import OutsideAuthorizedDirectory, check_report_paths
 from .integrity import BROKEN_EVIDENCE, LOCAL_METHODS
 from .ledger import _has_table, _missing, _store, load, recent_attempts
 from .ledger_store import _object
-from .privacy import display_path, privacy_flags
+from .privacy import display_path
+from .prompt_privacy import sensitive
 
 
 MAX_RECORD_BYTES = 256 * 1024
@@ -46,7 +47,7 @@ def _id(value, name):
 
 def _text(value, name, *, required=False):
     if (not isinstance(value, str) or len(value) > 8000 or "\x00" in value
-            or (required and not value.strip()) or privacy_flags({"note.txt": value})):
+            or (required and not value.strip()) or sensitive(value)):
         raise ValueError(f"invalid or sensitive {name}")
     return value
 
@@ -533,6 +534,8 @@ def audit_context(data_dir, repo, investigation_id):
         raise ValueError("stale investigation: commit or policy changed; explicitly rebase first")
     if state["status"] != "active":
         raise ValueError("investigation is completed" if state["status"] == "completed" else "investigation is paused")
+    for name in ("hypothesis", "contract"):
+        _text(state[name], name, required=True)
     fields = ("id", "repository", "authorized_directory", "scope", "commit", "policy", "hypothesis", "contract",
               "targets", "configs", "next_action", "status", "budgets", "budget_status")
     context = {key: state[key] for key in fields}

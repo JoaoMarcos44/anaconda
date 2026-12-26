@@ -13,6 +13,7 @@ To start from a checkout, use Python 3.12–3.14 and Git. Create a virtual envir
 | **`/code-review`** | Activate code review for subsequent questions. Equivalent to `/skill code-review`. |
 | **`/skill off`** | Return to general assistance. Changing the focus starts a new chat. |
 | **`/provider`** | Check chat and formal review support. See `/help audit` for model identity requirements. |
+| **`/private`** | Ask a single hidden question, isolated from the chat and Git. |
 | **`/models`** | List Codex models and reasoning levels. Type a number and press Enter to select a model. |
 | **`/help effort`** | Check the requirements for `persistent` and how to restore the default. |
 | **`/context-window`** | Inspect the local byte budget, token estimate and any window sizes reported by `/models`. |
@@ -24,6 +25,12 @@ The status bar shows the share of the local byte budget in use. Its token estima
 Use **`/help keys`** for keyboard shortcuts and accessibility settings. In the shell, **`anaconda --help`** lists flags and examples.
 
 [Full skill tutorial and context guide](docs/skills.md)
+
+## Private questions
+
+Start **`anaconda private`** in your shell or type **`/private`** alone in the console. Wait for the hidden input prompt. Enter one line and wrap confidential parts in `[private]…[/private]`. For example, `How do I change the account [private]demo[/private]?` becomes `How do I change the account <redacted>?`. Only the remaining question goes to the selected provider. The command requires an interactive terminal and never includes Git sources, prior messages or the private turn in `/copy`. A local receipt records execution metadata.
+
+All questions are checked locally, including when `--authorized` is set. ANACONDA rejects recognized credentials and common personal data before sending. Detection is heuristic. Keep real values out of shell arguments such as `--prompt`, which can be recorded before ANACONDA starts. Terminal scrollback, external logs and provider retention are outside this control.
 
 ## Language
 
@@ -155,6 +162,8 @@ anaconda ajuda analisar
 O primeiro comando examina as fontes de `HEAD` localmente, aplica regras aos arquivos Python e imprime o ID da análise. Digite `anaconda` para abrir o [console interativo](docs/anaconda.md#console-interativo). No prompt `◢•▼•◣ ›`, escreva uma pergunta ou um comando. Use a barra inicial para deixar o comando explícito. Por exemplo, `/criar soma` cria um projeto e `criar uma calculadora` é uma mensagem de conversa. Os nomes em português aceitam acento, como `/orçamento` e `/histórico`. No shell, escreva o comando sem a barra.
 
 Uma cobrinha desenha a linha de abertura. Enquanto você digita ou espera uma resposta, ela persegue um ponto dourado no prompt. Para usar o console sem animações, defina `ANACONDA_REDUCED_MOTION=1`.
+
+Para fazer uma [pergunta privada](docs/anaconda.md#pergunta-privada), digite **`/privado`** sozinho ou rode **`anaconda privado`** e aguarde a entrada oculta. O terminal não mostra a digitação. O Anaconda substitui cada trecho `[privado]…[/privado]` por `<redacted>` antes do envio. O restante vai ao provedor sem histórico nem fontes Git. Evite colocar valores reais na linha de comando, que o shell pode gravar.
 
 Em um sistema em português, o console, os erros e o `--help` aparecem em português. Troque com `/idioma pt`, `/idioma en` ou `/idioma auto`, ou defina `ANACONDA_LANG`. O modelo responde no idioma da pergunta. `/ajuda` mostra um índice que cabe na tela, e `/ajuda tudo` traz a descrição de cada comando.
 

@@ -8,20 +8,34 @@ from typing import TYPE_CHECKING
 from . import answer_ui, clipboard, theme
 from .commands import COMPACT_WORDS, english_name, portuguese_name
 from .conversation import MAX_PAIRS, SourceContext
-from .display import safe_text as _safe
+from .display import print_answer, safe_text as _safe
 from .i18n import language, tr, word
 from .inspection import write_markdown
-from .privacy import privacy_flags
+from .prompt_privacy import sensitive
 from .provider_usage import TOTAL_INPUT, token_counts
 from .snapshot import repository_root
 from .review import DESTINATIONS
 from .theme import Block, Field, Item, Line, Note, Spans, Title, emit
 
-from .terminal_views import _argument, _count, _path_label, _scope_field, _working
+from .terminal_views import _IDENTITY, _NOT_KEPT, _argument, _count, _path_label, _scope_field, _working
 from .worktree import uncommitted
 
 if TYPE_CHECKING:
     from .terminal import Session
+
+
+def show_once(result: dict, *, withheld: bool) -> None:
+    """Show a private or withheld reply without hiding identity or receipt warnings."""
+    execution = result.get("provider_execution") or {}
+    if execution.get("evaluation_status") == "inconclusive":
+        emit(Note(_IDENTITY, "warn"))
+    if withheld:
+        emit(Note(_NOT_KEPT, "info"))
+    else:
+        print_answer(result["answer"])
+    if reason := execution.get("receipt_error"):
+        emit(Note(f"A resposta está completa, mas o recibo dela não foi gravado: {reason}.", "warn"))
+
 
 def _ranges(numbers) -> str:
     """``1–2, 4–9`` for 1, 2, 4, 5, 6, 7, 8, 9 (``-`` without Unicode)."""
@@ -112,7 +126,7 @@ _MOST_TRANSCRIPT = 4 * 1024 * 1024  # characters of one window
 
 def remember(session: Session, question: str, result: dict) -> None:
     """Keep a turn for `/copiar conversa`. It stays in the memory of this window, and a possible secret stays out as in the chat."""
-    if privacy_flags({"question": question, "answer": result["answer"]}):
+    if result.get("answer_withheld") or sensitive(question) or sensitive(result["answer"]):
         return
     provider = result.get("provider") or session.provider
     about = [DESTINATIONS.get(provider, provider), str(result.get("model") or session.model)]

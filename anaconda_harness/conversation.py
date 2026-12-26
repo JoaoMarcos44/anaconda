@@ -10,8 +10,8 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    asked_actions, changes_context, chat_context, chat_history, dependency_context, document_context, error_places, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, privacy, project_context,
-    providers, question_focus, scope_lookup, snapshot as snapshots, type_context, value_lines, word_context,
+    asked_actions, changes_context, chat_context, chat_history, dependency_context, document_context, error_places, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, project_context,
+    prompt_privacy, providers, question_focus, scope_lookup, snapshot as snapshots, type_context, value_lines, word_context,
 )
 from .chat_prompt import Prompt, PromptPreview, _messages, _within_confirmed as _within_confirmed, source_budget
 from .display import Cancelled
@@ -532,7 +532,11 @@ class Conversation:
         if not preview and plan.summarized:
             self.excerpts = excerpts
             del self.history[:plan.summarized]
+            self.forget_old_questions()
         return plan
+
+    def forget_old_questions(self) -> None:
+        self._meant = {q: self._meant[q] for q, _ in self.history if q in self._meant}
 
     def clear(self, *, preserve_last_response: bool = False) -> None:
         self._frames = self.subject = None
@@ -547,6 +551,7 @@ class Conversation:
             self.last_elapsed_ms = None
             self.last_history_window = None
         self.history.clear()
+        self._meant = {}
         self.excerpts = ()
         self.approved = False
 
@@ -678,6 +683,7 @@ class Conversation:
             raise ValueError(f"A pergunta excede o orçamento de {limit} bytes UTF-8.")
         if not question.strip():
             raise ValueError("Digite uma pergunta.")
+        prompt_privacy.check(question)
         standalone = source is not None and git_cache.current() is None
         with git_cache.during(git_cache.GitCache()) if standalone else nullcontext():
             revision = source.revision() if source else None
@@ -691,8 +697,7 @@ class Conversation:
         size = prompt.fit_history(history, settings.budget, excerpts=self.excerpts)
         if size > settings.budget:
             raise ValueError("O prompt excede o orçamento. Reduza a pergunta ou ajuste /orcamento.")
-        if privacy.privacy_flags({str(i): msg["content"] for i, msg in enumerate(prompt.messages)}):
-            raise ValueError("Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar.")
+        prompt_privacy.check_messages(prompt.messages)
         return revision, history, prompt, size
 
     def preview(self, question: str, settings: ChatSettings, source: GitScope | None = None,
@@ -729,7 +734,8 @@ class Conversation:
         # Keep the newest whole turns under both bounds, including multibyte text.
         recent = []
         remaining = MAX_HISTORY_BYTES
-        if not privacy.privacy_flags({"answer": answer}):
+        reply = prompt_privacy.reply(answer)
+        if not reply.get("answer_withheld"):
             history.append((question, answer))
         for pair in reversed(history[-MAX_PAIRS:]):
             cost = len(pair[0].encode("utf-8")) + len(pair[1].encode("utf-8"))
@@ -738,6 +744,7 @@ class Conversation:
             recent.append(pair)
             remaining -= cost
         self.history = recent[::-1]
+        self.forget_old_questions()
         self.excerpts = chat_history.fit_excerpts(prompt.excerpts, remaining)
         self.last_usage = usage
         self.last_prompt_bytes = size
@@ -746,7 +753,7 @@ class Conversation:
         self.last_provider = settings.provider
         elapsed = execution.get("elapsed_ms")
         self.last_elapsed_ms = elapsed if type(elapsed) is int and elapsed >= 0 else None
-        return {"answer": answer, "model": settings.model, "provider": settings.provider,
+        return {**reply, "model": settings.model, "provider": settings.provider,
                 "commit": revision.commit if revision else None, "selected": list(prompt.sources.paths) if prompt.sources else [],
                 **({"source_notes": list(prompt.sources.notes)} if prompt.sources and prompt.sources.notes else {}),
                 "prompt_bytes": size, "provider_usage": usage, **metadata}

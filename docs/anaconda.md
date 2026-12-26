@@ -136,6 +136,7 @@ Em um computador novo, `/doctor` mostra o que falta e o comando para instalar. N
 | `/idioma [pt\|en\|auto]` | Consultar ou trocar o idioma da interface. O modelo responde no idioma da pergunta. |
 | `/update` | Atualizar o pacote no ambiente Python desta instalação. |
 | Texto livre ou `/perguntar TEXTO` | Perguntar ao modelo e continuar a conversa. Quando a pergunta trata do código e as fontes estão desligadas, o console oferece as fontes para você conferir antes do envio. Use a forma explícita para perguntar algo que começa com o nome de um comando ou com uma barra. |
+| `/privado` ou `/private` | Fazer uma [pergunta privada](#pergunta-privada) com entrada oculta, sem fontes Git e sem acrescentar a pergunta ou a resposta à conversa. |
 | `/contexto [on\|off]` | Consultar ou alternar o uso das fontes Git nas perguntas. `/repo` e `/escopo` ativam essas fontes. |
 | `/config [on\|off]` | Habilitar configurações apontadas por nome no escopo e na leitura. Mesmo desligado, um arquivo de dados citado por caminho na pergunta pode ir; arquivos citados só por literal no código e caminhos ocultos exigem `/config on`. |
 | `/analisar [CAMINHO ou BYTES]` ou `/forense` | Examinar o código de `HEAD` no escopo atual e executar as regras locais nos arquivos Python. `/forense --linguagem=Java,Rust src` restringe a leitura às linguagens e à pasta indicadas. |
@@ -647,6 +648,20 @@ Os caminhos são literais, relativos à raiz e comparados por componentes. Repit
 Um caminho permitido é exato. Uma exclusão também cobre as outras grafias do mesmo nome: maiúsculas, minúsculas e acentos gravados de forma composta ou decomposta, como ocorre em commits feitos no macOS. Arquivos como `senhas.py` e `credenciais.json` ficam fora da seleção, assim como `passwords.py`.
 
 Se o banco do histórico local estiver danificado, os comandos informam o caminho e param sem alterar o arquivo. Restaure uma cópia ou mova o arquivo para começar outro histórico. O histórico novo não contém a política anterior. Defina a política de novo antes de permitir envios.
+
+### Pergunta privada
+
+1. Digite `/privado` sem argumentos no console ou rode `anaconda privado`. Aguarde o aviso de entrada oculta em um terminal interativo.
+2. Faça a pergunta em uma linha. Por exemplo, `Como trocar a senha de [privado]conta de demonstração[/privado]?`. Você também pode usar `[private]…[/private]`. O teclado não produz eco. Ctrl+C cancela.
+3. O programa remove os trechos marcados antes de preparar a pergunta. Nesse exemplo o provedor recebe `Como trocar a senha de <redacted>?`. Confira o destino antes de confirmar. A opção `--authorized` dispensa a confirmação, mantendo a verificação local.
+
+Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto restante bloqueia o pedido. A pergunta usa o modelo e o foco escolhidos, sem anexar as fontes Git ou as mensagens anteriores. O console exibe a resposta permitida uma vez. A pergunta e a resposta ficam fora de `/copiar`, da compactação, das novas tentativas e do histórico. O recibo local contém metadados da execução, sem o texto da conversa. A conversa anterior continua disponível.
+
+A proteção automática vale também para perguntas comuns, prévias, pedidos de patch, objetivos de checkpoint e notas de investigação. Ela procura formatos conhecidos de token, chaves privadas, senhas, cabeçalhos de autenticação, endereços de e-mail, números de documento e cartão, entre outros padrões. O console visual mascara o texto quando o reconhece. Se houver um alerta, descarte o valor real e use `<redacted>`. Não existe uma cópia recuperável do trecho removido no perfil.
+
+O filtro pode deixar passar um valor sem formato conhecido ou sinalizar um exemplo inocente. Prefira omitir dados reais desde o início. A linha de comando, o histórico do shell, gravações da tela, a área de transferência e os registros do provedor têm controles próprios. O recurso não apaga arquivos anteriores nem garante limpeza física da memória. Se uma credencial real já tiver sido exposta, revogue ou substitua a credencial.
+
+### Verificação de fontes
 
 A prévia de privacidade e a auditoria verificam o texto e os caminhos selecionados para o prompt. Um formato de credencial reconhecido no nome de arquivo ou de diretório também bloqueia o envio. A prévia oculta esse caminho. Para identificadores específicos da organização, configure exclusões no escopo. Cabeçalhos de chave privada, alguns formatos conhecidos de token e atribuições literais suspeitas bloqueiam o lote inteiro. Também bloqueiam o envio credenciais embutidas em URLs e DSNs (como `postgres://usuario:senha@host` ou `usuario:senha@tcp(host)`), senhas em strings de conexão (`;Password=…`) e chaves cujo último segmento é `pwd`, `pass` ou `passphrase`, inclusive em atribuições sem aspas de arquivos `.properties`, `.env`, `.ini`, `.cfg` e `.conf`. Marcadores, referências como `${DB_PASS}` ou `<senha>` e credenciais padrão em que a senha repete o usuário não bloqueiam. Os alertas mostram caminho, linha e regra. A operação online repete a verificação sobre o próprio lote antes de chamar o Codex. Os detectores são heurísticos e podem omitir formatos desconhecidos ou sinalizar exemplos sintéticos.
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import patch_kind, review
+from . import patch_kind, prompt_privacy, review
 from .review_answer import parsed, strictly_parsed
 from .privacy import privacy_flags
 from .python_bindings import physical_lines
@@ -88,8 +88,8 @@ def build_request(request: str, target_files: dict[str, str], neighbors: dict[st
     if new_files and not required_tests:
         raise ValueError("Arquivos novos de produção exigem teste novo RED/GREEN.")
     _texts("vizinhos", neighbors)
-    if (privacy_flags(target_files) or privacy_flags(neighbors)
-            or privacy_flags({"pedido.txt": request, "mapa.txt": mapping, "novos.txt": "\n".join(new_files)})):
+    if (prompt_privacy.sensitive(request) or privacy_flags(target_files) or privacy_flags(neighbors)
+            or privacy_flags({"mapa.txt": mapping, "novos.txt": "\n".join(new_files)})):
         raise ValueError("Envio bloqueado pela verificação de privacidade.")
     if repair_diff:
         lines = (line[1:] if line.startswith(("+", "-", " ")) else line for line in repair_diff.splitlines())

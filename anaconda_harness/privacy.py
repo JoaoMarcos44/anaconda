@@ -178,12 +178,19 @@ def _normalize_name(text: str) -> str:
     return text.lower().replace("_", "").replace("-", "")
 
 
-def _sensitive(name: str) -> bool:
+def credential_name(name: str, *, extra: frozenset[str] = frozenset()) -> bool:
+    """Also accept caller-specific labels in normalized form."""
     normalized = _normalize_name(name)
-    if normalized.endswith(_SENSITIVE_SUFFIXES) or _PORTUGUESE_PASSWORD.fullmatch(normalized):
+    if normalized in extra or normalized.endswith(_SENSITIVE_SUFFIXES) or _PORTUGUESE_PASSWORD.fullmatch(normalized):
         return True
     segments = _NAME_SEGMENT.findall(name)  # by segment, so bypass and compass stay apart from db_pass
     return bool(segments) and segments[-1].lower() in _PASSWORD_SEGMENTS
+
+
+def credential_format(text: str) -> bool:
+    """Check even example values and credentials adjacent to other characters in operator input."""
+    return bool(_PRIVATE_KEY.search(text) or _PATH_TOKEN.search(text) or _TELEGRAM_TOKEN.search(text)
+                or "@" in text and "(" in text and _SCHEMELESS_DSN.search(text))
 
 
 def _has_credential_url(line: str) -> bool:
@@ -233,7 +240,7 @@ def _assignments(line: str):
     position = 0
     while match := _ASSIGNMENT.search(line, position):
         yield match
-        position = match.end() if _sensitive(match.group("name")) else match.start("value")
+        position = match.end() if credential_name(match.group("name")) else match.start("value")
 
 
 def _renamed(name: str, value: str) -> bool:
@@ -256,10 +263,10 @@ def _unquoted_assignment(line: str, language: str | None) -> bool:
     for pattern in patterns:
         for match in pattern.finditer(line):
             name = match.groupdict().get("name")
-            if (name is None or _sensitive(name)) and _literal_value(match.group("value")):
+            if (name is None or credential_name(name)) and _literal_value(match.group("value")):
                 return True
     return language in _COMMAND_LANGUAGES and any(
-        _sensitive(match.group("name")) and _literal_value(match.group("value")) for match in _LONG_OPTION.finditer(line))
+        credential_name(match.group("name")) and _literal_value(match.group("value")) for match in _LONG_OPTION.finditer(line))
 
 
 def _has_assignment(line: str, path: str) -> bool:
@@ -267,13 +274,13 @@ def _has_assignment(line: str, path: str) -> bool:
     if _unquoted_assignment(line, language):
         return True
     if "define" in line and (match := _DEFINE.match(line)):
-        return _sensitive(match.group("name")) and not (_placeholder(match.group("value")) or credential_text.describes(match.group("name"), match.group("value")))
+        return credential_name(match.group("name")) and not (_placeholder(match.group("value")) or credential_text.describes(match.group("name"), match.group("value")))
     if "nput" in line or "NPUT" in line:
         if any(not _placeholder(match.group("value")) for match in _HTML_PASSWORD.finditer(line)):
             return True
     for match in _ENVIRONMENT_DEFAULT.finditer(line):
         value = match.group("value")  # A single plain word is a usual stand-in, such as "dev" or "testing".
-        if _sensitive(match.group("name")) and not _placeholder(value) and not (value.isalpha() and value.islower()):
+        if credential_name(match.group("name")) and not _placeholder(value) and not (value.isalpha() and value.islower()):
             return True
     if ":" not in line and "=" not in line and "<-" not in line:
         return False
@@ -283,7 +290,7 @@ def _has_assignment(line: str, path: str) -> bool:
     name = re.split(r"[\\/]", path)[-1]
     if path.endswith(_CONFIG_SUFFIXES) or name.startswith(".env."):
         match = _CONFIG_ASSIGNMENT.match(line)
-        if match and _sensitive(match.group("name")):
+        if match and credential_name(match.group("name")):
             value = match.group("value")
             # An interface text has spaces, and the pattern stops at the first one.
             if not value.startswith(("$", "`")) and not _placeholder(value) and not credential_text.describes(match.group("name"), line[match.start("value"):]):
@@ -295,18 +302,18 @@ def _has_assignment(line: str, path: str) -> bool:
         name, value = match.group("name"), match.group("value")
         if match.group("name_quote") and line[:match.start()].rstrip().endswith("?"):
             continue  # `shown ? "hidePassword" : "showPassword"` names no value
-        if _sensitive(name) and not (_placeholder(value) or _label(name, value) or _spliced(value) or _renamed(name, value) or credential_text.describes(name, value) or credential_text.in_a_test(path, value)):
+        if credential_name(name) and not (_placeholder(value) or _label(name, value) or _spliced(value) or _renamed(name, value) or credential_text.describes(name, value) or credential_text.in_a_test(path, value)):
             return True
     if shell:
         match = _SHELL_ASSIGNMENT.match(line)
-        if match and _sensitive(match.group("name")):
+        if match and credential_name(match.group("name")):
             value = match.group("value")
             if not value.startswith(("$", "`")) and not _placeholder(value):
                 return True
     if path.endswith((".yaml", ".yml")):
         for match in _YAML_ASSIGNMENT.finditer(line):
             value = match.group("value")
-            if _sensitive(match.group("name")) and not (_placeholder(value) or _label(match.group("name"), value) or credential_text.describes(match.group("name"), value)):
+            if credential_name(match.group("name")) and not (_placeholder(value) or _label(match.group("name"), value) or credential_text.describes(match.group("name"), value)):
                 return True
     return False
 
@@ -326,7 +333,7 @@ def _config_flag(path, source):
             pending.extend((value, sensitive) for value in item)
         elif isinstance(item, dict):
             for name, value in item.items():
-                pending.append((value, name if _sensitive(name) else None))
+                pending.append((value, name if credential_name(name) else None))
         elif isinstance(item, str) and sensitive and not (_placeholder(item) or _label(sensitive, item) or _renamed(sensitive, item) or credential_text.describes(sensitive, item)):
             return SENSITIVE_ASSIGNMENT_RULE
     return None

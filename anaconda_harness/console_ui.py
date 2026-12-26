@@ -14,8 +14,9 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.application.current import get_app_session
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.enums import DEFAULT_BUFFER
-from prompt_toolkit.filters import has_focus, is_done, to_filter
+from prompt_toolkit.filters import Condition, has_focus, is_done, to_filter
 from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
@@ -23,7 +24,7 @@ from prompt_toolkit.utils import get_cwidth
 
 import time
 
-from . import motion, path_completion, theme
+from . import motion, path_completion, prompt_privacy, theme
 from ._version import package_version
 from .development_intent import request_intent
 from .display import safe_text as _safe
@@ -77,6 +78,8 @@ class _ConsoleCompleter(Completer):
         return matches
 
     def get_completions(self, document, complete_event):
+        if prompt_privacy.sensitive_entry(document.text):
+            return
         text = document.text_before_cursor
         if re.fullmatch(r"\s*/?[^\s/]*", text):
             token = text.lstrip()
@@ -432,11 +435,16 @@ class _ConsoleUI:
         self._animation: asyncio.Task[None] | None = None
         self._frame = 0
         self._ctrl_c = _CtrlC(clock)
+        self._start_editor(input, CommandHistory())
+
+    def _start_editor(self, source, history) -> None:
+        self._masked = self._discard_editor = False
         self._session = PromptSession(
             message=self._message,
             completer=self._completer,
             complete_while_typing=False,
-            history=CommandHistory(),
+            history=history,
+            is_password=Condition(lambda: self._masked),
             style=self._style,
             color_depth=self._color_depth,
             show_frame=~is_done,
@@ -444,13 +452,19 @@ class _ConsoleUI:
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
             key_bindings=_console_bindings(self._ctrl_c),
-            input=input,
+            input=source,
             output=self._output,
         )
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         self._session.app.layout.current_window.dont_extend_height = to_filter(True)
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
+        self._session.app.before_render += self._protect_input
         self._session.app.before_render += self._update_snake
+
+    def _protect_input(self, app) -> None:
+        text = self._session.default_buffer.text
+        self._masked = prompt_privacy.sensitive_entry(text)
+        self._discard_editor |= self._masked
 
     def _update_snake(self, app) -> None:
         """Check the rendered buffer because Ctrl+C resets it without a text change event."""
@@ -550,6 +564,8 @@ class _ConsoleUI:
 
     def _toolbar(self):
         width = self._width()
+        if self._masked:
+            return bar([(1, [("class:warn", tr("Possible sensitive data. Remove it or press Ctrl+C."))])], width)
         sep = ("class:bottom-toolbar.muted", " · ")
         text = self._session.default_buffer.text.lstrip()
         if (self._repository_choices or self._choosing_model) and (number := text.rstrip()).isdecimal():
@@ -772,6 +788,9 @@ class _ConsoleUI:
             return self._session.prompt()
         finally:
             self._session.history.again = ""
+            # Reset also the editor's undo, clipboard and document caches after a sensitive paste.
+            if self._discard_editor or prompt_privacy.sensitive_entry(self._session.default_buffer.text):
+                self._start_editor(self._session.input, self._session.history)
 
     def bring_back(self, line: str) -> bool:
         """Offer a line that did not run to the up arrow of the next prompt, and say whether it needed that."""
@@ -789,7 +808,7 @@ class _ConsoleUI:
         def _(event):
             event.app.exit(exception=KeyboardInterrupt())
 
-        session = PromptSession(key_bindings=bindings, input=self._session.input, output=self._output,
+        session = PromptSession(key_bindings=bindings, history=DummyHistory(), input=self._session.input, output=self._output,
                                 style=self._style, color_depth=self._color_depth)
         _drop_typed_ahead(self._session.input)
         try:
@@ -860,7 +879,7 @@ def ask(prompt: str) -> str:
     prompt = tr(prompt)
     if _ACTIVE is not None:
         return _ACTIVE.confirm(prompt)
-    return input(prompt)
+    return prompt_privacy.read_line(prompt)
 
 
 _SHORT_YES = frozenset({"s", "y", "ok", "si", "sí", "ss", "sin", "oui", "ja"})

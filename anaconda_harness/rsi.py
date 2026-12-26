@@ -22,7 +22,7 @@ from typing import Callable, Sequence
 
 from review_ledger.models import LedgerError
 
-from . import codex_models, implementation, patch_kind
+from . import codex_models, implementation, patch_kind, prompt_privacy
 from .engineering_context import is_test_path
 from .display import safe_text
 from .i18n import say, tr
@@ -788,7 +788,7 @@ def _approve_patch_cli(diff: str, sha256: str) -> bool:
     print(visible, end="" if visible.endswith("\n") else "\n")
     expected = f"{PATCH_APPROVAL} {sha256[:12]}"
     try:
-        response = input(tr(f"Type {expected} to run this patch in a disposable worktree: "))
+        response = prompt_privacy.read_line(tr(f"Type {expected} to run this patch in a disposable worktree: "))
     except EOFError:
         response = ""
     return response.strip() == expected
@@ -876,7 +876,7 @@ def _cycle(args) -> int:
         return 0
     say("Execution notice: " + LIMITATIONS[0] + ".")
     try:
-        response = input(tr(f"Type {CONFIRMATION} to start: "))
+        response = prompt_privacy.read_line(tr(f"Type {CONFIRMATION} to start: "))
     except EOFError:
         response = ""
     if response.strip() != CONFIRMATION:

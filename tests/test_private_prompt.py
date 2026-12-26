@@ -1,0 +1,198 @@
+"""Hidden input is local, ephemeral and independent of normal chat state."""
+from copy import deepcopy
+import getpass
+import io
+import json
+import sys
+from unittest.mock import Mock
+from uuid import uuid4
+import warnings
+
+import pytest
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output.vt100 import Vt100_Output
+
+from anaconda_harness import cli, console_ui, private_prompt, prompt_privacy, providers, terminal
+from anaconda_harness.commands import parse_command
+from anaconda_harness.conversation import Conversation
+from anaconda_harness.display import Cancelled
+
+
+@pytest.fixture
+def fake_terminal(monkeypatch):
+    hidden = Mock(return_value="Como faço?")
+    send = Mock(return_value=("Texto de saída.", None))
+    confirm = Mock(return_value=True)
+    monkeypatch.setattr(providers.codex, "complete", send)
+    monkeypatch.setattr(terminal, "client_present", lambda _: True)
+    monkeypatch.setattr(terminal, "_confirm_send", confirm)
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(getpass, "getpass", hidden)
+    return hidden, send, confirm
+
+
+@pytest.mark.parametrize("alias", ["/private", "/privado", "private", "privado"])
+def test_hidden_prompt_is_isolated_from_context_copy_and_receipt(tmp_path, fake_terminal, capsys, alias):
+    hidden, send, confirm = fake_terminal
+    first, second, unmarked = (uuid4().hex for _ in range(3))
+    hidden.return_value = f"Como mudar senha=[privado]{first}[/privado]? E [private]{second}[/private]? Ref {unmarked}"
+    public = Conversation(history=[("before", "original")], approved=True)
+    public._meant["before"] = "earlier"
+    state = terminal.Session(repo=tmp_path, data_dir=tmp_path, use_sources=True, chat=public, last_answer="original")
+    state.transcript.append(("before", "original", "codex"))
+    before = deepcopy(public)
+    assert parse_command(alias) == ("/privado", "")
+    state.execute(alias)
+    confirm.assert_called_once_with()
+    hidden.assert_called_once()
+    send.assert_called_once()
+    wire = send.call_args.args[0]
+    assert json.loads(wire.splitlines()[-1]) == {"role": "user", "content": "Como mudar senha=<redacted>? E <redacted>? Ref " + unmarked}
+    assert first not in wire and second not in wire and "original" not in wire
+    assert state.chat is public and state.chat == before
+    assert state.last_answer == "original" and state.transcript == [("before", "original", "codex")]
+    assert not state.failed_line and state.use_sources
+    captured = capsys.readouterr()
+    assert "Texto de saída." in captured.out
+    assert all(token not in captured.out + captured.err for token in (first, second, unmarked))
+    files = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert files and any(b"conversation" in p.read_bytes() for p in files)
+    for path in files:
+        data = path.read_bytes()
+        for token in (first, second, unmarked, "Texto de saída."):
+            assert token not in path.name and token.encode() not in data and token.encode("utf-16le") not in data
+
+
+@pytest.mark.parametrize("question", [
+    "a [privado]{} sem fechar", "a [/private]{}", "[private]{}[/privado]", "[privado][privado]{}[/privado][/privado]",
+    "[Private {}[/private]", "[] [ privado]{}[/privado]", "[privado]{}[/privado]", "senha={}",
+    "[private]ok[/private] DB_PASSWORD={}", "cpf: {}", "Bearer {}", "cliente {}@example.invalid",
+])
+def test_a_bad_marker_or_unmarked_secret_stops_before_consent(tmp_path, fake_terminal, capsys, question):
+    hidden, send, confirm = fake_terminal
+    marker = uuid4().hex
+    hidden.return_value = question.format(marker)
+    state = terminal.Session(data_dir=tmp_path, repo=tmp_path)
+    with pytest.raises(ValueError) as error:
+        state.execute("/private")
+    assert state.failed_line in ("", "/private")
+    assert not state.chat.history and not state.last_answer and not state.transcript
+    captured = capsys.readouterr()
+    assert marker not in captured.out + captured.err + str(error.value)
+    confirm.assert_not_called()
+    send.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+def test_declining_sends_and_writes_nothing_even_with_an_approved_chat(tmp_path, fake_terminal):
+    hidden, send, confirm = fake_terminal
+    confirm.return_value = False
+    state = terminal.Session(data_dir=tmp_path, chat=Conversation(approved=True))
+    with pytest.raises(Cancelled):
+        state.execute("/privado")
+    assert state.chat.approved and not list(tmp_path.iterdir())
+    send.assert_not_called()
+    hidden.assert_called_once()
+    confirm.assert_called_once()
+
+
+def test_never_accept_a_question_after_the_command(tmp_path, fake_terminal, capsys):
+    hidden, send, confirm = fake_terminal
+    marker = uuid4().hex
+    state = terminal.Session(data_dir=tmp_path)
+    for alias in ("/private", "/privado", "private", "privado"):
+        with pytest.raises(ValueError) as error:
+            state.execute(alias + " " + marker)
+        assert not state.failed_line and marker not in str(error.value)
+    captured = capsys.readouterr()
+    assert marker not in captured.out + captured.err
+    send.assert_not_called()
+    confirm.assert_not_called()
+    hidden.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("word", ["private", "privado"])
+def test_cli_authorization_is_not_a_privacy_override(tmp_path, fake_terminal, capsys, word):
+    hidden, send, confirm = fake_terminal
+    marker = uuid4().hex
+    hidden.return_value = "password=" + marker
+    args = [word, "--ledger-dir", str(tmp_path), "--authorized"]
+    assert cli.main(args) == 1
+    assert not list(tmp_path.iterdir())
+    send.assert_not_called()
+    hidden.return_value = "Como configuro [private]" + marker + "[/private]?"
+    assert cli.main(args) == 0
+    confirm.assert_not_called()
+    send.assert_called_once()
+    assert marker not in send.call_args.args[0]
+    captured = capsys.readouterr()
+    assert marker not in captured.out + captured.err
+
+
+def test_no_exposed_readline_fallback(tmp_path, fake_terminal, monkeypatch):
+    hidden, send, confirm = fake_terminal
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: False)
+    with pytest.raises(ValueError, match="echo"):
+        private_prompt.read_hidden()
+    hidden.assert_not_called()
+
+    def insecure(_):
+        warnings.warn("unavailable", getpass.GetPassWarning, stacklevel=1)
+        pytest.fail("an echoed read must never be attempted")
+
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
+    hidden.side_effect = insecure
+    with pytest.raises(ValueError, match="echo"):
+        terminal.Session(data_dir=tmp_path).execute("/private")
+    assert not list(tmp_path.iterdir())
+    send.assert_not_called()
+    confirm.assert_not_called()
+
+
+def test_plain_input_does_not_add_to_python_history(monkeypatch, capsys):
+    stream = io.StringIO("uma linha\r\n")
+    stream.isatty = lambda: True
+    monkeypatch.setattr(sys, "stdin", stream)
+    monkeypatch.setitem(sys.modules, "readline", Mock())
+    monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("automatic history")))
+    assert prompt_privacy.read_line("> ") == "uma linha"
+    with pytest.raises(EOFError):
+        prompt_privacy.read_line("> ")
+    assert capsys.readouterr().out == "> > "
+
+
+def test_an_interrupt_drops_the_private_turn(tmp_path, fake_terminal):
+    hidden, send, confirm = fake_terminal
+    hidden.side_effect = KeyboardInterrupt()
+    state = terminal.Session(data_dir=tmp_path)
+    state.execute("/private")
+    assert state.chat == Conversation()
+    send.assert_not_called()
+    confirm.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+def test_redaction_is_before_encoding_or_a_prompt_budget():
+    s = "múltiplo" * 50_000
+    assert prompt_privacy.without_private("x[private]" + s + "[/private] e [PRIVADO]ok[/PRIVADO]") == "x<redacted> e <redacted>"
+
+
+@pytest.mark.parametrize("line", ["senha={}", "/read token={}", "/ask X\nBearer {}", "/privado {}"])
+def test_pasted_credentials_are_masked_and_removed_from_the_editor(line):
+    screen = io.StringIO()
+    output = Vt100_Output(screen, lambda: Size(rows=23, columns=90))
+    marker = uuid4().hex
+    text = line.format(marker)
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        ui._session.history.append_string("/help")
+        pipe.send_text("\x1b[200~" + text + "\x1b[201~\r")
+        assert ui.read("repo", ".", "model") == text
+        assert not ui.bring_back(text)
+        assert ui._session.history.get_strings() == ["/help"]
+        assert not ui._session.default_buffer.text
+        pipe.send_text("\x1b[A\r")
+        assert ui.read("repo", ".", "model") == "/help"
+    assert marker[:8] not in screen.getvalue()

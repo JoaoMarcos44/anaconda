@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import privacy
+from . import prompt_privacy
 from .chat_context import _json
 
 
@@ -64,13 +64,13 @@ def compact(history, excerpts, *, keep: int, max_pairs: int) -> tuple[Compaction
     older = history[:count]
     # Check before clipping so a partial match cannot be carried forward as a seemingly safe fragment.
     warning = "The privacy check blocked compaction. Use /clear to discard the chat."
-    if privacy.privacy_flags({str(i): msg["content"] for i, msg in enumerate(messages(older))}):
+    if any(prompt_privacy.sensitive(msg["content"]) for msg in messages(older)) or any(map(prompt_privacy.sensitive, excerpts)):
         raise ValueError(warning)
     combined = (*excerpts, *(f"Q: {_clip(q, 144)}\nA: {_clip(a, 288)}" for q, a in older))
     fitted = fit_excerpts(combined[-max_pairs:], MAX_EXCERPT_BYTES)
     after = wire_bytes(history[count:], fitted)
     if not fitted or after >= before:
         return unchanged, excerpts
-    if privacy.privacy_flags({"history": excerpt_message(fitted)["content"]}):
+    if prompt_privacy.sensitive(excerpt_message(fitted)["content"]):
         raise ValueError(warning)
     return Compaction(before, after, keep, count, len(combined) - len(fitted)), fitted

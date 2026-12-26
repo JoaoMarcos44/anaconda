@@ -15,7 +15,7 @@ from . import ledger_schema, policy, snapshot
 from .languages import language_for
 from .ledger import _store
 from .ledger_store import damaged_database, storage_failure
-from .privacy import privacy_flags
+from .prompt_privacy import sensitive
 from .reader import _safe_path
 from .review import validate_settings
 
@@ -89,7 +89,7 @@ def _valid_page(data_dir: Path, location: Path, root: Path, scope: str, page, co
 
 def _valid_objective(text: object) -> bool:
     return (isinstance(text, str) and 0 < len(text) <= 240 and text == text.strip()
-            and text.isprintable() and not privacy_flags({"objective": text}))
+            and text.isprintable() and not sensitive(text))
 
 
 def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens: int,

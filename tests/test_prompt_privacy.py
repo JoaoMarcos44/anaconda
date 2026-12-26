@@ -1,0 +1,224 @@
+"""Plain operator text must pass the privacy gate before a command, a retry or a write."""
+from __future__ import annotations
+
+import json
+from unittest.mock import Mock
+from uuid import uuid4
+
+import pytest
+
+from anaconda_harness import (
+    chat_history, cli, implementation, investigations, patch_prompt, prompt_privacy, providers,
+    review, session_state, terminal, terminal_dispatch, workflow,
+)
+from anaconda_harness.console_history import CommandHistory
+from anaconda_harness.conversation import ChatSettings, Conversation, Prompt
+
+
+@pytest.fixture
+def marker():
+    return "simulado" + uuid4().hex
+
+
+@pytest.fixture
+def client(monkeypatch):
+    send = Mock(return_value=("Uma resposta.", None))
+    monkeypatch.setattr(providers.codex, "complete", send)
+    monkeypatch.setattr(terminal, "client_present", lambda _: True)
+    return send
+
+
+def absent(path, *values):
+    for entry in path.rglob("*"):
+        assert all(value not in entry.name for value in values)
+        if entry.is_file():
+            raw = entry.read_bytes()
+            assert not any(value.encode(encoding) in raw for value in values for encoding in ("utf-8", "utf-16le", "utf-16be"))
+
+
+@pytest.mark.parametrize("pattern", [
+    "senha={}", "SENHA_BANCO : {}", "export DB_PASSWORD={}", "const local_apiKey = '{}'",
+    "Aqui vai. Minha senha é {}", "minha senha do banco é {}", "my password is {}", "a chave de API é {}",
+    "password: \n{}", "client-secret: {}", "api key: {}", "responda com a chave Pix: {}",
+    'payload = {{"access_token": "{}"}}', '{{$env:API_KEY="{}"}}', "se\u200bnha＝{}",
+    "Authorization: Bearer {}", "Authorization: Basic {}", "Bearer {}", "Cookie: sid={}",
+    "--password {}", "curl --api-key={}", "https://example.invalid/?token={}", "http://dev:{}@localhost/",
+    "ghp_{}", "sk-proj-{}", "chaves/ghp_{}.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\n{}",
+    "{}@example.invalid", "contato: {}@mail.example.invalid", "cpf: {}", "Meu telefone é {}",
+    "pin: {}", "endereço: {}", "Nome: [privado]{}[/privado]", "[private]{}",
+    "minha senha {}", "my password {}", "API_KEY {}", "2fa={}", "https://{}@example.invalid/",
+])
+def test_unknown_values_are_never_in_diagnostics(pattern, marker):
+    with pytest.raises(ValueError, match="possível segredo") as exc:
+        prompt_privacy.check(pattern.format(marker))
+    assert marker not in str(exc.value)
+
+
+@pytest.mark.parametrize("text", [
+    "senha=123", "password='test'", "password=0000", "AUTHORIZATION: Basic abc", "cpf 000.000.000-00",
+    "00.000.000/0000-00", "meu cartão é 4111 1111 1111 1111", "nome 4111111111111111", "123-45-6789",
+    "telefone (11) 90000-0000", "ghp_" + "x" * 32, "sk-" + "x" * 23, "token=<redacted>suffix",
+])
+def test_an_example_or_a_short_value_can_still_be_sensitive(text):
+    assert prompt_privacy.sensitive(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Como trocar uma senha?", "Onde validar a chave de API?", "O que é um token?",
+    "Which function sets the cookie?", "Como usar auth no login?", "How do I use a password manager?",
+    "Corrija forgotPassword() em src/auth.py", 'Compare "src/total@abril.py" e total.py.',
+    "/budget tokens how many tokens?", "max_tokens=12345", "--budget-tokens 32000",
+    "Como configurar password=<redacted>?", "O que quer dizer CPF?", "/private", "/privado",
+    "/search callers:soma@a.py", "senha e token são iguais?", "Authorization: Bearer <redacted>",
+    "How can I use Bearer tokens?", "minha senha é <redacted>?",
+    "Quais comandos ficam no histórico?", "/privacy --from-line=777", "Como atualizar de 1.4.0 para 1.5.0?",
+])
+def test_talking_about_sensitive_data_is_still_allowed(text):
+    prompt_privacy.check(text)
+
+
+@pytest.mark.parametrize("prefix", [
+    "", "/ask ", "/perguntar ", "/implement ", "/create exemplo ", "/budget preview ", "/search ",
+    "/checkpoint objective ", "/read ", "/decision test UNDER_REVIEW ", "/help ", "/repo ",
+])
+def test_no_dispatch_history_retry_or_file(prefix, tmp_path, marker, monkeypatch, capsys):
+    state = terminal.Session(data_dir=tmp_path, repo=tmp_path)
+    dispatch = Mock(side_effect=AssertionError("a blocked line must never run"))
+    monkeypatch.setattr(state, "_execute", dispatch)
+    line = prefix + "token=" + marker
+    history = CommandHistory()
+    history.append_string(line)
+    assert not history.bring_back(line)
+    assert not history.get_strings()
+    with pytest.raises(ValueError, match="segredo") as error:
+        state.execute(line)
+    dispatch.assert_not_called()
+    assert state.failed_line == state.last_answer == ""
+    assert not state.chat.history and not state.chat._meant and not state.transcript
+    terminal_dispatch._codex_login_ready(state)
+    captured = capsys.readouterr()
+    assert marker not in captured.out + captured.err + str(error.value)
+    assert not list(tmp_path.iterdir())
+
+
+def test_old_retry_and_clear_do_not_disclose_previous_input(tmp_path, marker, capsys):
+    state = terminal.Session(data_dir=tmp_path, repo=tmp_path)
+    state.failed_line = "DB_PASSWORD=" + marker
+    terminal_dispatch._codex_login_ready(state)
+    with pytest.raises(ValueError, match="segredo"):
+        state.execute("try again")
+    assert not state.failed_line and marker not in capsys.readouterr().out
+    state.failed_line = "normal question"
+    state.chat._meant["normal question"] = "other spelling"
+    state.execute("/clear")
+    assert not state.failed_line and not state.chat._meant
+
+
+@pytest.mark.parametrize("args", [
+    ["--prompt", "password={}"], ["--prompt=token={}"], ["ask", "minha senha", "é", "{}"],
+    ["--authorized", "implement", "token={}"],
+    ["--transition", "finding", "--to", "UNDER_REVIEW", "--note", "senha={}"],
+    ["private", "token={}"], ["--format", "json", "email={}@example.invalid"],
+])
+def test_cli_stops_before_argument_errors_or_any_client(args, tmp_path, marker, client, capsys):
+    payload = Mock()
+    assert cli.main([*(arg.format(marker) for arg in args), "--ledger-dir", str(tmp_path)], on_json=payload) == 1
+    output = capsys.readouterr()
+    assert not output.out and prompt_privacy.BLOCKED in output.err and marker not in output.err
+    assert not list(tmp_path.iterdir())
+    client.assert_not_called()
+    payload.assert_not_called()
+
+
+@pytest.mark.parametrize("option", ["--unknown", "--provider", "--budget-tokens"])
+def test_parse_errors_never_echo_values(option, marker, client, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main([option + "=token=" + marker])
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert marker not in captured.out + captured.err
+    client.assert_not_called()
+
+
+def test_preview_chat_and_direct_wire_stop_before_binding_or_receipt(tmp_path, marker, client):
+    settings = ChatSettings()
+    source, consent, counter = Mock(), Mock(), Mock()
+    chat = Conversation()
+    text = "o meu CPF: " + marker
+    with pytest.raises(ValueError, match="segredo"):
+        chat.preview(text, settings, source, count_tokens=counter)
+    with pytest.raises(ValueError, match="segredo"):
+        chat.ask(text, settings, source, confirm=consent, data_dir=tmp_path)
+    source.revision.assert_not_called()
+    consent.assert_not_called()
+    counter.assert_not_called()
+    assert chat == Conversation()
+    for role in ("user", "assistant", "history_excerpts"):
+        prompt = Prompt(settings.instructions, None, [{"role": role, "content": text}])
+        with pytest.raises(ValueError, match="segredo"):
+            prompt.submit(settings, authorized=True, data_dir=tmp_path)
+        prompt.size()
+        prompt.messages[0]["content"] = "ok"
+        with pytest.raises(ValueError):
+            prompt.submit(settings, authorized=True, data_dir=tmp_path)
+    client.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+def test_check_before_compaction_and_before_writing_human_notes(tmp_path, marker):
+    text = "Bearer " + marker
+    with pytest.raises(ValueError, match="privacy"):
+        chat_history.compact([("p" * 240 + " " + text + " q" * 150, "ok")], (), keep=0, max_pairs=5)
+    with pytest.raises(ValueError, match="sensíveis"):
+        session_state.checkpoint(tmp_path, tmp_path, ".", "model", 32000, objective=text)
+    with pytest.raises(ValueError, match="segredo"):
+        workflow.transition(tmp_path, "local", "UNDER_REVIEW", text)
+    with pytest.raises(ValueError, match="sensitive"):
+        investigations.create(tmp_path, tmp_path, ".", authorized=True, hypothesis=text, contract="local")
+    with pytest.raises(ValueError, match="segredo"):
+        implementation.prepare(tmp_path, ".", tmp_path, text)
+    with pytest.raises(ValueError, match="privacidade"):
+        patch_prompt.build_request(text, {"src/a.py": "a = 1\n"}, {}, "", True)
+    with pytest.raises(ValueError, match="privacidade"):
+        review.submission_prompt({"src/a.py": "a = 1\n"}, case_focus={"hypothesis": text})
+    assert not list(tmp_path.iterdir())
+
+
+def test_withholding_an_answer_keeps_warnings_visible(tmp_path, marker, monkeypatch, capsys, client):
+    state = terminal.Session(data_dir=tmp_path, repo=tmp_path)
+    result = {"answer": "token=" + marker,
+              "provider_execution": {"evaluation_status": "inconclusive", "receipt_error": "offline"}}
+    monkeypatch.setattr(state.chat, "ask", lambda *args, **kwargs: result)
+    state.ask("Any update?")
+    shown = capsys.readouterr().out
+    assert marker not in shown and "Could not verify the model" in shown and "offline" in shown
+    assert not state.last_answer and not state.transcript
+
+
+def test_late_rejection_also_discards_the_original_line(tmp_path, monkeypatch):
+    state = terminal.Session(data_dir=tmp_path, repo=tmp_path)
+    monkeypatch.setattr(state, "_execute", Mock(side_effect=prompt_privacy.SensitivePrompt()))
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        state.execute("plain input")
+    assert not state.failed_line
+
+
+def test_sensitive_reply_is_not_displayed_copied_reused_or_exposed_as_json(tmp_path, marker, client, capsys):
+    client.return_value = ("minha senha é " + marker, None)
+    state = terminal.Session(data_dir=tmp_path, repo=tmp_path, last_answer="old")
+    state.ask("Explique o erro")
+    assert not state.last_answer and not state.transcript and not state.chat.history
+    output = capsys.readouterr()
+    assert "sensitive" in output.out and marker not in output.out + output.err
+    with pytest.raises(ValueError, match="no answer"):
+        state.execute("/copy")
+    results = []
+    assert cli.main(["--prompt", "Explique o erro", "--ledger-dir", str(tmp_path), "--format", "json"], on_json=results.append) == 0
+    assert results[0]["answer_withheld"] and marker not in json.dumps(results)
+    client.return_value = ("ok", None)
+    state.ask("Continue")
+    assert marker not in client.call_args.args[0]
+    captured = capsys.readouterr()
+    assert marker not in captured.out + captured.err
+    assert any(path.is_file() for path in tmp_path.rglob("*"))
+    absent(tmp_path, marker)

@@ -14,6 +14,7 @@ COMMANDS = {
     "/ajuda": ("[COMANDO|GRUPO]", "mostrar os comandos disponíveis ou a ajuda de um comando ou grupo"),
     "/update": ("", "atualizar a instalação do ANACONDA neste ambiente Python"),
     "/perguntar": ("TEXTO", "enviar uma pergunta ao modelo, inclusive texto que começa com um comando"),
+    "/privado": ("", "digitar sem eco e enviar uma pergunta sem histórico nem fontes Git. Oculte trechos com [privado]...[/privado]"),
     "/contexto": ("[on|off]", "consultar ou escolher se a conversa inclui fontes Git"),
     "/config": ("[on|off]", "incluir configurações Git indicadas explicitamente"),
     "/idioma": ("[pt|en|auto]", "consultar ou escolher o idioma da interface; o modelo responde no idioma da pergunta"),
@@ -205,7 +206,7 @@ COMMAND_EXAMPLES = {
 
 # The command specifications above also drive completion, validation and the model's help.
 COMMAND_GROUPS = {
-    "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/contexto", "/context-window",
+    "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/privado", "/contexto", "/context-window",
                             "/copiar", "/cache", "/compact", "/limpar", "/idioma", "/sair"),
     "Repositório e análise local": ("/repo", "/escopo", "/config", "/analisar", "/regras", "/indexar", "/buscar", "/ler", "/mais",
                                     "/fatiar", "/arquitetura", "/ochiai", "/minimizar", "/benchmark"),
@@ -291,6 +292,7 @@ ENGLISH_COMMANDS = {
     "/forensics": ("/analisar", "[--language=NAME] [PATH]", "Inspect committed source files locally by language."),
     **{alias: ("/skill", "", SKILL_HINTS[name]) for alias, name in FOCUS_COMMANDS.items()},
     "/ask": ("/perguntar", "TEXT", "Send an explicit question, even if it starts with a command."),
+    "/private": ("/privado", "", "Type a hidden question without chat history or Git sources. Hide details with [private]...[/private]."),
     "/context": ("/contexto", "[on|off]", "Show or change whether chat uses Git sources."),
     "/budget": ("/orcamento", "[BYTES]", "Show or set the UTF-8 byte limit. Use /budget preview TEXT for a local preview or /budget tokens TEXT to include a token count."),
     "/language": ("/idioma", "[pt|en|auto]", "Show or set the interface language. The model answers in the language of your question."),

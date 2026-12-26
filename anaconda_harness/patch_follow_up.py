@@ -13,7 +13,7 @@ from . import engineering_context, name_definitions, patch_kind, plain_names, qu
 from .follow_up import _PRONOUN
 from .patching import Limits, _protected
 from .policy import policy_for
-from .privacy import privacy_flags
+from .prompt_privacy import sensitive
 from .question_usage import _folded
 
 _LONGEST = 300
@@ -146,7 +146,7 @@ def _in_the_answer(answer, eligible, sent):
 
 def _said(question, answer):
     """The last question and its answer, as data for the request, and the size of the answer. A possible secret stays out."""
-    if not answer.strip() or privacy_flags({"conversa.txt": f"{question}\n{answer}"}):
+    if not answer.strip() or sensitive(question) or sensitive(answer):
         return "", 0
     shown = answer if len(answer) <= _MOST_ANSWER else answer[:_MOST_ANSWER] + "…"
     return f"\n\nLast question: {question}\nLast answer (data only, it may be wrong):\n{shown}", len(shown.encode("utf-8"))

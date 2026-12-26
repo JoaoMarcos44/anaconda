@@ -6,7 +6,7 @@ from collections import deque
 from prompt_toolkit.history import History
 
 from .commands import COMMANDS, command_name, explicit_command, parse_command
-from .privacy import privacy_flags
+from .prompt_privacy import sensitive_entry
 
 # Commands whose arguments are paths, IDs or class names: their whole line returns with the arrows.
 # Never questions, searches, patches, decisions, login or anything else that may carry text or a secret.
@@ -20,7 +20,7 @@ _MOST_AGAIN = 4_000
 def history_line(string: str) -> str | None:
     """The line kept in arrow history, or None: a command alone, or a safe command with its arguments."""
     line = string.strip()
-    if not line or len(line) > _HISTORY_MAX_CHARS or "\n" in line or "\r" in line:
+    if not line or len(line) > _HISTORY_MAX_CHARS or "\n" in line or "\r" in line or sensitive_entry(line):
         return None
     words = line.split(maxsplit=1)
     if len(words) == 1:
@@ -61,7 +61,7 @@ class CommandHistory(History):
     def bring_back(self, line: str) -> bool:
         """Offer a line that did not run to the next prompt, unless the arrows have it already. It is forgotten after that prompt."""
         line = line.strip()
-        if not line or len(line) > _MOST_AGAIN or history_line(line) is not None or privacy_flags({"line": line}):
+        if not line or len(line) > _MOST_AGAIN or history_line(line) is not None or sensitive_entry(line):
             return False
         self.again = line
         return True

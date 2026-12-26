@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
-from . import chat_context, chat_history, providers
+from . import chat_context, chat_history, prompt_privacy, providers
 from .chat_context import ChatSettings, SourceContext
 from .display import activity
 from .ledger import conversation_receipt
@@ -102,6 +102,11 @@ class Prompt:
         return size
 
     def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
+        prompt_privacy.check(self.system)
+        prompt_privacy.check_messages(self.messages)
+        wire = self._render(chat_context._json(msg) for msg in self.messages)
+        if wire != self.text:
+            raise prompt_privacy.SensitivePrompt()
         provider = providers.get(settings.provider)
         if provider.needs_consent and not authorized:
             raise ValueError(f"Autorize explicitamente o envio da pergunta ao {provider.label}.")
@@ -113,7 +118,7 @@ class Prompt:
             level = f" · {settings.effort}" if settings.effort else ""
             from .motion import HINT
             activity(f"Contacting {provider.destination} · {settings.model}{level} · {HINT}")
-            reply = provider.complete(self.text, settings.model, authorized=authorized, blue=settings.blue,
+            reply = provider.complete(wire, settings.model, authorized=authorized, blue=settings.blue,
                                       effort=settings.effort)
             execution.update(reply.execution, usage=reply.usage)
             if execution["identity_status"] == "mismatch":

@@ -15,7 +15,7 @@ from review_ledger.models import LedgerError
 
 from . import (
     asked_actions, git_cache, motion, moved_profile, nearby, path_completion, providers, repository_actions, retry_line, shell_hints, source_offer, stray_input, terminal_chat,
-    terminal_dispatch, terminal_history, terminal_slice, theme,
+    prompt_privacy, terminal_dispatch, terminal_history, terminal_slice, theme,
 )
 from .commands import first_steps, parse_command
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
@@ -47,7 +47,7 @@ from .terminal_reports import (
 )
 from .terminal_views import (
     _CANCELLED, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NOTHING_FOUND, _NOTHING_SENT, _plan_hints,
-    _NOT_KEPT, _SEND_PROMPT, _argument, _count, _doctor_screen, _doctor_verdict, _error_blocks, _fields,
+    _SEND_PROMPT, _argument, _count, _doctor_screen, _doctor_verdict, _error_blocks, _fields,
     _help as _help, _numbered, _path_label, _read_reference,
     _rich, _size, _usage as _usage, _when as _when, _working, client_missing, completion_commands, restart_chat,
 )
@@ -163,6 +163,7 @@ class Session:
         return _confirm_send()
 
     def ask(self, question: str, *, authorized: bool = False):
+        prompt_privacy.check(question)
         if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
             raise ValueError(client_missing(self.provider))
         question = terminal_chat.without_repetition(self, question)
@@ -196,10 +197,14 @@ class Session:
             except ProviderError as exc:
                 exc.during_conversation = True  # shown as a conversation failure; the exception stays as raised
                 raise
-        self.last_answer = result["answer"]
-        terminal_chat.remember(self, question, result)
         if chat is not self.chat:
             source_offer.accepted(self, chat, source)
+        if result.get("answer_withheld") or prompt_privacy.sensitive(result["answer"]):
+            self.last_answer = ""
+            terminal_chat.show_once(result, withheld=True)
+            return
+        self.last_answer = result["answer"]
+        terminal_chat.remember(self, question, result)
         inconclusive = (result.get("provider_execution") or {}).get("evaluation_status") == "inconclusive"
         if not _rich():
             if inconclusive:
@@ -220,8 +225,6 @@ class Session:
         if reason := (result.get("provider_execution") or {}).get("receipt_error"):
             emit(Note(f"A resposta está completa, mas o recibo dela não foi gravado: {reason}.", "warn"))
         self.identity_warned = self.identity_warned or inconclusive
-        if privacy_flags({"answer": result["answer"]}):  # the conversation keeps no turn with a possible secret
-            emit(Note(_NOT_KEPT, "info"))
 
     def show_cache(self):
         return terminal_chat.show_cache(self)
@@ -596,17 +599,24 @@ class Session:
     def execute(self, line: str):
         """Run one line. Ctrl+C cancels the running command, never the session."""
         line = stray_input.whole_characters(line).strip()
+        if prompt_privacy.sensitive_entry(line) or prompt_privacy.sensitive_entry(self.failed_line):
+            self.failed_line = ""
+            raise prompt_privacy.SensitivePrompt()
         if self.failed_line and retry_line.asked(line):
             line = self.failed_line
             emit(Line(f"Repeating: {_safe(retry_line.shown(line))}", "muted"))
         pending = self.failed_line
         if not (pending and line.startswith("/login")):  # a login that fails is a step of the question that waits for it
             self.failed_line = line
-        with git_cache.during(self.git_cache):
-            result = self._execute(line)
+        try:
+            with git_cache.during(self.git_cache):
+                result = self._execute(line)
+        except prompt_privacy.SensitivePrompt:
+            self.failed_line = ""
+            raise
         if not self.cancelled:
             # A command between the failure and the new try, such as /login, does not lose the question.
-            self.failed_line = pending if line.startswith("/") and line != pending else ""
+            self.failed_line = pending if self.failed_line and line.startswith("/") and line != pending else ""
         self.cancelled = False
         return result
 
@@ -671,6 +681,7 @@ class Session:
             return None
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
+        prompt_privacy.check(value)
         if command not in _OWN_PATHS:
             value = from_root(value, self.repo)
         return terminal_dispatch.execute_command(self, command, value, authorized=authorized)
@@ -766,7 +777,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         root, welcome_state = repository_context(state.repo)
     elif repo is None and scope is None and (keep_open or command[0] not in {
             "/ajuda", "/login", "/doctor", "/sair", "/benchmark", "/minimizar", "/ochiai", "/modelos", "/modelo",
-            "/skill", "/compact", "/context-window"}):
+            "/skill", "/compact", "/context-window", "/privado"}):
         try:
             root = repository_root(state.repo)
         except ValueError:
@@ -828,7 +839,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                                      skill=state.skill, choosing_model=state.choosing_model,
                                      repository_choices=state.repository_choices, load_paths=lambda: path_completion.load(state),
                                      load_names=lru_cache(maxsize=8)(partial(path_completion.function_names, state)))
-                        if console else input(f"\n{tr(meter)}{focus} | {tr_usage('/context-window')} | /skill\nanaconda> "))
+                        if console else prompt_privacy.read_line(f"\n{tr(meter)}{focus} | {tr_usage('/context-window')} | /skill\nanaconda> "))
                 try:
                     if state.execute(line) is False:
                         return 0
@@ -838,10 +849,13 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                     emit(*_error_blocks(exc, state.repo))
                     if console:
                         console.mark_error(not isinstance(exc, Cancelled))
-                        if console.bring_back(line) and _rich() and (isinstance(exc, Cancelled) or not state.told_again):
+                        if (not isinstance(exc, prompt_privacy.SensitivePrompt) and console.bring_back(line)
+                                and _rich() and (isinstance(exc, Cancelled) or not state.told_again)):
                             state.told_again = True
                             emit(Line("Press the up arrow to bring this text back." if line.startswith("/") else
                                       "Type try again to repeat this, or press the up arrow to edit it.", "muted"))
+                finally:
+                    del line
         except EOFError:
             emit(Line("\nSession closed.", "muted"))
             return 0

@@ -9,7 +9,7 @@ import re
 
 from review_ledger.storage import now
 
-from . import ledger_schema, moved_profile
+from . import ledger_schema, moved_profile, prompt_privacy
 from .ledger import _has_table, _missing, _store
 
 
@@ -260,6 +260,7 @@ def transition(data_dir: Path, finding_id: str, target: str, note: str, *, repos
         raise ValueError("invalid target state")
     if not isinstance(note, str) or not note.strip():
         raise ValueError("transition note is required")
+    prompt_privacy.check(note)
     store = _store(data_dir)
     if _missing(store):
         raise ValueError(f"ID do achado não encontrado: {finding_id}.")

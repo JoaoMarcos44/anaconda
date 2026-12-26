@@ -14,7 +14,7 @@ import shutil
 import sys
 import textwrap
 
-from . import theme
+from . import prompt_privacy, theme
 from .display import safe_text
 from .i18n import tr, usage as tr_usage, word
 
@@ -139,6 +139,9 @@ class Parser(argparse.ArgumentParser):
 
     # ------------------------------------------------------------ errors
     def error(self, message):
+        # argparse may quote the original value even when it never reaches the command.
+        if prompt_privacy.sensitive(message):
+            self.exit(2, f"{self.prog}: {tr(prompt_privacy.BLOCKED)}\n")
         source = safe_text(message)
         message = tr(source)
         options = [s for action in self._actions for s in action.option_strings]

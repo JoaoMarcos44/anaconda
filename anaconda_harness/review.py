@@ -7,6 +7,7 @@ import re
 from .i18n import reply_language
 from .integrity import unique_object as unique_object
 from .privacy import display_path, privacy_flags
+from .prompt_privacy import sensitive
 
 
 SCHEMA = Path(__file__).with_name("schema.json").resolve()
@@ -135,6 +136,8 @@ def render_prompt(files: dict[str, str], *, skill: str | None = None, case_focus
 
 def submission_prompt(files: dict[str, str], *, skill: str | None = None, case_focus: dict | None = None, render=render_prompt) -> str:
     """Apply the source privacy gate even to direct adapter calls."""
-    if privacy_flags(files) or (case_focus and privacy_flags({"investigation.txt": "\n".join(case_focus.values())})):
+    if privacy_flags(files) or (case_focus and (
+            privacy_flags({"investigation.txt": "\n".join(case_focus.values())})
+            or any(sensitive(text) for key, text in case_focus.items() if key not in {"lentes", "source_excerpt"}))):
         raise ValueError("Envio bloqueado pela verificação de privacidade.")
     return render(files, skill=skill, case_focus=case_focus) if case_focus else render(files, skill=skill)

@@ -60,7 +60,7 @@ def _build_parser() -> Parser:
     action.add_argument("--compare", metavar="AUDIT_ID", help="check local source citations and hashes against HEAD")
     action.add_argument("--policy", action="store_true", help="view the profile's scope policy")
     action.add_argument("--set-policy", action="store_true", help="replace the repository scope policy")
-    action.add_argument("--prompt", metavar="TEXT", help="send a question and print the answer")
+    action.add_argument("--prompt", metavar="TEXT", help="send a question and print the answer. For hidden input, use anaconda private")
 
     repo = parser.section("Repository and selection")
     repo.add_argument("--repo", type=Path, metavar="PATH", help="Git repository for the operation or console")

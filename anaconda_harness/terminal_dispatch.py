@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import claude_code, cli_views, codex, motion, retry_line, terminal_history, theme
+from . import claude_code, cli_views, codex, motion, prompt_privacy, retry_line, terminal_history, theme
 from .project_graph import module_graph
 from .claims import claim_graph
 from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_english_help, shown_param
@@ -53,7 +53,7 @@ def _codex_login_ready(session: Session) -> None:
         command = "/provider codex and then /models"
     emit(Note("Codex confirmed the local ChatGPT login.", "ok"),
          Line(f"To choose an OpenAI model, use {command}.", "muted"))
-    if session.failed_line and not session.failed_line.startswith("/login"):
+    if session.failed_line and not session.failed_line.startswith("/login") and not prompt_privacy.sensitive_entry(session.failed_line):
         emit(Line(f"Type try again to repeat: {_safe(retry_line.shown(session.failed_line))}", "muted"))
 
 
@@ -371,6 +371,8 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         history = session.chat.history
         before = len(history)
         del history[:max(0, before - int(match[1]))]
+        session.chat.forget_old_questions()
+        session.failed_line = ""
         del session.transcript[:max(0, len(session.transcript) - int(match[1]))]
         session.chat.excerpts = ()
         emit(Note(f"Kept {len(history)} of {before} full turn{'s' if before != 1 else ''}. Git context preserved.", "ok"))
@@ -386,6 +388,9 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         if command == "/context-window":
             raise ValueError("/context-window takes no arguments. Use /budget tokens TEXT to preview a question.")
         raise _usage_error(command, one_shot=session.one_shot, extra=True)
+    if command == "/privado":
+        from . import private_prompt
+        return private_prompt.ask(session, authorized=authorized)
     if command == "/perguntar" and value:
         session.ask(value, authorized=authorized)
         return
@@ -467,6 +472,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         show_window(session)
     elif command == "/limpar":
         session.chat = Conversation()
+        session.failed_line = ""
         session.last_answer = ""
         session.transcript.clear()
         session.sources_declined = False

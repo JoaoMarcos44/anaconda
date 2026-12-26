@@ -9,7 +9,7 @@ from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import asked_actions, cli_views, providers, repository_actions, sarif, source_offer, theme
+from . import asked_actions, cli_views, prompt_privacy, providers, repository_actions, sarif, source_offer, theme
 from .claims import claim_graph
 from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
@@ -162,6 +162,9 @@ def _run(argv, *, ast_cache, on_json) -> int:
         return session()
 
     if argv[0] == "rsi":
+        if prompt_privacy.sensitive(" ".join(argv)):
+            _fail("ANACONDA: " + human_error(prompt_privacy.BLOCKED, console=False))
+            return 1
         from .rsi import main_cli
         return main_cli(argv[1:])
 
@@ -170,6 +173,12 @@ def _run(argv, *, ast_cache, on_json) -> int:
     args = parser.parse_intermixed_args(argv)
     command = question = None
     try:
+        # A Git scope has its own redacted local preview. It isn't operator prose.
+        if prompt_privacy.sensitive_entry(" ".join(args.words or ())):
+            raise prompt_privacy.SensitivePrompt()
+        for text in (args.prompt, args.note, args.search, args.model):
+            if text:
+                prompt_privacy.check(text)
         args.words = _cli_alias(_undo_msys_words(args.words))
         if args.format == "compact" and args.search is None:
             raise ValueError("O formato compact exige --search.")
@@ -262,7 +271,7 @@ def _run(argv, *, ast_cache, on_json) -> int:
         command = _patch_command(args, command)
         if args.effort is not None:
             if not (args.console or question is not None
-                    or command and command[0] in {"/implementar", "/criar", "_development"}):
+                    or command and command[0] in {"/implementar", "/criar", "_development", "/privado"}):
                 raise ValueError("Use --effort with a question, --console, create or implement.")
             from .codex_models import validate_effort
             validate_effort(args.provider, args.model or DEFAULT_MODELS[args.provider], args.effort)
