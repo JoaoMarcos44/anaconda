@@ -32,6 +32,7 @@ def isolate_git_environment():
         patch.setenv("GIT_CONFIG_NOSYSTEM", "1")
         patch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
         patch.setenv("GIT_TERMINAL_PROMPT", "0")
+        patch.setenv("GIT_CONFIG_PARAMETERS", "'maintenance.auto=false'")  # also for Git before 2.31
         patch.setenv("GIT_CONFIG_COUNT", "1")
         patch.setenv("GIT_CONFIG_KEY_0", "maintenance.auto")
         patch.setenv("GIT_CONFIG_VALUE_0", "false")

@@ -165,13 +165,39 @@ def repo(tmp_path: Path) -> Path:
 
 @pytest.mark.parametrize("environment", [os.environ.copy, snapshot._environment, updater._environment],
                          ids=["fixtures", "snapshot", "updater"])
-def test_isolated_git_disables_maintenance_without_editing_config(repo, environment):
+@pytest.mark.parametrize("numbered_options", [True, False])
+def test_isolated_git_disables_maintenance_without_editing_config(repo, environment, numbered_options):
     git(repo, "config", "--local", "maintenance.auto", "true")
+    settings = environment()
+    if not numbered_options:  # Git through 2.30 ignores the numbered entries.
+        settings.pop("GIT_CONFIG_COUNT")
     value = subprocess.check_output(
-        ["git", "-C", str(repo), "config", "--bool", "--get", "maintenance.auto"], env=environment(),
+        ["git", "-C", str(repo), "config", "--bool", "--get", "maintenance.auto"], env=settings,
     )
     assert value.strip() == b"false"
     assert git(repo, "config", "--local", "--get", "maintenance.auto").strip() == b"true"
+
+
+def test_git_reads_do_not_load_global_settings_even_without_git_config_global(repo, tmp_path, monkeypatch):
+    home = tmp_path / "profile"
+    xdg = home / ".config"
+    (xdg / "git").mkdir(parents=True)
+    for config in (home / ".gitconfig", xdg / "git" / "config"):
+        config.write_text("[fixture]\n\tsource = unwanted\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'fixture.source=unwanted'")
+    git_program = snapshot._git_executable(repo)
+    options = ["config", "--get", "fixture.source"]
+    isolated = snapshot._environment()
+    del isolated["GIT_CONFIG_GLOBAL"]
+    check = subprocess.run([git_program, "-C", str(repo), *options], env=isolated, capture_output=True, timeout=15)
+    assert check.returncode == 1 and not check.stdout
+    install = updater._environment()
+    del install["GIT_CONFIG_GLOBAL"]
+    updated = updater._git(git_program, repo, install, *options, allow_failure=True)
+    assert updated.returncode == 1 and not updated.stdout
+    assert install["HOME"] == str(home)  # pip must still see the original user installation
 
 
 def test_capture_uses_only_resolved_commit_and_preserves_utf8(repo: Path) -> None:

@@ -74,9 +74,15 @@ def _environment() -> dict[str, str]:
             continue
     env["PATH"] = os.pathsep.join(paths)
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_PARAMETERS="'maintenance.auto=false'",  # Git before 2.31
                GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false",
                GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     return env
+
+
+def _git_environment(env: dict[str, str]) -> dict[str, str]:
+    # Older Git ignores GIT_CONFIG_GLOBAL. Only Git changes home, so pip keeps the user's installation.
+    return env | {"HOME": os.devnull, "XDG_CONFIG_HOME": os.devnull}
 
 
 def _git_executable() -> str:
@@ -171,7 +177,7 @@ def _apart(command: list[str], *, scratch: Path, env: dict[str, str], descriptio
 def _git(git: str, cwd: Path, env: dict[str, str], *args: str,
          allow_failure: bool = False) -> subprocess.CompletedProcess[str]:
     return _run([git, *_GIT_OPTIONS, *args],
-                cwd=cwd, env=env, description="consultar ou atualizar o Git oficial",
+                cwd=cwd, env=_git_environment(env), description="consultar ou atualizar o Git oficial",
                 allow_failure=allow_failure)
 
 
@@ -482,7 +488,8 @@ def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
     if ancestor.returncode:
         raise UpdateError("Não foi possível verificar a continuidade da branch main.", ancestor.returncode)
     project = _checkout_project(git, checkout, env, commit)
-    _apart([git, *_GIT_OPTIONS, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", commit], scratch=scratch, env=env, cwd=checkout,
+    _apart([git, *_GIT_OPTIONS, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", commit], scratch=scratch,
+           env=_git_environment(env), cwd=checkout,
            description="consultar ou atualizar o Git oficial", whole=True)
     try:
         _install(str(checkout), scratch, env, editable=True)

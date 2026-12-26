@@ -199,11 +199,16 @@ def _scope(value: str) -> str:
 def _environment() -> dict[str, str]:
     # Git reads local objects. Only the platform environment it needs is forwarded.
     names = ("PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "COMSPEC", "TEMP", "TMP", "TMPDIR",
-             "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramFiles",
+             "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramFiles",
              "ProgramFiles(x86)", "ProgramW6432", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
     env = {name: value for name in names if (value := os.environ.get(name)) is not None}
     env.update({
         "GIT_ALLOW_PROTOCOL": "",
+        # Older Git ignores GIT_CONFIG_GLOBAL and the numbered command options.
+        # Keep the legacy option string static. No paths from the repository or user go into it.
+        "HOME": os.devnull,
+        "XDG_CONFIG_HOME": os.devnull,
+        "GIT_CONFIG_PARAMETERS": f"'core.fsmonitor=false' 'core.hooksPath={os.devnull}' 'maintenance.auto=false'",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_COUNT": "3",
@@ -252,6 +257,11 @@ def _refused_owner(location: Path, env: dict[str, str], deadline: float) -> bool
         if b"dubious ownership" not in answer.stderr:
             return False
         own = {name: value for name, value in env.items() if name not in {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}}
+        for name in ("HOME", "XDG_CONFIG_HOME"):
+            if own.get(name) == os.devnull:
+                del own[name]
+                if name in os.environ:
+                    own[name] = os.environ[name]
         listed = b""
         for level in ("--system", "--global"):
             listed += output(["config", level, "--includes", "-z", "--get-all", "safe.directory"], own, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
