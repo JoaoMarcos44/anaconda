@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import shlex
 
 import pytest
@@ -316,7 +317,10 @@ def test_line_options_with_no_review_fail_before_starting_a_session(capsys):
 def test_rich_plan_next_steps_reuse_the_line_and_respect_the_block(tmp_path, capsys, rich_tty,
                                                                     lang, check, audit, option, provider, blocked):
     rich_tty(width=90)
-    repo, profile, _ = repository(tmp_path, TEXT + ('password = "synthetic-example-value"\n' if blocked else ""))
+    # The command name may occur as a directory in the displayed repository path.
+    root = tmp_path / audit.removeprefix("/")
+    root.mkdir()
+    repo, profile, _ = repository(root, TEXT + ('password = "synthetic-example-value"\n' if blocked else ""))
     session = terminal.Session(repo=repo, data_dir=profile, provider=provider,
                                model=DEFAULT_MODELS[provider], scope=PATH)
     with i18n.using(lang):
@@ -325,7 +329,7 @@ def test_rich_plan_next_steps_reuse_the_line_and_respect_the_block(tmp_path, cap
     assert f"{check} {option}" in presentation
     assert (f"{audit} {option}" in presentation) == (not blocked and provider == PROVIDER)
     if blocked:
-        assert audit not in presentation
+        assert not re.search(rf"(?<!\S){audit}(?![\w/-])", presentation)
 
 
 def test_a_continuation_does_not_put_shell_metacharacters_into_a_command():
