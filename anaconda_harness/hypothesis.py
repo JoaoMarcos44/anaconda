@@ -10,6 +10,7 @@ import unicodedata
 
 from . import snapshot
 from .architecture import _aliases, _imports, _module
+from .path_spelling import directory_scope, within_directory
 from .planning import inventory_order
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
@@ -61,8 +62,8 @@ def composite_inventory(repo: Path, index: snapshot.Inventory, configs: list[str
     except (OSError, TypeError, RuntimeError):
         raise ValueError("Repositório inválido.") from None
     root = snapshot.repository_root(location)
-    if (root != index.repo or not (root / index.scope).is_relative_to(location)
-            or not _safe_path(index.scope)):
+    directory = directory_scope(root, location)
+    if root != index.repo or not within_directory(index.scope, directory) or not _safe_path(index.scope):
         raise ValueError("O inventário está fora do repositório solicitado.")
     policy = policy_for(data_dir, root)
     if not policy.includes(index.scope):
@@ -71,6 +72,9 @@ def composite_inventory(repo: Path, index: snapshot.Inventory, configs: list[str
     skipped = Counter(index.skipped)
     entries = {}
     for path, entry in index.entries.items():
+        # A composite inventory may already include configs beside its source scope.
+        if not within_directory(path, directory):
+            raise ValueError("O inventário está fora do diretório autorizado do repositório.")
         if len(path.encode("utf-8")) > 4096:
             skipped["path_length"] += 1
         elif not _safe_path(path):
@@ -83,7 +87,7 @@ def composite_inventory(repo: Path, index: snapshot.Inventory, configs: list[str
     for path in configs:
         if not policy.includes(path):
             raise ValueError("A configuração está fora da política deste repositório.")
-        if not (root / path).is_relative_to(location):
+        if not within_directory(path, directory):
             raise ValueError("A configuração está fora do diretório autorizado do repositório.")
         if Path(path).suffix.casefold() not in snapshot.CONFIG_EXTENSIONS:
             raise ValueError("Informe configurações literais JSON, TOML ou YAML.")

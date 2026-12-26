@@ -21,6 +21,7 @@ from .ledger_store import patiently
 from .locking import audit_lock
 from .patch_prompt import PATCH_SCHEMA, PatchResponse, SensitivePatch, build_request, extract_response, sensitive_diff
 from .patching import Limits, Validation, _git_path, _invalid_path, _protected, applied_reasons, validate_patch
+from .path_spelling import directory_scope, within_directory
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, require_identity
 from .review import ProviderError, validate_settings
@@ -303,7 +304,8 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
             raise patch_sources.secret_in(*next(iter(flagged.items()))) if flagged else ValueError("Nenhum arquivo legível no escopo autorizado.")
         neighbors, suggestions = {}, ()
         # Keep the root-wide collision inventory local; only the selected directory may reach the provider.
-        mapping = tuple(sorted(path for path in overall.entries if (root / path).is_relative_to(location)))
+        directory = directory_scope(root, location)
+        mapping = tuple(sorted(path for path in overall.entries if within_directory(path, directory)))
     kind = repair.kind if repair else patch_kind.CHANGE if new_files else patch_kind.of(request, tuple(targets)) if kind is None else kind
     named = [path for path in targets if any(f"/{path}".endswith(f"/{name}") for name in patch_sources._WRITTEN_FILE.findall(request.replace("\\", "/")))]
     prompt = build_request(request, targets, neighbors, "\n".join(mapping), True, new_files=new_files,
@@ -342,8 +344,9 @@ def _new_test(path: str) -> bool:
 
 def _scope_reasons(validation: Validation, preparation: Preparation) -> list[str]:
     reasons = []
+    directory = directory_scope(preparation.root, preparation.location)
     for path in validation.files:
-        if not (preparation.root / path).is_relative_to(preparation.location):
+        if not within_directory(path, directory):
             reasons.append(f"arquivo fora do diretório autorizado: {path}")
         if path in preparation.inventory:
             if path not in preparation.targets:

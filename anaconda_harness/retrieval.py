@@ -5,6 +5,7 @@ import ast
 import unicodedata
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from dataclasses import replace
 from operator import itemgetter
 from typing import NotRequired, TypedDict
 
@@ -78,6 +79,25 @@ def _safe_path(path: str) -> bool:
     return display_path(path) == path and not any(
         unicodedata.category(char) in {"Cc", "Cf"} for char in path
     )
+
+
+def _search_inventory(index):
+    """Apply path and batch restrictions before any reader can request a blob, including whole-scope fallbacks."""
+    long = {path for path in index.entries if len(path) > MAX_PATH_CHARS}
+    hidden = {path for path in index.entries if path not in long and not _safe_path(path)}
+    large = {} if index.source_batch is not None else {
+        path: entry for path, entry in index.oversized.items()
+        if path in index.size_limits and len(path) <= MAX_PATH_CHARS and _safe_path(path)
+    }
+    if long or hidden or len(large) != len(index.oversized):
+        entries = {p: entry for p, entry in index.entries.items() if p not in long and p not in hidden}
+        index = replace(index, entries=entries, oversized=large, size_limits={p: index.size_limits[p] for p in large})
+    return index, long, hidden
+
+
+def _selection(index):
+    return {**({"language_filter": list(index.language_filter)} if index.language_filter else {}),
+            **({"source_batch": index.source_batch} if index.source_batch is not None else {})}
 
 
 def _python_trees(files):
@@ -241,8 +261,7 @@ def _large_files(index, query, requested_path):
     if index.scope in index.oversized:
         return scope_lookup.oversized_texts(index, path=index.scope)
     words = _query_names(query)
-    texts = {path: text for path, text in scope_lookup.oversized_texts(index, words).items()
-             if requested_path in (None, path) and len(path) <= MAX_PATH_CHARS and _safe_path(path)}
+    texts = {path: text for path, text in scope_lookup.oversized_texts(index, words).items() if requested_path in (None, path)}
     ordered = sorted(texts, key=lambda path: (not scope_lookup.declares(path, texts[path], words), path))
     return {path: texts[path] for path in ordered[:MAX_LARGE_FILES]}
 
@@ -334,8 +353,7 @@ def _whole_scope_definitions(index, files, captured, query, prefix, requested_pa
     answered = {path for path, _ in locations}
     for (path, line), kinds in found.locations.items():
         # Python files of the capture were parsed already. A file that was withheld there stays out.
-        if (path not in captured or path in files and path not in answered and not path.casefold().endswith(".py")) and (
-                len(path) <= MAX_PATH_CHARS and _safe_path(path)):
+        if path not in captured or path in files and path not in answered and not path.casefold().endswith(".py"):
             locations[path, line] += kinds
             files[path] = found.texts[path]
             gaps.get("methods_without_owner", Counter()).pop(path, None)
@@ -358,9 +376,8 @@ def _whole_scope_imports(index, files, captured, query, prefix, requested_path, 
             found.references.extend((path, line, module) for line, module in name_imports.references(path, files[path]) or ()
                                     if (module.startswith(query) if prefix else module == query) and module not in locations.get((path, line), ()))
     for path, line, module in found.references:
-        if len(path) <= MAX_PATH_CHARS and _safe_path(path):
-            locations[path, line].append(module)
-            files.setdefault(path, found.texts.get(path))
+        locations[path, line].append(module)
+        files.setdefault(path, found.texts.get(path))
     return found
 
 
@@ -368,7 +385,7 @@ def _whole_scope_text(index, captured, terms, candidates, lines_by_path):
     """Add the lines with the terms in the files outside the capture. Their functions are not analyzed."""
     if index.source_batch is not None:
         return None
-    found = text_search.find(index, terms, _tokens, skip=captured, usable=lambda path: len(path) <= MAX_PATH_CHARS and _safe_path(path))
+    found = text_search.find(index, terms, _tokens, skip=captured)
     candidates.update(found.scores)
     lines_by_path.update(found.lines)
     return found
@@ -376,10 +393,7 @@ def _whole_scope_text(index, captured, terms, candidates, lines_by_path):
 
 def _whole_scope_callers(index, paths, query, prefix, requested_path, *, outgoing=False):
     """The callers, or the calls of a function, in every Python file of the scope, or None to use one bounded capture."""
-    large = []
-    if index.source_batch is None:
-        large = [path for path, entry in index.oversized.items() if path in index.size_limits
-                 and entry.size <= scope_lookup.MAX_EXCERPT_FILE_BYTES and len(path) <= MAX_PATH_CHARS and _safe_path(path)]
+    large = [path for path, entry in index.oversized.items() if entry.size <= scope_lookup.MAX_EXCERPT_FILE_BYTES]
     search = python_callers.outgoing if outgoing else python_callers.find
     return search(index, paths, large, query, prefix=prefix, path=requested_path)
 
@@ -447,7 +461,7 @@ class _SearchLinks(TypedDict):
 _METHOD_CALLERS = re.compile(r"\s*callers:\s*([^\W\d][\w$]*)(?:\.|::)([^\W\d][\w$]*)(?:\(\))?\s*", re.IGNORECASE)
 
 
-def _method_callers(index, owner, name):
+def _method_callers(index, owner, name, path_limit, privacy_path):
     """`callers:Shop.close`: the proof of Python calls covers module functions, so a method answers by its name."""
     from . import name_uses  # lazy: it reads the definitions of every language
     uses = name_uses.find(index, name, owner=owner)
@@ -456,8 +470,9 @@ def _method_callers(index, owner, name):
     return {"mode": "offline_hybrid_search", "commit": index.commit, "direction": "callers",
             "scope": index.scope if _safe_path(index.scope) else "[caminho oculto]", "results": [],
             **({"uses": uses} if uses else {}),
-            "coverage": {"eligible_files": count, "read_files": count, "searchable_files": count, "withheld_files": 0,
-                         "skipped": dict(sorted(index.skipped.items())), **zeros},
+            "coverage": {"eligible_files": count + path_limit + privacy_path, "read_files": count, "searchable_files": count,
+                         "privacy_path": privacy_path, "path_limit": path_limit, "withheld_files": 0,
+                         "skipped": dict(sorted(index.skipped.items())), **zeros, **_selection(index)},
             "limits": {"query_chars": MAX_QUERY_CHARS, "results": name_uses.MAX_ROWS},
             "limitations": ["Os usos de um método são achados pelo nome, sem prova do tipo do objeto."]}
 
@@ -522,8 +537,10 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     if (not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS
             or any(unicodedata.category(char) in {"Cc", "Cf"} for char in query)):
         raise ValueError("Consulta inválida ou longa demais.")
+    index, long, hidden = _search_inventory(index)
+    path_limit, privacy_path = len(long), len(hidden)
     if method := _METHOD_CALLERS.fullmatch(query):
-        return _method_callers(index, *method.groups())
+        return _method_callers(index, *method.groups(), path_limit, privacy_path)
     direction, query, prefix, requested_path = search_selector(query.strip())
     if requested_path is not None:
         if direction == "imports":
@@ -545,11 +562,8 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     if (not direction and not terms) or len(terms) > MAX_QUERY_TERMS:
         raise ValueError("Consulta sem termos válidos ou com termos demais.")
 
-    sized_paths = [path for path in index.entries if len(path) <= MAX_PATH_CHARS]
-    path_limit = len(index.entries) - len(sized_paths)
     # Preserve this order in the AST budget and its cache key as well as the blob budget.
-    paths = sorted((path for path in sized_paths if _safe_path(path)),
-                   key=lambda path: (path != requested_path, path))
+    paths = sorted(index.entries, key=lambda path: (path != requested_path, path))
     if direction in {"defs", "imports"}:
         rounds = language_rounds(paths)
         paths.sort(key=lambda path: (path != requested_path, direction == "imports" and not supports_imports(path),
@@ -590,8 +604,6 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     else:
         files, large, withheld = whole.sources.texts, whole.sources.large, len(whole.sources.withheld)
         matched, parse_counts = whole.matched, whole.sources.counts
-    privacy_path = len(sized_paths) - len(paths)
-
     lines_by_path = {path: physical_lines(text) for path, text in files.items()}
     candidates: dict[tuple[str, int], int] = {}
     seeded: set[tuple[str, int, str]] = set()
@@ -719,8 +731,8 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     if whole is None:
         skipped = dict(batch.skipped)
         # A caller search reads Python only, and every file of it.
-        eligible, read = len(index.entries) + len(large), len(batch.files) + len(large)
-        unread = len(index.entries) - path_limit - privacy_path - len(batch.files)
+        eligible, read = len(index.entries) + path_limit + privacy_path + len(large), len(batch.files) + len(large)
+        unread = len(index.entries) - len(batch.files)
         if not direction and declared is not None:
             skipped = Counter(skipped) | declared.skipped  # a binary file of the capture was looked into again
         if not direction and declared is not None and not declared.complete:
@@ -734,13 +746,12 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
             entries = name_definitions.readable(index)
             large = entries.keys() - index.entries.keys()
             skipped = {reason: n for reason, n in skipped.items() if reason not in {"file_limit", "total_size"}}
-            eligible, unread = len(entries), 0
-            read = len(entries) - path_limit - privacy_path - (0 if direction else skipped.get("binary", 0) + skipped.get("encoding", 0))
+            eligible, unread = len(entries) + path_limit + privacy_path, 0
+            read = len(entries) - (0 if direction else skipped.get("binary", 0) + skipped.get("encoding", 0))
             whole_names = True
     else:
         skipped = Counter(index.skipped) + Counter(whole.sources.skipped.values())
-        path_limit, privacy_path = (sum(p.casefold().endswith(".py") for p in group) for group in (
-            index.entries.keys() - sized_paths, set(sized_paths) - set(paths)))
+        path_limit, privacy_path = (sum(p.casefold().endswith(".py") for p in group) for group in (long, hidden))
         eligible = len(whole.sources.entries) + len(large) + path_limit + privacy_path
         read = len(whole.sources.entries) + len(large) - len(whole.sources.skipped)
         unread = 0
@@ -760,7 +771,7 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         "omitted_relations": omitted_relations, "candidate_results": len(ranked),
         "returned_results": len(returned), "omitted_results": max(0, len(ranked) - len(returned)),
         **({"results_before": min(before, len(ranked))} if page > 1 else {}),
-        "skipped": dict(sorted(skipped.items())),
+        "skipped": dict(sorted(skipped.items())), **_selection(index),
     }
     if direction == "imports":
         coverage.update(matched_imports=sum(map(len, locations.values())), **_gap_counts(gaps))
@@ -768,10 +779,6 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         coverage.update(matched_functions=len(matched), unrelated_calls=unrelated)
     elif declared is not None and any(path.casefold().endswith(".py") for path in declared.read):
         coverage["relation_files"] = sum(path.casefold().endswith(".py") for path in files)  # calls are checked in the capture
-    if index.language_filter:
-        coverage["language_filter"] = list(index.language_filter)
-    if index.source_batch is not None:
-        coverage["source_batch"] = index.source_batch
     if direction == "defs":
         coverage.update(matched_functions=sum(kind in {"function", "method"} for kinds in locations.values()
                                                for kind in kinds),

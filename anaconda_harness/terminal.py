@@ -26,7 +26,7 @@ from .inspection import repository_report
 from .languages import filter_argument, language_for
 from .local_tools import doctor
 from .locking import patient
-from .path_spelling import directory_scope, from_root, typed_scope
+from .path_spelling import directory_scope, from_root, typed_scope, within_directory
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
 from .reader import LookupCache, RevisionChanged, read_source
@@ -538,7 +538,7 @@ class Session:
             owner = str(exc) if "safe.directory" in str(exc) else ""
             raise ValueError(owner or repository_hint(self.repo, console=True)
                              or "Não foi possível abrir o repositório Git indicado.") from None
-        if not (root / scope).is_relative_to(self.repo.resolve()):
+        if not within_directory(scope, directory_scope(root, self.repo.resolve())):
             raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
         if head_kind(root, scope) is None:  # absent paths have no type to name
             raise nearby.not_found(self, scope)

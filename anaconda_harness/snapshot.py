@@ -958,6 +958,8 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
                env: dict[str, str], deadline: float, include_config: bool = False,
                exact_python: bool = False, exact_java: bool = False, cited_data: bool = False,
                explicit_document: bool = False) -> Inventory:
+    from .path_spelling import directory_scope, within_directory
+
     normalized = _scope(scope)
     if permits is not None and not callable(permits):
         raise TypeError("permits must be callable")
@@ -967,7 +969,7 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
         root = _repository_at_location(location, env, deadline)
     else:
         root, commit = direct
-    if not (root / normalized).is_relative_to(location):
+    if not within_directory(normalized, directory_scope(root, location)):
         raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
     if direct is None:
         commit = _head(root, env, deadline)

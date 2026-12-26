@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import cross_file, envelope, privacy
 from .commands import ENGLISH_HELP
+from .path_spelling import directory_scope, within_directory
 from .policy import ScopePolicy, policy_for
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS, validate_settings
@@ -125,7 +126,7 @@ class GitScope:
         location = self.location.resolve(strict=True)
         root, commit = repository_revision(location)
         scope = _scope(self.scope)
-        if not (root / scope).is_relative_to(location):
+        if not within_directory(scope, directory_scope(root, location)):
             raise ValueError("O escopo ultrapassa o diretório indicado em --repo.")
         profile = self.profile.absolute()
         return Revision(location, root, commit, scope, profile, policy_for(profile, root), self.line, self.include_config)

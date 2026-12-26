@@ -72,6 +72,11 @@ def directory_scope(root: Path, location: Path) -> str:
     return relative.as_posix()
 
 
+def within_directory(path: str, directory: str) -> bool:
+    """Compare canonical Git paths literally even when the host treats case variants as one directory."""
+    return directory == "." or path == directory or path.startswith(directory + "/")
+
+
 def typed_scope(repo: Path, text: str) -> str:
     """The folder or file that a command names, from the root of the repository.
 
@@ -120,8 +125,11 @@ def as_committed(paths, names, question):
         plain = name.replace("\\", "/").removeprefix("./")
         if type(name) is str and not any(path == plain or path.endswith("/" + plain) for path in paths):
             wanted = "/" + plain.casefold()
-            found = {path[len(path) - len(plain):] for path in paths if ("/" + path).casefold().endswith(wanted)}
-            if len(found) == 1 and len(real := found.pop()) == len(plain):
+            # Case folding can change a name's length (ß → ss). Recover whole Git components.
+            depth = plain.count("/") + 1
+            found = {"/".join(path.split("/")[-depth:]) for path in paths if ("/" + path).casefold().endswith(wanted)}
+            if len(found) == 1:
+                real = found.pop()
                 question = re.sub(rf"(?<![\w/]){re.escape(plain)}", lambda _, real=real: real, question)
                 name = real
         changed.append(name)

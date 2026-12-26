@@ -15,6 +15,7 @@ from . import ledger_schema, policy, snapshot
 from .languages import language_for
 from .ledger import _store
 from .ledger_store import damaged_database, storage_failure
+from .path_spelling import directory_scope, within_directory
 from .prompt_privacy import sensitive
 from .reader import _safe_path
 from .review import validate_settings
@@ -41,7 +42,7 @@ def _repository(repo: Path):
 
 
 def _check_scope(data_dir: Path, location: Path, root: Path, scope: str) -> None:
-    if not (root / scope).is_relative_to(location):
+    if not within_directory(scope, directory_scope(root, location)):
         raise ValueError("scope exceeds the requested repository directory")
     if not policy.policy_for(data_dir, root).includes(scope):
         raise ValueError("scope is not permitted by repository policy")
@@ -80,7 +81,7 @@ def _valid_page(data_dir: Path, location: Path, root: Path, scope: str, page, co
             return None
         if scope != "." and path != scope and not path.startswith(scope + "/"):
             return None
-        if not (root / path).is_relative_to(location) or not policy.policy_for(data_dir, root).includes(path):
+        if not within_directory(path, directory_scope(root, location)) or not policy.policy_for(data_dir, root).includes(path):
             return None
     except ValueError:
         return None
