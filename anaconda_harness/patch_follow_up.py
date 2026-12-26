@@ -12,7 +12,7 @@ from . import lazy_re as re
 from . import engineering_context, name_definitions, patch_kind, plain_names, question_focus, snapshot
 from .follow_up import _PRONOUN
 from .patching import Limits, _protected
-from .policy import policy_for
+from .policy import permitted_inventory
 from .prompt_privacy import sensitive
 from .question_usage import _folded
 
@@ -97,7 +97,7 @@ def with_marked_names(session, text: str) -> str:
         return text
     location = session.repo
     try:
-        index = snapshot.inventory(location, session.scope, permits=policy_for(session.data_dir, location).includes, include_config=session.include_config)
+        index = permitted_inventory(session.data_dir, location, session.scope, include_config=session.include_config)
         return plain_names.quoted_request(text, index)
     except (OSError, ValueError):
         return text  # there is no repository, or the request itself reports what is wrong with it

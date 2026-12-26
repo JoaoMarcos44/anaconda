@@ -353,7 +353,7 @@ class Session:
         location = self.lookup_repository() if command == "/indexar" else self.repo
         values = {**(filters or {}), **(self.review_settings() if command == "/privacidade" else {})}
         waiting = {"/indexar": "Indexing the local commit", "/cobertura": "Conferindo a cobertura de envio"}
-        state = git_cache.head_state(location) if refresh_index and filters else None
+        state = path_completion.menu_state(self, location) if refresh_index and filters else None
         with _working(waiting[command]) if command in waiting else nullcontext():
             result = self.repository_action(action, repo=location, scope=self.lookup_scope(location), **values)
         if refresh_index:

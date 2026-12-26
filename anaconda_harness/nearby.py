@@ -14,9 +14,9 @@ from . import cited_files, name_definitions, snapshot
 from .languages import language_for
 from .path_completion import load
 from .path_spelling import directory_scope, spelled, typed_scope, within_directory
-from .policy import policy_for
+from .policy import permitted_inventory, policy_for
 from .privacy import display_path
-from .snapshot import inventory, repository_root
+from .snapshot import repository_root
 
 _NAMED = re.compile(r"(?:(?P<path>.*[^:]):(?!:))?(?P<name>[^\W\d][\w$]*(?:(?:\.|::)[^\W\d][\w$]*)*)")
 _MOST_NAMES, _SECONDS = 20_000, 0.5
@@ -90,7 +90,7 @@ def _whole(session) -> tuple[str, ...]:
 
 
 def _index(session, location: Path, scope: str):
-    return inventory(location, scope, permits=policy_for(session.data_dir, location).includes, include_config=session.include_config)
+    return permitted_inventory(session.data_dir, location, scope, include_config=session.include_config)
 
 
 def not_found(session, scope: str, *, current_scope: bool = False) -> ValueError:
@@ -165,8 +165,9 @@ def to_read(session, location: Path, text: str, line: int | None, last: int | No
             raise ValueError(f"Arquivo indisponível no escopo permitido. Você quis dizer {some_of(similar)}?")
         if line is None and text.isidentifier():
             raise ValueError(f"Nenhum arquivo permitido e nenhuma função com o nome “{text}” no escopo. Procure com /buscar {text}.")
-        policy = policy_for(session.data_dir, location)
-        here = SimpleNamespace(root=repository_root(location), scope=session.lookup_scope(location), policy=policy)
+        root = repository_root(location)
+        policy = policy_for(session.data_dir, root)
+        here = SimpleNamespace(root=root, scope=session.lookup_scope(location), policy=policy)
         if (path := cited_files.only_in_folder(here, typed)) and not snapshot.exclusion(path, b"100644", policy.includes):
             raise ValueError(f"O arquivo {display_path(path)} está na pasta, mas não no último commit, de onde sai a leitura. Faça o commit dele e tente de novo.")
     raise ValueError(_UNAVAILABLE)

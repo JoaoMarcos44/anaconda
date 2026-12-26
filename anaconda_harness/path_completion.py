@@ -91,19 +91,34 @@ def in_question(paths: Iterable[str], text: str) -> Iterator[tuple[str, int]]:
             return
 
 
+def menu_state(session, location):
+    """A change to the profile can change the permitted names without changing HEAD."""
+    from .git_cache import head_state
+    from .ledger_store import _store
+
+    def stamp(path):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    db = _store(session.data_dir).path
+    return head_state(location), db, stamp(db), stamp(db.with_name(db.name + "-wal"))
+
+
 def load(session) -> tuple[str, ...]:
     """The eligible paths at HEAD and the large files that /ler opens. Nothing is sent and no error interrupts the typing."""
-    from .git_cache import head_state
     from .name_definitions import readable
-    from .policy import policy_for
-    from .snapshot import inventory
+    from .policy import permitted_inventory
     if session.tab_paths:
-        return session.tab_paths
+        kept(session)
+        if session.tab_paths:
+            return session.tab_paths
     try:
         location = session.lookup_repository(announce=False)
-        scope, state = session.lookup_scope(location), head_state(location)
-        index = inventory(location, scope, permits=policy_for(session.data_dir, location).includes,
-                          include_config=session.include_config)
+        scope, state = session.lookup_scope(location), menu_state(session, location)
+        index = permitted_inventory(session.data_dir, location, scope, include_config=session.include_config)
     except Exception:  # noqa: BLE001 - outside a repository, without a commit or with an unreadable policy: no paths
         return ()
     session.indexed_directory, session.tab_paths, session.tab_state = index.scope, tuple(sorted(readable(index))), state
@@ -117,7 +132,7 @@ def function_names(session, path: str) -> tuple[str, ...]:
     """The functions and types that a file of the commit declares, for `/ler src/a.py:`. A file with a possible secret gives none."""
     from . import snapshot
     from .path_spelling import spelled, within_directory
-    from .policy import policy_for
+    from .policy import permitted_inventory
     from .privacy import privacy_flags
     from .question_focus import definitions
     try:
@@ -130,7 +145,7 @@ def function_names(session, path: str) -> tuple[str, ...]:
                 return ()
         if not within_directory(path, session.lookup_scope(location)):
             return ()
-        index = snapshot.inventory(location, path, permits=policy_for(session.data_dir, location).includes, include_config=session.include_config)
+        index = permitted_inventory(session.data_dir, location, path, include_config=session.include_config)
         text = snapshot.read_inventory(index, [path]).files.get(path) if path in index.entries else snapshot.oversized_text(
             index, path, snapshot.MAX_EXCERPT_FILE_BYTES)[0]
         if text is None or privacy_flags({path: text}):
@@ -142,16 +157,32 @@ def function_names(session, path: str) -> tuple[str, ...]:
 
 
 def kept(session) -> tuple[str, ...]:
-    """The paths that the last Tab read, or none when a commit changed them since. No program starts for this.
+    """Reuse Tab paths while the commit and profile are unchanged.
 
     `/indexar --linguagem=Java` limits them to what it listed.
     """
-    from .git_cache import head_state
-    (chosen, before), state = session.tab_filter, None
-    if chosen and before is not None or session.tab_paths and session.tab_state is not None:
-        state = head_state(session.lookup_repository(announce=False))
-    if chosen and before is not None and state not in (None, before):
-        chosen, session.tab_filter = (), ((), None)
-    if session.tab_paths and session.tab_state is not None and state not in (None, session.tab_state):
-        session.tab_paths, session.tab_state = (), state
+    from .policy import policy_for
+    from .snapshot import repository_root
+    chosen, before = session.tab_filter
+    if not chosen and not session.tab_paths:
+        return ()
+    try:
+        location = session.lookup_repository(announce=False)
+        state = menu_state(session, location)
+
+        def changed(previous):
+            return previous is None or previous[0] is not None and state[0] not in (None, previous[0])
+
+        if chosen and changed(before):
+            chosen, session.tab_filter = (), ((), None)
+        elif chosen and before[1:] != state[1:]:
+            # Other Ledger writes should keep the language and batch filter.
+            policy = policy_for(session.data_dir, repository_root(location))
+            chosen = tuple(path for path in chosen if policy.includes(path))
+            session.tab_filter = chosen, state
+        if session.tab_paths and (changed(session.tab_state) or session.tab_state[1:] != state[1:]):
+            session.tab_paths, session.tab_state = (), None
+    except Exception:  # noqa: BLE001 - an unreadable checkout or profile cannot supply suggestions
+        session.clear_index()
+        return ()
     return chosen or session.tab_paths

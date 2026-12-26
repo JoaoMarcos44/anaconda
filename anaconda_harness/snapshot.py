@@ -947,11 +947,14 @@ def head_kind(root: Path, scope: str) -> str | None:
     if scope == ".":
         return "tree"
     cache = git_cache.current()
-    if cache is not None and (records := cache.tree((str(root), commit, ".", False))) is not None:
-        end = b"\t" + scope.encode("utf-8", "surrogateescape")
-        return next((record.split(b" ", 2)[1].decode("ascii") for record in records if record.endswith(end)), None)
+    records = cache.tree((str(root), commit, ".", False)) if cache is not None else None
     try:
-        return _run(root, ["cat-file", "-t", f"HEAD:{scope}"], env, deadline).strip().decode("ascii")
+        # The tree records the type even when a submodule's commit is absent from this checkout.
+        if records is None:
+            records = tuple(_tree_records(root, commit, scope, env, deadline, exact=True))
+        name = scope.encode("utf-8", "surrogateescape")
+        return next((record.split(b" ", 2)[1].decode("ascii") for record in records
+                     if record.partition(b"\t")[2] == name), None)
     except (ValueError, UnicodeDecodeError):
         return None
 

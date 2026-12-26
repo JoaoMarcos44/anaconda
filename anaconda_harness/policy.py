@@ -16,7 +16,7 @@ import unicodedata
 from review_ledger.models import LedgerError
 from review_ledger.storage import MIN_SQLITE_VERSION
 
-from . import git_cache, ledger_schema
+from . import git_cache, ledger_schema, snapshot
 from .integrity import digest, unique_object
 from .ledger import _store
 from .ledger_store import damaged_database, storage_failure
@@ -331,6 +331,16 @@ def policy_for(data_dir: Path, repository: Path) -> ScopePolicy:
                 conn.rollback()
     except sqlite3.OperationalError as exc:
         raise storage_failure(exc, store.path) from exc
+
+
+def permitted_inventory(data_dir: Path, location: Path, scope: str, *, include_config: bool = False) -> snapshot.Inventory:
+    """Use the root's policy while keeping the selected directory as the inventory boundary."""
+    root = snapshot.repository_root(location)
+    policy = policy_for(data_dir, root)
+    index = snapshot.inventory(location, scope, permits=policy.includes, include_config=include_config)
+    if index.repo != root:
+        raise ValueError("A raiz Git mudou durante a seleção. Repita a operação.")
+    return index
 
 
 def set_policy(
