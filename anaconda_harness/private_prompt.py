@@ -62,12 +62,15 @@ def _hidden_line():
         # FlushConsoleInputBuffer needs write access, even if stdin is read-only.
         fd = os.open("CONIN$", os.O_RDWR | os.O_BINARY)
         try:
-            yield
-        finally:
+            # Keys can arrive while resolving the client, after the editor cleared its queue.
+            # Like TCSAFLUSH below, discard them before announcing the hidden question.
+            _finish_windows_paste(fd)
             try:
-                _finish_windows_paste(fd)
+                yield
             finally:
-                os.close(fd)
+                _finish_windows_paste(fd)
+        finally:
+            os.close(fd)
         return
 
     import select

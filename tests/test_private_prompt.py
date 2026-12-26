@@ -6,7 +6,7 @@ import io
 import json
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from uuid import uuid4
 import warnings
 
@@ -257,6 +257,66 @@ def test_no_exposed_readline_fallback(tmp_path, fake_terminal, monkeypatch):
     confirm.assert_not_called()
 
 
+@pytest.mark.parametrize("authorized", [False, True])
+@pytest.mark.parametrize("clear_error", [False, True])
+def test_windows_hidden_prompt_never_consumes_input_queued_during_setup(tmp_path, monkeypatch, capsys,
+                                                                     authorized, clear_error):
+    stale, tail = (uuid4().hex for _ in range(2))
+    pending, discarded = [], []
+    windows = SimpleNamespace(name="nt", open=Mock(return_value=37), close=Mock(), O_RDWR=2, O_BINARY=32768)
+
+    def prepare(provider):
+        # A second chunk of a paste arrives *after* the editor discarded its typeahead.
+        pending.append(stale)
+        return True
+
+    def clear(fd):
+        assert fd == 37
+        if clear_error:
+            raise OSError(stale)
+        discarded.extend(pending)
+        pending.clear()
+
+    def read(prompt):
+        result = pending.pop(0) if pending else "A fresh question"
+        pending.append(tail)
+        return result
+
+    confirm, send, hidden = Mock(return_value=True), Mock(return_value=("An answer", None)), Mock(side_effect=read)
+    monkeypatch.setattr(private_prompt, "os", windows)
+    monkeypatch.setattr(private_prompt, "_finish_windows_paste", clear)
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(console_ui, "discard_pending_input", pending.clear)
+    monkeypatch.setattr(terminal, "client_present", prepare)
+    monkeypatch.setattr(terminal, "_confirm_send", confirm)
+    monkeypatch.setattr(providers.codex, "complete", send)
+    monkeypatch.setattr(getpass, "getpass", hidden)
+    state = terminal.Session(data_dir=tmp_path)
+    if clear_error:
+        with pytest.raises(ValueError, match="echo") as error:
+            private_prompt.ask(state, authorized=authorized)
+        assert stale not in str(error.value)
+        hidden.assert_not_called()
+        confirm.assert_not_called()
+        send.assert_not_called()
+        assert not list(tmp_path.iterdir())
+    else:
+        private_prompt.ask(state, authorized=authorized)
+        hidden.assert_called_once()
+        assert confirm.call_count == int(not authorized)
+        send.assert_called_once()
+        wire = send.call_args.args[0]
+        assert json.loads(wire.splitlines()[-1]) == {"role": "user", "content": "A fresh question"}
+        assert stale not in wire and tail not in wire
+        assert discarded == [stale, tail]
+    windows.close.assert_called_once_with(37)
+    captured = capsys.readouterr()
+    for marker in (stale, tail):
+        assert marker not in captured.out + captured.err
+        assert all(marker.encode() not in item.read_bytes() for item in tmp_path.rglob("*") if item.is_file())
+    assert not pending and not state.chat.history and not state.transcript and not state.last_answer
+
+
 @pytest.mark.parametrize("failure", [None, "interrupt", "cleanup"])
 def test_windows_hidden_input_closes_the_console_without_posix_modules(monkeypatch, failure):
     opened, closed = Mock(return_value=37), Mock()
@@ -265,7 +325,7 @@ def test_windows_hidden_input_closes_the_console_without_posix_modules(monkeypat
     monkeypatch.setitem(sys.modules, "termios", None)
     monkeypatch.setitem(sys.modules, "tty", None)
     monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
-    cleanup = Mock(side_effect=OSError if failure == "cleanup" else None)
+    cleanup = Mock(side_effect=[None, OSError] if failure == "cleanup" else None)
     monkeypatch.setattr(private_prompt, "_finish_windows_paste", cleanup)
     read = Mock(return_value="question", side_effect=KeyboardInterrupt if failure == "interrupt" else None)
     monkeypatch.setattr(getpass, "getpass", read)
@@ -275,7 +335,8 @@ def test_windows_hidden_input_closes_the_console_without_posix_modules(monkeypat
     else:
         assert private_prompt.read_hidden() == "question"
     opened.assert_called_once_with("CONIN$", windows.O_RDWR | windows.O_BINARY)
-    cleanup.assert_called_once_with(37)
+    assert cleanup.call_args_list == [call(37), call(37)]
+    read.assert_called_once()
     closed.assert_called_once_with(37)
 
 
