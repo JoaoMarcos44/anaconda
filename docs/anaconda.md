@@ -671,6 +671,10 @@ Campos como `senha atual`, `código de login`, `chave de recuperação`, `nome d
 
 O filtro reconhece também valores literais usados ao ler ou gravar configurações. Por exemplo, uma senha escrita como valor padrão em `settings.get` ou um CPF informado a `params.set` podem causar a recusa. A consulta `settings.get("api_key")` só usa o nome do campo e pode ser analisada.
 
+Ao salvar um checkpoint ou uma investigação, o harness verifica a raiz, o escopo, os identificadores e os caminhos informados. Um campo obrigatório com possível dado sensível impede a gravação. Se o problema estiver só na página de leitura, o checkpoint guarda o restante sem a página. Ao renovar o checkpoint, o objetivo anterior só permanece quando ainda é válido para o mesmo commit, escopo e investigação.
+
+A consulta e a exportação de uma investigação verificam também os campos do operador nas revisões anteriores. Se encontrar um dado protegido, o programa recusa a operação antes de gravar uma nova revisão. Essa verificação preserva o histórico existente. Ela não remove dados gravados por uma versão anterior.
+
 As chamadas diretas aos clientes Python verificam o texto antes de abrir o cliente ou criar metadados de execução. O harness verifica separadamente os campos da pergunta e o código selecionado. Assim, uma referência como `os.getenv("API_KEY")` pode ser analisada. Se você acrescentar texto a um prompt já verificado e o enviar pela API, o programa verifica o texto completo de novo.
 
 O programa procura campos como `senha`, `API_KEY` e `nome completo` em texto formatado, XML, HTML e tabelas. Na colagem de uma planilha, verifica as colunas identificadas pelo cabeçalho, inclusive depois de uma linha vazia. A verificação reconhece vírgulas, ponto e vírgula, tabulações e barras verticais de tabelas Markdown. Também verifica tabelas em mensagens JSON que representam tabulações e quebras de linha como `\t` e `\n`. Antes de colar, troque os valores reais por `<redacted>`. Por exemplo, para perguntar sobre a importação de um CSV, use dados fictícios como estes.

@@ -19,7 +19,7 @@ from .integrity import BROKEN_EVIDENCE, LOCAL_METHODS
 from .ledger import _has_table, _missing, _store, load, recent_attempts
 from .ledger_store import _object
 from .privacy import display_path
-from .prompt_privacy import sensitive
+from .prompt_privacy import SensitivePrompt, check, sensitive, sensitive_entry
 
 
 MAX_RECORD_BYTES = 256 * 1024
@@ -42,6 +42,8 @@ def _stamp():
 def _id(value, name):
     if not isinstance(value, str) or not _ID.fullmatch(value) or display_path(value) != value:
         raise ValueError(f"invalid {name}")
+    if sensitive_entry(value):
+        raise SensitivePrompt()
     return value
 
 
@@ -86,6 +88,29 @@ _STATE_TEXT = ("id", "repository", "authorized_directory", "scope", "commit", "s
 _STATE_LISTS = {"targets": (), "configs": (), "sources": ("path",), "audits": ("audit_id",), "attempts": ("attempt_id", "commit")}
 
 
+_OPERATOR_FIELDS = _TEXT_FIELDS | _LIST_FIELDS | {
+    "completion_reason", "reason", "repository", "authorized_directory", "scope", "path", "targets", "configs",
+    "allow", "deny", "audit_id", "attempt_id",
+}
+
+
+def _check_retained(record, checked=None):
+    """Recheck operator fields in older cases, including nested evidence and policy snapshots."""
+    if checked is None:
+        checked = set()
+    pending = list(record.items())
+    while pending:
+        name, value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(value.items())
+        elif isinstance(value, list):
+            pending.extend((name, item) for item in value)
+        elif name in _OPERATOR_FIELDS and value and value not in checked:
+            check(value)
+            if len(checked) < MAX_ITEMS:
+                checked.add(value)
+
+
 def _state(raw):
     """Check the shape that the commands rely on. This record has no seal, so an altered one is refused here."""
     state = _object(raw, _BROKEN_CASE)
@@ -98,6 +123,7 @@ def _state(raw):
             else isinstance(item, str) for item in items)
     if not valid:
         raise ValueError(_BROKEN_CASE)
+    _check_retained(state)
     return state
 
 
@@ -117,11 +143,18 @@ def _row(conn, investigation_id):
 def _revisions(conn, investigation_id):
     rows = conn.execute("""SELECT revision, request_id, event_json, recorded_at, checkpoint_json
         FROM anaconda_investigation_revisions WHERE investigation_id=? ORDER BY revision LIMIT ?""",
-        (investigation_id, MAX_REVISIONS + 1)).fetchall()
-    if len(rows) > MAX_REVISIONS:
-        raise ValueError("investigation revision limit exceeded")
-    return [{"revision": row[0], "request_id": row[1], "event": _object(row[2], _BROKEN_CASE),
-             "recorded_at": row[3], **_object(row[4], _BROKEN_CASE)} for row in rows]
+        (investigation_id, MAX_REVISIONS + 1))
+    # Each revision repeats the policy. Reuse only successful checks during this read.
+    checked = set()
+    for offset, row in enumerate(rows):
+        if offset >= MAX_REVISIONS:
+            raise ValueError("investigation revision limit exceeded")
+        revision, request_id, event, recorded, checkpoint = row
+        _id(request_id, "request ID")
+        event, checkpoint = _object(event, _BROKEN_CASE), _object(checkpoint, _BROKEN_CASE)
+        _check_retained(event, checked)
+        _check_retained(checkpoint, checked)
+        yield {"revision": revision, "request_id": request_id, "event": event, "recorded_at": recorded, **checkpoint}
 
 
 def _location(repo):
@@ -158,6 +191,7 @@ def _fresh(data_dir, state, location, root, env, deadline):
 
 def _path(value, state, current_policy, *, code):
     path = snapshot._scope(value)
+    check(path)
     if (path != value or path == "." or not _within(path, state["authorized_directory"])
             or (code and not _within(path, state["scope"])) or not current_policy.includes(path)
             or snapshot._secret(path.split("/")) or display_path(path) != path
@@ -243,10 +277,13 @@ def create(data_dir, repo, scope, *, authorized, hypothesis, contract, budgets=N
     if authorized is not True:
         raise ValueError("repository authorization is required")
     scope = snapshot._scope(scope)
+    check(scope)
     hypothesis, contract = _text(hypothesis, "hypothesis", required=True), _text(contract, "contract", required=True)
     limits = _budgets(budgets)
     location, root, env, deadline = _location(repo)
     directory = directory_scope(root, location)
+    check(str(root))
+    check(directory)
     if not _within(scope, directory):
         raise ValueError("scope exceeds authorized repository directory")
     current_policy = policy.policy_for(data_dir, root)
@@ -454,7 +491,7 @@ def get(data_dir, investigation_id):
         try:
             store._checked_version(conn)
             state = _row(conn, investigation_id)
-            revisions = _revisions(conn, investigation_id)
+            revisions = list(_revisions(conn, investigation_id))
             pending_ids = _pending_ids(conn, state)
         finally:
             conn.rollback()
@@ -573,12 +610,13 @@ def _mutate(data_dir, repo, investigation_id, event, request_id, apply):
             if prior[0] != encoded:
                 raise ValueError("request ID already used for a different event")
         else:
-            count = conn.execute("SELECT count(*) FROM anaconda_investigation_revisions WHERE investigation_id=?",
-                                 (investigation_id,)).fetchone()[0]
+            # A refusal while returning the history must not leave a partial update on disk.
+            count = sum(1 for _ in _revisions(conn, investigation_id))
             if count >= MAX_REVISIONS:
                 raise ValueError("investigation revision limit exceeded")
             commit, current_policy, reasons = _fresh(data_dir, state, location, root, env, deadline)
             apply(state, root, commit, current_policy, reasons, env, deadline)
+            _check_retained(state)
             _access(state, location, root)
             state["updated_at"] = stamp = _stamp()
             conn.execute("UPDATE anaconda_investigations SET state_json=? WHERE investigation_id=?", (_encode(state), investigation_id))

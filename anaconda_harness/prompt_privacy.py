@@ -332,7 +332,8 @@ def _contact(text: str) -> bool:
     for match in _EMAIL.finditer(text):
         # A path or selector such as callers:total@shop.py is a source reference.
         start = match.start()
-        if language_for(match["domain"]) and (
+        # A complete address before a source extension, such as a mailbox followed by .py, stays private.
+        if match["domain"].count(".") == 1 and language_for(match["domain"]) and (
             start and text[start - 1] in "/\\" or _SELECTOR.search(text, max(0, start - 160), start)
         ):
             continue

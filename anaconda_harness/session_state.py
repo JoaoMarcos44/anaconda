@@ -16,13 +16,14 @@ from .languages import language_for
 from .ledger import _store
 from .ledger_store import damaged_database, storage_failure
 from .path_spelling import directory_scope, within_directory
-from .prompt_privacy import sensitive
+from .prompt_privacy import SensitivePrompt, check, sensitive, sensitive_entry
 from .reader import _safe_path
 from .review import validate_settings
 
 
 def _validate(scope: str, budget_tokens: int, audit_id: str | None, slice_line: int | None) -> str:
     scope = snapshot._scope(scope)
+    check(scope)
     if slice_line is not None and (type(slice_line) is not int or not 1 <= slice_line < 2**63
                                    or not language_for(scope)):
         raise ValueError("invalid checkpoint slice")
@@ -31,6 +32,8 @@ def _validate(scope: str, budget_tokens: int, audit_id: str | None, slice_line: 
     if audit_id is not None and (not isinstance(audit_id, str) or not audit_id.strip()
                                  or len(audit_id) > 128 or "\x00" in audit_id):
         raise ValueError("invalid audit ID")
+    if audit_id is not None and sensitive_entry(audit_id):
+        raise SensitivePrompt()
     return scope
 
 
@@ -77,7 +80,7 @@ def _valid_page(data_dir: Path, location: Path, root: Path, scope: str, page, co
     if not isinstance(path, str) or type(line) is not int or not 1 <= line < 2**63:
         return None
     try:
-        if path == "[caminho oculto]" or _safe_path(path) != path or path == ".":
+        if path == "[caminho oculto]" or _safe_path(path) != path or path == "." or sensitive(path):
             return None
         if scope != "." and path != scope and not path.startswith(scope + "/"):
             return None
@@ -108,6 +111,7 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
     if type(use_sources) is not bool:
         raise ValueError("use_sources must be a boolean")
     location, root, env, deadline = _repository(repo)
+    check(str(root))
     _check_scope(data_dir, location, root, scope)
     commit = _head(root, scope, env, deadline)
     if investigation_id is not None:
@@ -128,6 +132,13 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
                 raise ValueError("investigation scope differs from checkpoint scope")
         page = _valid_page(data_dir, location, root, scope, page, commit)
         ledger_schema.migrate(conn, "session")
+        repository = policy._repository(root)
+        if objective is None:
+            previous = conn.execute("""SELECT objective FROM anaconda_session_state
+                WHERE repository=? AND commit_id=? AND scope=? AND investigation_id IS ?""",
+                (repository, commit, scope, investigation_id)).fetchone()
+            if previous and _valid_objective(previous[0]):
+                objective = previous[0]
         conn.execute("""INSERT INTO anaconda_session_state
             (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at,
              blue, provider, skill, slice_line, use_sources, include_config, investigation_id, read_path, read_next_line,
@@ -139,14 +150,11 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
                 provider=excluded.provider, skill=excluded.skill, slice_line=excluded.slice_line,
                 use_sources=excluded.use_sources, include_config=excluded.include_config,
                 investigation_id=excluded.investigation_id, read_path=excluded.read_path,
-                read_next_line=excluded.read_next_line,
-                objective=CASE WHEN ? AND commit_id=excluded.commit_id AND scope=excluded.scope
-                                    AND investigation_id IS excluded.investigation_id
-                               THEN objective ELSE excluded.objective END""",
-            (policy._repository(root), commit, scope, model, budget_tokens, audit_id, updated_at,
+                read_next_line=excluded.read_next_line, objective=excluded.objective""",
+            (repository, commit, scope, model, budget_tokens, audit_id, updated_at,
              int(blue), provider, skill, slice_line, int(use_sources), int(include_config), investigation_id,
              page["path"] if page else None, page["next_line"] if page else None,
-             objective or None, objective is None))
+             objective or None))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill,
             **({"include_config": True} if include_config else {}), "use_sources": use_sources,
@@ -235,6 +243,7 @@ def _read(data_dir: Path, root: Path) -> dict:
 def resume(data_dir: Path, repo: Path) -> dict:
     """Restore metadata locally after rechecking the repository and current policy."""
     location, root, env, deadline = _repository(repo)
+    check(str(root))
     state = _read(data_dir, root)
     _check_scope(data_dir, location, root, state["scope"])
     current = _head(root, state["scope"], env, deadline)
