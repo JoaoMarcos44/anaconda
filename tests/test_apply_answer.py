@@ -136,6 +136,55 @@ def test_a_function_that_changed_after_the_commit_is_not_overwritten(tmp_path, m
     assert "return 4;" in target.read_text(encoding="utf-8") and "Math.max" in target.read_text(encoding="utf-8")
 
 
+def test_spaces_inside_a_multiline_string_are_a_local_edit(tmp_path, monkeypatch):
+    before = "export function label() {\n  return `uma\nlinha`;\n}\n"
+    answer = "Em `label.ts`:\n```ts\nexport function label() { return 'texto'; }\n```"
+    made = console(tmp_path, monkeypatch, answer=answer, files={"label.ts": before}, question="corrija label.ts")
+    target = tmp_path / "repo/label.ts"
+    mine = before.replace("uma\n", "uma  \n").encode()
+    target.write_bytes(mine)
+    made.session.execute("aplique isso")
+    assert target.read_bytes() == mine and made.session.applied_code is None
+
+
+@pytest.mark.parametrize("path, first, second", [
+    ("a.ts", "class A {\n  total() { return 1; }\n}\n", "class B {\n  total() { return 2; }\n}\n"),
+    ("a.go", "func (a A) total() int { return 1 }\n", "func (b B) total() int { return 2 }\n"),
+    ("A.java", "class A {\n  int total() { return 1; }\n}\n", "class B {\n  int total() { return 2; }\n}\n"),
+], ids=["typescript", "go", "java"])
+def test_a_local_edit_to_another_owners_method_is_preserved(tmp_path, monkeypatch, path, first, second):
+    prefix = "package loja\n" if path.endswith(".go") else ""
+    new, mine = first.replace("1", "3"), second.replace("2", "4")
+    answer = f"Em `{path}`:\n```{path.split('.')[-1]}\n{new}```"
+    made = console(tmp_path, monkeypatch, answer=answer, files={path: prefix + first + second},
+                   question=f"corrija o desconto em {path}")
+    target = tmp_path / "repo" / path
+    target.write_bytes((prefix + first + mine).encode())
+    made.session.execute("aplique isso")
+    assert target.read_bytes() == (prefix + new + mine).encode()
+    made.session.execute("desfaça")
+    assert target.read_bytes() == (prefix + first + mine).encode()
+    target.write_bytes((prefix + first.replace("1", "6") + mine).encode())
+    planned = apply_answer.plan(made.session)
+    assert not planned.files and "total mudou" in planned.refused[0][1]
+
+
+@pytest.mark.parametrize("removed", [
+    "class B {\n  int total() { return 4; }\n}\n",
+    "  int total(int n) { return n; }\n",
+], ids=["other-class", "overload"])
+def test_removing_a_possible_target_does_not_make_an_ambiguous_answer_safe(tmp_path, monkeypatch, removed):
+    remaining = "class A {\n  int total() { return 1; }\n}\n"
+    original = removed + remaining if removed.startswith("class") else remaining.replace("{\n", "{\n" + removed)
+    answer = "Em `A.java`:\n```java\nint total() { return 3; }\n```"
+    made = console(tmp_path, monkeypatch, answer=answer, files={"A.java": original}, question="corrija A.java")
+    target = tmp_path / "repo/A.java"
+    target.write_bytes(remaining.encode())
+    planned = apply_answer.plan(made.session)
+    assert not planned.files and "total mudou" in planned.refused[0][1]
+    assert target.read_bytes() == remaining.encode()
+
+
 def test_undo_never_deletes_a_later_edit(tmp_path, monkeypatch):
     made, target = console(tmp_path, monkeypatch), tmp_path / "repo/web/preco.ts"
     made.session.execute("aplique isso")

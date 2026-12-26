@@ -339,8 +339,8 @@ def _opened(session, root: Path, path: str) -> _File:
     return _File(path, text, data.startswith(b"\xef\xbb\xbf"))
 
 
-def _edited_since(session, root: Path, file: _File, names) -> str:
-    """The first function that differs in the folder from the commit that the model read, or an empty text."""
+def _edited_since(session, root: Path, file: _File, change: Change) -> str:
+    """Refuse edits to the target or a change in the set of declarations that could match."""
     context = session.chat.context
     commit = context.revision.commit if context else None
     if commit is None:
@@ -360,10 +360,22 @@ def _edited_since(session, root: Path, file: _File, names) -> str:
             raise ValueError(f"Não consegui comparar {_path_label(file.path)} com o commit da conversa. Pergunte de novo.")
         return ""
 
+    original, current = _lf(source.removeprefix("\ufeff")), _lf(file.text)
+    if original == current:
+        return ""
+    names, symbols = set(change.names), set(change.symbols)
+
     def texts(content: str) -> dict:
         rows = physical_lines(content)
-        return {(item.owner, item.leaf): [row.rstrip() for row in rows[item.start - 1:item.last]] for item in question_focus.definitions(file.path, content) if item.leaf in names}
-    before, now = texts(_lf(source.removeprefix("\ufeff"))), texts(_lf(file.text))
+        matches = {}
+        for item in question_focus.definitions(file.path, content):
+            if item.leaf in names:
+                key = item.owner, item.leaf
+                # Keep every overload. An unrelated class's method counts but its body may change.
+                body = rows[item.start - 1:item.last] if key in symbols else None
+                matches.setdefault(key, []).append(body)
+        return matches
+    before, now = texts(original), texts(current)
     return next((key[1] for key in (*now, *before) if before.get(key) != now.get(key)), "")
 
 
@@ -451,7 +463,7 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
             if len(file.contents(changed)) > _MAX_FILE:
                 raise ValueError("O arquivo ficaria maior que 1 MiB. Nada foi gravado.")
             _check_insertions(root, change.path, changed, [*prior, change])
-            if edited := _edited_since(session, root, file, change.names):
+            if edited := _edited_since(session, root, file, change):
                 raise ValueError(f"{edited} mudou em {_path_label(found[0])} depois do commit que o modelo leu. Faça o commit e pergunte de novo.")
         except ValueError as reason:
             planned.refused.append((at, str(reason)))
