@@ -773,7 +773,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         state.one_shot = not keep_open
         finished = _initial_command(state, command, console, authorized=authorized)
         if not keep_open and command[0] == "/retomar" and state.page:
-            print("Acrescente --console ao comando retomar para manter a sessão aberta.")
+            say("Acrescente --console ao comando retomar para manter a sessão aberta.")
         if finished or not keep_open:
             return 0
         welcome_state = repository_state(state.repo)

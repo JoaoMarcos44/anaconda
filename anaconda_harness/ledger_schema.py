@@ -170,6 +170,7 @@ _SESSION = (
         ("read_path", "TEXT"),
         ("read_next_line", "INTEGER"),
         ("objective", "TEXT"),
+        ("sources_declined", "INTEGER NOT NULL DEFAULT 0"),
     )),
 )
 

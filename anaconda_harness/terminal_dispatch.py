@@ -212,7 +212,7 @@ def _search(session: Session, arg, page=1, commit=None):
     with _working("Searching the local commit"):
         found = session.repository_action("search", repo=location, scope=session.lookup_scope(location), query=arg,
                                           page=page, **filters)
-    session.search_page = None
+    session.page = session.search_page = None
     if commit not in {None, found["commit"]}:
         emit(Note("The commit changed. Repeat /search to see its results.", "warn"))
         return
@@ -327,8 +327,10 @@ def _checkpoint(session: Session, command, arg):
     stored = checkpoint(session.data_dir, session.repo, session.scope, session.model, session.budget,
                         audit_id=session.audit_id, blue=session.blue, provider=session.provider, skill=session.skill,
                         slice_line=session.slice_line, use_sources=session.use_sources, include_config=session.include_config,
-                        investigation_id=session.investigation_id, page=session.page, objective=objective)
-    emit(Note(f"Checkpoint salvo · {_path_label(stored['scope'])} · {_safe(stored['commit'][:12])}", "ok"))
+                        investigation_id=session.investigation_id, page=session.page, objective=objective,
+                        sources_declined=session.sources_declined)
+    label = tr("Checkpoint salvo · {0} · {1}")
+    emit(Note(label.format(_path_label(stored["scope"]), _safe(stored["commit"][:12])), "ok", data=True))
     if objective is not None:
         emit(Note("Objetivo salvo apenas neste perfil local." if objective else "Objetivo local removido.", "ok"))
 
@@ -347,13 +349,14 @@ def _resume(session: Session):
     session.page = saved.get("page")
     session.slice_line = saved.get("slice_line")
     session.use_sources = saved["use_sources"]
+    session.sources_declined = saved.get("sources_declined", False)
     session.include_config = saved.get("include_config", False)
     restart_chat(session.chat)
     session.identity_warned = False
     resumed = tr("Sessão retomada · {0} · {1} · limite de tamanho {2} bytes UTF-8")
-    emit(Note(resumed.format(_path_label(session.scope), _safe(session.model), session.budget), "ok"))
+    emit(Note(resumed.format(_path_label(session.scope), _safe(session.model), session.budget), "ok", data=True))
     if saved.get("objective"):
-        emit(Field("Objetivo local", _safe(saved["objective"])))
+        emit(Field("Objetivo local", _safe(saved["objective"]), data=True))
     if session.page:
         emit(Line(f"Use /mais para continuar na linha {session.page['next_line']}.", "muted"))
     if session.investigation_id:
@@ -366,10 +369,13 @@ def _resume(session: Session):
             emit(Note(f"Divergência de {' e '.join(changed)}. Confira /caso antes de usar a ação anterior.",
                       "warn"))
         elif saved["investigation_status"] == "completed":
-            say(f"Motivo da conclusão: {_safe(saved['investigation_completion_reason'] or 'Não registrado.')}")
+            reason = saved["investigation_completion_reason"] or tr("Não registrado.")
+            print(tr("Motivo da conclusão: {0}").format(_safe(reason)))
         elif saved["investigation_status"] in {"active", "paused"}:
-            say(f"Hipótese: {_safe(saved['investigation_hypothesis'] or 'não registrada')}")
-            say(f"Próxima ação: {_safe(saved['investigation_next_action'] or 'não registrada')}")
+            hypothesis = saved["investigation_hypothesis"] or tr("não registrada")
+            action = saved["investigation_next_action"] or tr("não registrada")
+            print(tr("Hipótese: {0}").format(_safe(hypothesis)))
+            print(tr("Próxima ação: {0}").format(_safe(action)))
     if session.slice_line is not None:
         say(f"Fatia de contexto na linha {session.slice_line}.")
     say(f"Destino: {DESTINATIONS[session.provider]} · Foco: {session.skill or word('geral')}")

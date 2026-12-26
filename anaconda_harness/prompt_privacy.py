@@ -82,7 +82,8 @@ _COMMAND_ARGS = re.compile(r"^\s*(?P<slash>/?)(?P<name>[^\s/:=]++)(?:\s++|[:=]\s
 # on a later line. Keep a bare keyword in a code sample or a filename intact.
 _PASTED_PRIVATE = re.compile(
     r"(?:^|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029])[ \t]*+"
-    r"(?:(?P<verb>/\S++|[\w-]++)[ \t]++(?:/\S++[ \t]++)*)?"
+    r"""(?:(?P<goal>/?checkpoint\s++["'\x60]?[ \t]*+(?:objective|objetivo)\s++["'\x60]?[ \t]*+)|"""
+    r"(?P<verb>/\S++|[\w-]++)[ \t]++(?:/\S++[ \t]++)*)?"
     r"""["'\x60]?(?P<prefix>/|--)?(?P<name>private|privado)"""
     r"(?:(?P<assignment>[ \t]*+[:=][ \t]*+)|[ \t]++)(?=\S)", re.I)
 # Only unwrap emphasis around words and operators. Never strip punctuation out of a value like "a*b".
@@ -156,9 +157,12 @@ def _private_arguments(text: str, entry: bool) -> bool:
     match = _COMMAND_ARGS.match(text)
     if match and (entry or match["slash"]) and privacy.unaccented(match["name"]).casefold() in {"private", "privado"}:
         return True
-    if "/" not in text and ":" not in text and "=" not in text and "--" not in text:
+    if ("/" not in text and ":" not in text and "=" not in text and "--" not in text
+            and "checkpoint" not in text.casefold()):
         return False
     for candidate in _PASTED_PRIVATE.finditer(privacy.unaccented(text)):
+        if candidate["goal"]:
+            return True
         verb = candidate["verb"]
         assignment = candidate["assignment"]
         if not candidate["prefix"] and not assignment:

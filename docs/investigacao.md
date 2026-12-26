@@ -351,6 +351,8 @@ Após revisar conscientemente uma alteração de commit ou política, este event
 
 O checkpoint guarda o ID do caso selecionado. Na próxima sessão, abra o mesmo repositório e perfil e digite `/retomar`. Para um caso ativo ou pausado, o console mostra a hipótese e a próxima ação registrada. Para um caso concluído, mostra o motivo da conclusão. Se o commit ou a política mudou, consulte a divergência em `/caso` antes de continuar. A restauração preserva o estado do caso.
 
+Se você mover o projeto junto com a pasta `.anaconda` e aceitar o histórico no novo local, use `/casos` ou `/retomar` na nova pasta. O caso conserva o diretório autorizado, os relatórios e o consumo acumulado, inclusive o das auditorias com vínculo pendente.
+
 Para concluir a investigação, registre um evento `{"type":"complete","reason":"Motivo da conclusão"}` em `/caso-evento`. O dossiê permanece disponível para exportação.
 
 Com um caso ativo, `/analisar` e `/forense` vinculam a análise local ao caso. Use `/forense src/lib.rs` para examinar um arquivo ou `anaconda --repo . --case-id ID --analyze --authorized` para analisar o escopo do caso. Os alvos elegíveis têm prioridade. `--rule` restringe a seleção a `.py`. O dossiê identifica os arquivos examinados e a revisão. O limite acumulado `analyzed_bytes` contabiliza a seleção de todas as linguagens. O planejamento pode ler e preparar ASTs de outros candidatos. `read_count`, `ast_parses` e `ast_cache_hits` registram a leitura e o trabalho do cache Python. A auditoria pelo provedor tem limites próprios de envio, tempo e tokens.

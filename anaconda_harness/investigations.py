@@ -12,9 +12,9 @@ import re
 import unicodedata
 from uuid import uuid4
 
-from . import hypothesis, ledger_schema, policy, session_state, snapshot
+from . import hypothesis, ledger_schema, moved_profile, policy, session_state, snapshot
 from .path_spelling import directory_scope
-from .inspection import OutsideAuthorizedDirectory, check_report_paths
+from .inspection import OutsideAuthorizedDirectory, _current_key, check_report_paths
 from .integrity import BROKEN_EVIDENCE, LOCAL_METHODS
 from .ledger import _has_table, _missing, _store, load, recent_attempts
 from .ledger_store import _object
@@ -127,7 +127,19 @@ def _state(raw):
     return state
 
 
-def _row(conn, investigation_id):
+def _current_case(state, moves):
+    """Resolve only an accepted move. An opaque destination cannot authorize a case by path."""
+    recorded = state["repository"]
+    destination = moves.get(recorded, recorded)
+    if destination == recorded:
+        return state
+    if not isinstance(destination, str) or destination.startswith("sha256:"):
+        raise SensitivePrompt()
+    check(destination)
+    return {**state, "repository": destination}
+
+
+def _stored_case(conn, investigation_id):
     if not _has_table(conn, "anaconda_investigations"):
         raise ValueError("unknown investigation ID")
     row = conn.execute("SELECT state_json FROM anaconda_investigations WHERE investigation_id=?",
@@ -138,6 +150,10 @@ def _row(conn, investigation_id):
     if state["id"] != investigation_id:
         raise ValueError(_BROKEN_CASE)
     return state
+
+
+def _row(conn, investigation_id):
+    return _current_case(_stored_case(conn, investigation_id), moved_profile.moves(conn))
 
 
 def _revisions(conn, investigation_id):
@@ -303,6 +319,8 @@ def create(data_dir, repo, scope, *, authorized, hypothesis, contract, budgets=N
              "audits": [], "attempts": [], "created_at": stamp, "updated_at": stamp}
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
+        # The source of an adopted copy can still exist. A new case must reopen in the folder that created it.
+        _access(_current_case(state, moved_profile.moves(conn)), location, root)
         if policy.policy_for(data_dir, root).evidence() != state["policy"]:
             raise ValueError("policy changed while creating investigation")
         if snapshot._head(root, env, deadline) != commit:
@@ -430,7 +448,7 @@ def _case_reports(data_dir, state, pending_ids):
         if report.get("investigation_id") != state["id"]:
             continue
         try:
-            link = _audit_link(state, report)
+            link = _audit_link(state, report, data_dir)
         except ValueError:
             # A recorded ID alone cannot grant access to a different scope or revision.
             continue
@@ -520,11 +538,15 @@ def list_for_repo(data_dir, repo, limit=50):
             if not _has_table(conn, "anaconda_investigations"):
                 return []
             # Stream newest first. Cases outside this directory must not consume the result limit.
-            rows = conn.execute("SELECT state_json FROM anaconda_investigations WHERE repository=? ORDER BY rowid DESC",
-                                (policy._repository(root),))
+            repository = policy._repository(root)
+            moves = moved_profile.moves(conn)
+            origins = [repository, *(old for old, new in moves.items() if new == repository)]
+            placeholders = ",".join("?" for _ in origins)
+            rows = conn.execute("SELECT state_json FROM anaconda_investigations "
+                                f"WHERE repository IN ({placeholders}) ORDER BY rowid DESC", origins)
             result = []
             for row in rows:
-                state = _state(row[0])
+                state = _current_case(_state(row[0]), moves)
                 try:
                     _access(state, location, root)
                 except ValueError:
@@ -608,7 +630,8 @@ def _mutate(data_dir, repo, investigation_id, event, request_id, apply):
     policy._ensure_untracked(store, policy._repository(root))
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
-        state = _row(conn, investigation_id)
+        stored = _stored_case(conn, investigation_id)
+        state = _current_case(stored, moved_profile.moves(conn))
         _access(state, location, root)
         prior = conn.execute("SELECT event_json FROM anaconda_investigation_revisions WHERE investigation_id=? AND request_id=?",
                              (investigation_id, request_id)).fetchone()
@@ -625,6 +648,8 @@ def _mutate(data_dir, repo, investigation_id, event, request_id, apply):
             _check_retained(state)
             _access(state, location, root)
             state["updated_at"] = stamp = _stamp()
+            # Keep both repository fields in the original spelling, including on later moves.
+            state["repository"] = stored["repository"]
             conn.execute("UPDATE anaconda_investigations SET state_json=? WHERE investigation_id=?", (_encode(state), investigation_id))
             checkpoint = _encode({"commit": state["commit"], "policy": state["policy"]})
             conn.execute("INSERT INTO anaconda_investigation_revisions VALUES (?, ?, ?, ?, ?, ?)",
@@ -670,7 +695,7 @@ def update(data_dir, repo, investigation_id, event, *, request_id):
     return _mutate(data_dir, repo, investigation_id, event, request_id, apply)
 
 
-def _audit_link(state, report):
+def _audit_link(state, report, data_dir):
     root_hash = report.get("evidence_seal", {}).get("root")
     if not root_hash:
         raise ValueError("audit must have a verified seal")
@@ -678,7 +703,7 @@ def _audit_link(state, report):
     local_subscope = (isinstance(report_scope, str) and report.get("provider") == "local"
                       and report.get("method") in LOCAL_METHODS and report.get("investigation_id") == state["id"]
                       and snapshot._scope(report_scope) == report_scope and _within(report_scope, state["scope"]))
-    if policy._repository(report["repository"]) != state["repository"] or (report_scope != state["scope"] and not local_subscope):
+    if _current_key(data_dir, report["repository"]) != state["repository"] or (report_scope != state["scope"] and not local_subscope):
         raise ValueError("audit repository or scope differs")
     if {"commit": report.get("commit"), "policy": report.get("policy")} not in state["baselines"]:
         raise ValueError("audit commit or policy differs from investigation history")
@@ -696,7 +721,7 @@ def link_audit(data_dir, repo, investigation_id, audit_id, *, request_id):
     event = {"type": "link_audit", "audit_id": audit_id}
 
     def apply(state, root, commit, current_policy, reasons, env, deadline):
-        link = _audit_link(state, report)
+        link = _audit_link(state, report, data_dir)
         if not any(item["audit_id"] == audit_id for item in state["audits"]):
             if len(state["audits"]) >= MAX_LINKS:
                 raise ValueError("audit link limit exceeded")

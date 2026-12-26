@@ -221,8 +221,15 @@ ainda existe. Para abrir o console no checkpoint salvo, execute `anaconda --cons
 Se o checkpoint usava a antiga API do Claude, selecione `/provedor claude-code` ou
 `/provedor codex` antes de preparar uma revisão ou pedir um patch. Use `/checkpoint`
 para guardar a escolha.
+
+Use `/checkpoint objetivo Conferir as parcelas` para guardar uma nota local de até 240 caracteres
+em uma linha. `/retomar` mostra a nota como foi escrita. `/checkpoint sem-objetivo` a remove.
+O checkpoint também guarda a recusa explícita de fontes Git em `/contexto off`.
+Para voltar a receber sugestões de fontes, use `/limpar`. Para ativá-las, use `/contexto on`.
+
 Se o caminho for uma pasta, `/ler` mostra os arquivos dela. Se o arquivo está na pasta e ainda não tem commit, a mensagem diz isso.
 Se a próxima página estiver autorizada, a sessão mostra a linha e o comando `/mais` para continuar.
+Uma nova busca substitui a leitura anterior para `/mais`. A consulta e as páginas de outro repositório ficam fora do checkpoint.
 Se o commit mudar, use `/ler CAMINHO` para recomeçar, mesmo que o arquivo tenha mudado
 de nome. Após uma falha temporária do Git, repita `/mais` para tentar a mesma página.
 

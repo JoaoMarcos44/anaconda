@@ -74,7 +74,8 @@ def _investigation(data_dir: Path, repo: Path, scope: str, investigation_id: str
 
 
 def _valid_page(data_dir: Path, location: Path, root: Path, scope: str, page, commit: str) -> dict | None:
-    if not isinstance(page, dict) or page.get("commit") != commit:
+    # A temporary checkout can share HEAD with this repository. Its cursor belongs there.
+    if not isinstance(page, dict) or "location" in page or page.get("commit") != commit:
         return None
     path, line = page.get("path"), page.get("next_line")
     if not isinstance(path, str) or type(line) is not int or not 1 <= line < 2**63:
@@ -92,15 +93,17 @@ def _valid_page(data_dir: Path, location: Path, root: Path, scope: str, page, co
 
 
 def _valid_objective(text: object) -> bool:
-    return (isinstance(text, str) and 0 < len(text) <= 240 and text == text.strip()
-            and text.isprintable() and not sensitive(text))
+    if not (isinstance(text, str) and 0 < len(text) <= 240 and text == text.strip() and text.isprintable()):
+        return False
+    # Earlier consoles could keep the quotes around a command pasted as the objective.
+    return not sensitive_entry(text) and (text[0] not in "\"'`" or not sensitive_entry(text[1:]))
 
 
 def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens: int,
                *, audit_id: str | None = None, blue: bool = False, provider: str = "codex",
                skill: str | None = None, slice_line: int | None = None, use_sources: bool = True,
                include_config: bool = False, investigation_id: str | None = None,
-               page: dict | None = None, objective: str | None = None) -> dict:
+               page: dict | None = None, objective: str | None = None, sources_declined: bool = False) -> dict:
     """Save local state and an optional operator objective. An empty objective clears it."""
     if objective not in (None, "") and not _valid_objective(objective):
         raise ValueError("Use um objetivo local de até 240 caracteres em uma linha, sem dados sensíveis.")
@@ -110,6 +113,8 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
         raise ValueError("include_config must be a boolean")
     if type(use_sources) is not bool:
         raise ValueError("use_sources must be a boolean")
+    if type(sources_declined) is not bool:
+        raise ValueError("sources_declined must be a boolean")
     location, root, env, deadline = _repository(repo)
     check(str(root))
     _check_scope(data_dir, location, root, scope)
@@ -142,22 +147,24 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
         conn.execute("""INSERT INTO anaconda_session_state
             (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at,
              blue, provider, skill, slice_line, use_sources, include_config, investigation_id, read_path, read_next_line,
-             objective)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             objective, sources_declined)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET commit_id=excluded.commit_id,
                 scope=excluded.scope, model=excluded.model, budget_tokens=excluded.budget_tokens,
                 audit_id=excluded.audit_id, updated_at=excluded.updated_at, blue=excluded.blue,
                 provider=excluded.provider, skill=excluded.skill, slice_line=excluded.slice_line,
                 use_sources=excluded.use_sources, include_config=excluded.include_config,
                 investigation_id=excluded.investigation_id, read_path=excluded.read_path,
-                read_next_line=excluded.read_next_line, objective=excluded.objective""",
+                read_next_line=excluded.read_next_line, objective=excluded.objective,
+                sources_declined=excluded.sources_declined""",
             (repository, commit, scope, model, budget_tokens, audit_id, updated_at,
              int(blue), provider, skill, slice_line, int(use_sources), int(include_config), investigation_id,
              page["path"] if page else None, page["next_line"] if page else None,
-             objective or None))
+             objective or None, int(sources_declined)))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill,
             **({"include_config": True} if include_config else {}), "use_sources": use_sources,
+            **({"sources_declined": True} if sources_declined else {}),
             **({"slice_line": slice_line} if slice_line is not None else {}),
             **({"investigation_id": investigation_id} if investigation_id is not None else {})}
 
@@ -211,6 +218,9 @@ def _read(data_dir: Path, root: Path) -> dict:
     use_sources = row["use_sources"] if "use_sources" in row.keys() else 1
     if type(use_sources) is not int or use_sources not in (0, 1):
         raise ValueError("invalid checkpoint use_sources flag")
+    sources_declined = row["sources_declined"] if "sources_declined" in row.keys() else 0
+    if type(sources_declined) is not int or sources_declined not in (0, 1):
+        raise ValueError("invalid checkpoint sources_declined flag")
     if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
         raise ValueError("invalid checkpoint commit")
     if _validate(scope, budget_tokens, audit_id, slice_line) != scope:
@@ -233,6 +243,7 @@ def _read(data_dir: Path, root: Path) -> dict:
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill,
             **({"include_config": True} if include_config else {}), "use_sources": bool(use_sources),
+            **({"sources_declined": True} if sources_declined else {}),
             **({"slice_line": slice_line} if slice_line is not None else {}),
             **({"investigation_id": investigation_id} if investigation_id is not None else {}),
             **({"_objective": row["objective"]} if "objective" in row.keys() else {}),
