@@ -60,6 +60,27 @@ def test_version_does_not_load_cli(entry):
 
 
 @pytest.mark.parametrize("entry", [SCRIPTS["anaconda"], SCRIPTS["anaconda-audit"], "module"])
+@pytest.mark.parametrize("flag, language, columns", [("-h", "en", "110"), ("--help", "pt", "42")])
+def test_standalone_help_uses_the_same_parser_without_starting_a_session(entry, flag, language, columns, monkeypatch):
+    monkeypatch.setenv("ANACONDA_LANG", language)
+    expected = run_entry("anaconda_harness.cli:main", [flag], columns=columns)
+    actual = run_entry(entry, [flag], columns=columns, track_import=True)
+    assert expected.returncode == actual.returncode == 0
+    assert b"--from-line" in actual.stdout and actual.stdout == expected.stdout
+    assert expected.stderr == actual.stderr == b""
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_global_help_works_on_an_ascii_pipe_without_site_packages(language):
+    result = subprocess.run([sys.executable, "-S", "-B", "-m", "anaconda_harness", "--help"],
+                            env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "ascii",
+                                 "ANACONDA_LANG": language, "COLUMNS": "72"},
+                            cwd=ROOT, capture_output=True, timeout=15)
+    assert result.returncode == 0 and not result.stderr
+    assert result.stdout.isascii() and b"--from-line" in result.stdout and b"--scope" in result.stdout
+
+
+@pytest.mark.parametrize("entry", [SCRIPTS["anaconda"], SCRIPTS["anaconda-audit"], "module"])
 @pytest.mark.parametrize("args", [
     ["--version"], ["--version", "--help"], ["--help", "--version"],
     ["--unknown-option"], ["--rules"], ["--benchmark-cases"],

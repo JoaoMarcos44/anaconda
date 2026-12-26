@@ -8,10 +8,10 @@ import re
 from difflib import get_close_matches
 from pathlib import Path
 
+from ._version import package_version
 from .cli_help import Parser
 from .commands import (COMMANDS, ENGLISH_TOPICS, SOURCE_PATH_COMMANDS, SUGGESTION_NAMES, command_name, meant_command,
                        english_alias, parse_command)
-from .local_tools import package_version
 from .review import DEFAULT_MODELS, SKILLS
 from .static_rules import BY_ID
 

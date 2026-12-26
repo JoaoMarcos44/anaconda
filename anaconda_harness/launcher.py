@@ -1,4 +1,4 @@
-"""Start the CLI without loading runtime dependencies for version checks or package repairs."""
+"""Start the CLI with lightweight paths for help, version checks and package repairs."""
 
 import os
 import sys
@@ -89,6 +89,15 @@ def run_cli(command) -> int:
 
 
 def _run() -> int:
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        # Leave help following a command or another option to the ordinary argument routing.
+        from .cli_arguments import _build_parser
+
+        utf8_for_msys()
+        replace_what_the_encoding_lacks(sys.stdout)
+        _build_parser().print_help()
+        return 0
+
     if sys.argv[1:] == ["--version"]:
         from argparse import HelpFormatter
 
