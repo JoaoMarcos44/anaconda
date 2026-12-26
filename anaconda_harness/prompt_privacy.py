@@ -239,6 +239,42 @@ def _normalized(text: str) -> str:
     return _EMPHASIS.sub(r"\2", text) if "*" in text else text
 
 
+# Two inspection passes cover a JSON string in a log record, or a URL inside a query.
+# Neither decoding nor normalization changes what an accepted prompt says.
+_ESCAPED = re.compile(
+    r"""\\(?:["'\\/nrt]|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2})"""
+    r"|&(?:quot|apos|colon|equals|commat|lt|gt|amp|#(?:[xX][0-9a-fA-F]{1,6}|[0-9]{1,7}));"
+)
+
+
+def _unescape(match) -> str:
+    value = match[0]
+    if value[0] == "&":
+        from html import unescape
+        return unescape(value)
+    if len(value) > 2:
+        return chr(int(value[2:], 16))
+    return " " if value[1] in "nrt" else value[1]
+
+
+def _inspection_forms(text: str):
+    text = _normalized(text)
+    yield text
+    for _ in range(2):
+        if not ("%" in text or "\\" in text or "&" in text):
+            break
+        decoded = text
+        if "%" in text:
+            from urllib.parse import unquote
+            decoded = unquote(text)
+        if "\\" in decoded or "&" in decoded:
+            decoded = _ESCAPED.sub(_unescape, decoded)
+        if decoded == text:
+            break
+        text = _normalized(decoded)
+        yield text
+
+
 def _marked_up_value(text: str) -> bool:
     for element in _ELEMENT.finditer(text):
         tag, name, attributes = element.groups()
@@ -265,7 +301,10 @@ def _identifiable(text: str) -> bool:
 
 def sensitive_literal(text: str) -> bool:
     """Additional checks for proposed code. A reference like token = os.getenv(...) supplies no value."""
-    text = _normalized(text)
+    return any(_has_literal(form) for form in _inspection_forms(text))
+
+
+def _has_literal(text: str) -> bool:
     if _identifiable(text):
         return True
     for match in _LABEL.finditer(text):
@@ -284,8 +323,8 @@ def sensitive(text: str) -> bool:
         return False
     if privacy.privacy_flags({"message": text}):
         return True
-    text = _normalized(text)
-    return bool(_PRIVATE_ARGS.match(text) or _identifiable(text) or _contains_value(text))
+    return any(_PRIVATE_ARGS.match(form) or _identifiable(form) or _contains_value(form)
+               for form in _inspection_forms(text))
 
 
 def sensitive_entry(text: str) -> bool:

@@ -38,6 +38,14 @@ def absent(path, *values):
 
 
 @pytest.mark.parametrize("pattern", [
+    r'{{\"password\":\"{}\"}}', r'{{"msg":"{{\"senha\":\"{}\"}}"}}',
+    r'{{\\\"api_key\\\":\\\"{}\\\"}}', r"{{\'access_token\':\'{}\'}}",
+    r'{{"s\u0065cr\u0065t": "{}"}}', r'{{"api\u005fkey":"{}"}}', r'senha\x3d{}',
+    r'{{&quot;senha&quot;: &quot;{}&quot;}}', "&#34;secret&#34;:&#34;{}&#34;",
+    "&lt;password&gt;{}&lt;/password&gt;", "Authorization&colon; Basic {}", "dev{}&#64;example.test",
+    "senha%3D{}", "dev{}%40example.test", "?next=a%3Fapi_key%3D{}", "?%74oken={}",
+    "api%5Fkey%3D{}", "Bearer%20{}", "senha%253D{}", "%5Bprivado%5D{}%5B%2Fprivado%5D",
+    "%7B%22password%22%3A%22{}%22%7D", "api_key%3D%253Credacted%253E.{}",
     "**Senha**: {}", "Minha **senha** é {}", "**API Key** = {}", "token **=** {}",
     "*Password*: {}", "**Authorization**: Basic {}", "**Chave Pix**: {}", "**CPF**: {}",
     "| senha | {} |", "Veja | 1 | senha | {} |", "| campo | valor |\n|---|---|\n| **API Key** | {} |",
@@ -63,6 +71,35 @@ def test_formatted_sensitive_fields_never_reach_commands_or_history(pattern, mar
 
 
 @pytest.mark.parametrize("text", [
+    r'payload = "{\"access_token\":\"%s\"}"', r'{"api\u005fkey":"%s"}',
+    "senha%3D%22%s%22", "&#34;password&#34;:&#34;%s&#34;", "dev%s%40example.test",
+])
+def test_escaped_values_cannot_return_in_replies_private_questions_or_quoted_code(text, marker):
+    line = text.replace("%s", marker)
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        prompt_privacy.without_private("Veja [privado]oculto[/privado] " + line)
+    assert prompt_privacy.sensitive_literal(line)
+    result = prompt_privacy.reply(line)
+    assert result.get("answer_withheld") and marker not in json.dumps(result)
+
+
+def test_inspection_leaves_an_accepted_question_untouched():
+    line = r'Analise o log {\"name\":\"Jo\u00e3o\"} e o caminho &lt;docs%20A&gt;.'
+    assert prompt_privacy.without_private(line) == line
+    assert prompt_privacy.reply(line) == {"answer": line}
+    assert not prompt_privacy.sensitive_literal(r'data = r"{\"token\": get_token()}"')
+
+
+def test_incomplete_and_oversized_escapes_do_not_hide_later_fields(marker):
+    for prefix in ("&#" + "1" * 5000 + ";", r"\uD800%XY%FF", "%25" * 1000, r"\u00" * 1000):
+        assert prompt_privacy.sensitive(prefix + " senha%3D" + marker)
+
+
+@pytest.mark.parametrize("text", [
+    r'Log {\"name\":\"volta\"}', r'log {\"password\":\"<redacted>\"}',
+    "Como usar %40 num caminho?", "Custo de 75% em %s", "docs/guia%20de%20uso.md",
+    "?url=/work%3Fq%3Dhello%26page%3D2", "Oi &amp; tchau", "&#x1F512; &lt;token&gt;",
+    r"C:\new\release\tests", r"src\usr\path\util.cpp", "senha%3D%3Credacted%3E",
     "Como usar <password> no XML?", "Document the <token> element.", "O que é <senha>?",
     "Mostre **como** a senha é armazenada.", "Onde a **senha** é validada?", "A **chave** é obrigatória?",
     "List<Token> tokens", "<password/>", "<password></password>", "<password>  </password>",
