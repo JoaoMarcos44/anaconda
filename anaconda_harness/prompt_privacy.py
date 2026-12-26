@@ -60,6 +60,13 @@ _PASTED_PRIVATE = re.compile(
     r"(?:(?P<assignment>[ \t]*+[:=][ \t]*+)|[ \t]++)(?=\S)", re.I)
 # Only unwrap emphasis around words and operators. Never strip punctuation out of a value like "a*b".
 _EMPHASIS = re.compile(r"(?<![\w*])(\*{1,3})([\w$][\w$ .-]{0,95}(?:\[\d{0,8}\])?|[:=])\1(?!\*)")
+_INLINE_FIELD = re.compile(
+    r"(?<!\x60)(\x60{1,2})([\w$][\w$ .-]{0,127}(?:\[\d{0,8}\])?)\1(?=\*{0,3}[ \t]*[:=|])")
+_FIELD_MARKUP = (
+    r"^([ \t]*+(?:(?:#{1,6}|[-*+])[ \t]++)?)(\*{1,3}|_{1,3})(\x60{0,2})([\w$][\w$ .-]{0,127})\3([:=])\2")
+_STYLED_FIELD = re.compile(_FIELD_MARKUP, re.M)
+_MASKED_FIELD = re.compile(_FIELD_MARKUP + r"[ \t]++(\x60{0,2})<redacted>\6([.!?]?[ \t]*+\r?)$", re.M | re.I)
+_BLOCK_PREFIX = re.compile(r"^(?:#{1,6}|[-*+])[ \t]++")
 _TABLE = re.compile(r"\|([\w$ \t.-]{1,128})(?=\|([^|\r\n]*))")
 # Only a cookie pair supplies a value. curl also accepts file names in the same option.
 _CURL = re.compile(r"\bcurl(?:\.exe)?[ \t]+$", re.I)
@@ -229,15 +236,19 @@ def _command_cell(row, sep: str) -> bool:
 def _table_exposed(lines, sep, rows) -> bool:
     columns, pipe_columns = set(), set()
     header = None
-    pair = divider = False
+    pair = divider = markdown = False
     for row in rows:
+        if len(row) < 2:
+            markdown = False
         if not row:
             continue
-        if divider:
+        if sep == "|" and (divider or not markdown):
             cells = [cell.strip() for cell in row if cell.strip()]
             if len(cells) >= 2 and all(_DIVIDER.fullmatch(cell) for cell in cells):
-                divider = False
-                continue
+                markdown = True
+                if divider:
+                    divider = False
+                    continue
         # Also align Markdown columns from the right. A command or an optional pipe
         # before the header should not move a password column out of the data rows.
         end = len(row) - int(not row[-1].strip())
@@ -254,6 +265,9 @@ def _table_exposed(lines, sep, rows) -> bool:
             continue
         names = [_column_name(cell) for cell in row]
         labels = {i for i, name in enumerate(names) if _sensitive_column(name)}
+        # A Markdown row can name its value in the preceding cell, even without outer pipes.
+        if markdown and any(i + 1 < len(row) and _literal(row[i + 1].strip(), 0) for i in labels):
+            return True
         if 0 not in labels and _field_suffix(row[0]):
             labels.add(0)
         if 0 in labels and _command_cell(row, sep):
@@ -322,9 +336,33 @@ def _command_password(text: str) -> bool:
     return False
 
 
+def _fenced_value(text: str) -> bool:
+    """A field heading can supply its value on the next line, inside a Markdown code block."""
+    if "\x60\x60\x60" not in text and "~~~" not in text:
+        return False
+    previous = fence = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = previous = ""
+            elif not commands.HIDDEN.fullmatch(line):
+                return True
+        elif line.startswith(("\x60\x60\x60", "~~~")):
+            name = _BLOCK_PREFIX.sub("", previous).strip("*_\x60").rstrip(":=").strip("*_\x60")
+            if _sensitive_column(_column_name(name)):
+                fence = line[:len(line) - len(line.lstrip(line[0]))]
+            previous = ""
+        else:
+            previous = line
+    return False
+
+
 def _contains_value(text: str) -> bool:
     text = _checked_table(text)
-    if text is None or _command_password(text):
+    if text is None or _fenced_value(text) or _command_password(text):
         return True
     if "|" in text:
         for row in _TABLE.finditer(text):
@@ -470,6 +508,16 @@ def _inspection_forms(text: str, *, structured: bool = False):
         if structured:
             text = _checked_log(text)
         yield text
+        # A code span can sit inside bold markup. Keep the original check too:
+        # removing the backticks may join a label to the preceding word.
+        if structured and text and "\x60" in text:
+            plain = _INLINE_FIELD.sub(r"\2", text)
+            if plain != text:
+                yield _normalized(plain)
+        if structured and text and ("*" in text or "_" in text) and (":" in text or "=" in text):
+            plain = _STYLED_FIELD.sub(r"\1\4\5", text)
+            if plain != text:
+                yield plain
         if structured and text and "[" in text and "," in text:
             for _, line in commands.argument_lines(text, lambda part: _ESCAPED.sub(_unescape, part)):
                 yield line
@@ -560,6 +608,10 @@ def sensitive(text: str, *, entry: bool = False) -> bool:
     """Check one message, before processing, retaining, or forwarding it. Never cache inputs."""
     if not text:
         return False
+    # In **Password:** <redacted>, the closing emphasis is not the password. Only unwrap
+    # a complete masked line in the inspection copy, never punctuation inside an actual value.
+    if "<" in text and ("*" in text or "_" in text):
+        text = _MASKED_FIELD.sub(r"\1\4\5 <redacted>\7", text)
     return bool(privacy.privacy_flags({"message": text})) or _sensitive_forms(text, entry)
 
 
