@@ -83,7 +83,7 @@ def show_window(session: Session) -> None:
               f"{notes} excerpt{'s' if notes != 1 else ''})"),
         Field("Local estimate", f"{tokens:,} tokens ({method})"),
         Title("Model capacity", level=2),
-        Field("Selected model", session.model),
+        Field("Selected model", session.model, data=True),
         Field("Model window", f"{window:,} tokens" if window else "unknown"),
     ]
     if maximum:

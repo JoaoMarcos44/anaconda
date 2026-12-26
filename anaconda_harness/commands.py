@@ -576,9 +576,10 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return None
     if name == "/criar" and value and not parts[0].startswith("/"):
         return None  # A sentence such as "criar uma calculadora" must never create a directory.
-    if value and not parts[0].startswith(("/", "-")) and name in COMMANDS and (
-            not parts[0].isascii() or _reads_as_sentence(parts[0], value)):
-        return None  # "histórico de vendas" and "testar a função soma" are questions.
+    if value and not parts[0].startswith(("/", "-")) and name in COMMANDS:
+        verb = "esforco" if _bare(parts[0]) == "/esforço" else parts[0]
+        if not verb.isascii() or _reads_as_sentence(verb, value):
+            return None  # "histórico de vendas" and "testar a função soma" are questions.
     if name == "/anaconda" and value.casefold().split() in (["update"], ["update", "main"]):
         # A pasted shell command is local. Questions about the command stay questions.
         return "/update", " ".join(value.casefold().split()[1:])

@@ -298,8 +298,8 @@ def _resume(session: Session):
     session.include_config = saved.get("include_config", False)
     restart_chat(session.chat)
     session.identity_warned = False
-    emit(Note(f"Sessão retomada · {_path_label(session.scope)} · {_safe(session.model)} · limite de tamanho {session.budget} "
-              "bytes UTF-8", "ok"))
+    resumed = tr("Sessão retomada · {0} · {1} · limite de tamanho {2} bytes UTF-8")
+    emit(Note(resumed.format(_path_label(session.scope), _safe(session.model), session.budget), "ok"))
     if saved.get("objective"):
         emit(Field("Objetivo local", _safe(saved["objective"])))
     if session.page:

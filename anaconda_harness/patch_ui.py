@@ -130,7 +130,7 @@ def _map_items(paths) -> list[theme.Block]:
 
 def _rich_summary(session, preparation) -> None:
     blocks = [Title("Patch request"), Field("Destination", DESTINATIONS[session.provider]),
-              Field("Model", _safe(session.model))]
+              Field("Model", _safe(session.model), data=True)]
     if not providers.get(session.provider).reports_model:
         blocks.append(Note("Codex does not report the effective model: the patch's model identity will be inconclusive.", "warn"))
     blocks += [Field("Repository", _safe(display_path(str(preparation.root)))),
@@ -323,7 +323,7 @@ def _create(session, arg: str, authorized: bool) -> None:
              *(Item(path) for path in plan.files),
              Line("The project will have its own Git repository with an initial commit."))
         if request:
-            emit(Field("Requested model", _safe(session.model)), Field("File to edit", plan.target),
+            emit(Field("Requested model", _safe(session.model), data=True), Field("File to edit", plan.target),
                  *(Field("New module in proposal", _safe(path)) for path in modules),
                  Field("Request size", f"{len(prompt.encode('utf-8')):,} UTF-8 bytes"))
             if session.effort:
@@ -455,7 +455,7 @@ def _inspect(session, arg: str) -> None:
     receipt = record["recibo_provedor"] or {}
     blocks = [*_patch_title(patch_id, record["estado"]), Field("Base commit", record["commit_base"])]
     if receipt.get("requested_model"):
-        blocks.append(Field("Requested model", _safe(receipt["requested_model"])))
+        blocks.append(Field("Requested model", _safe(receipt["requested_model"]), data=True))
     if receipt.get("requested_reasoning_effort"):
         blocks.append(Field("Requested effort", _safe(receipt["requested_reasoning_effort"])))
     if record["motivo"]:

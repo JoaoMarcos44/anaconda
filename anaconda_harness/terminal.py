@@ -146,7 +146,7 @@ class Session:
         return terminal_chat.preview_prompt(self, question, include_tokens=include_tokens)
 
     def confirm_sources(self, context: SourceContext | None) -> bool:
-        fields = Field("Chat destination", DESTINATIONS[self.provider]), Field("Model", _safe(self.model))
+        fields = Field("Chat destination", DESTINATIONS[self.provider]), Field("Model", _safe(self.model), data=True)
         if context is not None:
             terminal_chat.show_sources(self, context, fields)
             if self.chat.history:
@@ -423,7 +423,7 @@ class Session:
         else:
             providers.get(self.provider).require_audit()
             preview = self.repository_action("privacy", **settings)
-            blocks = [Line(""), Field("Destino", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model)),
+            blocks = [Line(""), Field("Destino", DESTINATIONS[self.provider]), Field("Modelo", _safe(self.model), data=True),
                       Field("Repositório", _path_label(self.repo)), Field("Histórico local", _path_label(self.data_dir)),
                       _program(self.blue)]
             if self.skill:
@@ -630,14 +630,14 @@ class Session:
                 emit(Note("Repository selection cancelled.", "warn"))
                 return None
         self.repository_choices = ()
-        parsed: tuple[str, str] | None
-        if self.choosing_model and line.isascii() and line.isdecimal():
-            # Reuse /model validation and chat transitions. Invalid numbers allow a retry.
-            parsed = ("/modelo", line)
-        else:
-            self.choosing_model = False
-            # `limpar tela` and `sair da conta` start as a command does and ask for something else.
-            parsed = None if " " in line and asked_actions.find(line) else parse_command(line)
+        choosing_model = self.choosing_model
+        self.choosing_model = False
+        if choosing_model and line.isascii() and line.isdecimal():
+            # A retry stays local even if another command closed the list.
+            line = self.failed_line = f"/model {line}"
+        parsed = None if " " in line and asked_actions.find(line) else parse_command(line)
+        if choosing_model and parsed and parsed[0] == "/modelo":
+            self.choosing_model = True
         line = terminal_chat.without_repetition(self, line) if parsed is None else line
         line = from_root(line, self.repo, question=True) if parsed is None else line
         if line and (parsed is None or parsed[0] != "/sair"):

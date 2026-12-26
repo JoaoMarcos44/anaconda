@@ -115,7 +115,7 @@ def ask(session, *, authorized: bool) -> None:
         settings = session.chat_settings()
         if not client_present(settings.provider):
             raise ValueError(client_missing(settings.provider))
-        emit(Field("Chat destination", DESTINATIONS[settings.provider]), Field("Model", safe_text(settings.model)),
+        emit(Field("Chat destination", DESTINATIONS[settings.provider]), Field("Model", safe_text(settings.model), data=True),
              Note("Private question. No chat history or Git sources. Only text outside [private]...[/private] goes to the provider.", "info"))
         question = prompt_privacy.without_private(read_hidden())
     finally:

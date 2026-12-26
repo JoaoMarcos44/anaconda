@@ -14,6 +14,7 @@ from review_ledger.models import LedgerError
 
 from . import lazy_re as re
 from .development_intent import _SUFFIXES
+from .i18n import tr
 from .question_usage import _folded
 from .review import DESTINATIONS
 from .terminal_views import _path_label
@@ -215,7 +216,8 @@ def _next_step(session, name: str, words: tuple[str, ...]) -> list | None:
         blocks = [Note(f"O histórico deste projeto fica na pasta {_path_label(session.data_dir)}.", "info")]
         return [*blocks, Line("Para apagar tudo, feche o console e apague essa pasta. Não há como recuperar as análises, os patches e as decisões.")] if name == "drop_history" else blocks
     if name == "who":
-        return [Note(f"As perguntas vão para {DESTINATIONS.get(session.provider, session.provider)}, modelo {session.model}. Use /modelo ou /provedor para trocar.", "info")]
+        message = tr("As perguntas vão para {0}, modelo {1}. Use /modelo ou /provedor para trocar.")
+        return [Note(message.format(DESTINATIONS.get(session.provider, session.provider), session.model), "info")]
     if name == "cd":
         return [Note(f"Use /repo {one} para abrir outro projeto ou /escopo {one} para escolher uma pasta deste.", "info")]
     if name == "language":

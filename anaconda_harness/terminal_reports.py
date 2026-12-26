@@ -216,7 +216,7 @@ def _excerpt_notes(result, one_shot=False):
 
 def _show_plan(result: dict, one_shot: bool = False) -> None:
     header = [Field(label, _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key]),
-                    data=key == "repository" or key == "scope" and result[key] != ".")
+                    data=key in {"repository", "model"} or key == "scope" and result[key] != ".")
               for key, label in (("repository", "Repositório"), ("commit", "Commit"),
                                  ("scope", "Escopo"), ("model", "Modelo"))]
     header.append(Field("Serviço do modelo", _MODEL_SERVICES.get(result["provider"], _safe(result["provider"]))))
