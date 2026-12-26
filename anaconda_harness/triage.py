@@ -14,7 +14,7 @@ from .ledger import save
 from .local_tools import _read_json, package_version
 from .privacy import privacy_flags
 from .slicing import parse_source, physical_lines
-from .snapshot import read_inventory
+from .snapshot import explicit_source, read_explicit, read_inventory
 from .static_rules import BY_ID, RULES, dispatch, inspect_tree, review_nodes
 from .validation import ochiai
 
@@ -43,7 +43,7 @@ class AstCache:
             return self.entries[oid], True
         try:
             tree = parse_source(source)
-        except (SyntaxError, RecursionError, ValueError):
+        except (SyntaxError, RecursionError, ValueError, MemoryError, OverflowError):
             tree = None
         self.entries[oid] = tree
         if len(self.entries) > self.capacity:
@@ -78,8 +78,10 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
     started = datetime.now(timezone.utc).isoformat()
     rules = [BY_ID[r] for r in dict.fromkeys(rule_ids)] if rule_ids else RULES
     by_node = dispatch(rules)
-    python = sorted(p for p in index.entries if p.casefold().endswith(".py"))
-    eligible = python if rule_ids else [path for path in index.entries if language_for(path)]
+    exact = explicit_source(index)
+    entries = {index.scope: exact} if exact else index.entries
+    python = sorted(p for p in entries if p.casefold().endswith(".py"))
+    eligible = python if rule_ids else [path for path in entries if language_for(path)]
     multilingual = len(eligible) != len(python) or any(label != "Python" for label in index.language_filter)
     spectrum, provenance = None, None
     priority = {}
@@ -91,11 +93,13 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
         for item in spectrum["ranking"]:
             priority[item["path"]] = max(priority.get(item["path"], 0), item["score"] or 0)
     targets = set(required)
-    order = _capture_order(index, eligible, targets, priority)
-    snap = read_inventory(index, order)
+    if exact and eligible:
+        snap = read_explicit(index, budget=budget)
+    else:
+        snap = read_inventory(index, _capture_order(index, eligible, targets, priority))
     skips = dict(snap.skipped)
     cache = cache if cache is not None else AstCache()
-    cache.begin((index.repo, index.scope, policy, profile.absolute()), {index.entries[p].oid for p in python})
+    cache.begin((index.repo, index.scope, policy, profile.absolute()), {entries[p].oid for p in python})
     sources, trees, goals, costs, weights = {}, {}, {}, {}, {}
     candidates = {}
     reused = 0
@@ -105,7 +109,7 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
             continue
         sources[path] = source
         if path.casefold().endswith(".py"):
-            tree, hit = cache.parse(index.entries[path].oid, source)
+            tree, hit = cache.parse(entries[path].oid, source)
             reused += hit
             trees[path] = tree
             if tree is None:
@@ -174,7 +178,7 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
                          **structure, "import_coverage": imports["coverage"]},
         "coverage": {"scanned": order, "submitted": [], "source_bytes": 0, "skipped": skips,
                      "analyzed_bytes": sum(costs[p] for p in chosen),
-                     "scanned_git_blobs": {p: index.entries[p].oid for p in order}},
+                     "scanned_git_blobs": {p: entries[p].oid for p in order}},
         "resource_usage": {"ast_parses": len(trees) - reused, "ast_cache_hits": reused, "provider_calls": 0},
         "cyclomatic_complexity": summarize_complexity(rule_paths, trees),
         "test_spectrum": spectrum, "test_results_sha256": provenance, "omitted_findings": omitted,

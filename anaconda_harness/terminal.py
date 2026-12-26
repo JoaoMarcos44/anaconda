@@ -491,7 +491,8 @@ class Session:
                        f"{_count(scanned, 'Python file', 'Python files')}.")
             if result.get("method") == "static_source":
                 summary = _safe(result["summary"])
-            blocks = [Spans((("title", summary),)), Spans((("", tr("Analysis ID") + ": "), ("accent", self.audit_id)))]
+            blocks = [Spans((("title", summary),))] if scanned else []
+            blocks.append(Spans((("", tr("Analysis ID") + ": "), ("accent", self.audit_id))))
             blocks += _batch_lines(result["coverage"])
             if result.get("method") == "static_source":
                 blocks += _forensic_blocks(result)
@@ -513,7 +514,8 @@ class Session:
                               ("accent", f"{_path_label(finding['path'])}:{finding['line']}  "),
                               ("", tr(_safe(finding["observation"])))), hang=2)
                        for finding in result["findings"]]
-            blocks += _closing(result, self.one_shot)
+            if scanned:
+                blocks += _closing(result, self.one_shot)
             emit(*blocks)
             return result, scope, values
 
@@ -564,6 +566,8 @@ class Session:
                 return {}
             if labels := result.get("forensics", {}).get("language_filter"):
                 index = index.for_languages(labels)
+            if scope in index.resolution_paths and result.get("read_count") == 1:
+                return {key: [scope] for key in ("privacy", "syntax_error") if result["coverage"]["skipped"].get(key)}
             scanned = set(result["coverage"]["scanned"])
             # The same capture as the analysis: a file outside it was not counted, so it is not named.
             files = read_inventory(index, _capture_order(index, list(filter(language_for, index.entries)), targets, {})).files

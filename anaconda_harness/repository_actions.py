@@ -26,7 +26,7 @@ from .reporting import compare_evidence, source_digests
 from .retrieval import search_index, search_locations
 from .review import DEFAULT_MODELS, ProviderError, TIMEOUT_SECONDS
 from .slicing import physical_lines
-from .snapshot import DEFAULT_REVIEW_BYTES, Inventory, _scope, inventory, read_inventory, repository_root
+from .snapshot import DEFAULT_REVIEW_BYTES, Inventory, _scope, explicit_source, inventory, read_explicit, read_inventory, repository_root
 from .triage import analyze
 from .workflow import prior_coverage, prior_git_blobs
 
@@ -198,7 +198,10 @@ def _stamp(request, context) -> None:
 
 def _analyze(request, context, ast_cache):
     case, index = context.case, context.index
-    review_bytes = request.review_bytes if request.review_bytes is not None else DEFAULT_REVIEW_BYTES
+    review_bytes = request.review_bytes
+    if review_bytes is None:
+        exact = explicit_source(index)
+        review_bytes = max(DEFAULT_REVIEW_BYTES, exact.size) if exact else DEFAULT_REVIEW_BYTES
     if case:
         allowance = case["budget_status"]["analyzed_bytes"]
         if allowance["limit"] is not None:
@@ -234,6 +237,8 @@ def _compare(request, context):
         from .hypothesis import composite_inventory
         index, _ = composite_inventory(request.repo, index, configs, request.profile, missing_ok=True)
     recorded = source_digests(original)
+    if explicit_source(index) and (recorded is None or index.scope in recorded):
+        return compare_evidence(original, read_explicit(index))
     paths = [p for p in index.entries if recorded is None or p in recorded]
     return compare_evidence(original, read_inventory(index, sorted(paths, key=lambda p: p not in cited)))
 

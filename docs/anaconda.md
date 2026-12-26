@@ -257,7 +257,9 @@ A leitura respeita a política e o escopo ativos. Arquivos com sinais de privaci
 detectados são retidos da visualização. Os filtros são heurísticos e não identificam
 todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novamente.
 
-`/ler` abre arquivos de até 1 MiB em páginas, sem enviar nada. `/fatiar` aceita até 768 KiB. A captura usada nas análises e no envio admite até 48 KiB por arquivo. Arquivos Markdown ficam fora do inventário de código, independentemente do tamanho. Na conversa, um arquivo excluído pelo tamanho continua contando para distinguir caminhos de mesmo nome. Quando a referência identifica esse arquivo, a pergunta usa um recorte ou uma visão geral dele. Aumentar o orçamento do prompt não altera o limite. Para análises de dependências em arquivos maiores, veja as condições de Python e Java abaixo.
+`/ler` abre arquivos de até 1 MiB em páginas, sem enviar nada. `/fatiar` aceita até 768 KiB. A captura de pastas e lotes admite até 48 KiB por arquivo. Para analisar localmente um arquivo de até 768 KiB, indique o caminho em `/analisar src/total.py`. O console ajusta o orçamento padrão ao tamanho do arquivo e respeita qualquer limite explícito ou saldo da investigação. `/comparar` confere o arquivo inteiro no commit.
+
+Arquivos Markdown ficam fora do inventário de código, independentemente do tamanho. Na conversa, um arquivo excluído pelo tamanho continua contando para distinguir caminhos de mesmo nome. Quando a referência identifica esse arquivo, a pergunta usa um recorte ou uma visão geral dele. Aumentar o orçamento do prompt não altera o limite. Para análises de dependências em arquivos maiores, veja as condições de Python e Java abaixo.
 
 Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura antes os arquivos de que ela trata. A procura lê localmente os arquivos permitidos pela política, até 20.000 arquivos e 64 MiB, e guarda só caminhos e contagens. Os limites do que é enviado não mudam, e a confirmação mostra a seleção como sempre.
 

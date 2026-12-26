@@ -873,6 +873,7 @@
  "Use --effort with a question, --console, create or implement.": "Use --effort com uma pergunta, --console, criar ou implementar.",
  "Use --language with --forensic, --search or --index.": "Use --linguagem com --forensic, --search ou --index.",
  "Use /analyze --batch=1 to go through all the files, one batch at a time.": "Use /analisar --lote=1 para percorrer todos os arquivos, um lote por vez.",
+ "Use /analyze PATH to inspect one file of up to 768 KiB locally.": "Use /analisar CAMINHO para examinar localmente um arquivo de até 768 KiB.",
  "Use /analyze to inspect the code or /scope PATH to select a folder.": "Use /analisar para examinar o código ou /escopo CAMINHO para escolher uma pasta.",
  "Use /budget BYTES with a whole number from 0 to 9223372036854775807.": "Use /orcamento BYTES com um número inteiro de 0 a 9223372036854775807.",
  "Use /budget preview TEXT.": "Use /orcamento prever TEXTO.",

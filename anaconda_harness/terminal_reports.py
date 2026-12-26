@@ -104,10 +104,15 @@ def _skipped_notes(result: dict, paths_by_reason: dict, one_shot: bool = False) 
 def _batch_hint(result: dict, one_shot: bool = False) -> list:
     """How to reach the files that one capture leaves out."""
     coverage = result["coverage"]
-    if coverage.get("source_batch") or not any(coverage.get("skipped", {}).get(reason) for reason in ("total_size", "file_limit")):
+    if coverage.get("source_batch"):
         return []
-    return [Line("Use anaconda analyze --batch=1 to go through all the files, one batch at a time." if one_shot
-                 else "Use /analyze --batch=1 to go through all the files, one batch at a time.", "muted")]
+    skipped, hints = coverage.get("skipped", {}), []
+    if any(skipped.get(reason) for reason in ("total_size", "file_limit")):
+        hints.append(Line("Use anaconda analyze --batch=1 to go through all the files, one batch at a time." if one_shot
+                          else "Use /analyze --batch=1 to go through all the files, one batch at a time.", "muted"))
+    if skipped.get("file_size") and result.get("scope"):
+        hints.append(Line(_cli("Use /analyze PATH to inspect one file of up to 768 KiB locally.", one_shot), "muted"))
+    return hints
 
 
 def _skipped_block(result: dict, paths_by_reason: dict, one_shot: bool = False) -> list:
@@ -550,7 +555,7 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
     planning = result["planning"]
     spent, budget = planning["spent_bytes"], planning["budget_bytes"]
     mixed = result.get("method") == "static_source"
-    blocks = [Title("Local analysis"), Field("Findings", len(result["findings"])),
+    blocks = [Title("Local analysis"), *([Field("Findings", len(result["findings"]))] if result["coverage"]["scanned"] else []),
               Field("Files examined" if mixed else "Python files", len(result["coverage"]["scanned"])),
               Field("Analysis ID", _safe(result["audit_id"])),
               Field("Analyzed size", f"{_amount(spent)} of {_amount(budget)}")]
@@ -569,6 +574,8 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
                                             f"{peak['complexity']} at {_path_label(peak['path'])}:{peak['line']} "
                                             f"({_safe(peak['name'])})"))
     blocks += _skipped_block(result, paths_by_reason or {}, one_shot) + _batch_hint(result, one_shot)
+    if empty is not None:
+        return blocks
     if result.get("omitted_findings"):
         blocks.append(Note(f"Findings omitted due to the report limit: {result['omitted_findings']}.", "warn"))
     if result["findings"]:

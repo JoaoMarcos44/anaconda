@@ -124,6 +124,8 @@ No console, use `/repo CAMINHO`, `/escopo src`, `/regras` e `/analisar 32000`. A
 
 A captura geral lê no máximo 32 arquivos, 48 KiB por arquivo e 96 KiB no lote. O filtro de linguagem atua antes da leitura. A análise prioriza os alvos e resultados Ochiai do mesmo commit, depois alterna as linguagens. Consultas `defs:` dão prioridade ao arquivo solicitado antes de alternar as linguagens. Arquivos com sinais de segredo e arquivos `.py` com erro de sintaxe são omitidos da análise local. O relatório contabiliza omissões de captura, orçamento e achados além do limite de 128. Cada citação conserva até 480 caracteres da linha original. As colunas no relatório e no SARIF contam caracteres Unicode a partir de 1.
 
+Para examinar um único arquivo maior, use `/analisar src/total.py` ou `anaconda --repo . --scope src/total.py --authorized --analyze`. A leitura local aceita até 768 KiB e ajusta o orçamento padrão apenas para esse caminho. Um valor de `--review-bytes` e o saldo de uma investigação continuam limitando a análise. A comparação usa o hash do conteúdo completo do arquivo no commit.
+
 ### Conferir o motivo do achado
 
 As regras ignoram o ramo que uma condição literal descarta e os operandos que um `and` ou `or` deixa de avaliar após um literal decisivo. Também ignoram o corpo de um `for` sobre uma lista, tupla, sequência de bytes, string ou dicionário literal vazio. Em compreensões, um filtro literalmente falso interrompe a análise das cláusulas seguintes e do resultado. O iterável e os filtros anteriores ainda podem gerar achados. Quando a decisão depende de um parâmetro ou de uma chamada, os dois caminhos continuam em revisão. O planejador usa os mesmos ramos para contar os tipos de regra possíveis. A análise continua sem executar as fontes.

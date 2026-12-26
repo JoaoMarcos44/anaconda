@@ -31,7 +31,7 @@ MAX_FILE_BYTES = 48 * 1024
 MAX_EXACT_PYTHON_BYTES = 64 * 1024
 MAX_EXACT_JAVA_BYTES = 96 * 1024
 MAX_TOTAL_BYTES = 96 * 1024
-# A larger file never goes whole. Up to this size its definitions are parsed, and one of them can be used alone.
+# A larger file never goes whole to a model. Local processing and bounded excerpts can read up to this size.
 MAX_EXCERPT_FILE_BYTES = 768 * 1024
 MAX_FILES = 32
 DEFAULT_REVIEW_BYTES = 32_000
@@ -666,8 +666,7 @@ def text_of(contents: bytes) -> tuple[str | None, str]:
 def scan(index: Inventory, entries: dict[str, Entry], deadline: float) -> Generator[tuple[str, bytes], None, None]:
     """Yield inventoried blobs in memory-bounded chunks, for a local lookup.
 
-    The capture limits decide which whole files a prompt may carry. A file found here still goes through
-    `read_inventory`, and one above the limit can only supply the lines of a definition.
+    The capture limits decide which whole files a prompt may carry. A file above them can supply only an excerpt.
     """
     yield from blobs(index.repo, entries, deadline)
 
@@ -714,6 +713,38 @@ def project_files(index: Inventory, names: frozenset[str], permits: Callable[[st
 def large_files(index: Inventory) -> dict[str, Entry]:
     """The files above the capture limit from which a part can go."""
     return {path: entry for path, entry in index.oversized.items() if path in index.size_limits and entry.size <= MAX_EXCERPT_FILE_BYTES}
+
+
+def explicit_source(index: Inventory) -> Entry | None:
+    """A single named, authorized source. Batches retain their own metadata and capture limits."""
+    path = index.scope
+    if index.source_batch is not None or not language_for(path):
+        return None
+    if path in index.entries:
+        return index.entries[path]
+    if path in index.size_limits and (entry := index.oversized.get(path)) and entry.size <= MAX_EXCERPT_FILE_BYTES:
+        return entry
+    return None
+
+
+def read_explicit(index: Inventory, *, budget: int | None = None) -> Snapshot:
+    """Read one named file locally, never as a whole-file submission. The callers apply privacy before use."""
+    path = index.scope
+    entry = explicit_source(index)
+    if entry is None:
+        return read_inventory(index, [])
+    skipped = Counter(index.skipped)
+    if path not in index.entries:
+        skipped.subtract({"file_size": 1})
+    if budget is not None and entry.size > budget:
+        skipped["review_budget"] += 1
+        return Snapshot(index.repo, index.commit, path, {}, dict(+skipped))
+    if path in index.entries:
+        return read_inventory(index, [path])
+    text, reason = oversized_text(index, path, MAX_EXCERPT_FILE_BYTES)
+    if text is None:
+        skipped[reason] += 1
+    return Snapshot(index.repo, index.commit, path, {path: text} if text is not None else {}, dict(+skipped))
 
 
 def oversized_text(index: Inventory, path: str, limit: int) -> tuple[str | None, str]:
