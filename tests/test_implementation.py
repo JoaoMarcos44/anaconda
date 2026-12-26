@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 import sqlite3
 import stat
 import subprocess
@@ -760,25 +761,24 @@ def test_put_back_restores_permissions_even_if_the_original_bytes_are_already_ba
     kept = Kept(tmp_path, [path.name], [])
     try:
         path.write_bytes(contents)
-        path.chmod(stat.S_IREAD)
+        os.chmod(path, stat.S_IREAD)
         assert stat.S_IMODE(path.stat().st_mode) != before
         assert kept.put_back() == []
         assert stat.S_IMODE(path.stat().st_mode) == before
         assert path.read_bytes() == b"antes\r\n"
     finally:
-        path.chmod(before)
+        os.chmod(path, before)
 
 
 def test_a_retry_after_interrupted_chmod_finishes_restoring_a_read_only_file(tmp_path, monkeypatch):
     path = tmp_path / "a.py"
     path.write_bytes(b"antes\n")
     writable = stat.S_IMODE(path.stat().st_mode)
-    path.chmod(stat.S_IREAD)
+    os.chmod(path, stat.S_IREAD)
     before = stat.S_IMODE(path.stat().st_mode)
     kept = Kept(tmp_path, [path.name], [])
-    path.chmod(writable)
+    os.chmod(path, writable)
     path.unlink()
-    chmod = type(path).chmod
     attempts = []
 
     def interrupt_once(file, mode, **options):
@@ -786,16 +786,16 @@ def test_a_retry_after_interrupted_chmod_finishes_restoring_a_read_only_file(tmp
             attempts.append(file.read_bytes())
             if len(attempts) == 1:
                 raise KeyboardInterrupt
-        return chmod(file, mode, **options)
+        return os.chmod(file, mode, **options)
 
     try:
         with monkeypatch.context() as patched:
-            patched.setattr(type(path), "chmod", interrupt_once)
+            patched.setattr(kept_files, "chmod", interrupt_once)
             assert kept.put_back() == []
         assert attempts == [b"antes\n", b"antes\n"]
         assert stat.S_IMODE(path.stat().st_mode) == before
     finally:
-        path.chmod(writable)
+        os.chmod(path, writable)
 
 
 def test_a_write_that_arrives_late_on_windows_is_undone(tmp_path, monkeypatch):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 import os
+from os import chmod
 from pathlib import Path
 import stat
 import time
@@ -54,11 +55,13 @@ def _write(path: Path, before: _File) -> None:
         # A retry may find the right bytes but the wrong permissions. A file
         # that was writable may also have become read-only during the patch.
         if mode != before.mode and (same or before.mode & stat.S_IWUSR):
-            path.chmod(before.mode)
+            # Use the Windows default for following links. Path.chmod forces
+            # a handle-based update that can fail on a read-only file.
+            chmod(path, before.mode)
         if same:
             return
     path.write_bytes(before.contents)
-    path.chmod(before.mode)
+    chmod(path, before.mode)
 
 
 def _tried(path: Path, action) -> bool:
