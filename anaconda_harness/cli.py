@@ -9,7 +9,7 @@ from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import cli_views, providers, repository_actions, sarif, source_offer, theme
+from . import asked_actions, cli_views, providers, repository_actions, sarif, source_offer, theme
 from .claims import claim_graph
 from .commands import parse_command
 from .conversation import ChatSettings, Conversation, GitScope
@@ -200,7 +200,7 @@ def _run(argv, *, ast_cache, on_json) -> int:
         positional = " ".join(args.words) if args.words else None
         if args.prompt is not None and positional is not None:
             raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
-        command = parse_command(positional) if positional is not None else None
+        command = parse_command(positional) if positional is not None and not (" " in positional and asked_actions.in_shell(positional)) else None
         if positional is not None and request_intent(positional, command):
             command = ("_development", positional)
         if args.batch is not None:
@@ -230,6 +230,8 @@ def _run(argv, *, ast_cache, on_json) -> int:
             raise ValueError("--lente e --lentes-auto se aplicam a --plan, --privacy ou à auditoria "
                              "com --repo, --scope e --authorized. No console, use /lentes e /investigar.")
         question = args.prompt if args.prompt is not None else (None if command else positional)
+        if command is None and args.prompt is None and positional and asked_actions.in_shell(positional):
+            question, command = None, ("_action", positional)  # `anaconda rode os testes`: the next step, and nothing to send
         if command and command[0] == "/implementar" and args.target:
             args.alvo = [*(args.alvo or ()), *args.target]
             args.target = None

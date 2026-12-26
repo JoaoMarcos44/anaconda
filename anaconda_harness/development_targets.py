@@ -31,7 +31,7 @@ class Selection:
 
 
 _IGNORE = """
-add adjust adicione ajuste altere aplique apply arquivo arquivos atualize bug busque change code
+add adjust adicione ajuste altere existe existem exist exists aplique apply arquivo arquivos atualize bug busque change code
 conserte corrija corrigir could create crie defeito develop edit edite encontre error explore feature
 files find fix implement implementa implementar implemente improve inspect issue local locate lookup
 melhorar melhore modify objetivo please preview previa procure project projeto refactor refatore related

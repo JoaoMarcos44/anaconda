@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    changes_context, chat_context, chat_history, dependency_context, document_context, error_places, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, privacy, project_context,
+    asked_actions, changes_context, chat_context, chat_history, dependency_context, document_context, error_places, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, privacy, project_context,
     providers, question_focus, scope_lookup, snapshot as snapshots, type_context, value_lines, word_context,
 )
 from .chat_prompt import Prompt, PromptPreview, _messages, _within_confirmed as _within_confirmed, source_budget
@@ -544,6 +544,7 @@ class Conversation:
         typed, in_scope = question, partial(_in_scope, revision)
         if revision and revision.line is None:
             question = error_places.marked(question, lambda: _index(revision), lambda: revision)
+            question = asked_actions.without_new_file(question, lambda: _index(revision).resolution_paths)
         question = separate_scripts(quote_paths(question, in_scope), in_scope)
         about, last_subject, declared = None, self.subject, lambda name: plain_names.declared(_index(revision), name)
         if revision and revision.line is None:
