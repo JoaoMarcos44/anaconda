@@ -105,5 +105,8 @@ class ProtectedSession(PromptSession[str]):
         self.masked = mask
         self._partial_entry = len(text) if mask and not locked and unfinished_entry(text) else 0
         self.discard = True
+        # A recording can contain only the value, ready to replay after Ctrl+U removes the label.
+        self.app.emacs_state.reset()
+        self.app.emacs_state.macro = None
         buffer.history = DummyHistory() if mask else self.history
         buffer.reset(document=buffer.document)  # forget undo and redo for the previous text

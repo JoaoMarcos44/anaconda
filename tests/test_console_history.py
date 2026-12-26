@@ -42,3 +42,42 @@ def test_a_failed_question_is_not_in_the_commands():
     history.bring_back("segredo do projeto?")
     history.append_string("/ler a.py")
     assert history.get_strings() == ["/ler a.py", "segredo do projeto?"] and "segredo" not in repr(history._commands)
+
+
+@pytest.mark.parametrize("label_first", [True, False])
+@pytest.mark.parametrize("paste", [True, False])
+@pytest.mark.parametrize("clear", ["\x15", "\x03"])  # Ctrl+U or Ctrl+C
+def test_keyboard_macro_cannot_replay_a_value_without_its_label(label_first, paste, clear):
+    from io import StringIO
+    from uuid import uuid4
+
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.input.defaults import create_pipe_input
+    from prompt_toolkit.output.vt100 import Vt100_Output
+
+    from anaconda_harness import console_ui, terminal
+
+    marker = uuid4().hex
+    value = "\x1b[200~" + marker + "\x1b[201~" if paste else marker
+    screen = StringIO()
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe,
+                                   output=Vt100_Output(screen, lambda: Size(rows=23, columns=90)))
+        # Record only the value. Type the label before recording or insert it after recording has stopped.
+        macro = "\x18(" + value + "\x18)"
+        line = "senha=" + macro if label_first else macro + "\x01senha=\x05"
+        pipe.send_text(line + clear + "\x18enext\r")
+        assert ui.read("repo", ".", "model") == "next"
+        assert marker[:8] not in screen.getvalue()
+        assert ui._session.history.get_strings() == []
+
+
+def test_macro_still_works_for_an_ordinary_command():
+    from prompt_toolkit.input.defaults import create_pipe_input
+
+    from anaconda_harness import console_ui, terminal
+
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=DummyOutput())
+        pipe.send_text("\x18(/help\x18)\x15\x18e\r")
+        assert ui.read("repo", ".", "model") == "/help"
