@@ -52,10 +52,23 @@ def reader_left() -> bool:
 
 
 def main() -> int:
+    return run_cli(_run)
+
+
+def io_error(exc: OSError) -> int:
+    """Use the same exit status and message for buffered and direct output failures."""
+    if isinstance(exc, BrokenPipeError) and reader_left():
+        return PIPE_CLOSED
+    from .display import human_error, safe_text
+    print(f"ANACONDA: {human_error(safe_text(exc), console=False)}", file=sys.stderr)
+    return 1
+
+
+def run_cli(command) -> int:
     code = 0
     try:
         try:
-            code = _run()
+            code = command()
         except SystemExit as exc:
             # argparse exits directly after writing help. It can still be buffered.
             if exc.code not in (None, 0):
@@ -66,11 +79,8 @@ def main() -> int:
             raise
         return PIPE_CLOSED
     except OSError as exc:
-        from .display import human_error, safe_text
         _discard_output()
-        if not code:
-            print(f"ANACONDA: {human_error(safe_text(exc), console=False)}", file=sys.stderr)
-        return code or 1
+        return code or io_error(exc)
     except KeyboardInterrupt:  # while the program still starts, or in a command that does not report it
         from .i18n import tr
         print(tr("ANACONDA: comando interrompido."), file=sys.stderr)

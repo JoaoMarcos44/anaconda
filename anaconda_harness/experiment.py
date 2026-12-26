@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 from datetime import datetime, timezone
 import json
 import os
@@ -403,7 +402,17 @@ def run(design, folder, journal, limit, *, transport=submit):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(
+    if argv is not None:
+        return _main(argv)
+    from .launcher import replace_what_the_encoding_lacks, run_cli, utf8_for_msys
+    utf8_for_msys()
+    replace_what_the_encoding_lacks(sys.stdout)
+    return run_cli(_main)
+
+
+def _main(argv=None):
+    from .cli_help import PlainParser
+    parser = PlainParser(
         description="Experimentos do ANACONDA com contratos sintéticos versionados."
     )
     sub = parser.add_subparsers(dest="operation", required=True)
@@ -497,7 +506,10 @@ def main(argv=None):
                     value = run(value, Path(tmp), args.output, args.max_calls)
         print(json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False))
         return int(args.operation == "run" and value["state"].startswith("stopped_"))
-    except (LedgerError, ValueError, OSError, RuntimeError) as exc:
+    except OSError as exc:
+        from .launcher import io_error
+        return io_error(exc)
+    except (LedgerError, ValueError, RuntimeError) as exc:
         print(f"ANACONDA: {exc}", file=sys.stderr)
         return 1
 

@@ -2,7 +2,6 @@
 remain VALIDADO until a person applies them."""
 from __future__ import annotations
 
-import argparse
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -817,7 +816,8 @@ def implementation_default(provider: str) -> str:
 
 
 def main_cli(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="anaconda rsi", description=tr("Preview and review changes to ANACONDA under a fixed budget."))
+    from .cli_help import PlainParser
+    parser = PlainParser(prog="anaconda rsi", description=tr("Preview and review changes to ANACONDA under a fixed budget."))
     sub = parser.add_subparsers(dest="action", required=True)
     status = sub.add_parser("status", help=tr("verify the local journal and show recent entries"))
     status.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
@@ -846,6 +846,9 @@ def main_cli(argv: Sequence[str]) -> int:
     args = parser.parse_args(list(argv))
     try:
         return _status(args) if args.action == "status" else _cycle(args)
-    except (ValueError, OSError, RuntimeError, LedgerError) as exc:
+    except OSError as exc:
+        from .launcher import io_error
+        return io_error(exc)
+    except (ValueError, RuntimeError, LedgerError) as exc:
         say(f"Error: {safe_text(tr(str(exc)))}", file=sys.stderr)
         return 1

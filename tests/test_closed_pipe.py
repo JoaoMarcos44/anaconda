@@ -9,13 +9,13 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Windows reports
 _RUN = [sys.executable, "-c", "import sys; from anaconda_harness.launcher import main; sys.exit(main())"]
 
 
-def run(tmp_path, *args):
+def run(tmp_path, *args, program=_RUN, unbuffered="0"):
     """The command with a standard output that nobody reads."""
     reader, writer = os.pipe()
     os.close(reader)
-    env = {**os.environ, "ANACONDA_HOME": str(tmp_path / "perfil"), "ANACONDA_LANG": "source"}
+    env = {**os.environ, "ANACONDA_HOME": str(tmp_path / "perfil"), "ANACONDA_LANG": "source", "PYTHONUNBUFFERED": unbuffered}
     try:
-        return subprocess.run([*_RUN, *args], stdout=writer, stderr=subprocess.PIPE, text=True, cwd=tmp_path, env=env, timeout=60)
+        return subprocess.run([*program, *args], stdout=writer, stderr=subprocess.PIPE, text=True, cwd=tmp_path, env=env, timeout=60)
     finally:
         os.close(writer)
 
@@ -39,3 +39,26 @@ def test_a_full_disk_is_not_a_closed_pipe(tmp_path, argument, unbuffered):
     with open("/dev/full", "w") as full:
         done = subprocess.run([*_RUN, argument], stdout=full, stderr=subprocess.PIPE, text=True, cwd=tmp_path, env=env, timeout=60)
     assert (done.returncode, done.stderr.strip()) == (1, "ANACONDA: The disk is full.")
+
+
+_EXPERIMENT = [sys.executable, "-m", "anaconda_harness.experiment"]
+
+
+@pytest.mark.parametrize("program, args", [
+    (_RUN, ["rsi", "--help"]),
+    (_RUN, ["rsi", "cycle", "--help"]),
+    (_RUN, ["rsi", "status", "--format", "json"]),
+    (_EXPERIMENT, ["--help"]),
+    (_EXPERIMENT, ["context-check", "--list-pairs"]),
+    (_EXPERIMENT, ["purple-team", "--suite", "all", "--list", "--format", "text"]),
+])
+@pytest.mark.parametrize("unbuffered", ["0", "1"])
+def test_subcommands_report_failed_output_before_python_shutdown(tmp_path, program, args, unbuffered):
+    done = run(tmp_path, *args, program=program, unbuffered=unbuffered)
+    assert (done.returncode, done.stderr) == (141, "")
+    if os.path.exists("/dev/full"):
+        env = {**os.environ, "ANACONDA_LANG": "source", "PYTHONUNBUFFERED": unbuffered}
+        with open("/dev/full", "w") as full:
+            done = subprocess.run([*program, *args], stdout=full, stderr=subprocess.PIPE, text=True,
+                                  cwd=tmp_path, env=env, timeout=60)
+        assert (done.returncode, done.stderr.strip()) == (1, "ANACONDA: The disk is full.")

@@ -80,6 +80,14 @@ class _Formatter(argparse.HelpFormatter):
         return tr(super()._expand_help(action))
 
 
+class PlainParser(argparse.ArgumentParser):
+    """Keep argparse's formatting, but propagate failed writes of help to the launcher."""
+
+    def print_help(self, file=None):
+        # ArgumentParser._print_message silently ignores OSError, including ENOSPC.
+        (sys.stdout if file is None else file).write(self.format_help())
+
+
 class Parser(argparse.ArgumentParser):
     """ArgumentParser with the ANACONDA help layout and error format."""
 
