@@ -351,13 +351,18 @@ class _DeadlineReached(Exception):
 _TIME_LEFT: ContextVar[Callable[[], float]] = ContextVar("rsi_time_left", default=lambda: math.inf)
 
 
+def _check_deadline(value):
+    if value is not None and (type(value) not in (int, float) or not -sys.float_info.max <= value <= sys.float_info.max):
+        raise ValueError("O prazo absoluto do ciclo deve ser finito.")
+
+
 @contextmanager
 def _cycle_time(seconds, clock, deadline):
+    _check_deadline(deadline)
     end = clock() + seconds
     if deadline is not None:
-        if not math.isfinite(deadline):
-            raise ValueError("O prazo absoluto do ciclo deve ser finito.")
         end = min(end, deadline)
+    _check_deadline(end)
     token = _TIME_LEFT.set(lambda: end - clock())
     try:
         yield
@@ -624,7 +629,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     stop = _stop(budget, len(cycles), tokens, cost, reserve, reserve_cost)
                     if stop is not None:
                         break
-                    generate = partial(generate_patch.send, plan)
+                    # Translate the remaining cycle budget to the clients' monotonic clock for this call only.
+                    generate = partial(generate_patch.send, plan, time.monotonic() + _remaining())
                 else:
                     generate = partial(generate_patch, request)
                 with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request)) as patch_id:
@@ -676,13 +682,13 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
 class _ImplementationGenerator:
     """Allow a cycle to check the exact preparation without building the prompt twice."""
     prepare: Callable[[str], implementation.Preparation]
-    send: Callable[[implementation.Preparation], Proposal]
+    send: Callable[[implementation.Preparation, float | None], Proposal]
     max_output: int
     usd_per_mtok: float
     provider: str
 
     def __call__(self, request: str) -> Proposal:
-        return self.send(self.prepare(request))
+        return self.send(self.prepare(request), None)
 
 
 def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider: str, model: str,
@@ -695,9 +701,7 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
     expected_targets = tuple(expected_targets) if expected_targets is not None else target_paths
     if effort is not None and deadline is None:
         raise ValueError("Um esforço explícito exige prazo absoluto finito.")
-    if deadline is not None and (not isinstance(deadline, (int, float)) or isinstance(deadline, bool)
-                                 or not -float("inf") < deadline < float("inf")):
-        raise ValueError("O prazo absoluto do ciclo deve ser finito.")
+    _check_deadline(deadline)
 
     def prepare(request: str) -> implementation.Preparation:
         if deadline is not None and time.monotonic() >= deadline:
@@ -709,11 +713,14 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
             raise ValueError("Os alvos mudaram desde a estimativa. Repita o pedido.")
         return preparation
 
-    def send(preparation: implementation.Preparation) -> Proposal:
-        if deadline is not None:
-            if time.monotonic() >= deadline:
+    def send(preparation: implementation.Preparation, cycle_deadline: float | None) -> Proposal:
+        limit = deadline
+        if cycle_deadline is not None:
+            limit = cycle_deadline if deadline is None else min(deadline, cycle_deadline)
+        if limit is not None:
+            if time.monotonic() >= limit:
                 raise ValueError("O prazo do ciclo esgotou antes do envio.")
-            reply = implementation.send(preparation.prompt, provider, model, blue, effort=effort, deadline=deadline)
+            reply = implementation.send(preparation.prompt, provider, model, blue, effort=effort, deadline=limit)
         else:
             reply = implementation.send(preparation.prompt, provider, model, blue)
         tokens, cost, source = spending(reply, provider, usd_per_mtok,

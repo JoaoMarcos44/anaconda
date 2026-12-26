@@ -151,6 +151,8 @@ Se o cliente falhar ou a geração for interrompida, a entrada `abortado` soma a
 
 O prazo começa na confirmação inicial. A preparação, a avaliação da base, o pedido ao provedor, a revisão do diff e os testes compartilham esse tempo. A suíte e o avaliador recebem o menor valor entre seus limites individuais e o tempo restante. O terminal deixa você terminar a resposta à revisão. Se o prazo já passou, a aprovação não inicia os testes. A limpeza das cópias de trabalho e a gravação do diário ainda podem levar alguns segundos.
 
+Na API Python, ao usar `implementation_generator` com `execute_cycle`, o cliente recebe o tempo restante do ciclo mesmo que o gerador tenha sido criado sem prazo. Se o gerador já tiver um prazo mais curto, ele prevalece. Quem fornece uma função de geração própria precisa fazer a função respeitar o limite de tempo.
+
 Se faltar tempo para medir a base, o diário termina com zero ciclos. Se uma resposta já chegou, seu consumo entra no total e uma proposta que ficou sem validação completa recebe `REJEITADO`.
 
 O campo `parada` da entrada `fim` traz um destes motivos, conferidos nesta ordem:

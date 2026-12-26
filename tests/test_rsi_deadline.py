@@ -1,4 +1,5 @@
 """The budget covers human review and local checks as well as generation."""
+from contextvars import copy_context
 import json
 import sys
 from types import SimpleNamespace
@@ -7,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from anaconda_harness import i18n, ledger, rsi
+from anaconda_harness.provenance import Reply
 from tests.test_rsi import Fakes, args_cycle, call, diff_level, environment, journal
 
 
@@ -150,6 +152,55 @@ def test_earlier_confirmation_deadline_is_not_reset_on_entry(environment, monkey
     report = run(environment, fake, [200.0], lambda *_: True, duration=3600)
     assert times == [rsi.SUITE_TIMEOUT_S, rsi.SUITE_TIMEOUT_S]
     assert report.stop == "max_ciclos" and all(c.reasons == (rsi.SUITE_FAILED,) for c in report.cycles)
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude-code"])
+@pytest.mark.parametrize("cycle_end,generator_end,expected", [
+    (None, None, 1060.0), (None, 1100.0, 1060.0), (146.0, None, 1046.0),
+    (146.0, 1100.0, 1046.0), (146.0, 1035.0, 1035.0),
+])
+def test_direct_cycle_passes_the_shortest_remaining_deadline_to_the_client(
+        environment, monkeypatch, provider, cycle_end, generator_end, expected):
+    repo, dev, profile = environment
+    now = [100.0]
+    # The injected cycle clock and the official clients' monotonic clock can have different origins.
+    monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: 900.0 + now[0]))
+    contexts = []
+
+    def prepare(*args, **kwargs):
+        now[0] += 5.0
+        return SimpleNamespace(prompt="local", estimated_tokens=20)
+
+    def send(*args, **kwargs):
+        contexts.append(copy_context())
+        now[0] += 7.0
+        return Reply("no patch")
+
+    client = Mock(side_effect=send)
+    monkeypatch.setattr(rsi.implementation, "prepare", prepare)
+    monkeypatch.setattr(rsi.implementation, "send", client)
+    generate = rsi.implementation_generator(repo, ".", profile, provider=provider, model="fixture",
+                                             max_output=10, deadline=generator_end)
+    report = rsi.execute_cycle(repo, dev, generate_patch=generate, evaluate=Fakes().evaluate,
+                               approve_patch=lambda *_: False, budget=rsi.Budget(2, 500, 1, 60),
+                               data_dir=profile, clock=lambda: now[0], deadline=cycle_end)
+    assert [call.kwargs.get("deadline") for call in client.call_args_list] == [expected, expected]
+    assert report.stop == "max_ciclos"
+    # Reusing the generator outside the cycle does not carry over the cycle's deadline.
+    generate("separate request")
+    assert client.call_args.kwargs.get("deadline") == generator_end
+    if generator_end is None:
+        now[0] = 200.0
+        contexts[0].run(generate, "separate request from a copied context")
+        assert client.call_args.kwargs.get("deadline") is None
+
+
+@pytest.mark.parametrize("deadline", [True, "60", float("nan"), float("inf"), pytest.param(10**400, id="overflow")])
+def test_bad_absolute_deadline_is_rejected_before_opening_the_journal(tmp_path, deadline):
+    with pytest.raises(ValueError, match="prazo"):
+        rsi.execute_cycle(tmp_path, tmp_path, generate_patch=None, evaluate=None, approve_patch=None,
+                          budget=rsi.Budget(1, 1000, 1.0, 60), data_dir=tmp_path, deadline=deadline)
+    assert not rsi.journal_path(tmp_path).exists()
 
 
 def test_a_timeout_never_hides_a_changed_evaluator(environment, monkeypatch):
