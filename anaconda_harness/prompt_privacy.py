@@ -90,8 +90,10 @@ _NUMERIC = re.compile(r"\b(?:ag[eê]ncia|nit|pis|pasep)" + _ASSIGN + r"(?=\d)", 
 _BARE_VALUE = re.compile(
     r"\b(?:senha|password|(?:auth|access|refresh) token|basic)\s+(?=\d{4}|(?=\S{12})\S{0,63}\d)", re.I)
 _BEARER = re.compile(r"\bbearer\s+(?!tokens?\b(?:[?.!](?:\s|$)|$))", re.I)
+# Treat even an overlong local part as private. Start once per run of possible mailbox characters.
+_MAIL_CHAR = r"[\w.!#$%&'*+=?^_\x60{|}~-]"
 _EMAIL = re.compile(
-    r"(?<![\w.+-])[\w.!#$%&'*+=?^_\x60{|}~-]{1,64}@(?P<domain>[\w-]{1,63}(?:\.[\w-]{1,63}){0,10}\.[a-z]{2,63})\b", re.I)
+    rf"(?<!{_MAIL_CHAR}){_MAIL_CHAR}++@" + r"(?P<domain>[\w-]{1,63}(?:\.[\w-]{1,63}){0,10}\.[a-z]{2,63})\b", re.I)
 _SELECTOR = re.compile(r"\b(?:defs|callers|calls|imports):[\w.$:#?!*-]{0,128}$", re.I)
 _URL_LOGIN = re.compile(r"://[^/\s?#@]+@")
 _NUMBERS = re.compile(

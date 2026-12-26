@@ -137,10 +137,26 @@ def test_an_example_or_a_short_value_can_still_be_sensitive(text):
     assert prompt_privacy.sensitive(text)
 
 
+@pytest.mark.parametrize("size", [64, 65, 78, 126, 257, 8_192])
+def test_long_contact_is_not_a_path_or_a_repeatable_command(size, marker, tmp_path, client):
+    local = marker.ljust(size, "z")
+    text = "/read " + local + "@sub.example.invalid"
+    history = CommandHistory()
+    history.append_string(text)
+    assert not history.bring_back(text) and not history.get_strings()
+    state = terminal.Session(repo=tmp_path, data_dir=tmp_path)
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        state.execute(text)
+    assert not state.failed_line and not list(tmp_path.iterdir())
+    client.assert_not_called()
+    prompt_privacy.check("/search callers:" + local + "@shop.py")
+    prompt_privacy.check("/read src/" + local + "@shop.py")
+
+
 def test_long_pastes_are_fully_checked_without_retrying_every_possible_url_start():
     # Measure this thread only. Other tests and process startup do not count against the bound.
     started = time.thread_time()
-    for prefix in ("a1+" * 18_000 + "://host/@ref", "a:" * 12_000 + "@other(host)"):
+    for prefix in ("a1+" * 18_000 + "://host/@ref", "a:" * 12_000 + "@other(host)", "!" * 30_000 + "@other(host)"):
         assert not prompt_privacy.sensitive_entry(prefix)
         assert prompt_privacy.sensitive_entry(prefix + " db:synthetic@tcp(local)")
         assert prompt_privacy.sensitive_entry(prefix + " postgres://a:synthetic@host")
