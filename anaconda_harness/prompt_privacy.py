@@ -36,6 +36,7 @@ _EXTRA = frozenset({
     "authcode", "authheader", "authenticationcode", "mfacode", "2facode", "secretcode", "codigodeautenticacao",
     "cnh", "fone", "cel", "whatsapp", "datadenascimento", "nomecompleto", "nomedamae", "titulodeeleitor",
     "tokenpessoal", "chavepessoal", "credencialdeacesso", "pindeacesso", "telefoneresidencial",
+    "fullname", "phonenumber", "dateofbirth",
     "matricula", "enderecoresidencial", "senhatemporaria", "senhaprovisoria", "chavedeseguranca", "tokendesessao",
 })
 _ACCOUNT = (
@@ -145,6 +146,8 @@ def unfinished_entry(text: str) -> bool:
     """Allow the operator to finish typing a question or a mask. Never retain a copy of the text."""
     text = _normalized(text)
     start = max(0, len(text) - 192)
+    if "\t" in text[start:] and MASK.startswith(text.rsplit("\t", 1)[1].lstrip(" \"'\x60").lower()):
+        return True
     if "|" in text:
         for row in _TABLE.finditer(text, start):
             value = row[2].strip()
@@ -183,7 +186,136 @@ def _private_arguments(text: str, entry: bool) -> bool:
     return bool(match and (entry or match["slash"]) and _unaccented(match["name"]).casefold() in {"private", "privado"})
 
 
+_COLUMN = re.compile(r"[\w$][\w$ .-]{0,127}(?:\([^()\r\n]{1,64}\))?")
+_DIVIDER = re.compile(r":?-+:?")
+# Do not interpret source statements such as "token, count = parse(s)" as column names.
+_STATEMENT = re.compile(
+    r"\s*(?:from\s+\S+\s+import\s+|(?:async\s+)?def\s+\w+\s*\(|[\w.]+\([^)\r\n]*[,|;]"
+    r"|\w+\s+\|=\s+|\w+(?:\s*,\s*\w+)*\s*=\s*(?:[\w.]+\(|[({\[]|\w+,\s*\d+\b))"
+)
+# Only exact captions can disambiguate a pasted row. A value can itself end with "token".
+_CAPTIONS = _EXTRA | frozenset({
+    "password", "passwd", "senha", "token", "apikey", "secret", "passphrase", "clientsecret",
+    "accesstoken", "chaveapi", "chavedaapi", "credencial", "dbpassword", "googleapikey",
+    "openaiapikey", "anthropicapikey", "githubtoken", "awssecretaccesskey",
+    "id", "host", "user", "username", "usuario", "login", "name", "nome", "account", "conta", "email",
+    "service", "servico", "site", "role", "perfil", "environment", "ambiente", "status", "url",
+})
+
+
+def _column_name(cell: str) -> str:
+    cell = cell.strip()
+    if cell.startswith("/") and cell.partition(" ")[0][1:].isalpha():
+        cell = cell.partition(" ")[2].lstrip()
+    name = cell.strip("\"'\x60").removesuffix("*").rstrip()
+    return "".join(name.split()) if _COLUMN.fullmatch(name) else ""
+
+
+def _sensitive_column(name: str) -> bool:
+    # Notes like "CPF (titular)" can identify a column. Never exempt the note itself as a caption.
+    base = name.partition("(")[0]
+    return bool(base and (_field_name(base) or base.casefold() in {"email", "e-mail", "emailaddress"}))
+
+
+def _field_suffix(cell: str) -> bool:
+    # The first cell can follow a command, several options or a short introduction.
+    words = cell[-256:].replace("=", " ").replace(":", " ").rsplit(None, 4)
+    return any(_sensitive_column(_column_name(" ".join(words[-count:]))) for count in range(1, min(len(words), 4) + 1))
+
+
+def ends_in_field(text: str) -> bool:
+    """A pending Tab after this cell may be a data separator rather than completion."""
+    tail = _normalized(text[-256:])
+    return _field_suffix(tail.rsplit("\n", 1)[-1].rsplit("\r", 1)[-1].rsplit("\t", 1)[-1])
+
+
+def _caption(name: str) -> bool:
+    return _unaccented(name).casefold().replace("_", "").replace("-", "") in _CAPTIONS
+
+
+def _mask_headings(lines, sep, header, row) -> bool:
+    # A second caption beside "password" looks like a value. Only relax that check
+    # when every sensitive column has a complete mask underneath it.
+    number, width, labels = header
+    if len(row) != width or not all(_HIDDEN.fullmatch(row[i].strip()) for i in labels):
+        return False
+    parts = lines[number].split(sep)
+    if len(parts) != width:
+        return False
+    for i in labels:
+        parts[i] = MASK
+    lines[number] = sep.join(parts).rstrip("\r\n") + "\n"
+    return True
+
+
+def _table_exposed(lines, sep, rows) -> bool:
+    columns, pipe_columns = set(), set()
+    header = None
+    pair = divider = False
+    for row in rows:
+        if not row:
+            continue
+        if divider:
+            cells = [cell.strip() for cell in row if cell.strip()]
+            if len(cells) >= 2 and all(_DIVIDER.fullmatch(cell) for cell in cells):
+                divider = False
+                continue
+        # Also align Markdown columns from the right. A command or an optional pipe
+        # before the header should not move a password column out of the data rows.
+        end = len(row) - int(not row[-1].strip())
+        for i, cell in enumerate(row):
+            labelled = i in columns or end >= 2 and i - end in pipe_columns
+            if labelled and cell.strip() and not _HIDDEN.fullmatch(cell.strip()):
+                return True
+        if header and _mask_headings(lines, sep, header, row):
+            pair = False
+        if pair:
+            return True
+        header, divider = None, False
+        if len(row) < 2 or sep != "\t" and _STATEMENT.match(lines[rows.line_num - 1]):
+            continue
+        names = [_column_name(cell) for cell in row]
+        labels = {i for i, name in enumerate(names) if _sensitive_column(name)}
+        if 0 not in labels and _field_suffix(row[0]):
+            labels.add(0)
+        if not labels:
+            continue
+        columns.update(labels)
+        if sep == "|":
+            pipe_columns.update(i - end for i in labels)
+            divider = True
+        if sep == "\t":
+            pair = any(i + 1 < len(row) and row[i + 1].strip() and not _HIDDEN.fullmatch(row[i + 1].strip())
+                       for i in labels)
+        if all(map(_caption, names)):
+            header = rows.line_num - 1, len(row), labels
+    return pair
+
+
+def _checked_table(text: str) -> str | None:
+    """Reject exposed values. Disambiguate verified headings only in the local inspection copy."""
+    multiline = "\n" in text or "\r" in text
+    if "\t" not in text and not (multiline and any(sep in text for sep in ",;|")):
+        return text
+    import csv
+
+    lines = text.splitlines(keepends=True)
+    for sep in ("\t", ",", ";", "|"):
+        if sep not in text or sep != "\t" and not multiline:
+            continue
+        try:
+            if _table_exposed(lines, sep, csv.reader(lines, delimiter=sep, skipinitialspace=True)):
+                return None
+        except csv.Error:
+            # An oversized cell must not hide its contents or any of the following rows.
+            return None
+    return "".join(lines)
+
+
 def _contains_value(text: str) -> bool:
+    text = _checked_table(text)
+    if text is None:
+        return True
     if "|" in text:
         for row in _TABLE.finditer(text):
             label = "".join(row[1].split())

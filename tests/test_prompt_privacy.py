@@ -49,6 +49,31 @@ def absent(path, *values):
     "**Senha**: {}", "Minha **senha** é {}", "**API Key** = {}", "token **=** {}",
     "*Password*: {}", "**Authorization**: Basic {}", "**Chave Pix**: {}", "**CPF**: {}",
     "| senha | {} |", "Veja | 1 | senha | {} |", "| campo | valor |\n|---|---|\n| **API Key** | {} |",
+    "senha\tlogin\n<redacted>\tana\n{}\tbia", "user\tsenha\tid\nana\t<redacted>\t1\nbia\t{}\t2",
+    "login\tsenha\nana\t<redacted>.{}", "senha\t{}\nuser\t<redacted>",
+    "usuario,API_KEY\nana,<redacted>\nbia,{}", "login|secret|id\ndev|<redacted>|1\ntest|{}|2",
+    "login|senha|{}\ndev|<redacted>|1", "senha\t{}\n<redacted>\tdev", "login\tpassword\t{}\na\t<redacted>\tb",
+    "login,senha\nana,<redacted>\n\nbia,{}", "senha,login\n{}\n", "login,api_key\nana,<redacted>\nsenha={}",
+    "login,senha\nana,<redacted>\nsenha\t{}", "usuario,senha\nana,\"<redacted>\n{}\"",
+    "login\tpassword\t{}token\nuser\t<redacted>\t<redacted>", "user|CPF|{}secret\na|<redacted>|<redacted>",
+    "login|senha|my password {}token\nuser|<redacted>|<redacted>", "token\t{}\n<redacted>\t<redacted>",
+    "Full name\t{}", "username,Phone Number\noperator,{}", "id;Date of birth\n1;{}",
+    "host,DB_PASSWORD,role\nbox,{},reader", "login\tgoogle_api_key\trole\ntest\t{}\treader",
+    "token, count = parse(text)\nlogin,senha\nana,{}", "login;password\nsecret |= next;{}",
+    "id,token,role\nfetch(a),{},qa", "senha\t{}API_KEY\n<redacted>\t<redacted>",
+    "login(id),password\nana,{}", "login(PT);senha\nana;{}", "ip(id)|token\nx|{}",
+    "id,senha*\nx,{}", "name,Password (required)\nana,{}", "id;CPF (titular)\nid;{}",
+    "name(user),password,id(code)\nana,{},1", "login,api_key(jobs)\nx,{}",
+    "| login | senha |\n| --- | --- |\nana | {}", "login | senha\n--- | ---\n| ana | {} |",
+    "login | senha\n--- | ---\n| {} |", "login|senha\n|{}",
+    "/checkpoint objetivo nome completo\t{}", "/decision test UNDER_REVIEW CPF\t{}", "/create sample Chave Pix\t{}",
+    "Veja as colunas CPF,login\n{},ana", "Minha tabela: token\t{}", "Email\t{}", "e-mail\t{}",
+    "senha\t{}", '"password"\t"{}"', "Chave Pix\t{}", "nome completo\t{}",
+    "user\tpassword\radmin\t{}", "usuario;senha\r\nteste;{}", "user,token\nana,{}",
+    "senha,conta\n{},teste", 'user,"API_KEY"\n"last, first","{}"',
+    'login;"Data de nascimento"\n"maria";"{}"', "usuário;CPF\njoao;<redacted>\nmaria;{}",
+    "usuario\tTOKEN\num\t\ndois\t{}", '| login | senha |\n|---|---|\n| dev | {} |',
+    "user|client_secret\nexample|{}", "codigo,token,ambiente\nx,{},teste",
     "<password>{}</password>", "<senha>{}", "<db:password>{}</db:password>", "<access_token>{}</access_token>",
     "<cpf>  {}  </cpf>", "<token scope='test'>{}</token>", "<secret><![CDATA[{}]]></secret>",
     '<add key="ApiKey" value="{}"/>', "<input value='{}' type='password'>", "<input name='senha' value='{}'>",
@@ -57,6 +82,8 @@ def absent(path, *values):
 def test_formatted_sensitive_fields_never_reach_commands_or_history(pattern, marker, client, tmp_path, capsys):
     text = pattern.format(marker)
     session = terminal.Session(data_dir=tmp_path)
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        prompt_privacy.check(text)
     with pytest.raises(prompt_privacy.SensitivePrompt):
         prompt_privacy.check("/ask " + text)
     with pytest.raises(prompt_privacy.SensitivePrompt):
@@ -102,6 +129,19 @@ def test_incomplete_and_oversized_escapes_do_not_hide_later_fields(marker):
     r"C:\new\release\tests", r"src\usr\path\util.cpp", "senha%3D%3Credacted%3E",
     "Como usar <password> no XML?", "Document the <token> element.", "O que é <senha>?",
     "Mostre **como** a senha é armazenada.", "Onde a **senha** é validada?", "A **chave** é obrigatória?",
+    "password\tuser\n<redacted>\tdev", 'host\t"Chave Pix"\trole\nbox\t"<redacted>"\tadmin',
+    "/read usuario\ttoken\tid\nana\t<redacted>\t1",
+    "usuario,API_KEY\nana,<redacted>", "host;API_KEY\r\nbox;<redacted>", "host\tAPI_KEY\rbox\t<redacted>",
+    "login|senha|id\ndev|<redacted>|1", 'login,api_key\n"last, first",<redacted>',
+    "login|data de nascimento|id\ndev|<redacted>|1", "login|Chave Pix|id\ndev|<redacted>|1",
+    "token, item = parse(text)\nfoo, bar = more()", "signature, depth = values()\nreturn signature, depth",
+    "usuario;DB_PASSWORD\nana;<redacted>", "login\tgoogle_api_key\trole\na\t<redacted>\tqa",
+    "user|DB_PASSWORD|host\na|<redacted>|box", "token, colon, expression = query.partition(':')\nreturn token",
+    "signature, depth = number, 0\nsignature, depth = next_pair()", "secret |= new\nreturn secret",
+    "from .tools import here, read_token, run\nfoo, bar, baz = things", "def send(user, token, host):\n    return go(user, token, host)",
+    "senha\t<redacted>", 'user,"password"\n"ana","<redacted>"', "login;senha\nana;\nbia;<redacted>",
+    "user\ttoken\nadmin\t<redacted>", "nome,\tidade\nana,\t32", "def login(user, token):\n    return user, token",
+    "| login | senha |\n|---|:---:|\n| dev | <redacted> |", "Senha, token ou chave?", "token;senha",
     "List<Token> tokens", "<password/>", "<password></password>", "<password>  </password>",
     "<p>Use <token> here</p>", "| senha | <redacted> |", "| password |   |", "a | b | c",
     '<input type="password">', '<add key="ApiKey" value=""/>', "<login name='guest' value='demo'>",
@@ -190,6 +230,17 @@ def test_long_contact_is_not_a_path_or_a_repeatable_command(size, marker, tmp_pa
     prompt_privacy.check("/read src/" + local + "@shop.py")
 
 
+@pytest.mark.parametrize("value", ["-", "--", "---", ":---:"])
+def test_dashes_in_a_password_cell_are_not_a_markdown_header(value):
+    assert prompt_privacy.sensitive(f"| login | password |\n| --- | --- |\n| someone | {value} |")
+
+
+@pytest.mark.parametrize("prefix", ["senha\t", "email,senha\nuser,", "host;token\nname;"])
+def test_an_oversized_spreadsheet_cell_is_never_ignored(prefix):
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        prompt_privacy.check(prefix + "v" * (150 * 1024))
+
+
 def test_long_pastes_are_fully_checked_without_retrying_every_possible_url_start():
     # Measure this thread only. Other tests and process startup do not count against the bound.
     started = time.thread_time()
@@ -274,6 +325,23 @@ def test_cli_stops_before_argument_errors_or_any_client(args, tmp_path, marker, 
     assert not list(tmp_path.iterdir())
     client.assert_not_called()
     payload.assert_not_called()
+
+
+@pytest.mark.parametrize("option", ["--provider", "--budget-tokens", "--format", "--unknown"])
+@pytest.mark.parametrize("template", ["CPF\t{}", "nome completo\t{}", "token\t{}"])
+@pytest.mark.parametrize("inline", [True, False])
+def test_a_pasted_cell_cannot_be_echoed_in_argument_errors(option, template, inline, marker, tmp_path, client, capsys):
+    field = template.format(marker)
+    args = [option + "=" + field] if inline else [option, field]
+    try:
+        # An unknown option containing a space can also be parsed as a positional question.
+        assert cli.main(["--ledger-dir", str(tmp_path), *args]) == 1
+    except SystemExit as error:
+        assert error.code == 2
+    output = capsys.readouterr()
+    assert output.err and marker not in output.out + output.err
+    assert not list(tmp_path.iterdir())
+    client.assert_not_called()
 
 
 @pytest.mark.parametrize("option", ["--unknown", "--provider", "--budget-tokens"])

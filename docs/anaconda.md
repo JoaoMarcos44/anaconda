@@ -657,7 +657,22 @@ Se o banco do histórico local estiver danificado, os comandos informam o caminh
 
 Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto restante bloqueia o pedido. A pergunta usa o modelo e o foco escolhidos, sem anexar as fontes Git ou as mensagens anteriores. O console exibe a resposta permitida uma vez. A pergunta e a resposta ficam fora de `/copiar`, da compactação, das novas tentativas e do histórico. O recibo local contém metadados da execução, sem o texto da conversa. A conversa anterior continua disponível.
 
-A proteção automática vale também para perguntas comuns, prévias, pedidos de patch, objetivos de checkpoint e notas de investigação. Ela procura formatos conhecidos de token, chaves privadas, senhas, cabeçalhos de autenticação, endereços de e-mail, números de documento e cartão, entre outros padrões. A verificação inclui campos como `senha`, `API_KEY` e `nome completo` em texto formatado, tabelas Markdown e trechos XML ou HTML. Também reconhece CNPJ alfanumérico com pontuação e credenciais em opções de comandos como `curl -u` e `redis-cli -a`. O console visual mascara a linha ao reconhecer esses dados e bloqueia o envio, o preenchimento automático, a recuperação por setas e a cópia interna dessa entrada. A busca no histórico com Ctrl+R ou Ctrl+S usa a mesma proteção. O editor cancela e descarta a gravação de atalhos de teclado ao identificar dados sensíveis, mesmo se a gravação tiver começado depois do rótulo. Se você colar um dado sensível em uma confirmação, o console visual cancela a operação e descarta as teclas pendentes. Apagar apenas o rótulo, como `senha=`, mantém o valor protegido. Pressione Ctrl+C para limpar a linha e digite novamente com `<redacted>` no lugar do valor real. Não existe uma cópia recuperável do trecho removido no perfil.
+### Proteção automática de entradas
+
+A verificação local também vale para perguntas comuns, prévias, pedidos de patch, objetivos de checkpoint e notas de investigação. Ela procura formatos conhecidos de tokens, chaves privadas, senhas, cabeçalhos de autenticação, endereços de e-mail e números de documento ou cartão. Reconhece também CNPJ alfanumérico com pontuação e opções de comandos como `curl -u` e `redis-cli -a`.
+
+O programa procura campos como `senha`, `API_KEY` e `nome completo` em texto formatado, XML, HTML e tabelas. Na colagem de uma planilha, verifica as colunas identificadas pelo cabeçalho, inclusive depois de uma linha vazia. A verificação reconhece vírgulas, ponto e vírgula, tabulações e barras verticais de tabelas Markdown. Antes de colar, troque os valores reais por `<redacted>`. Por exemplo, para perguntar sobre a importação de um CSV, use dados fictícios como estes.
+
+```csv
+usuario,senha
+exemplo,<redacted>
+```
+
+Ao reconhecer um possível dado sensível, o console visual mascara a linha e bloqueia o envio, o preenchimento automático, a recuperação por setas e a cópia interna. A busca com Ctrl+R ou Ctrl+S usa a mesma proteção. O editor descarta gravações de atalhos que possam repetir o valor. Em uma confirmação, cancela a operação e descarta as teclas pendentes.
+
+**Pressione Ctrl+C para limpar a linha** e digite novamente com o valor omitido. Apagar apenas o rótulo, como `senha=`, mantém o restante protegido. Para deixar a pergunta inteira fora do histórico, use [uma pergunta privada](#pergunta-privada). Esse modo aceita uma linha por vez e não guarda uma cópia recuperável dos trechos removidos.
+
+### Respostas, propostas e relatórios
 
 Ao receber uma proposta de código, o harness verifica a justificativa, os riscos, os nomes de arquivos e o diff antes de mostrar ou salvar a proposta. Se detectar dados sensíveis, registra a rejeição sem incluir esses textos. A leitura de uma variável como `os.environ["API_KEY"]` continua permitida. Antes de exibir, copiar, corrigir ou aplicar um diff salvo, o programa repete a verificação com as regras atuais, sem alterar o registro anterior.
 

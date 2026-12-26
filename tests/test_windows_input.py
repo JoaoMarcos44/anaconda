@@ -104,6 +104,33 @@ def test_a_text_batch_does_not_consume_control_keys_or_shortcuts():
         assert Console((0, [*keys_of(text), key, *keys_of("abc")])).run() == [*text, key.data, "a", "b", "c"]
 
 
+@pytest.mark.parametrize("line", [
+    "senha\tvalor", "usuario\tsenha\nana\tvalor", "/read senha\tvalor", "CPF\tvalor",
+])
+def test_an_excel_paste_cannot_lose_its_label_to_tab_completion(line):
+    tab = KeyPress(Keys.ControlI, "\t")
+    keys = [tab if key.data == "\t" else key for key in keys_of(line)]
+    split = keys.index(tab)
+    for offset in (0, split, split + 1, len(keys)):
+        parts = [(0, part) for part in (keys[:offset], keys[offset:]) if part]
+        assert Console(*parts, (120, "\n")).run() == [paste(line), "\r"]
+
+
+@pytest.mark.parametrize("line", [
+    "senha\t<redacted>", "login\tpassword\nuser\t<redacted>", "id\tnome\n1\tAna", "name\tage\nPat\t40\n",
+])
+def test_a_pasted_table_preserves_its_separators_after_redaction(line):
+    keys = [KeyPress(Keys.ControlI, "\t") if key.data == "\t" else key for key in keys_of(line)]
+    assert Console((0, keys), (120, "\n")).run() == [paste(line), "\r"]
+
+
+def test_tab_can_still_complete_a_command_or_path():
+    tab = KeyPress(Keys.ControlI, "\t")
+    for text in ("/hel", "/read src/", "/read token"):
+        keys = [*keys_of(text), tab]
+        assert Console((0, keys)).run() == [*text, "\t"]
+
+
 def test_a_long_line_can_end_between_the_two_halves_of_a_character():
     text = "z" * 100
     first, last = KeyPress("\ud835", "\ud835"), KeyPress("\udde6", "\udde6")

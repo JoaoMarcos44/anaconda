@@ -12,8 +12,7 @@ from itertools import islice
 
 from prompt_toolkit.application.current import get_app_session
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion, ConditionalCompleter
-from prompt_toolkit.enums import DEFAULT_BUFFER
-from prompt_toolkit.filters import Condition, has_focus, is_done, to_filter
+from prompt_toolkit.filters import Condition, is_done, to_filter
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings
@@ -384,10 +383,18 @@ class _CtrlC:
         self.armed_at = None
 
 
+def _field_separator(event) -> None:
+    # A console can deliver a pasted Tab before its value. Keep a separator after a
+    # sensitive label so the privacy check still sees two fields on the next edit.
+    buffer = event.current_buffer
+    if prompt_privacy.ends_in_field(buffer.document.text_before_cursor):
+        buffer.insert_text("\t")
+
+
 def _console_bindings(ctrl_c: _CtrlC) -> KeyBindings:
     bindings = KeyBindings()
 
-    @bindings.add("tab", filter=has_focus(DEFAULT_BUFFER))
+    @bindings.add("tab")
     def _(event):
         buffer = event.current_buffer
         if buffer.complete_state:
@@ -401,6 +408,8 @@ def _console_bindings(ctrl_c: _CtrlC) -> KeyBindings:
             buffer.apply_completion(first[0])
         elif first:
             buffer.start_completion(insert_common_part=True)
+        else:
+            _field_separator(event)
 
     @bindings.add("c-c")
     def _(event):
@@ -801,6 +810,7 @@ class _ConsoleUI:
         Windows console and keep collecting lines; this reader never does.
         """
         bindings = KeyBindings()
+        bindings.add("tab")(_field_separator)
 
         @bindings.add("c-c")
         def _(event):

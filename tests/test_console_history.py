@@ -72,6 +72,46 @@ def test_keyboard_macro_cannot_replay_a_value_without_its_label(label_first, pas
         assert ui._session.history.get_strings() == []
 
 
+@pytest.mark.parametrize("label", ["senha", "/read senha", "/ler Chave Pix", "\x12senha", "\x13password"])
+@pytest.mark.parametrize("confirm", [True, False])
+def test_a_tab_read_separately_cannot_join_a_label_and_its_value(label, confirm):
+    from io import StringIO
+    from uuid import uuid4
+
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.input.defaults import create_pipe_input
+    from prompt_toolkit.output.vt100 import Vt100_Output
+
+    from anaconda_harness import console_ui, prompt_privacy, terminal
+
+    marker = uuid4().hex
+    screen = StringIO()
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe,
+                                   output=Vt100_Output(screen, lambda: Size(rows=23, columns=90)))
+        pipe.send_text(label + "\t" + marker + "\r\r")
+        if confirm:
+            assert ui.confirm("Ok?") == ""
+        else:
+            with pytest.raises(prompt_privacy.SensitivePrompt):
+                ui.read("repo", ".", "model")
+        assert not ui._session.history.get_strings()
+        assert marker not in ui._session.default_buffer.text
+        assert marker not in ui._session.search_buffer.text
+        assert marker[:8] not in screen.getvalue()
+
+
+def test_a_redacted_value_can_be_typed_after_a_tab():
+    from prompt_toolkit.input.defaults import create_pipe_input
+
+    from anaconda_harness import console_ui, terminal
+
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=DummyOutput())
+        pipe.send_text("password\t<redacted>\r")
+        assert ui.read("repo", ".", "model") == "password\t<redacted>"
+
+
 def test_macro_still_works_for_an_ordinary_command():
     from prompt_toolkit.input.defaults import create_pipe_input
 
