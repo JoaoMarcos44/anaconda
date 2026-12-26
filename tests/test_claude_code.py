@@ -89,7 +89,7 @@ else:
     emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "num_turns": 1,
           "duration_ms": 23, "duration_api_ms": 12, "total_cost_usd": 0.002, "usage": {
               "input_tokens": 20, "output_tokens": 6, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 0},
-          "modelUsage": {model: {}}, "result": text,
+          "modelUsage": {("senha:PRIVATE-METADATA" if scenario == "sensitive-model" else model): {}}, "result": text,
           **({"stop_reason": "refusal"} if scenario == "refusal" else {}),
           **({"is_error": True, "api_error_status": 403, "errors": ["RAW-DIAGNOSTIC"]} if scenario == "denied" else {})})
 '''
@@ -172,6 +172,7 @@ def test_preview_consent_submission_and_sealed_receipt(native, project, capsys):
     ("bad-json", "failed", "invalid_response"), ("bad-citation", "failed", "invalid_response"),
     ("mismatch", "failed", "model_mismatch"), ("switched-session", "failed", "session_mismatch"),
     ("refusal", "refused", "provider_refusal"), ("api-route", "refused", "access_rejected"),
+    ("sensitive-model", "failed", "invalid_response"),
 ])
 def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, state, outcome, native, project, capsys):
     trace = native(scenario)
@@ -183,6 +184,10 @@ def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, sta
     assert metrics["outcome"] == outcome and metrics["elapsed_ms"] >= 0
     assert "RAW-DIAGNOSTIC" not in str(row) + error and "DIAGNOSTICO-PRIVADO" not in str(row) + error
     assert metrics["evaluation_status"] == "inconclusive"
+    if scenario == "sensitive-model":
+        assert "PRIVATE-METADATA" not in error + str(row)
+        assert metrics["usage"]["output_tokens"] == 6
+        assert not any(b"PRIVATE-METADATA" in p.read_bytes() for p in project[1].rglob("*") if p.is_file())
     if scenario == "refusal":
         assert metrics["category"] == "safety_refusal"
     if scenario in {"no-auth", "api-route"}:
@@ -362,6 +367,24 @@ def test_protocol_stops_on_first_refusal_action_or_invalid_completion(events, ki
     with pytest.raises(ProviderError) as ex:
         cc._read_events(stream, MODEL, cc.Reply())
     assert ex.value.kind == kind
+
+
+@pytest.mark.parametrize("where", ["system", "assistant", "result", "refusal"])
+def test_client_model_ids_cannot_carry_sensitive_data_into_errors_or_receipts(where):
+    from uuid import uuid4
+    marker = uuid4().hex
+    model = "senha:" + marker
+    event = {
+        "system": {"type": "system", "subtype": "init", "model": model, "tools": []},
+        "assistant": {"type": "assistant", "message": {"model": model, "content": []}},
+        "result": result_event(modelUsage={model: {}}),
+        "refusal": result_event(modelUsage={model: {}}, stop_reason="refusal"),
+    }[where]
+    reply = cc.Reply()
+    with pytest.raises(ProviderError) as error:
+        cc._read_events(io.BytesIO(json.dumps(event).encode()), MODEL, reply)
+    assert marker not in str(error.value) + str(reply.execution)
+    assert error.value.kind == ("provider_refusal" if where == "refusal" else "invalid_response")
 
 
 def test_refusal_keeps_labeled_partial_usage_without_reading_the_following_event():

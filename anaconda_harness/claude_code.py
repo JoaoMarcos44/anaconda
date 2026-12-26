@@ -13,10 +13,9 @@ from . import motion
 from .executables import crashed, install_command, select, verified
 from .circuit_breaker import CircuitBreaker
 from .provenance import Reply, begin, finish, session
-from .privacy import display_path
 from .processes import capture as _capture, temporary_workdir
 from .review import (MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, input_bytes, render_prompt,
-                     request_limits, submission_prompt, unique_object, validate_settings)
+                     request_limits, submission_prompt, unique_object, valid_model_id, validate_settings)
 
 
 MAX_STREAM_BYTES = 2 * 1024 * 1024
@@ -61,15 +60,10 @@ def audit_prompt(files: dict[str, str], *, skill: str | None = None, case_focus:
     return "Return only a JSON object matching this schema, without Markdown.\n" + contract + "\n" + render_prompt(files, skill=skill, case_focus=case_focus)
 
 
-def _safe_model(value):
-    return (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", value)
-            and display_path(value) == value)
-
-
 def _model(reply, value, requested, *, observed=True):
     if value is None:
         return
-    if not _safe_model(value):
+    if not valid_model_id(value):
         raise ProviderError("invalid_response", "O Claude Code informou um identificador de modelo inválido.")
     if observed:
         reply.execution["reported_model"] = value
@@ -165,7 +159,7 @@ def _result(event, reply, requested):
     model_usage = event.get("modelUsage")
     if isinstance(model_usage, dict) and len(model_usage) == 1:
         observed = next(iter(model_usage))
-        if _safe_model(observed):
+        if valid_model_id(observed):
             reply.execution["reported_model"] = observed
     _refusal(event)
     if model_usage is not None:

@@ -75,13 +75,18 @@ is supported. Source files follow.
 """
 
 
+def valid_model_id(value: object) -> bool:
+    """Check the same boundary for requested and client-reported model identifiers."""
+    return (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", value) is not None
+            and display_path(value) == value and not sensitive(value))
+
+
 def validate_settings(provider: str, model: str, blue: bool, skill: str | None) -> None:
     if provider == "claude":
         raise ValueError("O destino HTTP deste checkpoint foi retirado. Selecione explicitamente /provedor claude-code ou /provedor codex.")
     if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
         raise ValueError("Choose a provider from " + ", ".join(DEFAULT_MODELS) + ".")
-    if (not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", model)
-            or display_path(model) != model or sensitive(model)):
+    if not valid_model_id(model):
         raise ValueError("Identificador de modelo inválido.")
     if provider == "claude-code" and model.casefold() in {"default", "best", "opusplan", "opus", "sonnet", "haiku", "fable"}:
         raise ValueError("Para o Claude Code, escolha o ID exato do modelo autorizado.")
