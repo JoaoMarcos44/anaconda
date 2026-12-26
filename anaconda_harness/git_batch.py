@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
+import hashlib
 import re
 import subprocess
 from threading import get_ident
@@ -19,6 +20,14 @@ class ReadInterrupted(ValueError):
     """A Git process or pipe stopped before replying, distinct from invalid object data."""
 
 
+def blob_id(data: bytes, committed: str | bytes) -> str:
+    """Identify the exact blob bytes using the repository's Git object format."""
+    digest = hashlib.sha256 if len(committed) == 64 else hashlib.sha1
+    check = digest(b"blob %d\0" % len(data))
+    check.update(data)
+    return check.hexdigest()
+
+
 @contextmanager
 def for_question():
     """Nested selectors share the reader. Release it before confirmation, including on cancellation."""
@@ -31,6 +40,9 @@ def for_question():
         with git_cache.during(git_cache.GitCache()) if git_cache.current() is None else nullcontext():
             yield
             reader.finish()
+    except BaseException:
+        git_cache.forget_texts()  # An outer console command may still own the cache.
+        raise
     finally:
         _CURRENT.reset(token)
         reader.stop()
@@ -77,6 +89,7 @@ class _Reader:
     def __init__(self):
         self.owner = get_ident()
         self.key = self.process = self.worker = None
+        self.pending_sizes = []
 
     def exchange(self, command, env, deadline, ids, sizes):
         first = self.process is None
@@ -92,6 +105,8 @@ class _Reader:
         answer = self._timed(deadline, _exchange, ids, sizes, first)
         if answer is None:
             self.stop()
+        elif sizes is None:
+            self.pending_sizes.extend(ids)
         return answer
 
     def _timed(self, deadline, operation, *args):
@@ -107,9 +122,15 @@ class _Reader:
     def finish(self):
         if self.process is not None:
             self._timed(time.monotonic() + 2, _finish)
+            self.pending_sizes.clear()
 
     def stop(self):
         self.owner = self.key = None  # Do not leave a live reader in a copied context.
+        # Only missing sizes were requested. Forget this reader's entries if it never finished cleanly.
+        if self.pending_sizes and (cache := git_cache.current()) is not None:
+            for oid in self.pending_sizes:
+                cache.sizes.pop(oid, None)
+        self.pending_sizes.clear()
         process = self.process
         if process is not None:
             if process.poll() is None:

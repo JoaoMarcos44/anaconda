@@ -687,13 +687,16 @@ class Conversation:
         if not question.strip():
             raise ValueError("Digite uma pergunta.")
         prompt_privacy.check(question)
-        with git_batch.for_question() if source is not None else nullcontext():
-            revision = source.revision() if source else None
-            try:
+        bound = False
+        try:
+            with git_batch.for_question() if source is not None else nullcontext():
+                revision = source.revision() if source else None
                 self._bind(settings, revision, question)
-            except _InvalidTraceLine:
+                bound = True
+        except (Exception, KeyboardInterrupt) as exc:
+            if bound or isinstance(exc, _InvalidTraceLine):
                 self.clear(preserve_last_response=True)
-                raise
+            raise
         history = self.history.copy()
         prompt = Prompt(settings.instructions, self.context, _messages(history, question))
         size = prompt.fit_history(history, settings.budget, excerpts=self.excerpts)

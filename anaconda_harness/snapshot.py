@@ -608,8 +608,8 @@ def _sizes(repo: Path, oids: list[bytes], env: dict[str, str], deadline: float) 
     if missing:
         request = b"".join(oid + b"\n" for oid in missing)
         response = _run(repo, ["cat-file", git_batch.CHECK], env, deadline, request)
-        lines = response.splitlines()
-        if len(lines) != len(missing):
+        lines = response.split(b"\n")
+        if lines.pop() or len(lines) != len(missing):
             raise ValueError("Git objects could not be inspected")
         for oid, line in zip(missing, lines):
             # cat-file returns success even when a partial clone lacks a requested object.
@@ -650,6 +650,8 @@ def _read_blobs(repo: Path, rows: list[tuple[str, bytes, int]], env: dict[str, s
                 deadline: float) -> Generator[tuple[str, bytes], None, None]:
     request = b"".join(oid + b"\n" for _, oid, _ in rows)
     response = _run(repo, ["cat-file", "--batch"], env, deadline, request)
+    # A caller may stop after the first match. Validate the entire bounded batch before releasing any bytes.
+    checked = []
     offset = 0
     for path, oid, size in rows:
         end = response.find(b"\n", offset)
@@ -662,10 +664,13 @@ def _read_blobs(repo: Path, rows: list[tuple[str, bytes, int]], env: dict[str, s
         offset += size
         if len(contents) != size or response[offset:offset + 1] != b"\n":
             raise ValueError("invalid Git blob response")
+        if git_batch.blob_id(contents, oid).encode("ascii") != oid:
+            raise ValueError("invalid Git blob response")
         offset += 1
-        yield path, contents
+        checked.append((path, contents))
     if offset != len(response):
         raise ValueError("invalid Git blob response")
+    yield from checked
 
 
 def text_of(contents: bytes) -> tuple[str | None, str]:

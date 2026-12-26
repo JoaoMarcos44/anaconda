@@ -175,3 +175,176 @@ def test_deadline_reaps_a_stalled_reader(tmp_path, monkeypatch):
         snapshot._sizes(tmp_path, [_OID], snapshot._environment(), began + 0.5)
     closed(processes)
     assert time.monotonic() - began < 10
+
+
+@pytest.mark.parametrize("question", ["Explique total.py", "Explain total.py"])
+def test_a_scoped_preview_rejects_a_wrong_body_with_the_right_size(tmp_path, monkeypatch, capsys, question):
+    repo = tmp_path / "Revisão local"
+    path, outside = "vendas/total.py", "vendas2/taxa.py"
+    files = {path: "def total():\n    return 123\n", outside: "def total():\n    return 789\n"}
+    fixture_repository(repo, files, "Two equal-size objects")
+    oid = snapshot.inventory(repo, "vendas").entries[path].oid.encode()
+    children = observe(monkeypatch)
+    requests, outgoing, run = [], [], snapshot._run
+
+    def damaged(root, args, env, deadline, data=None):
+        raw = run(root, args, env, deadline, data)
+        if args == ["cat-file", "--batch"]:
+            requests.extend(data.splitlines())
+            assert raw.endswith(files[path].encode() + b"\n")
+            return raw.replace(files[path].encode(), files[outside].encode())
+        return raw
+
+    monkeypatch.setattr(snapshot, "_run", damaged)
+    source = GitScope(repo / "vendas", "vendas", tmp_path / "profile")
+    with git_cache.during(git_cache.GitCache()) as cache:
+        with pytest.raises(ValueError, match="^invalid Git blob response$"):
+            Conversation().preview(question, ChatSettings(), source, count_tokens=outgoing.append)
+        assert not cache.texts and cache.text_bytes == 0
+    assert requests == [oid] and not outgoing
+    assert capsys.readouterr() == ("", "")
+    closed(children)
+
+
+@pytest.mark.parametrize("damage", ["truncated", "trailing", "wrong_body"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_an_invalid_batch_cannot_release_even_the_first_blob(repo, monkeypatch, damage, cached):
+    from contextlib import nullcontext
+
+    index = snapshot.inventory(repo, ".")
+    run, cache = snapshot._run, git_cache.GitCache()
+
+    def damaged(root, args, env, deadline, data=None):
+        raw = run(root, args, env, deadline, data)
+        if args != ["cat-file", "--batch"]:
+            return raw
+        assert raw.endswith(b"return 123\n\n")
+        if damage == "truncated":
+            return raw[:-2]
+        if damage == "trailing":
+            return raw + b"extra"
+        return raw.replace(b"return 123", b"return 456")
+
+    monkeypatch.setattr(snapshot, "_run", damaged)
+    with git_cache.during(cache) if cached else nullcontext():
+        with pytest.raises(ValueError, match="^invalid Git blob response$"):
+            next(snapshot.scan(index, index.entries, time.monotonic() + 30))
+        assert not cache.texts and cache.text_bytes == 0
+
+
+def test_truncated_metadata_never_enters_a_warm_inventory(repo, monkeypatch):
+    run = snapshot._run
+
+    def truncated(root, args, env, deadline, data=None):
+        raw = run(root, args, env, deadline, data)
+        return raw[:-1] if args == ["cat-file", git_batch.CHECK] else raw
+
+    monkeypatch.setattr(snapshot, "_run", truncated)
+    with git_cache.during(git_cache.GitCache()) as cache:
+        with pytest.raises(ValueError, match="Git"):
+            snapshot.inventory(repo, ".")
+        assert not cache.sizes
+
+
+@pytest.mark.parametrize("ending", ["sys.exit(1)", "out.write(b'extra')"])
+def test_failed_shutdown_discards_the_selection_before_the_next_question(repo, monkeypatch, tmp_path, capsys, ending):
+    index = snapshot.inventory(repo, ".")
+    bodies = {index.entries[path].oid.encode(): body
+              for path, body in snapshot.scan(index, index.entries, time.monotonic() + 30)}
+    script = f"""
+import sys
+bodies = {bodies!r}
+out = sys.stdout.buffer
+for request in sys.stdin.buffer:
+    if request == b'flush\\n':
+        out.flush()
+        continue
+    operation, oid = request.split()
+    body = bodies[oid]
+    out.write(oid + b' blob %d\\n' % len(body))
+    if operation == b'contents':
+        out.write(body + b'\\n')
+sys.stderr.write('synthetic diagnostic')
+{ending}
+"""
+    chat, confirmed = Conversation(), []
+    source = GitScope(repo, ".", tmp_path / "profile")
+
+    def ask():
+        chat.ask("Explain shop.py", ChatSettings(), source, confirm=lambda context: confirmed.append(context.paths))
+
+    with git_cache.during(git_cache.GitCache()) as cache:
+        with monkeypatch.context() as patch:
+            children = observe(patch, script)
+            with pytest.raises(ValueError, match="^Git command failed$"):
+                ask()
+        closed(children)
+        assert capsys.readouterr() == ("", "")
+        assert not confirmed and chat.context is None and not chat.approved
+        assert not cache.texts and cache.text_bytes == 0
+        with pytest.raises(ValueError, match="Cancelado"):
+            ask()
+        assert confirmed == [("shop.py",)] and chat.hits == 0
+
+
+def test_interrupt_while_waiting_for_git_reaps_the_child_and_worker(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from threading import Event, current_thread
+
+    started, workers = Event(), []
+    request = git_batch._request
+    children = observe(monkeypatch, _PRELUDE + "time.sleep(30)")
+
+    def waiting(*args):
+        workers.append(current_thread())
+        started.set()
+        return request(*args)
+
+    def interrupt(*args, **kwargs):
+        assert started.wait(5)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(git_batch, "_request", waiting)
+    monkeypatch.setattr(Future, "result", interrupt)
+    began = time.monotonic()
+    with pytest.raises(KeyboardInterrupt), git_batch.for_question():
+        snapshot._sizes(tmp_path, [_OID], snapshot._environment(), began + 30)
+    closed(children)
+    assert len(workers) == 1 and not workers[0].is_alive()
+    assert git_batch._current() is None and git_cache.current() is None
+    assert time.monotonic() - began < 10
+
+
+@pytest.mark.parametrize("ending", ["nonzero", "cancel", "broken"])
+def test_metadata_from_a_failed_reader_cannot_hide_files_on_retry(repo, monkeypatch, ending):
+    expected = snapshot.capture(repo, "shop.py")
+    reported = 2 if ending == "broken" else snapshot.MAX_FILE_BYTES + 1
+    script = f"""
+import sys
+out = sys.stdout.buffer
+for request in sys.stdin.buffer:
+    if request == b'flush\\n':
+        out.flush()
+        if {ending == "broken"}:
+            sys.exit(1)
+    else:
+        verb, oid = request.split()
+        assert verb == b'info'
+        out.write(oid + b' blob {reported}\\n')
+sys.exit(1)
+"""
+    with git_cache.during(git_cache.GitCache()) as cache:
+        snapshot.inventory(repo, "other.py")
+        warm = cache.sizes.copy()
+        assert warm
+        with monkeypatch.context() as patch:
+            children = observe(patch, script)
+            failure = pytest.raises(KeyboardInterrupt) if ending == "cancel" else pytest.raises(ValueError, match="^Git command failed$")
+            with failure, git_batch.for_question():
+                snapshot.capture(repo, "shop.py")
+                if ending == "cancel":
+                    raise KeyboardInterrupt
+        closed(children)
+        assert cache.sizes == warm
+        with git_batch.for_question():
+            assert snapshot.capture(repo, "shop.py") == expected
