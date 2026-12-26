@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
-from anaconda_harness import codex_models, i18n, rsi
+from anaconda_harness import codex_models, i18n, ledger, rsi
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import ScopePolicy
 from anaconda_harness.provenance import Reply
+from tests.test_rsi import GENEROUS_BUDGET, Fakes, ab, args_cycle, call, environment, journal
 
 
 @pytest.fixture
@@ -117,6 +118,70 @@ def test_local_cycle_help_explains_english_options(capsys):
     for term in ("--preview", "--target", "production file", "reasoning level", "without submitting"):
         assert term in help_text
     assert "gpt-6.3-astra" in help_text and "persistent" in help_text
+
+
+@pytest.mark.parametrize("limit, count, stop", [
+    ("tokens", 0, "max_tokens_previsto"),
+    ("cost", 0, "max_custo_previsto"),
+    ("equal", 1, "max_ciclos"),
+    ("next", 1, "max_tokens_previsto"),
+])
+def test_cli_reserves_the_request_with_metrics_and_previous_rejections(environment, limit, count, stop):
+    repo, _, profile = environment
+    request = rsi.metrics_request(ab(5, 0.8, 0.5, 1000))
+    plan = rsi.implementation.prepare(repo, ".", profile, request, target_paths=("calc.py",),
+                                      kind=rsi.patch_kind.CHANGE)
+    tokens = plan.estimated_tokens + 16
+    # The second request also includes the first rejection, so two copies
+    # of the first reservation no longer suffice.
+    ceiling = {"tokens": tokens - 1, "next": 2 * tokens}.get(limit, tokens)
+    cost = (tokens - 1) / 100_000 if limit == "cost" else 10
+    args = args_cycle(environment, "--authorized", "--target", "calc.py", "--max-output", "16",
+                      "--max-cycles", "2" if limit == "next" else "1", "--max-tokens", str(ceiling),
+                      "--usd-per-mtok", "10", "--max-cost", str(cost))
+    with (
+        i18n.using("pt" if limit == "cost" else "en"),
+        patch.object(rsi, "evaluate_with_ab", side_effect=Fakes().evaluate),
+        patch.object(rsi.implementation, "send", return_value=Reply("sem patch", {}, {})) as send,
+    ):
+        code, output, error, seen = call(args, ["RSI"])
+    assert code == 0 and not error and len(seen) == 1
+    assert send.call_count == count
+    assert stop in output
+    if limit == "cost":
+        amount = str(tokens / 100_000).replace(".", ",")
+        assert f"reserva de ~US$ {amount} ultrapassaria --max-custo" in output
+    elif limit == "tokens":
+        assert f"Reserving ~{tokens} tokens would exceed --max-tokens" in output
+    elif limit == "next":
+        assert "The next request was not sent" in output
+    else:
+        assert "The next request was not sent" not in output
+    assert len(ledger.patches(profile)) == count
+    end = journal(profile)[-1]["dados"]
+    assert end["parada"] == stop and end["tokens"] == tokens * count
+
+
+def test_no_patch_attempt_if_time_runs_out_while_building_the_prompt(environment):
+    repo, dev, profile = environment
+    now = 0.0
+    prepare = rsi.implementation.prepare
+
+    def slow_prepare(*args, **kwargs):
+        nonlocal now
+        plan = prepare(*args, **kwargs)
+        now = GENEROUS_BUDGET.timeout_s
+        return plan
+
+    generate = rsi.implementation_generator(repo, ".", profile, provider="codex", model="fixture",
+                                            max_output=16, target_paths=("calc.py",))
+    with patch.object(rsi.implementation, "prepare", slow_prepare), patch.object(rsi.implementation, "send") as send:
+        report = rsi.execute_cycle(repo, dev, generate_patch=generate, evaluate=Fakes().evaluate,
+                                   approve_patch=lambda *_: False, budget=GENEROUS_BUDGET, data_dir=profile,
+                                   clock=lambda: now)
+    send.assert_not_called()
+    assert report.stop == "prazo" and not report.cycles
+    assert ledger.patches(profile) == []
 
 
 @pytest.mark.parametrize("missing", ["repo", "scope"])
