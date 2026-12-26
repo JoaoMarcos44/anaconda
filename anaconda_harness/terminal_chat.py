@@ -241,6 +241,8 @@ def compact_chat(session: Session, value: str) -> None:
 
 
 def preview_prompt(session: Session, question: str, *, include_tokens: bool = False) -> None:
+    check(question)  # Check the complete paste before dropping repeated lines, just as Session.ask does.
+    question = without_repetition(session, question)
     method = None
 
     def count(text):
@@ -288,7 +290,7 @@ _LISTED = 5
 def without_repetition(session: Session, text: str) -> str:
     """The text, or its start, its end and each kind of error when it is a long pasted error, so that the code also fits."""
     budget = session.chat_settings().budget
-    if len(text) <= budget // 2:
+    if len(text.encode("utf-8")) <= budget // 2:
         return text
     from . import error_text
     shorter, left_out = error_text.shortened(text, budget // 4, lambda count: tr(f"[… {_count(count, 'line', 'lines')} left out …]"))

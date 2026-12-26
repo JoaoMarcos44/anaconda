@@ -167,9 +167,10 @@ def shortened(text: str, limit: int, omitted=lambda count: f"[… {count} …]")
     for share in (0.9, 0.7, 0.5, 0.3, 0.1):  # the marks of what stays out also take room
         chosen = _chosen(lines, typed, kinds, int(limit * share))
         shorter = _joined(lines, chosen, omitted)
-        if len(shorter.encode("utf-8")) <= limit:
-            break
-    return shorter, len(lines) - len(chosen)
+        if len(shorter.encode("utf-8")) <= limit and any(lines[n].strip() for n in chosen):
+            return shorter, len(lines) - len(chosen)
+    # A marker on its own loses the question. Let the normal prompt budget check the original.
+    return text, 0
 
 
 def _chosen(lines, typed, kinds, left) -> set[int]:
@@ -196,11 +197,13 @@ def _joined(lines, chosen, omitted) -> str:
     """The chosen lines with a mark in each gap. A gap that is shorter than its mark is filled."""
     shown, last = [], -1
     for number in [*sorted(chosen), len(lines)]:
-        if 0 < number - last - 1 <= 2 and sum(map(len, lines[last + 1:number])) < 60:
-            shown += lines[last + 1:number]
-            chosen.update(range(last + 1, number))
-        elif number > last + 1:
-            shown.append(omitted(number - last - 1))
+        if gap := number - last - 1:
+            mark = omitted(gap)
+            if gap <= 2 and len("\n".join(lines[last + 1:number]).encode("utf-8")) <= len(mark.encode("utf-8")):
+                shown += lines[last + 1:number]
+                chosen.update(range(last + 1, number))
+            else:
+                shown.append(mark)
         if number < len(lines):
             shown.append(lines[number])
         last = number
