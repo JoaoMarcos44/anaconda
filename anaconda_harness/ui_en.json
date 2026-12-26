@@ -1479,6 +1479,7 @@
  "pastas do escopo com os arquivos de código de cada uma: {} e mais {} pastas": "folders of the scope with the code files of each one: {0} and {1} more folders",
  "patch contém arquivo fora dos alvos autorizados ou teste novo permitido": "the patch has a file outside the authorized targets or allowed new tests",
  "possível segredo": "possible secret",
+ "prazo do RSI esgotado antes de concluir a validação": "the RSI deadline expired before validation finished",
  "preparar o pip com ensurepip no ambiente virtual": "prepare pip with ensurepip in the virtual environment",
  "preview deve ser um booleano.": "preview must be a boolean.",
  "quebra de linha escondida ({} na linha {} do diff): o Python a lê como linha nova, mas a revisão mostraria uma linha só; remova o caractere": "hidden line break ({0} on line {1} of the diff): Python reads it as a new line, but the review would show a single line. Remove the character",

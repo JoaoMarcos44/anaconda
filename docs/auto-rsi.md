@@ -145,6 +145,10 @@ O orçamento é conferido antes de cada ciclo. A reserva inicial é a entrada es
 
 Se a soma do gasto com a reserva ultrapassar um dos tetos, o terminal mostra a reserva que não coube. O pedido fica sem envio e nenhuma tentativa de patch é aberta para ele. A saída máxima não é imposta ao provedor, então uma única resposta ainda pode ultrapassar o teto.
 
+O prazo começa na confirmação inicial. A preparação, a avaliação da base, o pedido ao provedor, a revisão do diff e os testes compartilham esse tempo. A suíte e o avaliador recebem o menor valor entre seus limites individuais e o tempo restante. O terminal deixa você terminar a resposta à revisão. Se o prazo já passou, a aprovação não inicia os testes. A limpeza das cópias de trabalho e a gravação do diário ainda podem levar alguns segundos.
+
+Se faltar tempo para medir a base, o diário termina com zero ciclos. Se uma resposta já chegou, seu consumo entra no total e uma proposta que ficou sem validação completa recebe `REJEITADO`.
+
 O campo `parada` da entrada `fim` traz um destes motivos, conferidos nesta ordem:
 
 | Motivo | Quando |

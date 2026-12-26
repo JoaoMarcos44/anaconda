@@ -745,6 +745,7 @@
  "The Codex login status exceeded the output limit.": "O estado do login do Codex passou do limite de saída.",
  "The Codex model catalog exceeded the output limit.": "O catálogo de modelos do Codex passou do limite de saída.",
  "The Codex model catalog request timed out.": "O catálogo de modelos do Codex demorou demais.",
+ "The RSI deadline expired before baseline evaluation finished. No proposal was requested.": "O prazo do RSI terminou antes da conclusão da avaliação da base. Nenhuma proposta foi solicitada.",
  "The baseline runs locally before proposals are generated. Running a candidate in a disposable worktree requires explicit review and approval of its diff. On Linux, Bubblewrap isolates the network and restricts visible files": "A linha de base roda localmente antes de gerar propostas. Rodar uma proposta em uma cópia descartável exige que você confira e aprove o diff. No Linux, o Bubblewrap isola a rede e restringe os arquivos visíveis",
  "The baseline runs locally before proposals are generated. Running a candidate in a disposable worktree requires explicit review and approval of its diff. The network and local files remain accessible on this system": "A linha de base roda localmente antes de gerar propostas. Rodar uma proposta em uma cópia descartável exige que você confira e aprove o diff. Neste sistema, a rede e os arquivos locais continuam acessíveis",
  "The catalog can be cached. Listing a model does not verify account access.": "O catálogo pode vir do cache. Um modelo na lista não confirma que a sua conta tem acesso.",

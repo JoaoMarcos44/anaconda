@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -73,6 +74,7 @@ METRICS_INCONSISTENT = "métricas do candidato incoerentes com os casos (agregad
 OUTSIDE_WORKTREE = "avaliador recusou o candidato: anaconda_harness fora do worktree ou código reservado"
 SUITE_FAILED = "suíte reprovada no worktree descartável"
 REVIEW_REJECTED = "execução do patch recusada na revisão humana do diff"
+TIME_EXPIRED = "prazo do RSI esgotado antes de concluir a validação"
 # -P excludes the working directory from sys.path[0]. Insert it between the standard library
 # and site-packages, then verify that the harness came from this worktree.
 _EVALUATOR_CODE = (
@@ -223,7 +225,7 @@ class CycleResult:
 
 @dataclass(frozen=True)
 class Report:
-    base: Metrics
+    base: Metrics | None  # A deadline can expire before the baseline is available.
     cycles: tuple[CycleResult, ...]
     stop: str
     tokens: int
@@ -371,6 +373,44 @@ def _check_evaluator(path: Path, sha: str) -> None:
         raise IntegrityViolation("O avaliador congelado mudou: sha256 divergente.")
 
 
+class _DeadlineReached(Exception):
+    """The cycle's budget expired, independently of an individual command's timeout."""
+
+
+# Evaluator callbacks keep their three-argument interface, including when called outside RSI.
+_TIME_LEFT: ContextVar[Callable[[], float]] = ContextVar("rsi_time_left", default=lambda: math.inf)
+
+
+@contextmanager
+def _cycle_time(seconds, clock, deadline):
+    end = clock() + seconds
+    if deadline is not None:
+        if not math.isfinite(deadline):
+            raise ValueError("O prazo absoluto do ciclo deve ser finito.")
+        end = min(end, deadline)
+    token = _TIME_LEFT.set(lambda: end - clock())
+    try:
+        yield
+    finally:
+        _TIME_LEFT.reset(token)
+
+
+def _remaining() -> float:
+    left = _TIME_LEFT.get()()
+    if left <= 0:
+        raise _DeadlineReached
+    return left
+
+
+def _run_timed(command, worktree, limit, **kwargs):
+    timeout = min(_remaining(), limit)
+    result = execute(command, worktree, timeout, **kwargs)
+    if result.timed_out and timeout < limit:
+        raise _DeadlineReached
+    _remaining()
+    return result
+
+
 def evaluate_with_ab(evaluator: Path, worktree: Path, dev_set: Path) -> dict:
     """Run the frozen evaluator against the worktree with a minimal environment and a timeout."""
     # Use a fresh output directory outside the worktree parent to avoid preexisting suite output.
@@ -378,8 +418,8 @@ def evaluate_with_ab(evaluator: Path, worktree: Path, dev_set: Path) -> dict:
         output = Path(folder).resolve() / "ab-saida.json"
         if output.exists():
             raise ValueError("Saída do avaliador já existia antes da execução.")
-        done = execute([sys.executable, "-P", "-c", _EVALUATOR_CODE], worktree, EVALUATOR_TIMEOUT_S,
-                       evaluation=(evaluator.resolve(), dev_set.resolve(), output))
+        done = _run_timed([sys.executable, "-P", "-c", _EVALUATOR_CODE], worktree, EVALUATOR_TIMEOUT_S,
+                          evaluation=(evaluator.resolve(), dev_set.resolve(), output))
         if done.code == OUTSIDE_WORKTREE_CODE and not done.timed_out:
             raise OutsideWorktree("avaliador importaria anaconda_harness de fora do worktree")
         if done.code != 0 or done.timed_out:
@@ -420,9 +460,9 @@ def metrics_request(data: dict, previous: Sequence[str] = ()) -> str:
 
 # --- Cycle ------------------------------------------------------------------
 
-def _stop(budget: Budget, cycles: int, tokens: int, cost: Decimal, start: float, clock,
+def _stop(budget: Budget, cycles: int, tokens: int, cost: Decimal,
             reserve_tokens: int = 0, reserve_cost: float = 0.0) -> str | None:
-    if clock() - start >= budget.timeout_s:
+    if _TIME_LEFT.get()() <= 0:
         return "prazo"
     if cycles >= budget.max_cycles:
         return "max_ciclos"
@@ -463,11 +503,13 @@ def _check_manifest(ctx: _Context) -> None:
 def _measure(ctx: _Context, worktree: Path) -> tuple[dict, Metrics]:
     _check_manifest(ctx)
     _check_evaluator(ctx.evaluator, ctx.evaluator_sha)
+    _remaining()
     try:
         data = ctx.evaluate(ctx.evaluator, worktree, ctx.dev_set)
     finally:  # Verify even on evaluation failure. A changed evaluator must abort the run.
         _check_evaluator(ctx.evaluator, ctx.evaluator_sha)
         _check_manifest(ctx)
+    _remaining()
     return data, Metrics.from_ab(data)
 
 
@@ -496,16 +538,21 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
         return ["patch contém arquivo fora dos alvos autorizados ou teste novo permitido"], None
     # Keep validation pure until the operator reviews the exact diff and confirms its digest.
     # Only then may the proposed changes reach a worktree or a process.
+    _remaining()
     if not approve_patch(diff, validation.sha256):
         return [REVIEW_REJECTED], None
+    _remaining()
     with with_worktree(ctx.root, ctx.commit) as worktree:
+        _remaining()
         if reasons := _apply_checked(worktree, diff):
             return reasons, None
-        suite = execute(list(ctx.command_suite), worktree, SUITE_TIMEOUT_S)
+        suite = _run_timed(list(ctx.command_suite), worktree, SUITE_TIMEOUT_S)
         if suite.code != 0 or suite.timed_out:
             return [SUITE_FAILED], None
     # Reapply the diff in a fresh worktree to exclude test side effects.
+    _remaining()
     with with_worktree(ctx.root, ctx.commit) as worktree:
+        _remaining()
         if reasons := _apply_checked(worktree, diff):
             return reasons, None
         try:
@@ -515,7 +562,7 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             return [], metrics
         except OutsideWorktree:  # A candidate may exit with 97. Reject only that candidate.
             return [OUTSIDE_WORKTREE], None
-        except (IntegrityViolation, SandboxError):
+        except (IntegrityViolation, SandboxError, _DeadlineReached):
             raise
         except InconsistentMetrics:
             return [METRICS_INCONSISTENT], None
@@ -525,7 +572,12 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
 
 def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inventory, policy, journal_hash,
                      target_paths) -> CycleResult:
-    reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch, target_paths=target_paths)
+    try:
+        _remaining()
+        reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch, target_paths=target_paths)
+        _remaining()
+    except _DeadlineReached:
+        reasons, candidate = [TIME_EXPIRED], None
     if candidate is not None:
         accepted, reason = Guard().decide(base, candidate)
         reasons = [] if accepted else [reason]
@@ -565,19 +617,21 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                    command_suite: Sequence[str] | None = None,
                    clock: Callable[[], float] = time.monotonic, reserve_tokens: int = 0,
                    reserve_cost: float = 0.0, target_paths: Sequence[str] = (),
-                   expected_commit: str | None = None) -> Report:
+                   expected_commit: str | None = None, deadline: float | None = None) -> Report:
     """Run budgeted cycles from HEAD and leave approved patches pending human application."""
-    start = clock()
     data_dir = Path(data_dir)
-    with audit_lock(data_dir):
+    with _cycle_time(budget.timeout_s, clock, deadline), audit_lock(data_dir):
         journal_hash = record(data_dir, "inicio", {"orcamento": budget.to_record(), "limitacoes": list(LIMITATIONS)})
         # Accumulate the decimal amounts on receipts. The journal still uses JSON numbers.
         cycles, tokens, cost, previous = [], 0, Decimal(0), []
         reserve = reserve_tokens
+        base = None
         try:
+            _remaining()
             ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite)
             if expected_commit is not None and ctx.commit != expected_commit:
                 raise ValueError("O commit mudou desde a estimativa. Repita o pedido.")
+            _remaining()
             with with_worktree(ctx.root, ctx.commit) as worktree:
                 data_base, base = _measure(ctx, worktree)
             ctx = replace(ctx, references=_references(data_base))
@@ -585,9 +639,9 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                 "commit": ctx.commit, "avaliador_sha256": ctx.evaluator_sha, "manifesto_sha256": ctx.manifest_sha,
                 "referencias_sha256": _sha(json.dumps(ctx.references, sort_keys=True)),
                 "metricas": base.to_record(), "suite": list(ctx.command_suite)})
+            _remaining()
             inventory, policy = _inventory(ctx.root, ctx.commit), policy_for(data_dir, ctx.root)
-            while (stop := _stop(budget, len(cycles), tokens, cost, start, clock,
-                                     reserve, reserve_cost)) is None:
+            while (stop := _stop(budget, len(cycles), tokens, cost, reserve, reserve_cost)) is None:
                 request = metrics_request(data_base, previous)
                 if isinstance(generate_patch, _ImplementationGenerator):
                     # Metrics and previous rejections were absent from the preview.
@@ -596,13 +650,14 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     needed = plan.estimated_tokens + generate_patch.max_output
                     reserve = max(reserve, needed)
                     reserve_cost = max(reserve_cost, _estimated_cost(needed, generate_patch.usd_per_mtok))
-                    stop = _stop(budget, len(cycles), tokens, cost, start, clock, reserve, reserve_cost)
+                    stop = _stop(budget, len(cycles), tokens, cost, reserve, reserve_cost)
                     if stop is not None:
                         break
                     generate = partial(generate_patch.send, plan)
                 else:
                     generate = partial(generate_patch, request)
                 with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request)) as patch_id:
+                    _remaining()
                     proposal = generate()
                     # The reply has already been paid for, even if review or evaluation is interrupted.
                     tokens += proposal.tokens
@@ -618,6 +673,11 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     "metricas_candidato": result.candidate.to_record() if result.candidate else None,
                     "tokens": proposal.tokens, "custo_usd": proposal.cost_usd, "fonte": proposal.source,
                     "reserva_tokens": reserve, "reserva_custo_usd": reserve_cost})
+                if result.reasons == (TIME_EXPIRED,):
+                    stop = "prazo"
+                    break
+        except _DeadlineReached:
+            stop = "prazo"
         except BaseException as exc:
             # Only integrity failures have safe journal messages. Other errors can contain candidate output.
             error = (f"{type(exc).__name__}: {str(exc)[:500]}" if isinstance(exc, IntegrityViolation)
@@ -862,7 +922,10 @@ def _cycle(args) -> int:
                                approve_patch=_approve_patch_cli, budget=budget,
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
                                target_paths=preparation.targets if target_paths else (),
-                               expected_commit=preparation.commit)
+                               expected_commit=preparation.commit, deadline=deadline)
+    if report.base is None:
+        say("The RSI deadline expired before baseline evaluation finished. No proposal was requested.")
+        return 0
     say(f"Stopped: {report.stop}. Baseline: {report.base.to_record()}. Tokens: {report.tokens}. "
           f"Estimated cost: USD {_budget_number(report.cost_usd)}.")
     if report.stop == "max_tokens_previsto":
@@ -870,7 +933,7 @@ def _cycle(args) -> int:
     elif report.stop == "max_custo_previsto":
         say(f"The next request was not sent. Reserving ~USD {_budget_number(report.reserve_cost_usd)} would exceed --max-cost.")
     for c in report.cycles:
-        print(f"  {safe_text(c.patch_id)} {safe_text(c.state)} {safe_text('; '.join(c.reasons)[:200])}")
+        print(f"  {safe_text(c.patch_id)} {safe_text(c.state)} {safe_text('; '.join(map(tr, c.reasons))[:200])}")
     say("Accepted patches remain validated. Review each diff before using /apply PATCH_ID.")
     return 0
 
