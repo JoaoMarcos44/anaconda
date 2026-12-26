@@ -71,6 +71,41 @@ def test_new_functions_keep_their_scope_and_final_newline(path, before, code, ow
     assert text.endswith("\n") == before.endswith("\n") and change.names == ("dobro",)
 
 
+@pytest.mark.parametrize("path, before, code, expected", [
+    ("a.ts", "export class A {\n}\n", "total() { return 3; }", "  total() { return 3; }"),
+    ("a.ts", "export class A {\n    price = 2;\n}\n", "total() { return this.price; }", "    total() { return this.price; }"),
+    ("A.java", "class A\n{\n}", "int total() { return 3; }", "    int total() { return 3; }"),
+    ("A.cs", "class A {\n\tprivate int x;\n}", "public int Total() { return x; }", "\tpublic int Total() { return x; }"),
+    ("a.php", "<?php\nclass A {\n}\n", "public function total() { return 3; }", "    public function total() { return 3; }"),
+])
+def test_add_the_first_method_before_a_standalone_closing_brace(path, before, code, expected):
+    changed, _ = apply_answer.replaced(path, before, code, allow_insert=True)
+    assert expected in changed.splitlines()
+    assert changed.endswith("\n") == before.endswith("\n")
+    assert [d.owner for d in question_focus.definitions(path, changed)] == ["A"]
+
+
+@pytest.mark.parametrize("before", [
+    "class A {\n  a() {}\n}\nclass A {\n}\n",
+    "class A { a = 1; }\n",
+    "interface A {\n}\n",
+    "class A {\n    a = { nested: 1 }; }\n",
+])
+def test_no_method_without_one_clear_class_body(before):
+    with pytest.raises(ValueError):
+        apply_answer.replaced("a.ts", before, "class A {\n  total() { return 3; }\n}", allow_insert=True)
+
+
+@pytest.mark.parametrize("path, before, code", [
+    ("a.ts", "class A {\n  total() { return 2; }\n}\n", "function total() { return 3; }"),
+    ("a.go", "package a\nfunc (x A) total() int { return 2 }\n", "func total() int { return 3 }"),
+])
+def test_a_free_function_and_a_method_with_the_same_name_are_distinct(path, before, code):
+    changed, change = apply_answer.replaced(path, before, code, allow_insert=True)
+    assert changed.startswith(before) and code in changed and change.inserts
+    assert [d.owner for d in question_focus.definitions(path, changed)] == ["A", ""]
+
+
 def test_several_new_helpers_stay_in_answer_order_between_adjacent_replacements():
     before = "function a() { return 1; }\nfunction b() { return 2; }\n"
     code = "\n".join("function " + name + "() { return 3; }" for name in ("a", "x", "y", "b"))

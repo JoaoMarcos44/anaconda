@@ -13,12 +13,12 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from . import lazy_re as re
-from . import answer_ui, console_ui, patching, question_focus, snapshot
+from . import answer_ui, console_ui, patching, question_focus, script_definitions, snapshot
 from .bounded_io import when_free
 from .contained_files import regular_file
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, language_for
 from .policy import policy_for
-from .question_mentions import _DEFINITION_SUFFIXES, _TYPE_HEADER
+from .question_mentions import _DEFINITION_SUFFIXES, _TYPE_HEADER, _brace_span
 from .slicing import physical_lines
 from .source_layout import _masked
 from .theme import Line, Note, Title, emit
@@ -121,21 +121,53 @@ def _fitted(lines: list[str], base: str, tabs: bool) -> list[str]:
     return [base + (line[len(own):] if line.startswith(own) else line.lstrip(" \t")) if line.strip() else "" for line in lines]
 
 
+def _first_method(suffix, masked, rows, header, owner):
+    """A class without a method has no anchor. Keep the closing brace and existing fields intact."""
+    span = _brace_span(masked, script_definitions.bracket_pairs(masked), header)
+    if not span:
+        return None
+    (opening, _), (last, column) = span
+    if opening >= last or rows[last - 1][:column].strip():
+        return None
+    base = _indent(rows[header - 1])
+    indent = next((_indent(row) for row in rows[opening:last - 1] if row.strip() and len(_indent(row)) > len(base)), None)
+    if indent is None:
+        unit = "\t" if any(row.startswith("\t") for row in rows) else "  " if suffix in SCRIPT_SUFFIXES else "    "
+        indent = base + unit
+    return last - 1, indent, owner
+
+
+def _method_slot(suffix, text, rows, here, new):
+    """Only a class can accept a bare method. Object literals need commas, for example."""
+    header = None
+    if suffix in SCRIPT_SUFFIXES or suffix in {".cs", ".java", ".php"}:
+        masked = _masked(suffix, text) or ()
+        declarations = [(number, match) for number, row in enumerate(masked, 1) for match in _TYPE_HEADER.finditer(row)
+                        if not new.owner or new.owner == match[1]]
+        if len(declarations) != 1:
+            return None
+        header, declaration = declarations[0]
+        if not declaration[0].startswith("class"):
+            return None
+        owner = declaration[1]
+    else:
+        owners = {old.owner for old in here if old.owner}
+        owner = new.owner or (next(iter(owners)) if len(owners) == 1 else "")
+        if not owner:
+            return None
+    for old in reversed(here):
+        if old.owner == owner:
+            return None if old.shared else (old.last, _indent(rows[old.first - 1]), owner)
+    return _first_method(suffix, masked, rows, header, owner) if header else None
+
+
 def _insertion(suffix, text, rows, here, new, previous, body):
     """Return the line after which to insert, the indentation and the required owner of the new definition."""
     standalone = suffix == ".go" or suffix in C_SUFFIXES and "::" in body[0]
     if not standalone and (new.owner or new.member):
-        owners = {old.owner for old in here if old.owner}
-        if suffix in SCRIPT_SUFFIXES or suffix in {".cs", ".java", ".php"}:
-            declared = {match[1] for line in _masked(suffix, text) or () for match in _TYPE_HEADER.finditer(line)}
-            owners.update(declared)
-            if suffix in SCRIPT_SUFFIXES:
-                owners &= declared  # object literals need commas, unlike class methods
-        owner = new.owner or (next(iter(owners)) if len(owners) == 1 else "")
-        anchor = next((old for old in reversed(here) if old.owner == owner and owner in owners), None)
-        if not anchor or anchor.shared:
-            raise ValueError(f"Não encontrei uma única classe para inserir {new.name}. Indique a classe no código da resposta.")
-        return anchor.last, _indent(rows[anchor.first - 1]), owner
+        if slot := _method_slot(suffix, text, rows, here, new):
+            return slot
+        raise ValueError(f"Não encontrei uma única classe para inserir {new.name}. Indique a classe no código da resposta.")
     if suffix in SCRIPT_SUFFIXES:
         binding = re.compile(rf"^\s*(?:export\s+)?(?:const|let|var|class|enum)\s+{re.escape(new.name)}(?![\w$])")
         if any(binding.match(row) for row in _masked(suffix, text) or ()):
@@ -160,6 +192,8 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
     pairs: list[tuple[_Place, _Place | None]] = []
     for new in wanted:
         same = [old for old in here if old.name == new.name and new.owner in ("", old.owner)]
+        if not new.owner and (suffix in SCRIPT_SUFFIXES or suffix == ".go"):
+            same = [old for old in same if bool(old.owner) == new.member]
         if len(same) > 1:
             raise ValueError(f"{shown} tem {len(same)} funções com o nome {new.name}. Troque à mão, com /copiar.")
         pairs.append((new, same[0] if same else None))
@@ -185,7 +219,7 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
         else:
             at, indent, owner = _insertion(suffix, text, rows, here, new, last_old, body)
             extra = additions.setdefault(at, [])
-            if extra or at and rows[at - 1].strip():
+            if extra or at and rows[at - 1].strip() and not rows[at - 1].rstrip().endswith("{"):
                 extra.append("")
             extra.extend(_fitted(body, indent, tabs))
             expected[owner, new.name] += 1
