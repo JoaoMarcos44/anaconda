@@ -70,6 +70,70 @@ _OR_QUOTED = re.compile(r"""or\s*+["'\x60]""")
 _CLOSE_OPTION = re.compile(r"\s*+,?\s*+\)")
 
 
+# Literal fallbacks in shell and Spring expansions, including a named reference
+# to another setting. A numeric slice is a shell operation, not a default.
+ENV_BODY = r"(?:[^{}\r\n$]++|\$\{\w+\}|\$)*+"
+SHELL_SLICE = re.compile(r"\$\{[A-Za-z_]\w{0,127}:\d{1,9}:\d{1,9}\}")
+ENV_FALLBACK = re.compile(
+    r"\$\{(?P<name>[A-Za-z_][\w.]{0,127})(?::?[-=]|:(?![?+]|\d{1,9}:\d{1,9}\}))(?P<value>" + ENV_BODY + r")\}")
+_BINDING = re.compile(
+    r"""(?<![\w.-])(?P<key>[\w$.-]{1,128})["']?(?:\])?\s*+(?:=|:=|:)\s*+["']?\Z""")
+_TEMPLATE = re.compile(r"\$?\{\{-?\s*+")
+_KEY = r"""[\w.][\w.-]{0,127}+(?:\[\s*+["'][\w.-]{1,128}+["']\s*+\])?+"""
+_REFERENCE_KEY = re.compile(_KEY)
+_CHOICE = re.compile(rf"(?P<keys>(?:{_KEY}\s*+{_OR}){{1,8}}+)" + _OPTION_LITERAL)
+_FILTER = re.compile(rf"(?P<keys>{_KEY})\s*+\|\s*+(?:default|d)(?:(?P<call>\s*+\(\s*+)|\s++)" + _OPTION_LITERAL)
+_PREFIX = re.compile(r"default\s++" + _OPTION_LITERAL + rf"\s++(?P<keys>{_KEY})")
+
+
+_SAFE_VALUE = re.compile(r"(?:<redacted>|\$\{[A-Z_][A-Z0-9_]{0,127}\})?\Z")
+_FILTER_END = re.compile(r"\s*+(?:,\s*+(?:true|false)\s*+)?\)", re.I)
+_TEMPLATE_END = re.compile(r"\s*+(?:\|\s*+(?:trim|quote)\s*+)?-?\}\}")
+
+
+def masked_template_end(text: str, start: int) -> int | None:
+    """Recognize only a closed expression with an empty, hidden or indirect default."""
+    if not (opening := _TEMPLATE.match(text, start)):
+        return None
+    for pattern in (_CHOICE, _FILTER, _PREFIX):
+        match = pattern.match(text, opening.end())
+        if not match or not _SAFE_VALUE.fullmatch(match["value"]):
+            continue
+        end = match.end()
+        if pattern is _FILTER and match["call"]:
+            if not (closing := _FILTER_END.match(text, end)):
+                return None
+            end = closing.end()
+        if closing := _TEMPLATE_END.match(text, end):
+            return closing.end()
+    return None
+
+
+def _binding(text: str, start: int) -> tuple[str, ...]:
+    match = _BINDING.search(text, max(0, start - 256), start)
+    return (match["key"],) if match else ()
+
+
+def _template_keys(expression: str):
+    for key in _REFERENCE_KEY.finditer(expression):
+        name = key[0]
+        if name.startswith(("secrets.", "secrets[")):
+            yield "secret"
+        if "[" in name:
+            name = name.partition("[")[2].strip(" \t\r\n\"']")
+        yield name.rpartition(".")[2]
+
+
+def _template_values(text: str):
+    # Read the operands only. No expression is evaluated or loaded from the environment.
+    for opening in _TEMPLATE.finditer(text):
+        for pattern in (_CHOICE, _FILTER, _PREFIX):
+            if match := pattern.match(text, opening.end()):
+                names = _binding(text, opening.start()) + tuple(_template_keys(match["keys"]))
+                yield names, match["value"], match.start("value")
+                break
+
+
 def _receiver(text: str, start: int) -> str | None:
     match = _RECEIVER.search(text, max(0, start - 256), start)
     return match and match["target"]
@@ -100,6 +164,12 @@ def masked_option_keys(text: str):
 
 
 def configuration_values(text: str):
+    if "{{" in text:
+        yield from _template_values(text)
+    if "${" in text:
+        for match in ENV_FALLBACK.finditer(text):
+            keys = (match["name"],) + _binding(text, match.start())
+            yield keys, match["value"], match.start("value")
     if "(" in text:
         for match, start in _calls(text):
             keys = (match["key"], match["key2"], _receiver(text, start))

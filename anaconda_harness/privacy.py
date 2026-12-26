@@ -116,9 +116,8 @@ _SHELL_ASSIGNMENT = re.compile(
 _EMBEDDED_ENV = re.compile(
     r"""(?<![\w.-])(?P<command>(?i:export|env|set|-e|--env)\s++"?|(?i:\$env:)|//\s*+|/\*\s*+|["'\x60])?"""
     + _PAIR + r"(?P<equals>\s*+=\s*+)(?![=>])")
-_ENV_BODY = r"(?:[^{}\r\n$]++|\$\{\w+\}|\$)*+"
-_ENV_EXPANSION = r"(?:\$?\{\{[^{}\r\n]++\}\}|\$\{" + _ENV_BODY + r"\})"
-_ENV_FALLBACK = re.compile(r"\$\{(?P<name>[A-Za-z_]\w{0,127}):?[-=](?P<value>" + _ENV_BODY + r")\}")
+_ENV_EXPANSION = r"(?:\$?\{\{" + commands.ENV_BODY + r"\}\}|\$\{" + commands.ENV_BODY + r"\})"
+_ENV_FALLBACK = commands.ENV_FALLBACK
 _EMBEDDED_VALUE = re.compile(
     r"""<[^<>\r\n]++>(?=$|[\s,'"\x60;)\]])|(?:""" + _ENV_EXPANSION + r"""|[^\s,'"=$\x60;\\&|()\[\]]++|\$)++""")
 _YAML_ASSIGNMENT = re.compile(
@@ -155,6 +154,7 @@ _REPEATED_TOKEN = re.compile(r"(?:^|[-_])([A-Za-z0-9])\1{7,}$", re.IGNORECASE)
 _MASK = re.compile(r"[xX*#_.…-]{3,}\Z")
 _REFERENCE = re.compile(r"(?:\$(?:(?i:env):)?[A-Za-z_][A-Za-z0-9_]*|\$\{[^{}]+\}|\$\([^()]+\)|![A-Za-z_][A-Za-z0-9_]*!|"
                         r"\$?\{\{[^{}]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%|<[^<>]+>)\Z")
+_JOINED_REFERENCE = re.compile(r"\$\{[A-Z_][A-Z0-9_]{0,127}\}(?:[-./:](?:<redacted>|\$\{[A-Z_][A-Z0-9_]{0,127}\})?){1,8}\Z")
 _SENSITIVE_SUFFIXES = (
     "password", "passwd", "token", "apikey", "secret", "secretkey", "privatekey",
     "clientsecret", "accesskey", "authkey", "credential", "credentials",
@@ -182,6 +182,8 @@ def _placeholder(value: str) -> bool:
         not value
         or value.lower() in {"none", "null", "true", "false", "example", "test", "dummy", "exemplo", "teste"}
         or _REFERENCE.fullmatch(value) is not None
+        or value.startswith("$") and _JOINED_REFERENCE.fullmatch(value) is not None
+        or "{{" in value and commands.masked_template_end(value, 0) == len(value)
         or _MASK.fullmatch(value) is not None
         or _PLACEHOLDER_PART.search(value) is not None
         or _REPEATED_TOKEN.search(value) is not None

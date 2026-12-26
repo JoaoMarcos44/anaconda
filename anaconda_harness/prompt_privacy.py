@@ -589,20 +589,22 @@ def sensitive_literal(text: str) -> bool:
 
 def _environment_reference(text: str, start: int) -> bool:
     """A complete quoted reference to a named credential, only in proposed code."""
-    if text[start] != '"':
+    quote = text[start]
+    yaml_quote = quote == "'" and text[max(0, start - 16):start].rstrip().endswith(":")
+    if quote != '"' and not yaml_quote:
         return False
-    if match := commands.VARIABLE.match(text, start):
+    if not yaml_quote and (match := commands.VARIABLE.match(text, start)):
         name = match[0][1:-1].strip("$%{}").rpartition(":")[2]
         if not (name.isupper() and _field_name(name)):
             return False
         end = match.end()
-    elif match := _CODE_REFERENCE.match(text, start):
+    elif not yaml_quote and (match := _CODE_REFERENCE.match(text, start)):
         if match["batch"] and not _field_name(match["batch"]):
             return False
         end = match.end()
     else:
-        closing = privacy.masked_default_end(text, start + 1)
-        if closing is None or not text.startswith('"', closing):
+        closing = privacy.masked_default_end(text, start + 1) or commands.masked_template_end(text, start + 1)
+        if closing is None or not text.startswith(quote, closing):
             return False
         end = closing + 1
     if text.startswith("'", end):  # withEnv(['DB_PASSWORD="$TOKEN"'])
@@ -619,6 +621,8 @@ def _has_literal(text: str) -> bool:
             continue
         name = match["name"] or match["flag"]
         if _field_name(name) and _literal(text, start) and not _environment_reference(text, start):
+            if match.start() >= 2 and commands.SHELL_SLICE.match(text, match.start() - 2):
+                continue
             return True
     return False
 
