@@ -1,10 +1,11 @@
 """Local exploration and consent for ordinary software engineering requests."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import asked_actions, changes_context, cited_files, console_ui, engineering_context, error_request, finding_request, implementation, patch_follow_up, patch_kind, patch_ui, repository_discovery, snapshot
+from . import asked_actions, changes_context, cited_files, console_ui, engineering_context, error_request, finding_patches, finding_request, implementation, patch_follow_up, patch_kind, patch_ui, repository_discovery, snapshot
 from .commands import numbered_choice
 from .development_intent import Intent
 from .conversation import GitScope
@@ -162,7 +163,7 @@ def _spans(lines) -> str:
     return ", ".join(str(first) if first == last else f"{first}-{last}" for first, last in parts)
 
 
-def _offer(session: Session, location: Path, scope: str, index, text: str, targets, tests, kind: str | None, *, preview: bool, new_files=()) -> None:
+def _offer(session: Session, location: Path, scope: str, index, text: str, targets, tests, kind: str | None, *, preview: bool, new_files=(), findings=()) -> None:
     """Prepare the patch request for these files, show it and ask."""
     policy = policy_for(session.data_dir, index.repo)
     validate_settings(session.provider, session.model, session.blue, None)
@@ -174,7 +175,7 @@ def _offer(session: Session, location: Path, scope: str, index, text: str, targe
                                           preview=preview or session.one_shot or not policy.allow_send, kind=kind)
     if (prepared.root, prepared.commit, prepared.policy) != (index.repo, index.commit, policy):
         raise ValueError("The checkout or policy changed during discovery. Please retry. Nothing was sent.")
-    patch_ui.offer_patch(session, prepared)
+    patch_ui.offer_patch(session, replace(prepared, findings=tuple(findings)) if findings else prepared)
 
 
 def _about_documents(text: str) -> bool:
@@ -207,12 +208,14 @@ def continue_request(session: Session, text: str) -> bool:
     if patch_kind.out_of_reach(index, found.targets or found.choices):
         return False  # the chat answers with the code, as in a project without Python
     emit(Title("Patch request from the review" if finding else "Patch request from this conversation"), Field("Findings" if finding else "Subject", found.about, data=True))
+    if found.findings:
+        emit(*finding_patches.earlier(session.data_dir, found.findings, index.commit))
     if found.answer_bytes:
         emit(Note(f"The last answer goes with the request: {found.answer_bytes:,} bytes.", "info"))
     emit(Line("To get only an answer in the chat, use /ask TEXT.", "muted"))
     targets = found.targets or (_choose(found.choices, "file", interactive=not session.one_shot),)
     _offer(session, location, session.scope, index, found.text, targets,
-           engineering_context.suggested_tests(targets, list(index.entries)), found.kind, preview=False)
+           engineering_context.suggested_tests(targets, list(index.entries)), found.kind, preview=False, findings=found.findings)
     return True
 
 

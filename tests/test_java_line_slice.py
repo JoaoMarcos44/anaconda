@@ -32,7 +32,7 @@ def java_project(tmp_path):
         "src/Aninhada.java": ("class Aninhada {\n    void a() {\n        class Local {\n"
                               "            int b() { return 1; }\n        }\n    }\n}\n"),
         "src/Bom.java": "\ufeffpackage demo;\nclass Bom {\n    int a() { return 1; }\n}\n",
-        "src/Grande.java": "class Grande {\n    int a() { return 1; }\n}\n" + "// xxxxxxxxxx\n" * 20_000,
+        "src/Grande.java": "class Grande {\n    int a() { return 1; }\n}\n" + "// xxxxxxxxxx\n" * 60_000,
         "src/Invalida.java": "class Invalida { void quebrado( }\n",
         "src/python.py": "def dobro(x):\n    valor = x * 2\n    return valor\n",
     }, "Java line slice")
@@ -81,7 +81,7 @@ def test_java_slice_above_the_excerpt_limit_rejects_before_parsing(tmp_path, mon
     fixture_repository(repo, {path: large_java_source(MAX_EXCERPT_FILE_BYTES + 1)}, "Oversized Java slice")
     monkeypatch.setattr(slicing, "find_methods", lambda *_args, **_kwargs: pytest.fail("Parser não deve executar"))
     revision = conversation.GitScope(repo, path, profile, 6).revision()
-    with pytest.raises(ValueError, match="passa de 256 KiB"):
+    with pytest.raises(ValueError, match="passa de 768 KiB"):
         slicing.committed_slice(revision, 6)
 
 
@@ -92,7 +92,7 @@ def test_python_slice_above_the_excerpt_limit_rejects(tmp_path, monkeypatch):
     fixture_repository(repo, {path: source}, "Oversized Python slice")
     monkeypatch.setattr(slicing, "slice_text", lambda *_args: pytest.fail("Parser não deve executar"))
     revision = conversation.GitScope(repo, path, profile, 2).revision()
-    with pytest.raises(ValueError, match="passa de 256 KiB"):
+    with pytest.raises(ValueError, match="passa de 768 KiB"):
         slicing.committed_slice(revision, 2)
 
 

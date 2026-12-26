@@ -57,7 +57,7 @@ def test_a_file_instead_of_the_clipboard(session, tmp_path, copied, capsys):
     session.execute('/copiar "minha resposta.md"')
     assert (tmp_path / "a.go").read_bytes() == b"func A() {\n\treturn 1\n}\n" and (tmp_path / "minha resposta.md").read_text(encoding="utf-8") == clipboard.clean(ANSWER)
     assert not copied and "Saved: a.go" in capsys.readouterr().out.replace(str(tmp_path) + "/", "").replace("./", "")
-    with pytest.raises(ValueError, match="already exists"):
+    with pytest.raises(ValueError, match="escreva: aplique o código 2 em a.go|type: apply code 2 to a.go"):
         session.execute("/copiar 2 a.go")
     assert "func A" in (tmp_path / "a.go").read_text(encoding="utf-8")
 

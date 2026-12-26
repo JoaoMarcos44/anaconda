@@ -9,7 +9,7 @@ import re
 import shlex
 import sys
 
-from . import console_ui, implementation, motion, patch_kind, providers, theme
+from . import console_ui, finding_patches, implementation, motion, patch_kind, providers, theme
 from .display import Cancelled, readable, safe_text as _safe
 from .i18n import tr
 from .ledger import patch_record, patches
@@ -541,7 +541,8 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         emit(Note(f"Patch {patch_id} APPLIED to the working tree. Nothing was committed; review with git diff.", "ok"))
         emit(*_undo_blocks(*_applied_files(session.repo, applied or record)))
         if not getattr(session, "one_shot", False):
-            emit(Line("After you commit, ask: review the last commit.", "muted"))
+            emit(Line("After you commit, ask: review the last commit.", "muted"),
+                 *finding_patches.to_record(session.data_dir, patch_id, repository_root(session.repo)))
 
 
 def _applied_files(repo, record: dict) -> tuple[list[str], list[str]]:
@@ -608,7 +609,7 @@ def _list(session) -> None:
 
 
 _STATES = {"VALIDADO": "info", "APLICADO": "ok", "REJEITADO": "error", "DESCARTADO": "muted"}
-_STATE_LABELS = {"VALIDADO": "VALIDATED", "APLICADO": "APPLIED", "REJEITADO": "REJECTED", "DESCARTADO": "DISCARDED"}
+_STATE_LABELS = finding_patches.LABELS
 
 
 def _pending_patch(session, command: str) -> str:

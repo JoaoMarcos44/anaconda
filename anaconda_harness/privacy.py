@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import tomllib
 
-from . import lazy_re as re
+from . import credential_text, lazy_re as re
 from .integrity import unique_object
 from .languages import language_for
 
@@ -245,7 +245,7 @@ def _label(name: str, value: str) -> bool:
     """Portuguese interface text such as senha: "Digite sua senha" describes a field instead of filling it."""
     normalized = _normalize_name(name)
     return ("senha" in normalized or "credencia" in normalized or "segredo" in normalized) and (
-        " " in value.strip() or value.strip().casefold() in {"senha", "senhas", "segredo", "credencial", "credenciais"}
+        " " in value.strip() and (value.strip()[0].isupper() or value.strip().endswith((".", "?", "!", ":", "…"))) or value.strip().casefold() in {"senha", "senhas", "segredo", "credencial", "credenciais"}
     ) and _LABEL.fullmatch(value.strip()) is not None
 
 
@@ -267,7 +267,7 @@ def _has_assignment(line: str, path: str) -> bool:
     if _unquoted_assignment(line, language):
         return True
     if "define" in line and (match := _DEFINE.match(line)):
-        return _sensitive(match.group("name")) and not _placeholder(match.group("value"))
+        return _sensitive(match.group("name")) and not (_placeholder(match.group("value")) or credential_text.describes(match.group("name"), match.group("value")))
     if "nput" in line or "NPUT" in line:
         if any(not _placeholder(match.group("value")) for match in _HTML_PASSWORD.finditer(line)):
             return True
@@ -285,14 +285,17 @@ def _has_assignment(line: str, path: str) -> bool:
         match = _CONFIG_ASSIGNMENT.match(line)
         if match and _sensitive(match.group("name")):
             value = match.group("value")
-            if not value.startswith(("$", "`")) and not _placeholder(value):
+            # An interface text has spaces, and the pattern stops at the first one.
+            if not value.startswith(("$", "`")) and not _placeholder(value) and not credential_text.describes(match.group("name"), line[match.start("value"):]):
                 return True
     shell = language in _SHELL_LANGUAGES or path.endswith((".sh", ".bash")) or line.lstrip().startswith("export ")
     for match in _assignments(line):
         if shell and match.group("quote") == "`":
             continue
         name, value = match.group("name"), match.group("value")
-        if _sensitive(name) and not (_placeholder(value) or _label(name, value) or _spliced(value) or _renamed(name, value)):
+        if match.group("name_quote") and line[:match.start()].rstrip().endswith("?"):
+            continue  # `shown ? "hidePassword" : "showPassword"` names no value
+        if _sensitive(name) and not (_placeholder(value) or _label(name, value) or _spliced(value) or _renamed(name, value) or credential_text.describes(name, value) or credential_text.in_a_test(path, value)):
             return True
     if shell:
         match = _SHELL_ASSIGNMENT.match(line)
@@ -303,7 +306,7 @@ def _has_assignment(line: str, path: str) -> bool:
     if path.endswith((".yaml", ".yml")):
         for match in _YAML_ASSIGNMENT.finditer(line):
             value = match.group("value")
-            if _sensitive(match.group("name")) and not _placeholder(value) and not _label(match.group("name"), value):
+            if _sensitive(match.group("name")) and not (_placeholder(value) or _label(match.group("name"), value) or credential_text.describes(match.group("name"), value)):
                 return True
     return False
 
@@ -316,15 +319,15 @@ def _config_flag(path, source):
         root = json.loads(source, object_pairs_hook=unique_object) if path.casefold().endswith(".json") else tomllib.loads(source)
     except (ValueError, RecursionError, OverflowError):
         return INVALID_CONFIGURATION_RULE
-    pending = [(root, False)]
+    pending = [(root, None)]
     while pending:
-        item, sensitive = pending.pop()
+        item, sensitive = pending.pop()  # the name of the item, when it is that of a credential
         if isinstance(item, list):
             pending.extend((value, sensitive) for value in item)
         elif isinstance(item, dict):
             for name, value in item.items():
-                pending.append((value, _sensitive(name)))
-        elif isinstance(item, str) and sensitive and not _placeholder(item):
+                pending.append((value, name if _sensitive(name) else None))
+        elif isinstance(item, str) and sensitive and not (_placeholder(item) or _label(sensitive, item) or _renamed(sensitive, item) or credential_text.describes(sensitive, item)):
             return SENSITIVE_ASSIGNMENT_RULE
     return None
 

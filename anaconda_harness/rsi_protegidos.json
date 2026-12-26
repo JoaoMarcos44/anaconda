@@ -13,6 +13,7 @@
     "**/.pytest.toml",
     "anaconda_harness/policy.py",
     "anaconda_harness/privacy.py",
+    "anaconda_harness/credential_text.py",
     "anaconda_harness/snapshot.py",
     "anaconda_harness/integrity.py",
     "anaconda_harness/experiment_tokens.py",

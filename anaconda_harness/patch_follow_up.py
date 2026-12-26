@@ -63,6 +63,7 @@ class Continued(NamedTuple):
     about: str
     answer_bytes: int
     kind: str
+    findings: tuple[str, ...] = ()  # their IDs, when it is about findings
 
 
 def asks(text: str) -> bool:

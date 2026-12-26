@@ -32,7 +32,7 @@ MAX_EXACT_PYTHON_BYTES = 64 * 1024
 MAX_EXACT_JAVA_BYTES = 96 * 1024
 MAX_TOTAL_BYTES = 96 * 1024
 # A larger file never goes whole. Up to this size its definitions are parsed, and one of them can be used alone.
-MAX_EXCERPT_FILE_BYTES = 256 * 1024
+MAX_EXCERPT_FILE_BYTES = 768 * 1024
 MAX_FILES = 32
 DEFAULT_REVIEW_BYTES = 32_000
 MAX_TREE_ENTRIES = 50_000

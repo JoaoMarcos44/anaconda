@@ -41,7 +41,7 @@ from .context_files import (
     _whole_files_context, _with_referenced_data, _without_frames,
 )
 from .partial_sources import (
-    _attach_citations, _named_in_file, _oversized_context, _overview, _plain_name, _usage_context, _with_compared,
+    _attach_citations, _large_review, _named_in_file, _oversized_context, _overview, _plain_name, _usage_context, _with_compared,
     _with_oversized, _with_same_names,
 )
 from .question_changes import asked_changes
@@ -402,6 +402,8 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
     note = _oversized_note(index, names)
     order = [p for p in inventory_order(index.entries, {}) if p not in cited_paths and index.entries[p].size <= budget]
     about, large = [], scope_lookup.exceeds_capture(index, order)
+    if general == "review" and (context := _large_review(index, revision, budget, question, project_context.review_with_large(index, budget))):
+        return context
     if general == "review":
         about, partial_note = project_context.review_files(index, order)
         note = "\n".join(filter(None, (partial_note, note)))
