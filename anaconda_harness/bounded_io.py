@@ -1,10 +1,31 @@
 """Bound regular-file reads on the open descriptor, including files that grow after stat, and publish files that are new."""
 from contextlib import contextmanager, suppress
 import errno
+import io
 import os
+from os import open as open_descriptor
 from pathlib import Path
 import stat
 import time
+
+
+@contextmanager
+def private_file_errors():
+    """Mask both path operands of an I/O error without changing its type or error number."""
+    try:
+        yield
+    except OSError as error:
+        from .privacy import display_path
+        for field in ("filename", "filename2"):
+            path = getattr(error, field, None)
+            if path is not None and (shown := display_path(str(path))) != str(path):
+                setattr(error, field, shown)
+        raise
+
+
+def write_complete(stream, data: bytes) -> None:
+    if stream.write(data) != len(data):
+        raise OSError("A gravação do arquivo ficou incompleta.")
 
 
 @contextmanager
@@ -68,15 +89,16 @@ def publish_new(temporary: Path, target: Path) -> None:
         if os.name == "nt":
             when_free(lambda: os.rename(temporary, target))  # Windows never replaces with it
             return
-        with target.open("xb") as stream:
-            try:
-                stream.write(temporary.read_bytes())
+        # Match the private mode of mkstemp from the first byte, even with a permissive umask.
+        output = io.open(target, "xb", opener=lambda path, flags: open_descriptor(path, flags, 0o600))
+        try:
+            with output as stream:
+                write_complete(stream, temporary.read_bytes())
                 stream.flush()
                 os.fsync(stream.fileno())
-            except BaseException:
-                stream.close()
-                target.unlink(missing_ok=True)
-                raise
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
 
 
 def read_limited(path: str | Path, limit: int, *, follow_symlinks: bool = True) -> bytes:

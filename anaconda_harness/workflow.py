@@ -128,21 +128,20 @@ def _require_finding(conn, finding_id: str, repository: Path | None = None) -> N
             raise ValueError("O achado pertence a outro repositório.")
 
 
-def _status(conn, finding_id: str, through: int | None = None, *, repository: Path | None = None) -> dict:
+def _status(conn, finding_id: str, *, repository: Path | None = None) -> dict:
     _require_finding(conn, finding_id, repository)
     history = []
+    current = "HYPOTHESIS"
     if _has_table(conn, "anaconda_finding_events"):
         query = "SELECT from_state, to_state, note, timestamp FROM anaconda_finding_events WHERE finding_id = ?"
-        params = (finding_id,)
-        if through is not None:
-            query += " AND sequence <= ?"
-            params += (through,)
-        for row in conn.execute(query + " ORDER BY sequence", params):
-            if row[0] not in _NEXT or row[1] not in _NEXT:
+        for row in conn.execute(query + " ORDER BY sequence", (finding_id,)):
+            if row[0] != current or row[1] not in _NEXT[current]:
                 raise ValueError("Falha de integridade no histórico do achado.")
+            prompt_privacy.check(row[2])
+            prompt_privacy.check(row[3])
             history.append({"from": row[0], "to": row[1], "note": row[2], "timestamp": row[3]})
-    return {"finding_id": finding_id, "state": history[-1]["to"] if history else "HYPOTHESIS",
-            "history": history}
+            current = row[1]
+    return {"finding_id": finding_id, "state": current, "history": history}
 
 
 _SHORT_FINDING = re.compile(r"(?:finding_)?([0-9a-f]{8,64})", re.IGNORECASE)
@@ -266,19 +265,14 @@ def transition(data_dir: Path, finding_id: str, target: str, note: str, *, repos
     with store.connect() as conn:
         with store.transaction(conn):
             store._checked_version(conn)
-            _require_finding(conn, finding_id, repository)
-            ledger_schema.migrate(conn, "finding_events")
-            previous = conn.execute("""SELECT to_state FROM anaconda_finding_events
-                WHERE finding_id = ? ORDER BY sequence DESC LIMIT 1""", (finding_id,)).fetchone()
-            current = previous[0] if previous else "HYPOTHESIS"
-            if target not in _NEXT.get(current, set()):
+            previous = _status(conn, finding_id, repository=repository)
+            current = previous["state"]
+            if target not in _NEXT[current]:
                 raise ValueError(f"transition from {current} to {target} is not allowed")
-            sequence = conn.execute("""INSERT INTO anaconda_finding_events
+            ledger_schema.migrate(conn, "finding_events")
+            timestamp = now()
+            conn.execute("""INSERT INTO anaconda_finding_events
                 (finding_id, from_state, to_state, note, timestamp) VALUES (?, ?, ?, ?, ?)""",
-                (finding_id, current, target, note, now())).lastrowid
-        conn.execute("BEGIN")
-        try:
-            store._checked_version(conn)
-            return _status(conn, finding_id, through=sequence)
-        finally:
-            conn.rollback()
+                (finding_id, current, target, note, timestamp))
+            previous["history"].append({"from": current, "to": target, "note": note, "timestamp": timestamp})
+            return {**previous, "state": target}

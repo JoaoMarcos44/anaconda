@@ -98,6 +98,7 @@
  "A cota da conta do Codex acabou. Confira o plano e os créditos da conta.": "The quota of the Codex account ran out. Check the plan and the credits of the account.",
  "A distribuição ANACONDA não está instalada neste interpretador Python.": "The ANACONDA distribution is not installed in this Python interpreter.",
  "A fatia excede o orçamento de contexto. Ajuste /orcamento.": "The slice exceeds the context budget. Adjust /budget.",
+ "A gravação do arquivo ficou incompleta.": "The file was not written completely.",
  "A instalação editável está incompleta; não foi possível confirmar os metadados e comandos.": "The editable install is incomplete. Its metadata and commands could not be confirmed.",
  "A instalação editável está à frente da revisão publicada. Os commits locais foram preservados.": "The editable install is ahead of the published revision. The local commits were kept.",
  "A instalação editável não aponta para um diretório local válido.": "The editable install does not point to a valid local folder.",

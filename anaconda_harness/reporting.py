@@ -9,7 +9,7 @@ import os
 import re
 import unicodedata
 
-from . import i18n
+from . import i18n, ledger_privacy
 from .integrity import LOCAL_METHODS
 from .privacy import privacy_flags
 from .snapshot import _scope
@@ -145,9 +145,16 @@ _DATA_LABELS = {
 def _data_lines(value, indent="", *, labels=None, english=False):
     """Render JSON data as inert text without opening declared references."""
     try:
-        json.dumps(value, ensure_ascii=False, allow_nan=False)
+        data = json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
     except (TypeError, ValueError, RecursionError):
         raise ValueError("Dados do dossiê precisam ser JSON válido.") from None
+    # A supplied case can include extra fields and typed receipts. Inspect the JSON values before escaping.
+    checked = set()
+    receipts = data.get("provider_receipts") if isinstance(data, dict) else None
+    if isinstance(receipts, list) and all(isinstance(item, dict) for item in receipts):
+        for item in data.pop("provider_receipts"):
+            ledger_privacy.check_receipt(item, checked=checked)
+    ledger_privacy.check_payload(data, checked=checked)
     lines = []
     pending = [(value, indent, None)]
     while pending:

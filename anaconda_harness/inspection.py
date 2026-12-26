@@ -7,12 +7,13 @@ import re
 import tempfile
 
 from . import moved_profile, policy
-from .bounded_io import discard, publish_new
+from .bounded_io import discard, private_file_errors, publish_new, write_complete
 from .claims import claim_graph
 from .integrity import BROKEN_EVIDENCE
 from .ledger import _store, _verified_report, load
 from .ledger_store import _audit_metadata
 from .path_spelling import directory_scope
+from .privacy import display_path
 from .reporting import markdown, visit_report_paths
 from .provenance import evidence_reference
 from .snapshot import _scope
@@ -288,6 +289,7 @@ def audit_markdown(data_dir: Path, report: dict, *, investigation: dict | None =
 _DEVICE = re.compile(r"(?i)(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])[ ]*(?:[.:].*)?$")
 
 
+@private_file_errors()
 def write_markdown(content: str, out_path) -> str:
     """Atomically publish UTF-8 Markdown without replacing an existing path."""
     if not isinstance(content, str):
@@ -295,20 +297,23 @@ def write_markdown(content: str, out_path) -> str:
     encoded = content.encode("utf-8")
     target = Path(out_path).absolute()
     if os.name == "nt" and _DEVICE.match(target.name):
-        raise ValueError(f"{target.name} é um nome reservado do Windows. Escolha outro nome para o arquivo.")
+        raise ValueError(f"{display_path(target.name)} é um nome reservado do Windows. Escolha outro nome para o arquivo.")
     if target.is_dir():
-        raise ValueError(f"{target} é uma pasta. Informe também o nome do arquivo.")
+        raise ValueError(f"{display_path(str(target))} é uma pasta. Informe também o nome do arquivo.")
     if not target.parent.is_dir():
-        raise ValueError(f"A pasta {target.parent} não existe. Crie a pasta ou escolha outro caminho para o arquivo.")
+        raise ValueError(f"A pasta {display_path(str(target.parent))} não existe. Crie a pasta ou escolha outro caminho para o arquivo.")
     try:
         fd, temporary = tempfile.mkstemp(prefix=".anaconda-export-", dir=target.parent)
     except (PermissionError, FileNotFoundError):  # the protected folders of Windows answer that nothing is there
-        raise ValueError(f"Sem permissão para gravar em {target.parent}. Escolha outra pasta.") from None
+        raise ValueError(f"Sem permissão para gravar em {display_path(str(target.parent))}. Escolha outra pasta.") from None
     try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                write_complete(stream, encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+        finally:
+            os.close(fd)
         publish_new(Path(temporary), target)
     finally:
         discard(temporary)
