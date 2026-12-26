@@ -260,13 +260,13 @@ def test_line_options_with_no_review_fail_before_starting_a_session(capsys):
 @pytest.mark.parametrize("provider, blocked", [(PROVIDER, False), (PROVIDER, True), ("codex", False)])
 def test_rich_plan_next_steps_reuse_the_line_and_respect_the_block(tmp_path, capsys, rich_tty,
                                                                     lang, check, audit, option, provider, blocked):
-    rich_tty(width=180)
+    rich_tty(width=90)
     repo, profile, _ = repository(tmp_path, TEXT + ('password = "synthetic-example-value"\n' if blocked else ""))
     session = terminal.Session(repo=repo, data_dir=profile, provider=provider,
                                model=DEFAULT_MODELS[provider], scope=PATH)
     with i18n.using(lang):
         session.execute("/plan --from-line 241")
-        presentation = " ".join(capsys.readouterr().out.split())
+        presentation = capsys.readouterr().out
     assert f"{check} {option}" in presentation
     assert (f"{audit} {option}" in presentation) == (not blocked and provider == PROVIDER)
     if blocked:

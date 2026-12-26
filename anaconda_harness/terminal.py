@@ -46,7 +46,7 @@ from .terminal_reports import (
     _batch_hint, _show_policy, _show_privacy, _show_report, _skipped_notes, code_fragments as code_fragments,
 )
 from .terminal_views import (
-    _CANCELLED, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NOTHING_FOUND, _NOTHING_SENT, _plan_hint,
+    _CANCELLED, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NOTHING_FOUND, _NOTHING_SENT, _plan_hints,
     _NOT_KEPT, _SEND_PROMPT, _argument, _count, _doctor_screen, _doctor_verdict, _error_blocks, _fields,
     _help as _help, _numbered, _path_label, _read_reference,
     _rich, _size, _usage as _usage, _when as _when, _working, client_missing, completion_commands, restart_chat,
@@ -420,7 +420,7 @@ class Session:
             _show_plan(plan, self.one_shot)
             allowed = self._plan_secrets(settings)
             if plan["selected"] and _rich() and not self.one_shot:
-                emit(Line(_plan_hint(self.provider, settings.get("from_line"), allowed), "muted"))
+                emit(*_plan_hints(self.provider, settings.get("from_line"), allowed))
         else:
             providers.get(self.provider).require_audit()
             preview = self.repository_action("privacy", **settings)

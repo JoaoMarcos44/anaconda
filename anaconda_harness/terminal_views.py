@@ -130,18 +130,19 @@ def _cli(text: str, one_shot: bool) -> str:
     return _SESSION_HINT.sub(r"anaconda \1", tr(text)) if one_shot else text
 
 
-def _plan_hint(provider: str, first: int | None, allowed: bool) -> str:
+def _plan_hints(provider: str, first: int | None, allowed: bool) -> list[Line]:
     """Keep the same range when the next command checks or submits this plan."""
     if not first:
         if provider == "codex":
-            return "Próximo: /privacidade para conferir o lote; /auditar exige o Claude Code (/provedor claude-code)."
-        return ("Próximo: /privacidade para conferir o lote e /auditar para enviar." if allowed else
-                "Use /privacy to check why this selection is blocked.")
+            return [Line("Próximo: /privacidade para conferir o lote; /auditar exige o Claude Code (/provedor claude-code).", "muted")]
+        return [Line("Próximo: /privacidade para conferir o lote e /auditar para enviar." if allowed else
+                     "Use /privacy to check why this selection is blocked.", "muted")]
+    check = Line(f"Check with /privacy --from-line={first}.", "muted")
     if provider == "codex":
-        return f"Check this excerpt with /privacy --from-line={first}. A review requires Claude Code (/provider claude-code)."
+        return [check, Line("A review requires Claude Code (/provider claude-code).", "muted")]
     if not allowed:
-        return f"Use /privacy --from-line={first} to check why this selection is blocked."
-    return f"Check this excerpt with /privacy --from-line={first} and request a review with /audit --from-line={first}."
+        return [Line(f"Use /privacy --from-line={first} to check why this selection is blocked.", "muted")]
+    return [check, Line(f"Request a review with /audit --from-line={first}.", "muted")]
 
 
 def _next_excerpt(result: dict, start: int, one_shot: bool) -> str:
