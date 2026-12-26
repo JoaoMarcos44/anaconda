@@ -162,10 +162,12 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(theme.Mode(rich=True), theme.Mode(True, False, True, theme.MAX_WIDTH))
 
     def test_width_follows_columns_with_ceiling(self):
-        with patch.dict(os.environ, {"COLUMNS": "40"}):
-            self.assertEqual(theme.mode(FakeStream()).width, 40)
-        with patch.dict(os.environ, {"COLUMNS": "250"}):
-            self.assertEqual(theme.mode(FakeStream()).width, 100)
+        for platform, usable in [("win32", 39), ("linux", 40)]:
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform):
+                with patch.dict(os.environ, {"COLUMNS": "40"}):
+                    self.assertEqual(theme.mode(FakeStream()).width, usable)
+                with patch.dict(os.environ, {"COLUMNS": "250"}):
+                    self.assertEqual(theme.mode(FakeStream()).width, 100)
 
     def test_encoding_decides_unicode(self):
         self.assertTrue(theme.mode(FakeStream(encoding="utf-8")).unicode)
