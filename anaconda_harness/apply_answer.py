@@ -10,6 +10,7 @@ from contextlib import ExitStack
 import difflib
 import errno
 from pathlib import Path, PurePosixPath
+import time
 from typing import NamedTuple
 
 from . import lazy_re as re
@@ -523,6 +524,19 @@ def _replace(stream, contents):
     stream.truncate()
 
 
+def _restore(stream, contents) -> bool:
+    """Retry on the same handle if Ctrl+C or a temporary write error interrupts rollback."""
+    for attempt in range(5):
+        try:
+            if attempt:
+                time.sleep(0.05 * attempt)
+            _replace(stream, contents)
+            return True
+        except (KeyboardInterrupt, OSError):
+            continue
+    return False
+
+
 def _exchange(session, root: Path, before, after, *, undoing=False):
     """Read, compare, write and, on failure, restore on the same checked file handles."""
     with ExitStack() as opened:
@@ -548,14 +562,10 @@ def _exchange(session, root: Path, before, after, *, undoing=False):
                 touched.append(path)
                 when_free(lambda: _replace(streams[path], contents))
         except BaseException:
-            failures = []
-            for path in reversed(touched):
-                try:
-                    _replace(streams[path], before[path])
-                except OSError as error:
-                    failures.append(error)
+            failures = [path for path in reversed(touched) if not _restore(streams[path], before[path])]
             if failures:
-                raise failures[0]
+                names = ", ".join(map(_path_label, failures))
+                raise RuntimeError(f"Não consegui restaurar {names} após a falha de gravação. Confira os arquivos antes de continuar.")
             raise
 
 

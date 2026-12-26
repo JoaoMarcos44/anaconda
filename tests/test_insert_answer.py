@@ -418,7 +418,8 @@ def test_a_later_block_cannot_break_the_file_after_a_checked_insertion(tmp_path)
     assert (repo / "shop.ts").read_text() == text
 
 
-def test_failing_undo_restores_all_changes_and_can_be_retried(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interruption", [None, KeyboardInterrupt, PermissionError])
+def test_failing_undo_restores_all_changes_and_can_be_retried(tmp_path, monkeypatch, interruption):
     made = console(tmp_path, monkeypatch, answer=ANSWER + "\n" + ANSWER.replace("preco.ts", "taxa.ts"),
                    question="compare web/preco.ts e web/taxa.ts")
     made.session.execute("aplique isso")
@@ -433,14 +434,47 @@ def test_failing_undo_restores_all_changes_and_can_be_retried(tmp_path, monkeypa
         if calls == 2:
             write(stream, b"partial")
             raise OSError("interrupted")
+        if interruption and calls in (3, 4):
+            write(stream, b"partial rollback")
+            raise interruption
         write(stream, contents)
 
     monkeypatch.setattr(apply_answer, "_replace", fail_second)
-    with pytest.raises(OSError):
+    with pytest.raises((OSError, KeyboardInterrupt)) as failure:
         made.session.execute("undo")
     assert all((root / path).read_bytes() == data for path, data in after.items())
+    assert str(failure.value) == "interrupted"
     made.session.execute("undo")
     assert all((root / path).read_bytes() == data for path, data in before.items())
+
+
+def test_a_permanent_restore_failure_names_the_file_and_restores_the_others(tmp_path, monkeypatch):
+    made = console(tmp_path, monkeypatch, answer=ANSWER + "\n" + ANSWER.replace("preco.ts", "taxa.ts"),
+                   question="compare web/preco.ts e web/taxa.ts")
+    plan = apply_answer.plan(made.session)
+    root = tmp_path / "repo"
+    assert list(plan.files) == ["web/preco.ts", "web/taxa.ts"]
+    original = (root / "web/preco.ts").read_bytes()
+    write = apply_answer._replace
+    damaged = None
+
+    def fail_second(stream, contents):
+        nonlocal damaged
+        if b"export const taxa" in contents:
+            damaged = stream
+        if stream is damaged:
+            write(stream, b"partial")
+            raise OSError("disk error")
+        write(stream, contents)
+
+    monkeypatch.setattr(apply_answer, "_replace", fail_second)
+    with pytest.raises(RuntimeError) as failure:
+        apply_answer.write(made.session, root, plan)
+    assert (root / "web/preco.ts").read_bytes() == original
+    assert "web/taxa.ts" in str(failure.value) and "web/preco.ts" not in str(failure.value)
+    with i18n.using("en"):
+        assert "Could not restore web/taxa.ts" in i18n.tr(str(failure.value))
+    assert made.session.applied_code is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="requires links")
