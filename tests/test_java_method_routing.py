@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from anaconda_harness import providers
-from anaconda_harness import cli, conversation, envelope
+from anaconda_harness import cli, conversation, envelope, java_context
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import recent_attempts
 from anaconda_harness.policy import set_policy
@@ -426,6 +426,21 @@ def test_cli_does_not_claim_unique_java_method_when_a_candidate_has_syntax_error
     assert run(f"Confira calcular() em {PATH}.") == 0
     assert json.loads(capsys.readouterr().out)["selected"] == [PATH]
     assert len(sent) == 1
+
+
+def test_incomplete_nested_java_keeps_the_file_but_does_not_claim_a_method(java_cli, monkeypatch, capsys):
+    repo, run, sent = java_cli
+    file = "src/Probe.java"
+    source = "class Probe {\n int sample() { return 1; }\n" + "class A {\n" * 1200
+    fixture_repository(repo, {file: source}, "Incomplete nested classes")
+    monkeypatch.setattr(java_context, "select", lambda *a, **k: "java")
+    monkeypatch.setattr(java_context, "capture", lambda *a, **k: pytest.fail("unnecessary JVM"))
+    assert run(f"Confira sample() em {file}.") == 1
+    assert "sintaxe" in capsys.readouterr().err and not sent
+    assert run(f"Explique `sample` em `{file}`") == 0
+    assert json.loads(capsys.readouterr().out)["selected"] == [file]
+    prompt, = sent
+    assert prompt.count("class A {") == 1200 and "return 1;" in prompt
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")

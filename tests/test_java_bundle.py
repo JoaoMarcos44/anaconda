@@ -14,6 +14,33 @@ from anaconda_harness import java_context
 START = 1 + len(java_context._JVM)  # where the options of the machine end
 
 
+@pytest.mark.parametrize("source", [
+    "class Probe { int sample() { return 1; }\n",
+    "class Probe { void sample( }",
+    'class Probe { int[ size; String s = "[text"; }',
+    'class Probe { class Child {\n' * 1000 + '"',
+])
+def test_truncated_java_does_not_start_a_compiler_or_a_vm(tmp_path, monkeypatch, source):
+    monkeypatch.setattr(java_context, "select", lambda *a, **k: "java")
+    monkeypatch.setattr(java_context, "capture", lambda *a, **k: pytest.fail("unnecessary JVM"))
+    assert java_context.find_methods({"Probe.java": source}, ["sample"], tmp_path) == {"Probe.java": None}
+
+
+@pytest.mark.parametrize("source", [
+    r"class Probe { int sample() { return 4; } \u007d",
+    "class Probe { /* { */ int sample() { return 4; } }",
+    "class Probe { // [\n int sample() { return 4; } }",
+    "class Probe { char sample() { return '('; } }",
+    'class Probe { String sample() { return "{"; } }',
+    'class Probe { String sample() { return """\n[{\n"""; } }',
+])
+def test_comments_literals_and_escapes_still_go_to_the_java_parser(tmp_path, monkeypatch, source):
+    monkeypatch.setattr(java_context, "select", lambda *a, **k: "java")
+    monkeypatch.setattr(java_context, "_verified_bundle", lambda: b"bundle")
+    monkeypatch.setattr(java_context, "capture", lambda argv, work, payload, read, *a, **k: read(BytesIO(b"0\tsample\t1\t1\n")))
+    assert java_context.find_methods({"Probe.java": source}, ["sample"], tmp_path) == {"Probe.java": {"sample": [(1, 1)]}}
+
+
 @pytest.mark.parametrize(("bundle_state", "strict", "launcher"), [
     ("valid", True, "jar"),
     ("absent", False, "source"),

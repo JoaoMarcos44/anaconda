@@ -185,6 +185,16 @@ def _keep_closure(cache, key, closure):
     cache.keep_answer(key, (tuple(closure.rows), closure.unresolved), len(closure.rows) + 3 * len(closure.unresolved) + 1)
 
 
+def _missing_delimiter(source: str) -> bool:
+    """Prove a syntax error without trying to lex Java comments or literals."""
+    if "\\u" in source:  # The compiler can turn an escape into any delimiter before tokenization.
+        return False
+    mark = re.search(r"""['"]|/[*/]""", source)
+    end = mark.start() if mark else len(source)
+    # Count only definite openings and allow every possible closing, even in comments or strings.
+    return any(source.count(left, 0, end) > source.count(right) for left, right in ("{}", "()", "[]"))
+
+
 def find_methods(sources, names, repo, *, require_bundle=False, all_methods=False):
     """Return spans by path, or None when a requested lookup cannot be performed."""
     windows = os.name == "nt"
@@ -196,6 +206,8 @@ def find_methods(sources, names, repo, *, require_bundle=False, all_methods=Fals
     key = ("java-methods", java, tuple(_digest(sources[path]) for path in paths), names, all_methods, require_bundle)
     if cache is not None and (kept := cache.answer(key)) is not None:
         return _kept_methods(kept, paths)
+    if not require_bundle and paths and all(_missing_delimiter(sources[path]) for path in paths):
+        return dict.fromkeys(paths)  # Same per-file syntax error as JavaScope.
     payload = b"".join(b64encode(sources[path].removeprefix("\ufeff").encode("utf-8")) + b"\n" for path in paths)
     original_names = {}
     for name in names:
