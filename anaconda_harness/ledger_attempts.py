@@ -31,6 +31,11 @@ def _checked_execution(execution):
     return normalized
 
 
+def _valid_label(value):
+    return (type(value) is str and re.fullmatch("[a-z][a-z0-9_-]{0,79}", value)
+            and not prompt_privacy.sensitive(value))
+
+
 def _receipt_metrics(execution):
     """Keep only adapter measurements and known fields assigned by the journal itself."""
     clean = adapter_metrics(execution)
@@ -44,7 +49,7 @@ def _receipt_metrics(execution):
         clean["request_configuration_sha256"] = config
     for key in ("category", "outcome"):
         label = execution.get(key)
-        if isinstance(label, str) and re.fullmatch("[a-z][a-z0-9_-]{0,79}", label) and not prompt_privacy.sensitive(label):
+        if _valid_label(label):
             clean[key] = label
     return clean
 
@@ -58,10 +63,17 @@ def _check_binding(provider, model, commit, selection_id, started):
             raise prompt_privacy.SensitivePrompt()
 
 
+def _provider_outcome(exc):
+    # An adapter can still change a ProviderError after constructing it.
+    kind = getattr(exc, "kind", None)
+    return kind if _valid_label(kind) else "provider_error"
+
+
 def _failure_state(exc):
-    if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)) or (isinstance(exc, ProviderError) and exc.kind == "interrupted"):
+    outcome = _provider_outcome(exc) if isinstance(exc, ProviderError) else None
+    if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)) or outcome == "interrupted":
         return "interrupted"
-    if isinstance(exc, ProviderError) and exc.kind in {
+    if outcome in {
         "authentication_rejected", "access_rejected", "provider_refusal", "permission_denied",
     }:
         return "refused"
@@ -77,7 +89,7 @@ def _failure_metrics(execution, exc, started, state):
     execution.setdefault("elapsed_ms", round((time.monotonic() - started) * 1000))
     execution.setdefault("reported_model", None)
     execution.setdefault("usage", None)
-    execution["outcome"] = exc.kind if isinstance(exc, ProviderError) else state
+    execution["outcome"] = _provider_outcome(exc) if isinstance(exc, ProviderError) else state
     execution["category"] = failure_category(execution["outcome"])
     execution["evaluation_status"] = "inconclusive"
     execution["identity_status"] = ("mismatch" if execution["outcome"] == "model_mismatch"

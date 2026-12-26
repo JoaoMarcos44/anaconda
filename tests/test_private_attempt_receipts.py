@@ -206,6 +206,7 @@ def test_legitimate_usage_and_identity_survive_unchanged(tmp_path):
     assert row["provider_execution"] == metrics
     assert {field: row[field] for field in _BINDING} == _BINDING
 
+
 class _Loop(dict):
     """Stop a defective walk instead of leaving the test process hung on a cycle."""
     traversals = 0
@@ -274,3 +275,36 @@ def test_history_only_reuses_checks_within_one_read_and_still_visits_the_last_re
         ledger.recent_attempts(tmp_path)
     assert marker not in repr(error.value)
     assert ledger.recent_attempts(tmp_path, "old_1")[0]["model"] == label
+
+
+@pytest.mark.parametrize("channel", ["audit", "chat"])
+@pytest.mark.parametrize("kind", ["token", "dict", "list", "long", "missing", "none"])
+def test_mutated_provider_error_preserves_original_exception_and_safe_measurements(tmp_path, channel, kind):
+    marker, text = _secret("token")
+    error = ProviderError("provider_refusal", "synthetic")
+    if kind == "missing":
+        del error.kind
+    else:
+        error.kind = {"token": text, "list": [text], "dict": {"label": text},
+                      "long": "a" * 81, "none": None}[kind]
+    with pytest.raises(ProviderError) as failure:
+        with _open(tmp_path, channel) as (rid, execution):
+            execution.update(provider_calls=1, estimated_cost_usd=0.034, usage={"input_tokens": 127, "output_tokens": 8})
+            raise error
+    assert failure.value is error
+    _retained(tmp_path, rid, marker, "failed")
+    row, = ledger.recent_attempts(tmp_path, rid)
+    assert row["provider_execution"]["category"] == "infrastructure"
+    assert row["provider_execution"]["outcome"] == "provider_error"
+
+
+@pytest.mark.parametrize("category", ["text from a reply", "a" * 81, "note/diagnostic", None])
+def test_successful_chat_never_copies_arbitrary_category_text(tmp_path, category):
+    with _open(tmp_path, "chat") as (rid, execution):
+        execution.update(category=category, outcome="old status", provider_calls=1)
+    if category:
+        _clean(tmp_path, category)
+    row, = ledger.recent_attempts(tmp_path, rid)
+    assert row["state"] == "completed"
+    assert row["provider_execution"] == {"requested_model": _BINDING["model"], "outcome": "completed",
+                                         "provider_calls": 1}
