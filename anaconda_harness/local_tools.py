@@ -16,12 +16,17 @@ from ._version import package_version as package_version
 from .bounded_io import read_limited, regular_input as regular_input
 from .calibration import score_calibration
 from .paired_controls import score_controls
+from .privacy import display_path
 from .review import unique_object
 from .snapshot import _git_executable
 
 
 MAX_BENCHMARK_BYTES = 4 * 1024 * 1024
 CORPUS = Path(__file__).with_name("corpus-v1.json")
+
+
+def _public_executable(path: str | None) -> str | None:
+    return display_path(path) if path else path
 
 
 def doctor() -> dict[str, Any]:
@@ -35,9 +40,9 @@ def doctor() -> dict[str, Any]:
                 path = None
         else:
             path = claude_code.installed_path()
-        executables[name] = {"available": path is not None, "path": path}
+        executables[name] = {"available": path is not None, "path": _public_executable(path)}
     return {
-        "python": {"version": platform.python_version(), "executable": sys.executable},
+        "python": {"version": platform.python_version(), "executable": _public_executable(sys.executable)},
         "package": {"version": package_version()},
         "executables": executables,
         "providers": {"codex": {"cli_available": executables["codex"]["available"],
