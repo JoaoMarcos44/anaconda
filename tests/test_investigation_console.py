@@ -85,8 +85,11 @@ def test_directory_alias_keeps_the_same_case_and_console_scope(project, tmp_path
     if not alias.is_dir():
         try:
             alias.symlink_to(actual, target_is_directory=True)
-        except OSError:
-            pytest.skip("this filesystem cannot provide a second name for the same directory")
+        except OSError as exc:
+            if getattr(exc, "winerror", None) in (1, 50, 1314):
+                pytest.skip(f"Windows cannot create this directory link: {exc}")
+            raise
+    assert alias.samefile(actual)
     profile = tmp_path / "profile"
     case = investigations.create(profile, alias, "src", authorized=True, hypothesis="Test", contract="Test")
     assert investigations.resume(profile, actual, case["id"])["authorized_directory"] == "src"
