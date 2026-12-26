@@ -3,10 +3,14 @@ from __future__ import annotations
 
 from collections import deque
 
-from prompt_toolkit.history import History
+from prompt_toolkit import PromptSession
+from prompt_toolkit.clipboard import DynamicClipboard, InMemoryClipboard
+from prompt_toolkit.filters import Condition
+from prompt_toolkit.history import DummyHistory, History
+from prompt_toolkit.search import stop_search
 
 from .commands import COMMANDS, command_name, explicit_command, parse_command
-from .prompt_privacy import sensitive_entry
+from .prompt_privacy import sensitive_entry, unfinished_entry
 
 # Commands whose arguments are paths, IDs or class names: their whole line returns with the arrows.
 # Never questions, searches, patches, decisions, login or anything else that may carry text or a secret.
@@ -65,3 +69,41 @@ class CommandHistory(History):
             return False
         self.again = line
         return True
+
+
+class ProtectedSession(PromptSession[str]):
+    """Guard both ordinary prompts and confirmations, including their separate history search field."""
+
+    def __init__(self, **options):
+        self.masked = self.discard = False
+        self._partial_entry = 0
+        clipboard = InMemoryClipboard()
+        super().__init__(clipboard=DynamicClipboard(lambda: None if self.discard else clipboard),
+                         is_password=Condition(lambda: self.masked), **options)
+        self.default_buffer.on_text_changed += self._protect_input
+        self.search_buffer.on_text_changed += self._protect_search
+
+    def _protect_search(self, buffer) -> None:
+        # Search has its own unmasked input and history. Leave it before rendering
+        # or accepting a query, and handle further keystrokes in the masked editor.
+        if sensitive_entry(buffer.text):
+            query = buffer.document
+            stop_search()
+            self.default_buffer.document = query
+
+    def _protect_input(self, buffer) -> None:
+        # Paste and cut can both precede the first render. A cut writes to the clipboard
+        # after deletion, so keep it disabled even after the input looks harmless again.
+        text = buffer.text
+        # "Onde a senha é val" can still become an ordinary question. A deletion locks
+        # the field until it is cleared, so removing a label cannot expose its value.
+        growing = 0 < self._partial_entry < len(text) and buffer.cursor_position == len(text)
+        locked = self.masked and not growing
+        mask = bool(text) and (locked or sensitive_entry(text))
+        if not (mask or self.masked):
+            return
+        self.masked = mask
+        self._partial_entry = len(text) if mask and not locked and unfinished_entry(text) else 0
+        self.discard = True
+        buffer.history = DummyHistory() if mask else self.history
+        buffer.reset(document=buffer.document)  # forget undo and redo for the previous text

@@ -10,9 +10,7 @@ from contextlib import contextmanager
 from collections.abc import Iterable, Iterator
 from itertools import islice
 
-from prompt_toolkit import PromptSession
 from prompt_toolkit.application.current import get_app_session
-from prompt_toolkit.clipboard import DynamicClipboard, InMemoryClipboard
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion, ConditionalCompleter
 from prompt_toolkit.enums import DEFAULT_BUFFER
 from prompt_toolkit.filters import Condition, has_focus, is_done, to_filter
@@ -20,7 +18,6 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
-from prompt_toolkit.search import stop_search
 from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.utils import get_cwidth
 
@@ -40,7 +37,7 @@ from .console_hints import (bar, basename, choice_toolbar, cut_right, developmen
 from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage, word
 from .languages import LANGUAGES, language_for
 from .model_ui import model_by_number
-from .console_history import CommandHistory
+from .console_history import CommandHistory, ProtectedSession
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -441,16 +438,11 @@ class _ConsoleUI:
         self._start_editor(input, CommandHistory())
 
     def _start_editor(self, source, history) -> None:
-        self._masked = self._discard_editor = False
-        self._partial_entry = 0
-        clipboard = InMemoryClipboard()
-        self._session = PromptSession(
+        self._session = ProtectedSession(
             message=self._message,
-            completer=ConditionalCompleter(self._completer, Condition(lambda: not self._masked)),
-            clipboard=DynamicClipboard(lambda: None if self._discard_editor else clipboard),
+            completer=ConditionalCompleter(self._completer, Condition(lambda: not self._session.masked)),
             complete_while_typing=False,
             history=history,
-            is_password=Condition(lambda: self._masked),
             style=self._style,
             color_depth=self._color_depth,
             show_frame=~is_done,
@@ -464,34 +456,7 @@ class _ConsoleUI:
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         self._session.app.layout.current_window.dont_extend_height = to_filter(True)
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
-        self._session.default_buffer.on_text_changed += self._protect_input
-        self._session.search_buffer.on_text_changed += self._protect_search
         self._session.app.before_render += self._update_snake
-
-    def _protect_search(self, buffer) -> None:
-        # Search has its own unmasked input and history. Leave it before rendering
-        # or accepting a query, and handle further keystrokes in the masked editor.
-        if prompt_privacy.sensitive_entry(buffer.text):
-            query = buffer.document
-            stop_search()
-            self._session.default_buffer.document = query
-
-    def _protect_input(self, buffer) -> None:
-        # Paste and cut can both precede the first render. A cut writes to the clipboard
-        # after deletion, so keep it disabled even after the input looks harmless again.
-        text = buffer.text
-        # "Onde a senha é val" can still become an ordinary question. A deletion locks
-        # the field until it is cleared, so removing a label cannot expose its value.
-        growing = 0 < self._partial_entry < len(text) and buffer.cursor_position == len(text)
-        locked = self._masked and not growing
-        mask = bool(text) and (locked or prompt_privacy.sensitive_entry(text))
-        if not (mask or self._masked):
-            return
-        self._masked = mask
-        self._partial_entry = len(text) if mask and not locked and prompt_privacy.unfinished_entry(text) else 0
-        self._discard_editor = True
-        buffer.history = DummyHistory() if mask else self._session.history
-        buffer.reset(document=buffer.document)  # forget undo and redo for the previous text
 
     def _update_snake(self, app) -> None:
         """Check the rendered buffer because Ctrl+C resets it without a text change event."""
@@ -591,7 +556,7 @@ class _ConsoleUI:
 
     def _toolbar(self):
         width = self._width()
-        if self._masked:
+        if self._session.masked:
             return bar([(1, [("class:warn", tr("Possible sensitive data. Press Ctrl+C to clear this line."))])], width)
         sep = ("class:bottom-toolbar.muted", " · ")
         text = self._session.default_buffer.text.lstrip()
@@ -814,7 +779,7 @@ class _ConsoleUI:
         try:
             # On Windows the first Up key may arrive before the initial render loads history.
             line = self._session.prompt(pre_run=self._session.default_buffer.load_history_if_not_yet_loaded)
-            if self._masked:
+            if self._session.masked:
                 _drop_typed_ahead(self._session.input)
                 del line
                 raise prompt_privacy.SensitivePrompt()
@@ -822,7 +787,7 @@ class _ConsoleUI:
         finally:
             self._session.history.again = ""
             # Reset also the editor's undo, clipboard and document caches after a sensitive paste.
-            if self._discard_editor or prompt_privacy.sensitive_entry(self._session.default_buffer.text):
+            if self._session.discard or prompt_privacy.sensitive_entry(self._session.default_buffer.text):
                 self._start_editor(self._session.input, self._session.history)
 
     def bring_back(self, line: str) -> bool:
@@ -841,20 +806,22 @@ class _ConsoleUI:
         def _(event):
             event.app.exit(exception=KeyboardInterrupt())
 
-        session = PromptSession(key_bindings=bindings, history=DummyHistory(), input=self._session.input, output=self._output,
-                                style=self._style, color_depth=self._color_depth)
+        session = ProtectedSession(key_bindings=bindings, history=DummyHistory(), input=self._session.input,
+                                   output=self._output, style=self._style, color_depth=self._color_depth)
         _drop_typed_ahead(self._session.input)
         try:
             lines = theme.wrap(_safe(prompt), max(theme.MIN_WIDTH, self._width() - 5))
-            return session.prompt("\n".join(lines))
+            answer = session.prompt("\n".join(lines))
+            return "" if session.discard else answer
         except KeyboardInterrupt:
             self._print(FormattedText([("class:muted", "^C")]))
             return ""
+        finally:
+            if session.discard:
+                _drop_typed_ahead(session.input)
 
     def clear_history(self) -> None:
-        self._session.history = CommandHistory()
-        self._session.default_buffer.history = self._session.history
-        self._session.default_buffer.reset()
+        self._start_editor(self._session.input, CommandHistory())
 
     def write(self, text: object) -> None:
         self._print(_safe(text, keep_newlines=True))

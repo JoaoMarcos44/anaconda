@@ -332,3 +332,35 @@ def test_ordinary_command_search_still_finds_the_previous_command():
         ui._session.history.append_string("/status")
         pipe.send_text("\x12help\r\r")
         assert ui.read("repo", ".", "model") == "/help"
+
+
+@pytest.mark.parametrize("key", ["", "\x12", "\x13"])
+@pytest.mark.parametrize("ending", ["\r\r", "\x15yes\r\r", "\x03yes\r"])
+def test_sensitive_confirmation_cancels_and_drops_queued_input(key, ending):
+    marker = uuid4().hex
+    screen = io.StringIO()
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe,
+                                   output=Vt100_Output(screen, lambda: Size(rows=23, columns=100)))
+        ui._session.history.append_string("/help")
+        pipe.send_text(key + "\x1b[200~senha=" + marker + "\x1b[201~" + ending)
+        assert ui.confirm("Send? ") == ""
+        pipe.send_text("\x1b[A\r")
+        assert ui.read("repo", ".", "model") == "/help"
+        pipe.send_text("yes\r")
+        with console_ui.active(ui):
+            assert console_ui.agreed("Send? ")
+    assert marker[:8] not in screen.getvalue()
+
+
+def test_clear_history_discards_search_terms_and_the_local_clipboard():
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe,
+                                   output=Vt100_Output(io.StringIO(), lambda: Size(rows=23, columns=100)))
+        ui._session.history.append_string("/help")
+        pipe.send_text("a question\x15\x12help\r\r")
+        assert ui.read("repo", ".", "model") == "/help"
+        ui.clear_history()
+        assert not ui._session.search_buffer.history.get_strings()
+        pipe.send_text("\x19\x1b[A\r")
+        assert ui.read("repo", ".", "model") == ""
