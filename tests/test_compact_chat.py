@@ -115,15 +115,26 @@ def test_summary_never_displaces_required_input_or_newer_complete_turns(monkeypa
     assert not chat.excerpts
 
 
-def test_compact_privacy_failure_changes_nothing_and_prints_no_text(monkeypatch, capsys):
+@pytest.mark.parametrize("where", ["question", "answer", "excerpt"])
+def test_compact_privacy_failure_changes_nothing_and_prints_no_text(where, capsys):
     state = terminal.Session()
     state.chat, _ = _chat()
+    # A synthetic value in the part that clipping would remove must still block the command.
+    marker = "simulated-stored-value"
+    sensitive = "detail " * 100 + "senha=" + marker + " detail" * 100
+    question, answer = state.chat.history[0]
+    if where == "excerpt":
+        state.chat.excerpts = (sensitive,)
+    else:
+        state.chat.history[0] = (question + sensitive, answer) if where == "question" else (question, sensitive)
     original = state.chat.history.copy()
-    monkeypatch.setattr(conversation.privacy, "privacy_flags", lambda _: [{"rule": "synthetic"}])
+    excerpts = state.chat.excerpts
     with pytest.raises(ValueError, match="privacy") as exc:
         state.execute("/compact")
-    assert "café.py" not in capsys.readouterr().out + str(exc.value)
-    assert state.chat.history == original and not state.chat.excerpts
+    captured = capsys.readouterr()
+    shown = captured.out + captured.err + str(exc.value)
+    assert "café.py" not in shown and marker not in shown
+    assert state.chat.history == original and state.chat.excerpts == excerpts
 
 
 @pytest.mark.parametrize("command", ["/clear", "/clear keep 0", "/clear keep 1", "/skill code-review", "/model other"])
