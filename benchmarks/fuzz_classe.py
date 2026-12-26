@@ -20,7 +20,8 @@ HEADER = ("taxa = 5\nvalor = 7\nlimite = 9\ncond_a = {a}\ncond_b = {b}\n"
           "class Erro(Exception):\n    pass\nclass Falha(Exception):\n    pass\n\n")
 SIMPLE = ["assign", "assign", "assign", "del", "expr", "def", "raise", "pass"]
 COMPOUND = ["if", "if", "try", "try", "try"]
-EXTENDED = ["aug", "binop", "ann", "for", "with", "finally"]
+EXTENDED_SIMPLE = ["aug", "binop", "ann"]
+EXTENDED = EXTENDED_SIMPLE + ["for", "with", "finally"]
 
 
 class Record(dict):
@@ -63,8 +64,11 @@ def handler_head(r: random.Random) -> str:
 
 
 def statement(r: random.Random, depth: int, ext: float, used: set[str]) -> list[str]:
-    kinds = SIMPLE + (COMPOUND if depth < 3 else [])
-    kind = r.choice(EXTENDED) if r.random() < ext else r.choice(kinds)
+    # Both grammars must have only leaves at the depth limit.
+    if r.random() < ext:
+        kind = r.choice(EXTENDED if depth < 3 else EXTENDED_SIMPLE)
+    else:
+        kind = r.choice(SIMPLE + COMPOUND if depth < 3 else SIMPLE)
     used.add(kind)
     if kind == "assign":
         return [f"{r.choice(POOL)} = {operand(r)}"]
@@ -150,11 +154,18 @@ def main() -> None:
     parser.add_argument("output")
     parser.add_argument("--n", type=int, default=4000)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--ext", type=float, default=0.0)
+    parser.add_argument("--ext", type=float, default=0.0, help="probability of an extended statement (0 to 1)")
     args = parser.parse_args()
+    if not 0 <= args.ext <= 1:
+        parser.error("--ext must be between 0 and 1")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        measure(args)
+
+
+def measure(args):
     r = random.Random(args.seed)
     rows, errors, skipped = [], [], 0
-    warnings.simplefilter("ignore")
     for index in range(args.n):
         body, meta = program(r, args.ext)
         source = HEADER.format(a=True, b=False) + body
