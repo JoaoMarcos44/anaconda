@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -61,6 +62,16 @@ def test_unknown_values_are_never_in_diagnostics(pattern, marker):
 ])
 def test_an_example_or_a_short_value_can_still_be_sensitive(text):
     assert prompt_privacy.sensitive(text)
+
+
+def test_long_pastes_are_fully_checked_without_retrying_every_possible_url_start():
+    # Measure this thread only. Other tests and process startup do not count against the bound.
+    started = time.thread_time()
+    for prefix in ("a1+" * 18_000 + "://host/@ref", "a:" * 12_000 + "@other(host)"):
+        assert not prompt_privacy.sensitive_entry(prefix)
+        assert prompt_privacy.sensitive_entry(prefix + " db:synthetic@tcp(local)")
+        assert prompt_privacy.sensitive_entry(prefix + " postgres://a:synthetic@host")
+    assert time.thread_time() - started < 2
 
 
 @pytest.mark.parametrize("text", [

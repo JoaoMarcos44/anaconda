@@ -304,6 +304,15 @@ class PrivacyTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(privacy_flags({"db.go": f'dsn := "{line}"'}), [])
 
+    def test_transport_and_scheme_are_checked_on_each_field(self):
+        for value in ("123.abc+git://demo:insideValue@host", "mysql://db:pass:extra@host",
+                      "aa:x:y@other,z:insideValue@tcp(h)", "u:password@udp(x) user:insideValue@unix(/x)",
+                      "user:password@tcp(u:insideValue@tcp(h))"):
+            with self.subTest(value=value):
+                self.assertEqual(privacy_flags({"source.go": value}), [flag("source.go", 1, "credential_url")])
+        for value in ("123.45://demo:insideValue@host", "u:whatever@device(h)", "user:nothing@x user@tcp(h)"):
+            self.assertEqual(privacy_flags({"source.go": value}), [])
+
     def test_connection_string_passwords_are_detected(self):
         for source in ('conn = "Server=x;User Id=sa;Password=hunter2"',
                        'var c = "Host=h;Username=u;Pwd=hunter2;Database=d";',

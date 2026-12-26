@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from itertools import chain
 import tomllib
 
 from . import credential_text, lazy_re as re
@@ -121,11 +122,13 @@ _CONFIG_ASSIGNMENT = re.compile(
     r"\s*[=:]\s*(?P<value>[^\s;'\"#]+)"
 )
 _CONFIG_SUFFIXES = (".properties", ".env", ".ini", ".cfg", ".conf")
+# Try a scheme once per run of possible scheme characters, even with a numeric prefix before it.
 _CREDENTIAL_URL = re.compile(
-    r"[A-Za-z][A-Za-z0-9+.-]*://(?P<user>[^/\s:@'\"?#]*):(?P<password>[^/\s@'\"?#]+)@"
+    r"(?<![A-Za-z0-9+.-])[0-9+.-]*[A-Za-z][A-Za-z0-9+.-]*://(?P<user>[^/\s:@'\"?#]*):(?P<password>[^/\s@'\"?#]+)@"
 )
+# A failed transport still consumes the field. Retrying after each colon is quadratic on a long paste.
 _SCHEMELESS_DSN = re.compile(
-    r"(?<![A-Za-z0-9_.-])(?P<user>[A-Za-z0-9_.-]+):(?P<password>[^@\s'\"]+)@(?:tcp|udp|unix)\("
+    r"(?<![A-Za-z0-9_.-])(?P<user>[A-Za-z0-9_.-]+):(?P<password>[^@\s'\"]+)(?P<transport>@(?:tcp|udp|unix)\()?"
 )
 _CONNECTION_PASSWORD = re.compile(
     r"[;'\"`]\s*(?:password|pwd)\s*=\s*(?P<value>[^;'\"`\r\n]*)", re.IGNORECASE
@@ -187,22 +190,27 @@ def credential_name(name: str, *, extra: frozenset[str] = frozenset()) -> bool:
     return bool(segments) and segments[-1].lower() in _PASSWORD_SEGMENTS
 
 
+def _dsns(text: str):
+    if "(" in text and "@" in text:
+        for match in _SCHEMELESS_DSN.finditer(text):
+            if match["transport"]:
+                yield match
+
+
 def credential_format(text: str) -> bool:
     """Check even example values and credentials adjacent to other characters in operator input."""
     return bool(_PRIVATE_KEY.search(text) or _PATH_TOKEN.search(text) or _TELEGRAM_TOKEN.search(text)
-                or "@" in text and "(" in text and _SCHEMELESS_DSN.search(text))
+                or any(_dsns(text)))
 
 
 def _has_credential_url(line: str) -> bool:
     if "@" not in line:
         return False
-    patterns = (_CREDENTIAL_URL,) if "://" in line else ()
-    patterns += (_SCHEMELESS_DSN,) if "(" in line else ()
-    for pattern in patterns:
-        for match in pattern.finditer(line):
-            user, password = match.group("user"), match.group("password")
-            if not (_placeholder(password) or password.lower() in _URL_PASSWORD_WORDS or password == user):
-                return True
+    urls = _CREDENTIAL_URL.finditer(line) if "://" in line else ()
+    for match in chain(urls, _dsns(line)):
+        user, password = match.group("user"), match.group("password")
+        if not (_placeholder(password) or password.lower() in _URL_PASSWORD_WORDS or password == user):
+            return True
     return False
 
 
