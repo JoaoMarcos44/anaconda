@@ -465,11 +465,13 @@ UNPROVEN_CODE = 6  # A required selection lacks evidence for the reported outcom
 _PYTEST_OFFSETS = range(200, 250)
 _CASE_BYTES = 32
 _CASE_LIMIT = 1024  # 32 new test files, above the normal patch limit.
+_NO_COLLECTION = bytes([1]) * _CASE_BYTES
+_UNKNOWN_INPUT = bytes([2]) * _CASE_BYTES
 _PYTEST = """
 import sys
 if sys.path[:1] == [""]:
     del sys.path[0]
-import hashlib, json, os, pytest
+import dataclasses, enum, hashlib, inspect, json, os, pathlib, pytest, struct, types
 sys.path.insert(0, os.getcwd())
 offset, required, case_files, receipt = json.loads(sys.argv.pop(1))
 if not required:
@@ -490,9 +492,110 @@ def matches(node, selector):
     name = node.partition("::")[2]
     return not selector or name == selector or ("[" not in selector and name.startswith((selector + "::", selector + "[")))
 
+def parameter_digest(params):
+    # Only encode bounded data with a known representation. No user formatters or lookups.
+    remaining = 65536
+    references = {}
+
+    def track(value, digest):
+        # For mutable inputs, observing the same object twice differs from two equal
+        # copies. Keep the object alive and compare positions, never process-local IDs.
+        key = id(value)
+        if key not in references:
+            references[key] = (len(references), value)
+            return digest
+        return hashlib.sha256(b"shared" + references[key][0].to_bytes(4, "big") + digest).digest()
+
+    def encode(value, depth=0):
+        nonlocal remaining
+        remaining -= 8
+        if depth > 16 or remaining < 0:
+            raise ValueError
+        kind = type(value)
+        if value is None or kind is bool:
+            data = bytes([value is True])
+        elif kind is int and value.bit_length() <= remaining * 8:
+            data = value.to_bytes((value.bit_length() + 8) // 8, "big", signed=True)
+        elif kind is float:
+            data = struct.pack("!d", value)
+        elif kind is complex:
+            data = struct.pack("!dd", value.real, value.imag)
+        elif kind is str and len(value) <= remaining:
+            data = value.encode("utf8", "surrogatepass")
+        elif kind is bytes:
+            data = value
+        elif kind is dict:
+            # Unlike sets, a dict exposes insertion order to the test.
+            pairs = [encode(k, depth + 1) + encode(v, depth + 1) for k, v in value.items()]
+            return track(value, hashlib.sha256(b"dict" + b"".join(pairs)).digest())
+        elif kind is tuple or kind is list or kind is set or kind is frozenset:
+            children = [encode(v, depth + 1) for v in value]
+            if kind is set or kind is frozenset:
+                children.sort()
+            digest = hashlib.sha256(kind.__name__.encode() + b"".join(children)).digest()
+            return track(value, digest) if kind is list or kind is set else digest
+        elif kind is range:
+            return hashlib.sha256(b"range" + encode((value.start, value.stop, value.step), depth + 1)).digest()
+        elif any(kind is cls for cls in (pathlib.PosixPath, pathlib.WindowsPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)):
+            return hashlib.sha256(kind.__name__.encode() + encode(value.parts, depth + 1)).digest()
+        elif type(kind) is enum.EnumType:
+            descriptor = inspect.getattr_static(value, "__dict__", None)
+            if type(descriptor) is not types.GetSetDescriptorType:
+                raise ValueError
+            attrs = descriptor.__get__(value, kind)
+            if (type(attrs) is not dict or len(attrs) > 4
+                    or any(type(k) is not str or k not in ("_value_", "_name_", "__objclass__", "_sort_order_") for k in attrs)
+                    or any(type(attr) is types.MemberDescriptorType for base in kind.__mro__ for attr in vars(base).values())):
+                raise ValueError
+            member = (kind.__module__, kind.__qualname__, inspect.getattr_static(value, "_name_"),
+                      inspect.getattr_static(value, "_value_"))
+            return hashlib.sha256(b"enum" + encode(member, depth + 1)).digest()
+        elif type(kind) is type:
+            fields = inspect.getattr_static(kind, "__dataclass_fields__", None)
+            if (type(fields) is not dict or len(fields) > remaining // 16
+                    or inspect.getattr_static(kind, "__getattribute__") is not object.__getattribute__
+                    or inspect.getattr_static(kind, "__getattr__", None) is not None):
+                raise ValueError
+            state = {}
+            for name, field in fields.items():
+                if type(name) is not str or type(field) is not dataclasses.Field:
+                    raise ValueError
+                raw = inspect.getattr_static(value, name)
+                state[name] = raw.__get__(value, kind) if type(raw) is types.MemberDescriptorType else raw
+            # Dataclasses can carry extra state outside the declared fields. Do not
+            # claim equivalence if any such attribute could affect the result.
+            descriptor = inspect.getattr_static(value, "__dict__", None)
+            if descriptor is not None:
+                if type(descriptor) is not types.GetSetDescriptorType:
+                    raise ValueError
+                attributes = descriptor.__get__(value, kind)
+                if (type(attributes) is not dict or len(attributes) > len(fields)
+                        or any(type(name) is not str or name not in fields for name in attributes)):
+                    raise ValueError
+            for base in kind.__mro__:
+                if any(type(attr) is types.MemberDescriptorType and name not in fields
+                       for name, attr in vars(base).items()):
+                    raise ValueError
+            record = (kind.__module__, kind.__qualname__, state)
+            return track(value, hashlib.sha256(b"record" + encode(record, depth + 1)).digest())
+        else:
+            raise ValueError
+        remaining -= len(data)
+        if remaining < 0:
+            raise ValueError
+        return hashlib.sha256(kind.__name__.encode() + b":" + data).digest()
+
+    try:
+        return encode(params)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+
+
 class Results:
     def __init__(self):
-        self.files = {}
+        self.files, self.parameters = {}, {}
+        self.selected = None
+        self.started = False
         self.errors, self.skips = set(), set()
         self.invalid, self.failed, self.subfailures = set(), set(), set()
         self.phases = {when: set() for when in ("setup", "call", "teardown")}
@@ -506,14 +609,28 @@ class Results:
         config.add_cleanup(undo)
 
     def before(self, name, methods, args):
-        if name == "pytest_runtest_makereport":
+        if name == "pytest_runtest_protocol":
+            self.started = True
+        elif name == "pytest_runtest_makereport":
             item, call = args["item"], args["call"]
             self.calls[item.nodeid, call.when] = call.excinfo is not None
 
     def after(self, outcome, name, methods, args):
         if outcome.exception is not None:
             return
-        if name == "pytest_sessionfinish":
+        if name == "pytest_collection":
+            # After filters, before fixtures or tests can mutate the parameter values.
+            self.selected = set()
+            for item in args["session"].items:
+                node = item.nodeid
+                if node in self.selected:
+                    self.invalid.add(node)
+                self.selected.add(node)
+                if self.files.get(node) in case_files and isinstance(item, pytest.Function):
+                    callspec = getattr(item, "callspec", None)
+                    if callspec is not None:
+                        self.parameters[node] = parameter_digest(callspec.params)
+        elif name == "pytest_sessionfinish":
             self.finished = args["exitstatus"]
         elif name == "pytest_runtest_makereport":
             self.check_report(args["item"], args["call"], outcome.get_result())
@@ -536,10 +653,13 @@ class Results:
 
     def pytest_keyboard_interrupt(self, excinfo):
         # pytest also uses Interrupted when collection fails before the first test.
-        if not (self.errors and isinstance(excinfo.value, pytest.Session.Interrupted)):
+        if not (self.errors and self.selected is not None and not self.started
+                and isinstance(excinfo.value, pytest.Session.Interrupted)):
             self.interrupted = True
 
     def pytest_itemcollected(self, item):
+        if item.nodeid in self.files:
+            self.invalid.add(item.nodeid)
         self.files[item.nodeid] = canonical(item.path)
 
     def pytest_deselected(self, items):
@@ -577,7 +697,7 @@ class Results:
             self.invalid.add(node)
 
     def proven(self, code):
-        if self.interrupted or self.finished != code or (code == 2 and not self.errors):
+        if self.interrupted or self.finished != code or self.selected is None or (code == 2 and not self.errors):
             return False
         self.invalid.update(node for node, phase in self.calls)
         completed = set.intersection(*self.phases.values())
@@ -587,7 +707,7 @@ class Results:
             error = any(covers(path, target) for path in self.errors)
             if (not nodes and not error) or nodes & self.invalid or any(covers(path, target) for path in self.skips):
                 return False
-            if code != 2 and not nodes <= completed:
+            if not nodes <= self.selected or code != 2 and not nodes <= completed:
                 return False
             if error or nodes & self.failed:
                 red = True
@@ -595,10 +715,17 @@ class Results:
 
     def signature(self, path):
         # A new module may not yet exist on the base. Only that file can lack a case list.
-        names = sorted(node.partition("::")[2] for node, file in self.files.items() if file == path)
-        if not names and path in self.errors:
-            return bytes(32)
-        return hashlib.sha256(json.dumps(names).encode("ascii")).digest()
+        nodes = [node for node, file in self.files.items() if file == path]
+        if not nodes and path in self.errors:
+            return %r
+        digest = hashlib.sha256()
+        for node in sorted(nodes):
+            params = self.parameters.get(node, bytes(32))
+            if params is None:
+                return %r
+            digest.update(hashlib.sha256(node.partition("::")[2].encode("utf8", "surrogatepass")).digest())
+            digest.update(params)
+        return digest.digest()
 
 results = Results()
 code = int(pytest.main(sys.argv[1:], plugins=[results]))
@@ -610,7 +737,7 @@ if code in (0, 1, 2):
             for path in case_files:
                 stream.write(results.signature(path))
 raise SystemExit(offset + code)
-""" % UNPROVEN_CODE
+""" % (_NO_COLLECTION, _UNKNOWN_INPUT, UNPROVEN_CODE)
 
 
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
@@ -645,8 +772,12 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
             data = stream.read(size + 1)
             if len(data) != size:
                 return replace(result, code=UNPROVEN_CODE)
-            chunks = (data[i:i + _CASE_BYTES] for i in range(0, size, _CASE_BYTES))
-            cases = tuple(digest if any(digest) else None for digest in chunks)
+            chunks = [data[i:i + _CASE_BYTES] for i in range(0, size, _CASE_BYTES)]
+            if bytes(_CASE_BYTES) in chunks:
+                return replace(result, code=UNPROVEN_CODE)
+            # None means collection failed. An empty digest means comparison is unavailable.
+            cases = tuple(None if digest == _NO_COLLECTION else b"" if digest == _UNKNOWN_INPUT else digest
+                          for digest in chunks)
             if code == 0 and None in cases:
                 return replace(result, code=UNPROVEN_CODE)
             return replace(result, code=code, cases=cases)

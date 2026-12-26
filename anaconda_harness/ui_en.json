@@ -1464,6 +1464,7 @@
  "nomes removidos e ainda usados fora dos arquivos mudados, lugares nas fontes: {}": "removed names that are still used outside the changed files, places in the sources: {0}",
  "não encontrada": "not found",
  "não encontrado": "not found",
+ "não foi possível comprovar os parâmetros dos testes novos (sem GREEN)": "the new test parameters could not be verified (no GREEN)",
  "não registrada": "not recorded",
  "não suportada": "not supported",
  "número de casos mudou": "the number of cases changed",

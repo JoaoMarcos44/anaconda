@@ -446,17 +446,27 @@ def _verify_in_worktree(root: Path, commit: str, tests, diff: str,
     # Only compare the new files. A genuine collection error on the base can leave one without IDs.
     before = extras_base.pop("_cases", None)
     after = extras.pop("_cases", ())
-    if not reasons and before is not None and (len(before) != len(new_tests) or len(before) != len(after)
-            or any(old is not None and old != current for old, current in zip(before, after))):
-        extras["testes"]["codigo"] = UNPROVEN_CODE
-        reasons = ["os casos dos testes novos mudaram entre a base e o candidato (sem GREEN)"]
+    if before is not None:
+        pairs = [(old, current) for old, current in zip(before, after) if old is not None]
+        incomplete = len(before) != len(new_tests) or len(before) != len(after) or None in after
+        changed = any(old and current and old != current for old, current in pairs)
+        if changed or (not reasons and incomplete):
+            extras["testes"]["codigo"] = UNPROVEN_CODE
+            reasons = ["os casos dos testes novos mudaram entre a base e o candidato (sem GREEN)"]
+        elif any(old == b"" or current == b"" for old, current in pairs):
+            extras["testes"]["codigo"] = UNPROVEN_CODE
+            reasons = ["não foi possível comprovar os parâmetros dos testes novos (sem GREEN)"]
     return reasons, {**extras_base, **extras}
 
 
 def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str],
                         new_tests: tuple[str, ...] = ()) -> tuple[list[str], dict]:
     """Require every new test and every explicit selection to pass without skips."""
-    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets]
+    # pytest 8 collects a case twice when both it and its file are passed. Keep the
+    # selector in must_pass so a missing case cannot be replaced by a passing sibling.
+    whole = {posixpath.normpath(t) for t in targets if "::" not in t}
+    selected = [t for t in targets if "::" not in t or posixpath.normpath(t.partition("::")[0]) not in whole]
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *selected]
     with with_worktree(root, commit) as worktree:
         applied = apply_patch(worktree, diff)
         if applied.code != 0 or applied.timed_out:
@@ -471,9 +481,10 @@ def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str],
         return ["o processo de teste terminou antes de o pytest concluir"], extras
     if tests.code == UNPROVEN_CODE:
         return ["teste obrigatório pulado ou sem aprovação no candidato (sem GREEN)"], extras
+    extras["_cases"] = tests.cases
     if tests.code != 0:
         return [f"testes reprovados (código {tests.code})"], extras
-    return [], {**extras, "_cases": tests.cases}
+    return [], extras
 
 
 _RANGE = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
