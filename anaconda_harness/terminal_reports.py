@@ -506,6 +506,7 @@ def _show_index(result: dict) -> None:
 
 # Privacy flag rules (keys stay in the JSON; people read these).
 _PRIVACY_REASONS = {
+    privacy.PRIVATE_SPAN_RULE: "trecho marcado como privado",
     privacy.SENSITIVE_PATH_RULE: "caminho com possível segredo", privacy.PRIVATE_KEY_HEADER_RULE: "cabeçalho de chave privada",
     privacy.RECOGNIZED_TOKEN_RULE: "token de acesso reconhecido", privacy.SENSITIVE_ASSIGNMENT_RULE: "atribuição com possível segredo",
     privacy.CREDENTIAL_URL_RULE: "endereço com usuário e senha", privacy.INVALID_CONFIGURATION_RULE: "configuração ilegível (não conferida)",

@@ -14,11 +14,15 @@ from .languages import language_for
 # Stable rule IDs shared by serialized reports and display labels.
 SENSITIVE_PATH_RULE = "sensitive_path"
 PRIVATE_KEY_HEADER_RULE = "private_key_header"
+PRIVATE_SPAN_RULE = "private_span"
 RECOGNIZED_TOKEN_RULE = "recognized_token"
 SENSITIVE_ASSIGNMENT_RULE = "sensitive_assignment"
 CREDENTIAL_URL_RULE = "credential_url"
 INVALID_CONFIGURATION_RULE = "invalid_configuration"
 
+_PRIVATE_TAG = re.compile(r"\[(/?)(private|privado)\]", re.I)
+_FORMAT_SLOT = re.compile(r"\{[A-Za-z_]\w*\}")
+_FORMAT_PREFIX = re.compile(r"""(?<!\w)(?:fr?|rf)["'][^"'\r\n]*+\Z""", re.I)
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP|ED25519) )?"
     r"PRIVATE KEY(?: BLOCK)?-----"
@@ -419,9 +423,38 @@ def _value_lines(source: str) -> set[int]:
         for start, command in commands.argument_lines(source):
             if any(_command_arguments(command)) or _command_field(command):
                 positions.add(start)
+    return _line_numbers(source, sorted(positions))
+
+
+def _marked_positions(source: str):
+    """Keep stand-alone code references and unfilled examples. Never rewrite submitted source."""
+    if "[/" not in source:
+        return
+    opening = None
+    for tag in _PRIVATE_TAG.finditer(source):
+        if not tag[1]:
+            if opening is None:
+                opening = tag
+            continue
+        if opening is None:
+            continue
+        start = opening.start()
+        value = source[opening.end():tag.start()].strip()
+        paired = opening[2].lower() == tag[2].lower()
+        opening = None
+        if paired and value in {"", "…", "...", "<redacted>", "{}"}:
+            continue
+        # Only a nearby f-string prefix makes a braced identifier a slot.
+        # Bound the lookbehind so repeated markers cannot rescan the whole line.
+        if paired and _FORMAT_SLOT.fullmatch(value) and _FORMAT_PREFIX.search(source, max(0, start - 256), start):
+            continue
+        yield start
+
+
+def _line_numbers(source: str, positions) -> set[int]:
     lines = set()
     previous, number = 0, 1
-    for position in sorted(positions):
+    for position in positions:
         number += (source.count("\n", previous, position) + source.count("\r", previous, position)
                    - source.count("\r\n", previous, position))
         lines.add(number)
@@ -628,8 +661,12 @@ def _content_flags(path: str, source: str) -> list[dict]:
     keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
     names, urls = _name_lines(source), "@" in source
     value_lines = _value_lines(source)
-    lines = _source_segments(source) if keys or tokens or names or urls or value_lines else ()
+    marked = _line_numbers(source, _marked_positions(source))
+    lines = _source_segments(source) if keys or tokens or names or urls or value_lines or marked else ()
     for number, line in lines:
+        if number in marked:
+            marked.remove(number)
+            flags.append({"path": path, "line": number, "rule": PRIVATE_SPAN_RULE})
         if keys and _PRIVATE_KEY.search(line):
             flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
         if tokens and _TOKEN_HINTS.search(line) and _has_token(line):

@@ -1553,6 +1553,7 @@
  "tokens de saída": "output tokens",
  "tokens gravados no cache": "tokens written to cache",
  "tokens lidos do cache": "tokens read from cache",
+ "trecho marcado como privado": "text marked as private",
  "uma pergunta em texto livre vai para o modelo": "a free-text question goes to the model",
  "usos achados só pelo nome, sem prova do destino: {}": "uses found only by name, with no proof of the target: {0}",
  "usos achados só pelo nome, sem prova do destino: {} e mais {#}": "uses found only by name, with no proof of the target: {0} and {1} more",
