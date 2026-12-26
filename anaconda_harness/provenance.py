@@ -112,18 +112,26 @@ def adapter_metrics(values) -> dict:
 def _rejection(reply, kind, message):
     # An unusable response may already have been billed. Never endorse its identity or retain diagnostics.
     error = ProviderError(kind, message, usage=measured_usage(reply.usage))
-    if isinstance(reply.execution, dict):
-        error.execution = adapter_metrics({k: reply.execution.get(k) for k in ("provider_calls", "estimated_cost_usd")})
+    execution = getattr(reply, "execution", None)
+    if isinstance(execution, dict):
+        error.execution = adapter_metrics({k: execution.get(k) for k in ("provider_calls", "estimated_cost_usd")})
     return error
 
 
+def invalid_reply(reply=None):
+    return _rejection(reply if isinstance(reply, Reply) else Reply(), "invalid_response",
+                      "O cliente oficial devolveu uma resposta vazia, inválida ou grande demais.")
+
+
 def finish(reply, requested):
+    if not isinstance(reply, Reply) or not isinstance(getattr(reply, "execution", None), dict):
+        raise invalid_reply(reply)
     try:
-        raw = reply.text.encode("utf-8") if isinstance(reply.text, str) and len(reply.text) <= MAX_REPLY_BYTES else b""
+        raw = reply.text.encode("utf-8") if type(reply.text) is str and len(reply.text) <= MAX_REPLY_BYTES else b""
     except UnicodeError:
         raw = b""
     if len(raw) > MAX_REPLY_BYTES or not raw.strip():
-        raise _rejection(reply, "invalid_response", "O cliente oficial devolveu uma resposta vazia, inválida ou grande demais.")
+        raise invalid_reply(reply)
     actual = hashlib.sha256(raw).hexdigest()
     previous = reply.execution.get("response_sha256")
     if previous is not None and (not isinstance(previous, str) or not previous.isascii() or not hmac.compare_digest(previous, actual)):

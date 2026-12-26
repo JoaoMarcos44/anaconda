@@ -76,9 +76,10 @@ def _model(reply, value, requested, *, observed=True):
 def _back_at(info) -> str:
     """The time when a usage limit ends, from the seconds since 1970 that the client gives."""
     value = info.get("resetsAt")
-    if type(value) not in (int, float) or not 0 < value - time.time() < 60 * 24 * 60 * 60:
+    now = time.time()
+    if type(value) not in (int, float) or not now < value < now + 60 * 24 * 60 * 60:
         return ""
-    moment, today = time.localtime(value), time.localtime()
+    moment, today = time.localtime(value), time.localtime(now)
     return time.strftime("%H:%M" if moment[:3] == today[:3] else "%Y-%m-%d %H:%M", moment)
 
 
@@ -243,13 +244,13 @@ def _read_events(stream, requested, reply, *, retries=0):
                         raise ProviderError("invalid_response", "O Claude Code informou um estado de interrupção inválido.")
                     if part["aborted"]:
                         raise ProviderError("interrupted", "O Claude Code informou que a execução foi interrompida.")
+            blocks = message.get("content") if isinstance(message, dict) else None
             if event.get("error"):
-                texts = [block.get("text") for block in message.get("content") or () if isinstance(block, dict)] if isinstance(message, dict) else []
+                texts = [block.get("text") for block in blocks if isinstance(block, dict)] if isinstance(blocks, list) else []
                 raise _of_text(" ".join(text for text in texts if isinstance(text, str)))
             if not isinstance(message, dict):
                 raise ProviderError("invalid_response", "Mensagem inválida do Claude Code.")
             _model(reply, message.get("model"), requested)
-            blocks = message.get("content")
             if not isinstance(blocks, list) or any(not isinstance(block, dict) for block in blocks):
                 raise ProviderError("invalid_response", "Blocos inválidos na mensagem do Claude Code.")
             for block in blocks:

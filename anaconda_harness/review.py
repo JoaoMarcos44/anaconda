@@ -19,17 +19,42 @@ DESTINATIONS = {"claude": "Claude (API retirada)", "codex": "Codex CLI", "claude
 AUDIT_PROVIDERS = {"codex": "codex-exec", "claude-code": "claude-code-cli"}
 
 
+def _diagnostic(message: object) -> str:
+    # Never stringify a structured diagnostic or a checked request into a console message.
+    if type(message) is not str or sensitive(message):
+        return tr("Possible sensitive data. The provider diagnostic was withheld.")
+    return message
+
+
 class ProviderError(ValueError):
     """A sanitized provider failure suitable for the console and experiment journal."""
     def __init__(self, kind: str, message: str, *, usage: dict | None = None, reported_model: str | None = None):
-        if isinstance(message, str) and sensitive(message):
-            message = tr("Possible sensitive data. The provider diagnostic was withheld.")
-        super().__init__(message)
+        super().__init__(_diagnostic(message))
         self.execution: dict = {}
-        self.kind = (kind if isinstance(kind, str) and re.fullmatch(r"[a-z][a-z0-9_-]*", kind) and not sensitive(kind)
-                     else "provider_error")
+        self.kind = kind
         self.usage = usage
         self.reported_model = reported_model
+
+    def __str__(self) -> str:
+        # Exception.args is writable even after the original diagnostic was checked.
+        return _diagnostic(self.args[0] if len(self.args) == 1 else None)
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({str(self)!r})"
+
+    @property
+    def kind(self) -> str:
+        return self._kind
+
+    @kind.setter
+    def kind(self, value: str) -> None:
+        # An adapter may revise the reason after construction. Keep it safe for every consumer.
+        self._kind = (value if type(value) is str and re.fullmatch(r"[a-z][a-z0-9_-]{0,79}", value)
+                      and not sensitive(value) else "provider_error")
+
+    @kind.deleter
+    def kind(self) -> None:
+        self._kind = "provider_error"
 
 
 SKILLS = {

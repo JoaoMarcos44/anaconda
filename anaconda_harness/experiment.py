@@ -27,7 +27,8 @@ from .experiment_score import LEGACY_TOKEN_FIELDS, adjudicate, summarize
 from .integrity import merkle
 from .bounded_io import regular_input
 from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version
-from .provenance import Reply, adapter_metrics, begin, failure_category, finish, identity, measured_usage, require_identity
+from .provenance import (Reply, adapter_metrics, begin, failure_category, finish, identity, invalid_reply,
+                         measured_usage, require_identity)
 from .provider_usage import ESTIMATED_COST, TOKEN_FIELDS
 from . import purple_cli
 from .purple_scenarios import SUITE_NAMES as PURPLE_SUITES
@@ -330,6 +331,8 @@ def run(design, folder, journal, limit, *, transport=submit):
                         if mode == "live":
                             raise ProviderError("invalid_response", "O transporte nativo não forneceu um recibo.")
                         # Synthetic inputs may use the historical tuple contract.
+                        if not isinstance(reply, (tuple, list)) or len(reply) != 3:
+                            raise invalid_reply()
                         text, usage, observed = reply
                         metadata = begin(AUDIT_PROVIDERS[row["transport"]], model, {"design": design["design_sha256"], "arm": arm})
                         metadata["reported_model"] = observed
@@ -358,12 +361,12 @@ def run(design, folder, journal, limit, *, transport=submit):
                 row["evaluation_status"] = "inconclusive"
                 row["reason"] = exc.kind
                 row["status"] = "inconclusive" if row["category"] == "identity" else exc.kind
-                if exc.execution:
-                    row["provider_execution"] = adapter_metrics(exc.execution)
-                if exc.usage is not None:
-                    row["usage"] = measured_usage(exc.usage)
-                if valid_model_id(exc.reported_model):
-                    row["reported_model"] = exc.reported_model
+                if execution := adapter_metrics(getattr(exc, "execution", None)):
+                    row["provider_execution"] = execution
+                if (usage := getattr(exc, "usage", None)) is not None:
+                    row["usage"] = measured_usage(usage)
+                if valid_model_id(observed := getattr(exc, "reported_model", None)):
+                    row["reported_model"] = observed
                 if exc.kind in {"model_mismatch", "session_mismatch"}:
                     state = "stopped_" + exc.kind
                 elif exc.kind == "model_unverified":

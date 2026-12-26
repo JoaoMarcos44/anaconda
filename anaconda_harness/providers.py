@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from . import claude_code, codex
-from .provenance import Reply, finish
+from .provenance import Reply, finish, invalid_reply
 from .review import AUDIT_PROVIDERS, DESTINATIONS, checked_prompt, render_prompt
 
 
@@ -87,9 +87,11 @@ class Codex(Provider):
     def _complete(self, prompt, model, *, authorized, blue, effort, deadline, schema):
         execution: dict = {}
         chosen: dict[str, Any] = {"effort": effort, "deadline": deadline, "schema": schema}
-        text, usage = codex.complete(prompt, model, blue, execution=execution,
-                                     **{key: value for key, value in chosen.items() if value is not None})
-        return Reply(text, usage, execution)
+        response = codex.complete(prompt, model, blue, execution=execution,
+                                  **{key: value for key, value in chosen.items() if value is not None})
+        if not isinstance(response, (tuple, list)) or len(response) != 2:
+            raise invalid_reply(Reply(execution=execution))
+        return Reply(*response, execution=execution)
 
     def _audit(self, files, model, *, authorized, blue, **focus):
         return codex.review(files, model, blue, **focus)
