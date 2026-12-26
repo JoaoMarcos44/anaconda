@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from . import credential_records, privacy, prompt_privacy
+from .provenance import EXECUTION_ID_FIELDS, valid_execution_id
 from .provider_usage import TOKEN_FIELDS
 from .snapshot import SECRET_NAME_SKIP
 
@@ -46,9 +47,19 @@ def check_payload(value, *, counters=(), checked=None) -> None:
             check(item)
 
 
+def _for_inspection(data):
+    # A UUID can have 16 consecutive decimal digits across two or three groups.
+    # Exempt only typed IDs at this exact path. Even an alias elsewhere stays subject to inspection.
+    execution = data.get("provider_execution")
+    if not isinstance(execution, dict):
+        return data
+    fields = {k: v for k, v in execution.items() if k not in EXECUTION_ID_FIELDS or not valid_execution_id(v)}
+    return {**data, "provider_execution": fields}
+
+
 def check_receipt(receipt: dict, *, checked=None) -> None:
     execution = receipt.get("provider_execution")
-    check_payload(receipt, counters=((_section(execution, "usage"), _USAGE),), checked=checked)
+    check_payload(_for_inspection(receipt), counters=((_section(execution, "usage"), _USAGE),), checked=checked)
 
 
 def _citation(item) -> None:
@@ -67,7 +78,7 @@ def check_report(report: dict) -> None:
         return
     metadata = report.copy()
     findings = metadata.pop("findings")
-    check_payload(metadata, counters=(
+    check_payload(_for_inspection(metadata), counters=(
         (_section(metadata.get("coverage"), "skipped"), {SECRET_NAME_SKIP}),
         (_section(metadata.get("test_spectrum"), "test_counts"), {"pass", "fail", "skip"}),
         (metadata.get("provider_usage"), _USAGE),

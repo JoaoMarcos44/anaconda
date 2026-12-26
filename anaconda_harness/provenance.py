@@ -67,6 +67,13 @@ def measured_usage(usage):
     return _counters(usage, (*TOKEN_FIELDS, "cache_write_input_tokens", "reasoning_output_tokens")) or None
 
 
+EXECUTION_ID_FIELDS = ("invocation_id", "provider_session_id")
+
+
+def valid_execution_id(value: object) -> bool:
+    return type(value) is str and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value) is not None
+
+
 def adapter_metrics(values) -> dict:
     if not isinstance(values, dict):
         return {}
@@ -82,9 +89,9 @@ def adapter_metrics(values) -> dict:
         clean["reported_model"] = observed if valid_model_id(observed) else None
     if values.get("usage_source") in ("assistant_message", "result"):
         clean["usage_source"] = values["usage_source"]
-    for key in ("invocation_id", "provider_session_id"):
+    for key in EXECUTION_ID_FIELDS:
         value = values.get(key)
-        if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
+        if valid_execution_id(value):
             clean[key] = value
         elif key in values:
             clean[key] = None
