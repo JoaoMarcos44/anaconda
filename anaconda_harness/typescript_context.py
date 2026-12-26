@@ -46,7 +46,7 @@ def _local_language_pack(package):
 
 def _parser_path(repo, grammar="tree_sitter_typescript"):
     """Use wheel locations in the running interpreter, with no CWD or .pth lookup."""
-    repo = repo.resolve()
+    repo = Path(repo).resolve()
     roots = {Path(sysconfig.get_path(kind)).resolve() for kind in ("purelib", "platlib")}
     for root in sorted(roots):
         if root.is_relative_to(repo):
