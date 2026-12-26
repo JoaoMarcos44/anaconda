@@ -127,6 +127,33 @@ def test_a_consent_typed_before_its_question_does_not_count():
     assert "ANSWER 'no'" in output
 
 
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_hidden_input_keeps_echo_off_until_the_remaining_paste_has_been_discarded(interrupt):
+    output = _session(f"""
+        import getpass, select
+        from anaconda_harness import private_prompt
+        original = getpass.getpass
+        def finish(prompt):
+            value = original(prompt)
+            print("SECOND_CHUNK", flush=True)
+            assert select.select([0], [], [], 5)[0]
+            if {interrupt!r}:
+                raise KeyboardInterrupt()
+            return value
+        getpass.getpass = finish
+        try:
+            value = private_prompt.read_hidden()
+            assert value == "first-marker"
+        except KeyboardInterrupt:
+            assert {interrupt!r}
+        print("RESTORED", echo(), flush=True)
+        print("CONFIRM", input("NEXT_RESPONSE "), flush=True)
+    """, [("Hidden question (one line): ", "first-marker\r"),
+          ("SECOND_CHUNK", "queued-marker\r"), ("NEXT_RESPONSE ", "no\r")])
+    assert "first-marker" not in output and "queued-marker" not in output
+    assert "RESTORED True" in output and "CONFIRM no" in output
+
+
 def test_a_line_pasted_with_the_private_command_is_never_replayed(tmp_path):
     output = _session(f"""
         from pathlib import Path

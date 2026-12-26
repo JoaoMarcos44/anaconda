@@ -1,4 +1,5 @@
 """Hidden input is local, ephemeral and independent of normal chat state."""
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import getpass
 import io
@@ -28,6 +29,7 @@ def fake_terminal(monkeypatch):
     monkeypatch.setattr(terminal, "client_present", lambda _: True)
     monkeypatch.setattr(terminal, "_confirm_send", confirm)
     monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(private_prompt, "_hidden_line", nullcontext)
     monkeypatch.setattr(getpass, "getpass", hidden)
     return hidden, send, confirm
 
@@ -240,6 +242,35 @@ def test_no_exposed_readline_fallback(tmp_path, fake_terminal, monkeypatch):
     assert not list(tmp_path.iterdir())
     send.assert_not_called()
     confirm.assert_not_called()
+
+
+def test_continuous_input_cannot_keep_the_console_muted(monkeypatch):
+    flush, wait = Mock(), Mock(return_value=True)
+    monkeypatch.setattr(private_prompt, "time", Mock(monotonic=Mock(side_effect=[0, 0.5, 1])))
+    with pytest.raises(OSError):
+        private_prompt._finish_paste(flush, wait)
+    assert flush.call_count == wait.call_count == 2
+
+
+def test_cannot_send_if_the_console_could_not_be_cleared(tmp_path, fake_terminal, monkeypatch, capsys):
+    hidden, send, confirm = fake_terminal
+    marker = uuid4().hex
+    hidden.return_value = f"Check [private]{marker}[/private]"
+
+    @contextmanager
+    def failed_cleanup():
+        yield
+        raise OSError(marker)
+
+    monkeypatch.setattr(private_prompt, "_hidden_line", failed_cleanup)
+    with pytest.raises(ValueError, match="echo") as error:
+        terminal.Session(data_dir=tmp_path).execute("/private")
+    hidden.assert_called_once()
+    send.assert_not_called()
+    confirm.assert_not_called()
+    captured = capsys.readouterr()
+    assert marker not in str(error.value) + captured.out + captured.err
+    assert not list(tmp_path.iterdir())
 
 
 def test_plain_input_does_not_add_to_python_history(monkeypatch, capsys):

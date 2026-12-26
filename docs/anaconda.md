@@ -651,8 +651,8 @@ Se o banco do histórico local estiver danificado, os comandos informam o caminh
 
 ### Pergunta privada
 
-1. Digite `/privado` sem argumentos no console ou rode `anaconda privado`. Aguarde o aviso de entrada oculta em um terminal interativo. O harness descarta as teclas pendentes ao entrar e sair desse modo. Isso evita que uma linha colada junto com o comando vire a próxima pergunta, inclusive após um cancelamento.
-2. Faça a pergunta em uma linha. Por exemplo, `Como trocar a senha de [privado]conta de demonstração[/privado]?`. Você também pode usar `[private]…[/private]`. O teclado não produz eco. Ctrl+C cancela.
+1. Digite `/privado` sem argumentos no console ou rode `anaconda privado`. Aguarde o aviso de entrada oculta em um terminal interativo. O harness descarta as teclas pendentes ao entrar e sair desse modo, inclusive após um cancelamento.
+2. Faça a pergunta em uma linha. Por exemplo, `Como trocar a senha de [privado]conta de demonstração[/privado]?`. Você também pode usar `[private]…[/private]`. O teclado não produz eco. Ctrl+C cancela. Aguarde o próximo aviso antes de digitar a confirmação. O terminal descarta a continuação imediata da colagem, mas pode interpretar uma linha atrasada como uma nova entrada.
 3. O programa remove os trechos marcados antes de preparar a pergunta. Nesse exemplo o provedor recebe `Como trocar a senha de <redacted>?`. Confira o destino antes de confirmar. A opção `--authorized` dispensa a confirmação, mantendo a verificação local.
 
 Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto restante bloqueia o pedido. A pergunta usa o modelo e o foco escolhidos, sem anexar as fontes Git ou as mensagens anteriores. O console exibe a resposta permitida uma vez. A pergunta e a resposta ficam fora de `/copiar`, da compactação, das novas tentativas e do histórico. O recibo local contém metadados da execução, sem o texto da conversa. A conversa anterior continua disponível.

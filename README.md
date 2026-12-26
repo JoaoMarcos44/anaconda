@@ -28,7 +28,7 @@ Use **`/help keys`** for keyboard shortcuts and accessibility settings. In the s
 
 ## Private questions
 
-Start **`anaconda private`** in your shell or type **`/private`** alone in the console. Wait for the hidden input prompt. The console clears queued input when this prompt opens and closes, including on cancellation. Enter one line and wrap confidential parts in `[private]…[/private]`. For example, `How do I change the account [private]demo[/private]?` becomes `How do I change the account <redacted>?`. Only the remaining question goes to the selected provider. The command requires an interactive terminal and never includes Git sources, prior messages or the private turn in `/copy`. A local receipt records execution metadata.
+Start **`anaconda private`** in your shell or type **`/private`** alone in the console. Wait for the hidden input prompt. The console clears queued input when this prompt opens and closes, including on cancellation. Enter just one line and wrap confidential parts in `[private]…[/private]`. Wait for the confirmation prompt before typing again. For example, `How do I change the account [private]demo[/private]?` becomes `How do I change the account <redacted>?`. Only the remaining question goes to the selected provider. The command requires an interactive terminal and never includes Git sources, prior messages or the private turn in `/copy`. A local receipt records execution metadata.
 
 All questions are checked locally, including when `--authorized` is set. ANACONDA rejects recognized credentials and common personal data before sending. Detection is heuristic. Keep real values out of shell arguments such as `--prompt`, which can be recorded before ANACONDA starts. Terminal scrollback, external logs and provider retention are outside this control.
 
@@ -165,7 +165,7 @@ O primeiro comando examina as fontes de `HEAD` localmente, aplica regras aos arq
 
 Uma cobrinha desenha a linha de abertura. Enquanto você digita ou espera uma resposta, ela persegue um ponto dourado no prompt. Para usar o console sem animações, defina `ANACONDA_REDUCED_MOTION=1`.
 
-Para fazer uma [pergunta privada](docs/anaconda.md#pergunta-privada), digite **`/privado`** sozinho ou rode **`anaconda privado`** e aguarde a entrada oculta. O terminal não mostra a digitação. O Anaconda substitui cada trecho `[privado]…[/privado]` por `<redacted>` antes do envio. O restante vai ao provedor sem histórico nem fontes Git. Evite colocar valores reais na linha de comando, que o shell pode gravar.
+Para fazer uma [pergunta privada](docs/anaconda.md#pergunta-privada), digite **`/privado`** sozinho ou rode **`anaconda privado`** e aguarde a entrada oculta. O terminal não mostra a digitação. Digite apenas uma linha e aguarde o aviso de confirmação antes de responder. O Anaconda substitui cada trecho `[privado]…[/privado]` por `<redacted>` antes do envio. O restante vai ao provedor sem histórico nem fontes Git. Evite colocar valores reais na linha de comando, que o shell pode gravar.
 
 Em um sistema em português, o console, os erros e o `--help` aparecem em português. Troque com `/idioma pt`, `/idioma en` ou `/idioma auto`, ou defina `ANACONDA_LANG`. O modelo responde no idioma da pergunta. `/ajuda` mostra um índice que cabe na tela, e `/ajuda tudo` traz a descrição de cada comando.
 
