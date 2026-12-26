@@ -849,6 +849,21 @@ def repository_state(path: Path) -> str | None:
     return repository_context(path)[1]
 
 
+def incomplete_kind(path: Path, state: str | None) -> str | None:
+    """"partial" for a clone that left files on the server, which are never fetched here, and "bare" for one without a working folder."""
+    folder = Path(path)
+    try:
+        if state == "none":
+            return "bare" if (folder / "HEAD").is_file() and (folder / "objects").is_dir() and (folder / "refs").is_dir() else None
+        top = next((parent for parent in (folder.resolve(), *folder.resolve().parents) if (parent / ".git").is_dir()), None)
+        if top is None:
+            return None
+        with (top / ".git" / "config").open("rb") as config:
+            return "partial" if re.search(rb"(?im)^[ \t]{0,20}promisor[ \t]{0,20}=[ \t]{0,20}true", config.read(65536)) else None
+    except OSError:
+        return None
+
+
 def repository_context(path: Path) -> tuple[Path | None, str | None]:
     """Find the Git root and its state in one probe, including an empty repository."""
     try:

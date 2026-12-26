@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
+from . import moved_profile
 from .bounded_io import publish_new
 from .claims import claim_graph
 from .integrity import BROKEN_EVIDENCE
@@ -29,6 +30,12 @@ def _repository_key(repository) -> str:
         return os.path.normcase(str(Path(value).resolve()))
     except TypeError as exc:
         raise ValueError("repository must be a local path") from exc
+
+
+def _current_key(data_dir: Path, repository) -> str:
+    """The folder of a saved report, or the one where that project is now."""
+    key = _repository_key(repository)
+    return moved_profile.moves_of(data_dir).get(key, key)
 
 
 def _directory(repo, directory) -> str:
@@ -128,7 +135,7 @@ def _related_reports_in_directory(data_dir, repo, finding_ids, directory) -> Non
         raise ValueError("Achado não encontrado no diretório autorizado.")
     for audit_id in ids:
         linked = load(data_dir, audit_id)
-        if _repository_key(linked["repository"]) != _repository_key(repo):
+        if _current_key(data_dir, linked["repository"]) != _repository_key(repo):
             raise ValueError("O repositório não corresponde à auditoria registrada.")
         _report_in_directory(data_dir, repo, linked, directory)
 
@@ -136,7 +143,7 @@ def _related_reports_in_directory(data_dir, repo, finding_ids, directory) -> Non
 def repository_report(data_dir: Path, repo, audit_id: str, *, directory=None) -> dict:
     repository = _repository_key(repo)
     report = load(data_dir, audit_id)
-    if _repository_key(report["repository"]) != repository:
+    if _current_key(data_dir, report["repository"]) != repository:
         raise ValueError("O repositório não corresponde à auditoria registrada.")
     _report_in_directory(data_dir, repo, report, directory)
     _related_reports_in_directory(data_dir, repo, [finding["finding_id"] for finding in report["findings"]], directory)
@@ -158,7 +165,7 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
             store._checked_version(conn)
             if not _has_table(conn, "anaconda_audits"):
                 return []
-            result = []
+            result, moved = [], moved_profile.moves(conn)
             rows = conn.execute("SELECT audit_id, report_json FROM anaconda_audits ORDER BY rowid DESC")
             for row in rows:
                 if not isinstance(row["audit_id"], str):
@@ -166,7 +173,8 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
                 if not row["audit_id"].startswith(audit_prefix):
                     continue
                 metadata = _audit_metadata(row["report_json"])
-                if _repository_key(metadata["repository"]) != repository:
+                key = _repository_key(metadata["repository"])
+                if moved.get(key, key) != repository:
                     continue
                 report = _verified_report(conn, row["audit_id"], metadata)
                 location = str(report.get("scope") or ".")

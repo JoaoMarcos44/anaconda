@@ -54,11 +54,24 @@ def _top(folder: Path) -> Path | None:
 
 
 def typed_scope(repo: Path, text: str) -> str:
-    """The folder or file that a command names, from the root of the repository."""
+    """The folder or file that a command names, from the root of the repository.
+
+    In a folder of the project, `.` is this folder, and a name that the root does not have is looked for here, as the shell does.
+    """
     scope = snapshot._scope(from_root(text, repo).replace("\\", "/"))
     try:
         root = snapshot.repository_root(repo)
-        return scope if scope == "." or snapshot.head_kind(root, scope) is not None else spelled(root, scope)
+        inside = Path(repo).resolve().relative_to(root).as_posix()
+        if scope == ".":
+            return inside
+        if snapshot.head_kind(root, scope) is not None:
+            return scope
+        here = scope if inside == "." else f"{inside}/{scope}"
+        if here != scope and snapshot.head_kind(root, here) is not None:
+            return here
+        if (found := spelled(root, scope)) != scope or here == scope:
+            return found
+        return found if (found := spelled(root, here)) != here else scope
     except ValueError:
         return scope  # the command itself reports what is wrong with the repository
 
