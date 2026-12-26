@@ -83,3 +83,16 @@ def test_only_the_console_is_patient(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     terminal.session(data_dir=tmp_path / "perfil")
     assert seen == [False] and not locking._PATIENT.get()  # a script that writes to the console by a pipe
+
+
+@pytest.mark.parametrize("attended", [True, False])
+def test_one_command_waits_only_when_somebody_watches_it(tmp_path, other, monkeypatch, capsys, attended):
+    from anaconda_harness import cli
+    from anaconda_harness.experiment_data import fixture_repository
+    fixture_repository(tmp_path / "repo", {"a.py": "x = 1\n"}, "Base")
+    monkeypatch.chdir(tmp_path / "repo")
+    monkeypatch.setattr(cli, "_attended", lambda: attended)
+    threading.Timer(0.6, other).start()
+    assert cli.main(["--ledger-dir", str(tmp_path), "analisar"]) == (0 if attended else 1)
+    shown = capsys.readouterr()
+    assert ("Outro ANACONDA está usando este projeto" in shown.err) is not attended and not locking._PATIENT.get()

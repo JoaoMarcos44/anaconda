@@ -386,3 +386,48 @@ def test_a_character_that_the_console_splits_is_joined():
     assert whole_characters("a\ud83d b") == "a\ufffd b" and whole_characters("\ude00") == "\ufffd"
     for plain in ("", "/ler a.py", "ação 😀 名"):
         assert whole_characters(plain) is plain
+
+
+def _busy(times, action):
+    """The action of a file that another program holds for its first `times` calls."""
+    calls = []
+
+    def run(*args, **options):
+        calls.append(args)
+        if len(calls) <= times:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return action(*args, **options)
+    return run, calls
+
+
+@pytest.mark.parametrize("times, system, works", [(3, "nt", True), (99, "nt", False), (1, "posix", False)])
+def test_a_new_file_that_an_antivirus_holds_gets_its_name(tmp_path, monkeypatch, times, system, works):
+    link, calls = _busy(times, os.link)
+    monkeypatch.setattr(bounded_io, "os", SimpleNamespace(name=system, link=link))
+    monkeypatch.setattr(bounded_io.time, "sleep", lambda _seconds: None)
+    if works:
+        inspection.write_markdown("# Relatório\n", tmp_path / "a.md")
+    else:
+        with pytest.raises(PermissionError):
+            inspection.write_markdown("# Relatório\n", tmp_path / "a.md")
+    assert len(calls) == {3: 4, 99: 6, 1: 1}[times] and [path.name for path in tmp_path.iterdir()] == (["a.md"] if works else [])
+
+
+def test_a_temporary_name_that_stays_does_not_undo_the_report(tmp_path, monkeypatch):
+    unlink, calls = _busy(99, Path.unlink)
+    monkeypatch.setattr(bounded_io, "os", SimpleNamespace(name="nt", link=os.link))
+    monkeypatch.setattr(bounded_io.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert inspection.write_markdown("# Relatório\n", tmp_path / "a.md").endswith("a.md") and len(calls) == 6
+    assert (tmp_path / "a.md").read_bytes() == "# Relatório\n".encode()
+
+
+def test_the_lock_of_a_new_project_waits_for_the_antivirus(tmp_path, monkeypatch):
+    from anaconda_harness import locking
+    rename, calls = _busy(2, Path.rename)
+    monkeypatch.setattr(bounded_io, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(bounded_io.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(locking, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    monkeypatch.setattr(Path, "rename", rename)
+    os.close(locking._open_lock(tmp_path / ".anaconda.lock"))
+    assert len(calls) == 3 and [path.name for path in tmp_path.iterdir()] == [".anaconda.lock"]

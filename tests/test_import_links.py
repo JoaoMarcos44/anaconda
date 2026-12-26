@@ -149,7 +149,7 @@ def test_long_files_are_read_fast(suffix, piece):
 
 @pytest.mark.parametrize("text", ["", "{", "[]", '{"name": 3}', '{"name": ""}', "null", "[" * 100_000])
 def test_a_broken_manifest_names_nothing(text):
-    assert import_links.module_names({"a/package.json": text, "a/go.mod": text}) == {"package.json": {}, "go.mod": {}}
+    assert import_links.module_names({"a/package.json": text, "a/go.mod": text}) == {name: {} for name in import_links.MANIFESTS}
 
 
 def graph(tmp_path, files, scope=".", **options):
@@ -201,3 +201,12 @@ def test_the_size_limit_leaves_the_rest_as_not_read(tmp_path, monkeypatch):
     result = graph(tmp_path, {f"{name}.js": "// 123456\n" for name in "abcd"})
     assert result["other_languages"]["files"] == {"JavaScript": 2} and result["other_languages"]["not_read"] == 2
     assert result["coverage"]["skipped"] == {"total_size": 2}
+
+
+def test_dart_names_a_file_or_a_file_of_a_package():
+    files = {"lib/loja.dart": "import 'dart:async';\nimport 'package:http/http.dart' as http;\nexport 'src/a.dart' show B;\npart 'loja.g.dart';\nfinal texto = \'\'\'\nimport 'src/b.dart';\n\'\'\';\n// import 'src/b.dart';\n",
+             "lib/src/a.dart": "part of '../loja.dart';\n", "lib/src/b.dart": "import \"../nada.dart\";\nimport 'package:outra/x.dart'\n    deferred as x;\n", "lib/http.dart": "", "pacotes/outra/lib/x.dart": "",
+             "test/loja_test.dart": "import 'package:loja/loja.dart';\nimport 'package:loja/some.dart';\n"}
+    found = links(files, manifests={"pubspec.yaml": "# a loja\nname: loja\nversion: 1.0.0\n", "pacotes/outra/pubspec.yaml": "name: 'outra'\n"})
+    assert set(found.edges) == {("lib/loja.dart", "lib/src/a.dart"), ("lib/src/a.dart", "lib/loja.dart"), ("lib/src/b.dart", "pacotes/outra/lib/x.dart"), ("test/loja_test.dart", "lib/loja.dart")}
+    assert found.missing == [("lib/src/b.dart", "../nada.dart"), ("test/loja_test.dart", "package:loja/some.dart")]

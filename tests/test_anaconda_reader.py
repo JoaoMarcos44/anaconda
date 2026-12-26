@@ -415,7 +415,7 @@ def test_drive_and_non_ascii_digits_are_kept_as_literal_paths(repo, tmp_path, mo
 @pytest.mark.parametrize("reference, error", [
     ("src/ordinary.py:0", "Paginação inválida"),
     ("src/ordinary.py:3", "fim do arquivo"),
-    ("src/empty.py:1", "fim do arquivo"),
+    ("src/empty.py:1", "arquivo está vazio"),
     (f"src/ordinary.py:{sys.maxsize + 1}", "linha inválido"),
     ("src/ordinary.py:" + "9" * 5000, "linha inválido"),
 ])
