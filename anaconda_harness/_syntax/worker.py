@@ -73,7 +73,13 @@ def _dependency_batch(groups):
 
 
 def main():
-    if sys.argv[1] == "--outline":
+    if sys.argv[1] == "--check-insertions":
+        from .typescript import check_insertions
+        sys.path.append(sys.argv[2])
+        suffix, source, names = json.loads(sys.stdin.buffer.read())
+        parser, _, _ = _dependency_parser(suffix)
+        print(check_insertions(parser.parse(source.encode()).root_node, names))
+    elif sys.argv[1] == "--outline":
         from .outline import outline
         sys.path.extend(sys.argv[2:])
         groups = json.loads(sys.stdin.buffer.read())

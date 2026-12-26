@@ -289,6 +289,62 @@ def _ts_import_bindings(statement):
                         yield name.text
 
 
+def _binding_names(pattern):
+    """Names introduced by a declarator, without the property keys or default expressions it reads."""
+    if pattern is None:
+        return
+    if pattern.type in {"identifier", "shorthand_property_identifier_pattern"}:
+        yield pattern.text
+    elif pattern.type == "pair_pattern":
+        yield from _binding_names(pattern.child_by_field_name("value"))
+    elif pattern.type in {"assignment_pattern", "object_assignment_pattern"}:
+        yield from _binding_names(pattern.child_by_field_name("left"))
+    elif pattern.type in {"array_pattern", "object_pattern", "rest_pattern"}:
+        for child in pattern.named_children:
+            yield from _binding_names(child)
+
+
+def _member_key(member):
+    key = member.child_by_field_name("name")
+    if key is not None and key.type == "computed_property_name":
+        key = key.named_children[0] if key.named_child_count == 1 else None
+        if key is None or key.type != "string":
+            return None
+    if key is not None:
+        return key.text[1:-1] if key.type == "string" else key.text
+    return None
+
+
+def check_insertions(root, inserted):
+    """A new function must have one binding in its own scope in the proposed file."""
+    from collections import Counter
+
+    if root.has_error:
+        return "syntax"
+    counts = Counter()
+    for statement in root.named_children:
+        node = _ts_declaration(statement)
+        if node is None:
+            continue
+        if node.type == "import_statement":
+            counts.update((b"", name) for name in _ts_import_bindings(node))
+        elif node.type in {"lexical_declaration", "variable_declaration"}:
+            for part in node.named_children:
+                if part.type == "variable_declarator":
+                    counts.update((b"", name) for name in _binding_names(part.child_by_field_name("name")))
+        elif node.type in _TS_FUNCTIONS | _TS_CLASSES | {"enum_declaration"}:
+            name = node.child_by_field_name("name")
+            if name is None:
+                continue
+            counts[b"", name.text] += 1
+            if node.type in _TS_CLASSES:
+                body = node.child_by_field_name("body")
+                counts.update((name.text, key) for member in body.named_children if (key := _member_key(member)))
+    if any(counts[owner.encode(), name.encode()] != 1 for owner, name in inserted):
+        return "conflict"
+    return "ok"
+
+
 def _ts_line_groups(root, starts):
     group, last = [], 0
     for node in root.children:

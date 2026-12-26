@@ -42,7 +42,11 @@ class Change(NamedTuple):
     path: str
     names: tuple[str, ...]  # the functions that change or are new
     left_out: tuple[str, ...]  # lines of the code that belong to no function
-    inserts: bool = False
+    inserted: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def inserts(self):
+        return bool(self.inserted)
 
 
 class _Place(NamedTuple):
@@ -170,8 +174,11 @@ def _insertion(suffix, text, rows, here, new, previous, body):
         raise ValueError(f"Não encontrei uma única classe para inserir {new.name}. Indique a classe no código da resposta.")
     if suffix in SCRIPT_SUFFIXES:
         binding = re.compile(rf"^\s*(?:export\s+)?(?:const|let|var|class|enum)\s+{re.escape(new.name)}(?![\w$])")
-        if any(binding.match(row) for row in _masked(suffix, text) or ()):
-            raise ValueError(f"O nome {new.name} já está em uso no arquivo. Escolha outro nome.")
+        depth = 0
+        for row in _masked(suffix, text) or ():
+            if not depth and binding.match(row):
+                raise ValueError(f"O nome {new.name} já está em uso no arquivo. Escolha outro nome.")
+            depth += row.count("{") - row.count("}")
     if previous and previous.owner == new.owner:
         return previous.last, _indent(rows[previous.first - 1]), new.owner
     if suffix == ".php" and ("<?" not in text or "?>" in text):
@@ -209,6 +216,7 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
     tabs = sum(row.startswith("\t") for row in rows) > sum(row.startswith("  ") for row in rows)
     edits: list[tuple[int, int, list[str]]] = []  # first line, line after the last, the new lines
     additions: dict[int, list[str]] = {}
+    inserted = []
     expected = Counter((old.owner, old.name) for old in here)
     last_old = next((old for _, old in pairs if old), None)
     for new, old in pairs:
@@ -223,6 +231,7 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
                 extra.append("")
             extra.extend(_fitted(body, indent, tabs))
             expected[owner, new.name] += 1
+            inserted.append((owner, new.name))
     edits.extend((at + 1, at + 1, lines) for at, lines in additions.items())
     result = list(rows)
     for first, after, new_lines in sorted(edits, key=lambda edit: edit[:2], reverse=True):
@@ -235,7 +244,7 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
     known = {row.strip() for row in rows}
     left_out = tuple(line.strip() for number, line in enumerate(lines, 1) if number not in inside and not _ONLY_MARKS.fullmatch(line) and not _COMMENT.match(line)
                      and line.strip() not in known and line.strip() != "<?php")
-    return changed, Change(path, tuple(dict.fromkeys(new.name for new, _ in pairs)), left_out, bool(additions))
+    return changed, Change(path, tuple(dict.fromkeys(new.name for new, _ in pairs)), left_out, tuple(inserted))
 
 
 class _File(NamedTuple):
@@ -335,6 +344,19 @@ class Planned(NamedTuple):
     revision: tuple[Path, str]
 
 
+def _check_insertions(root, change, text):
+    suffix = PurePosixPath(change.path).suffix.casefold()
+    if change.inserted and suffix in SCRIPT_SUFFIXES:
+        from .typescript_context import insertion_status
+        status = insertion_status(root, suffix, text, change.inserted)
+        if status == "syntax":
+            raise ValueError("O arquivo ficaria com um erro de sintaxe. Confira o código e peça a função inteira.")
+        if status == "conflict":
+            raise ValueError("Não foi possível confirmar um nome único para cada função nova. Confira os nomes e as importações.")
+        if status != "ok":
+            raise ValueError("Não consegui verificar a inserção com o parser de TypeScript. Use /copiar para conferir o código.")
+
+
 def plan(session, number: int | None = None, path: str = "") -> Planned | None:
     """What the code of the last answer would change, or None when that is a matter for a patch in Python or there is no code."""
     blocks = _blocks(session.last_answer, complete=True) if session.last_answer else []
@@ -364,6 +386,7 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
                 raise ValueError(f"A resposta traz mais de uma versão da função. Escolha um bloco com aplique o código {at}.")
             if len(file.contents(changed)) > _MAX_FILE:
                 raise ValueError("O arquivo ficaria maior que 1 MiB. Nada foi gravado.")
+            _check_insertions(root, change, changed)
             if edited := _edited_since(session, root, file, change.names):
                 raise ValueError(f"{edited} mudou em {_path_label(found[0])} depois do commit que o modelo leu. Faça o commit e pergunte de novo.")
         except ValueError as reason:

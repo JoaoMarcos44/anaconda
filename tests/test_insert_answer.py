@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from anaconda_harness import apply_answer, i18n, question_focus
+from anaconda_harness import apply_answer, i18n, question_focus, terminal
 from anaconda_harness.display import Cancelled
 from anaconda_harness.experiment_data import fixture_repository
 from tests.test_apply_answer import FILES, TS, console
@@ -104,6 +104,85 @@ def test_a_free_function_and_a_method_with_the_same_name_are_distinct(path, befo
     changed, change = apply_answer.replaced(path, before, code, allow_insert=True)
     assert changed.startswith(before) and code in changed and change.inserts
     assert [d.owner for d in question_focus.definitions(path, changed)] == ["A", ""]
+
+
+def script_plan(tmp_path, text, code, suffix="ts"):
+    repo, path = tmp_path / "repo", "src/shop." + suffix
+    fixture_repository(repo, {path: text}, "script")
+    session = terminal.Session(repo=repo, data_dir=tmp_path / "profile", last_answer=f"```{suffix}\n{code}\n```")
+    result = apply_answer.plan(session, 1, path)
+    assert (repo / path).read_text() == text
+    return result
+
+
+@pytest.mark.parametrize("text", [
+    "import { price as dobro } from './catalog';\n",
+    "import {\n  dobro,\n  other,\n} from './catalog';\n",
+    "import dobro from './catalog';\n",
+    "import * as dobro from './catalog';\n",
+    "const n = 1, dobro = 2;\n",
+    "let n = 1; const dobro = n + 1;\n",
+    "const { price: dobro = 1 } = shop;\n",
+    "const [, dobro] = fields;\n",
+    "const { dobro } = require('./catalog');\n",
+    "const price = 3; function dobro() { return price; }\n",
+])
+def test_new_functions_cannot_redeclare_a_script_binding(tmp_path, text):
+    result = script_plan(tmp_path, text, ADD)
+    assert not result.files and "nome" in result.refused[0][1]
+
+
+@pytest.mark.parametrize("field", ["dobro = 1;", "private dobro?: number;", "'dobro' = 1;", "['dobro'] = 1;"])
+def test_a_new_method_cannot_replace_an_existing_field(tmp_path, field):
+    result = script_plan(tmp_path, "class Shop {\n  " + field + "\n  open() {}\n}\n", "dobro() { return 2; }")
+    assert not result.files and "nome" in result.refused[0][1]
+
+
+@pytest.mark.parametrize("suffix, text, code", [
+    ("ts", "import { dobro as two } from './catalog';\n", ADD),
+    ("ts", "const { dobro: two } = shop;\n", ADD),
+    ("js", "function local() { const dobro = 1; }\n", "function dobro() { return 3; }"),
+    ("js", "function local() {\n  const dobro = 1;\n}\n", "function dobro() { return 3; }"),
+    ("js", "export const view = <p>dobro</p>;\n", "function dobro() { return 3; }"),
+    ("jsx", "export const view = <p>dobro</p>;\n", "function dobro() { return 3; }"),
+    ("tsx", "const value = dobro(2);\n", ADD),
+    ("ts", "class Shop {\n  price = 2;\n}\nclass List {\n  dobro = 3;\n}\n",
+     "class Shop {\n  dobro() { return this.price * 2; }\n}"),
+])
+def test_references_and_other_scopes_do_not_block_new_names(tmp_path, suffix, text, code):
+    result = script_plan(tmp_path, text, code, suffix)
+    assert result.files and not result.refused
+
+
+def test_an_invalid_new_body_never_reaches_the_confirmation(tmp_path):
+    result = script_plan(tmp_path, "const value = 1;\n", "function dobro() { return value + ; }")
+    assert not result.files and "sintaxe" in result.refused[0][1]
+
+
+def test_missing_parser_does_not_turn_into_approval(tmp_path, monkeypatch):
+    from anaconda_harness import typescript_context
+    monkeypatch.setattr(typescript_context, "_parser_path", lambda repo: None)
+    result = script_plan(tmp_path, "const value = 1;\n", ADD)
+    assert not result.files and "parser" in result.refused[0][1]
+
+
+def test_only_the_verdict_for_the_same_source_and_names_can_be_reused(tmp_path, monkeypatch):
+    from anaconda_harness import git_cache, processes, typescript_context
+    calls, capture = [], processes.capture
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return capture(*args, **kwargs)
+
+    monkeypatch.setattr(processes, "capture", counted)
+    cache = git_cache.GitCache()
+    repo = tmp_path / "repo"
+    with git_cache.during(cache):
+        for _ in range(2):
+            assert typescript_context.insertion_status(repo, ".ts", ADD, [("", "dobro")]) == "ok"
+        assert typescript_context.insertion_status(repo, ".ts", ADD, [("", "outra")]) == "conflict"
+        assert typescript_context.insertion_status(repo, ".ts", ADD * 2, [("", "dobro")]) == "conflict"
+        assert len(calls) == 3 and "dobro" not in repr(cache.answers)
 
 
 def test_several_new_helpers_stay_in_answer_order_between_adjacent_replacements():

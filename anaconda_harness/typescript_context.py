@@ -104,6 +104,38 @@ def _interpreter():
     return executable
 
 
+def insertion_status(repo, suffix, source, names):
+    """Parse the proposed file as data in the bounded worker. Cache only the verdict."""
+    from hashlib import sha256
+    from .git_cache import current
+    from .processes import ProcessLimits, capture, temporary_workdir
+    from .review import ProviderError
+
+    # JSX also occurs in plain .js files. Keep TypeScript angle-bracket assertions in non-TSX files.
+    grammar = ".ts" if suffix in {".ts", ".mts", ".cts"} else ".tsx"
+    data = json.dumps((grammar, source, names), ensure_ascii=False, separators=(",", ":")).encode()
+    cache = current()
+    try:
+        if not (root := _parser_path(repo)):
+            return None
+        key = ("script_insertions", root, sha256(data).digest())
+        if cache is not None and (kept := cache.answer(key)):
+            return kept[0]
+        argv = [_interpreter(), "-I", "-S", "-B", str(Path(__file__).resolve()), "--check-insertions", root]
+        env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR"}}
+        with temporary_workdir(prefix="anaconda-insert-") as work:
+            status = capture(argv, work, data, lambda stream: stream.read(32).strip(), time.monotonic() + 5,
+                             env=env, label="TypeScript", resource_limits=ProcessLimits(256 * 1024 * 1024, 2))
+        if status not in {b"ok", b"syntax", b"conflict"}:
+            return None
+        answer = status.decode()
+        if cache is not None:
+            cache.keep_answer(key, (answer,), 1)
+        return answer
+    except (OSError, ProviderError, ValueError):
+        return None
+
+
 _NATIVE_PARSERS = {".go": ("Go", "tree_sitter_go"), ".rs": ("Rust", "tree_sitter_rust")}
 
 
