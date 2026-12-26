@@ -128,6 +128,8 @@ instalados pelo pacote oficial ou com `npm install -g @openai/codex`.
 Para outras versões ou plataformas, configure `ANACONDA_CODEX_SHA256` após verificar
 o executável. Um checksum configurado explicitamente tem prioridade.
 
+Em um computador novo, `/doctor` mostra o que falta e o comando para instalar. No Windows, o Git vem com `winget install Git.Git` e o npm, usado para instalar os clientes, com `winget install OpenJS.NodeJS.LTS`. Abra outro terminal depois de instalar, para o PATH novo valer.
+
 | Comando | Ação |
 | --- | --- |
 | `/ajuda [COMANDO\|GRUPO]` e `/sair` | Mostrar ajuda ou encerrar a sessão. `/ajuda investigação` reúne os comandos de casos; no console, `/ajuda` mostra um índice e `/ajuda tudo`, o catálogo completo. |
@@ -279,6 +281,8 @@ Um arquivo maior que o limite de leitura ou que o orçamento também pode respon
 
 - A pergunta sobre uma função envia só o recorte dela, em arquivos de até 256 KiB. O arquivo inteiro é analisado localmente e continua fora do prompt.
 - As funções são reconhecidas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift e Ruby. Em C, C++, C#, PHP, Kotlin, Swift e Ruby vão a definição inteira, as sobrecargas e as funções curtas do mesmo arquivo que ela chama, achadas pelo nome. Um nome com mais de seis definições envia as primeiras e a assinatura de outras, e a fonte diz quantas são. Nas demais linguagens, a pergunta usa os arquivos inteiros que couberem.
+- Um método de um arquivo citado também vai sem o resto do arquivo, mesmo quando a pergunta não usa parênteses, como em `o que faz vender em loja.ts?`. Se a pergunta escreve `vender()` e o arquivo não declara esse nome, o console avisa em vez de enviar outra coisa.
+- Quando o nome existe no projeto e nos testes, a definição do projeto vem primeiro.
 - A pergunta sobre uma função declarada dentro de outra envia a função que a contém e avisa disso.
 - A pergunta sobre o arquivo, como `Explique src/loja.py`, envia uma visão geral: imports, constantes, cabeçalhos de classe e todas as assinaturas. As funções ligadas à pergunta e as mais curtas entram inteiras enquanto couberem.
 - Um arquivo escolhido em `/escopo` usa o orçamento inteiro, como um arquivo citado na pergunta.
@@ -302,6 +306,8 @@ dentro de uma função, de `if TYPE_CHECKING` ou de `import type`. Go liga o arq
 Swift, um tipo escrito no código liga ao arquivo que o declara. O nome dos módulos vem de `go.mod` e `package.json`, lidos só nesta
 máquina. `Imports sem arquivo` lista os caminhos que não existem no commit. Imports dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
 não uma garantia de que todos os problemas foram encontrados.
+
+Dois consoles podem ficar abertos no mesmo projeto. Enquanto um consulta o modelo ou grava, o outro mostra que está esperando a vez e continua sozinho, em até 20 minutos. Ctrl+C desiste da espera. Fora do console, o comando não espera: ele avisa que o projeto está em uso.
 
 `/doctor` consulta versões locais e executáveis no PATH sem testar autenticação. Para
 exercitar o benchmark sem modelo, abra a sessão na raiz do checkout e use
