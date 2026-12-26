@@ -63,6 +63,8 @@ _ACTIONS = {name: _pattern(text) for name, text in {
     "undo": rf"(?:desfaz(?:er)?|desfaca|undo|volt[ae]r?\s+atras|revert[ae]?r?|rollback|roll\s+back)(?:\s+{_THE}(?:mudancas?|alterac(?:ao|oes)|patch|changes?|aplicacao|isso|isto|that|it))?",
     "install": rf"(?:instal[ae]r?|install)\s+{_THE}(?P<one>[\w@/.-]*\w)",
     "cd": rf"(?:cd|chdir|set-location)\s+{_NAMED.format('one')}",
+    "apply": rf"(?:apli(?:que|car|ca)|apply|us[ae]r?|use|coloqu?[ae]r?|coloca|ponha|put|substitu\w{{1,3}}|troqu?[ae]r?|replace|insir[ae]|insert)\s+(?:isso|isto|it|this|that|{_THE}(?:codigo|code|correcao|fix|funcao|function|mudancas?|changes?|sugest(?:ao|oes)|suggestions?)(?:\s+(?P<number>\d{{1,2}}))?(?:\s+(?:da|de|of|from)\s+(?:the\s+)?(?:resposta|answer))?)(?:\s+(?:em|no|na|in|to|at|into)\s+(?:(?:o|a|the)\s+)?(?:(?:arquivo|file)\s+)?(?:{_FILE.format('one')}|arquivo|file))?",
+    "save_code": rf"(?:salv[ae]r?|grav[ae]r?|guard[ae]r?|save|write|copi[ae]r?|copy)\s+{_THE}(?:codigo|code)(?:\s+(?P<number>\d{{1,2}}))?\s+(?:em|no|na|in|to|as|como|para)\s+(?:(?:o|a|the)\s+)?(?:(?:arquivo|file)\s+)?{_FILE.format('one')}",
     "screen": r"(?:cls|(?:limp[ae]r?|clear)\s+(?:(?:a|the)\s+)?(?:tela|screen|terminal|janela))",
     "leave": r"(?:exit\(\)|quit\(\)|:q!?|q|tchau|bye(?:\s+bye)?|goodbye|adeus|ate\s+(?:mais|logo|amanha)|(?:feche|fechar|encerre|encerrar|close|end)\s+(?:(?:o|a|the)\s+)?(?:console|programa|anaconda|sessao|session|program))",
     "stop": r"(?:pare|parar|stop|cancel[ae]?r?)(?:\s+(?:isso|it|tudo|everything))?",
@@ -199,7 +201,8 @@ def _next_step(session, name: str, words: tuple[str, ...]) -> list | None:
             blocks.append(Line(f"Para testar o patch {short_id(ready['id'])} em uma cópia do projeto, use /testar {short_id(ready['id'])}."))
         return blocks
     if name == "undo":
-        return _undo(session)
+        from . import apply_answer
+        return [] if apply_answer.undo(session) else _undo(session)
     if name in {"delete", "move"} and not _there(session, words[0]):
         return None
     if name in {"scope", "project"} and words and name == "scope":
@@ -287,7 +290,7 @@ def _patch_command(session, verb: str) -> bool:
 def in_shell(text: str) -> bool:
     """Whether `anaconda rode os testes` has its answer here whatever the project has, so nothing has to be authorized."""
     found = find(text)
-    return found is not None and found[0] not in {"delete", "move", "undo", "copy", "copy_code", "page", "leave", "repeat", "patch", "scope", "project", "sources_on", "sources_off", "clear", "broken", "who"}
+    return found is not None and found[0] not in {"delete", "move", "undo", "copy", "copy_code", "page", "leave", "repeat", "patch", "apply", "save_code", "scope", "project", "sources_on", "sources_off", "clear", "broken", "who"}
 
 
 def answered(session, line: str) -> bool | None:
@@ -297,6 +300,14 @@ def answered(session, line: str) -> bool | None:
     name, words = found
     if name in _RUNS:
         return session.execute_command(*_RUNS[name]) is not False
+    if name in {"apply", "save_code"}:
+        number = next((int(word) for word in words if word.isdecimal()), None)
+        path = next((word for word in words if not word.isdecimal()), "")
+        if name == "save_code":
+            session.execute_command("/copiar", f"{number or 'codigo'} {_written(path)}")
+            return True
+        from . import apply_answer
+        return True if apply_answer.run(session, number, path.replace("\\", "/").removeprefix("./")) else None
     if name in {"broken", "lost"} and session.chat.history:
         return None  # the model knows what the conversation was about
     if name == "lost":
@@ -322,5 +333,7 @@ def answered(session, line: str) -> bool | None:
         return True
     if (blocks := _next_step(session, name, words)) is None:
         return None
+    if not blocks:
+        return True
     emit(*blocks, Line("Nada foi enviado. Para perguntar mesmo assim, use /perguntar TEXTO.", "muted"))
     return True

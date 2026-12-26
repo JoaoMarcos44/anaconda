@@ -121,6 +121,8 @@ class Session:
     one_shot: bool = False  # one command from the shell: hints name ``anaconda ...``, not session commands
     commands_run: int = 0
     last_answer: str = field(default="", repr=False)  # for /copiar
+    apply_offered: bool = field(default=False, init=False, repr=False, compare=False)
+    applied_code: tuple | None = field(default=None, init=False, repr=False, compare=False)  # what `aplique isso` wrote, for `desfaça`
     transcript: list = field(default_factory=list, init=False, repr=False, compare=False)  # for /copiar conversa, in memory only
     started: float = field(default_factory=time.monotonic)
     identity_warned: bool = False  # the inconclusive-identity warning was shown in full once
@@ -214,6 +216,7 @@ class Session:
             emit(*_answer_blocks(result, self.provider, self.model, first=len(self.chat.history) <= 1))
             if result.get("selected") and not confirmed and self.chat.context:  # the confirmation has already said it
                 emit(*terminal_chat.uncommitted_note(self.chat.context.revision.root, result["commit"], result["selected"]))
+        terminal_chat.offer_to_apply(self)
         if reason := (result.get("provider_execution") or {}).get("receipt_error"):
             emit(Note(f"A resposta está completa, mas o recibo dela não foi gravado: {reason}.", "warn"))
         self.identity_warned = self.identity_warned or inconclusive

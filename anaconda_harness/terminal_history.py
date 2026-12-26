@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import report_ui, theme
+from . import finding_patches, report_ui, theme
 from .commands import AUDIT_PREFIX
 from .display import safe_text as _safe
 from .i18n import tr, tr_field, word
@@ -129,7 +129,7 @@ def _state_blocks(session: Session, decision: dict) -> list:
     """Rich /estado and /decidir: one aligned block, states in Portuguese, the next /decidir to type."""
     finding_id, current = decision["finding_id"], decision["state"]
     short = report_ui.short_id(finding_id)
-    blocks = [Title(f"Achado {short}")]
+    blocks: list = [Title(f"Achado {short}")]
     detail = finding_detail(session.data_dir, finding_id) or {}
     label, tone = report_ui.severity(detail.get("severity"))
     if detail.get("rule_id"):
@@ -142,6 +142,7 @@ def _state_blocks(session: Session, decision: dict) -> list:
         blocks.append(Field("Observação", _safe(detail["observation"])))
     blocks += report_ui.reasons(detail)
     blocks.append(Field("Estado", report_ui.state(current)))
+    blocks += finding_patches.fields(session.data_dir, finding_id, _when)
     events = decision.get("history") or []
     if not events:
         blocks.append(Field("Histórico", "nenhuma decisão registrada", tone="muted"))

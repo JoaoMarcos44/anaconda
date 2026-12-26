@@ -36,6 +36,7 @@ NOWHERE = "nenhuma palavra da pergunta aparece nos arquivos do escopo"
 _ABSENT = "palavras da pergunta que não aparecem nos arquivos do escopo: "
 # Almost every file has these words, so the search leaves them out. The note must not say that they are absent.
 _LEFT_OUT = re.compile(r"(?i)\b(?:classe?s?|interfaces?|enums?|structs?|return|retornos?|erros?|errors?|m[eé]todos?|methods?|fun[cç](?:[aã]o|[oõ]es)|functions?|arquivos?|files?)\b")
+_VALUE_FILE_BYTES = 1024 * 1024  # a value takes one line of its file, as a constant of a large header
 _SHORT = 2_500  # bytes: a short file goes whole
 # What the sources found without a name in the question have: the ones of a word, a link or a folder.
 _BY_WORDS = (*(f"({role})" for role in (_ROLE, *dependency_context.ROLES)), "\narquivos de código da pasta ")
@@ -79,7 +80,11 @@ def select(index, revision, budget, question, names=()):
     files, rows, where = _with_values(index, files, values)
     if not files:
         return None
-    return _compose(revision, budget, question, files, ranked, "\n".join(filter(None, (said, where, note))), rows)
+    if names and looked.absent and said:
+        # A class of a file above the capture limit is found here by its text.
+        absent = [name for name in names if not any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) for text, _ in files.values())]
+        said = _name_note(looked, absent) if absent else ""
+    return _compose(revision, budget, question, files, ranked, "\n".join(dict.fromkeys(filter(None, (*said.split("\n"), *where.split("\n"), *note.split("\n"))))), rows)
 
 
 def _with_values(index, files, values):
@@ -87,7 +92,7 @@ def _with_values(index, files, values):
     found, rows, where, flagged = {}, {}, [], {}
     for value in values:
         if value.path not in found:
-            text = files[value.path][0] if value.path in files else _text(index, value.path)
+            text = files[value.path][0] if value.path in files else _text(index, value.path, _VALUE_FILE_BYTES)
             if text is None or value.path not in files and privacy_flags({value.path: text}):
                 flagged |= {value.path: text} if text is not None else {}
                 continue
@@ -138,10 +143,10 @@ def another_subject(index, revision, budget, question, previous):
     return select(index, revision, budget, question)
 
 
-def _text(index, path):
+def _text(index, path, limit=snapshot.MAX_EXCERPT_FILE_BYTES):
     if path in index.entries:
         return snapshot.read_inventory(index, [path]).files.get(path)
-    return snapshot.oversized_text(index, path, snapshot.MAX_EXCERPT_FILE_BYTES)[0]
+    return snapshot.oversized_text(index, path, limit)[0]
 
 
 def _read(index, known, ranked):

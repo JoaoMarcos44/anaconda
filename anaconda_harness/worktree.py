@@ -10,7 +10,7 @@ import hashlib
 import time
 from pathlib import Path
 
-from . import snapshot
+from . import git_cache, snapshot
 from .bounded_io import read_limited
 
 _MAX_BYTES = 2 * 1024 * 1024
@@ -23,11 +23,15 @@ def _blob_id(data: bytes, committed: str) -> str:
 
 
 def _committed(root: Path, commit: str, paths, deadline: float) -> dict[str, str]:
-    listing = snapshot._run(root, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--", *paths],
-                            snapshot._environment(), deadline)
-    found = {}
-    for record in listing.split(b"\0"):
+    cache = git_cache.current()
+    known = cache.tree((str(root), commit, ".", False)) if cache is not None else None  # the question has just listed this commit
+    listing = known if known is not None else snapshot._run(
+        root, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--", *paths], snapshot._environment(), deadline).split(b"\0")
+    wanted, found = {path.encode("utf-8", "surrogateescape") for path in paths}, {}
+    for record in listing:
         header, _, path = record.partition(b"\t")
+        if known is not None and path not in wanted:
+            continue
         fields = header.split(b" ")
         if len(fields) == 3 and fields[0] in (b"100644", b"100755") and fields[1] == b"blob":
             found[path.decode("utf-8", "surrogateescape")] = fields[2].decode("ascii")

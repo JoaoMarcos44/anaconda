@@ -76,6 +76,7 @@ class Preparation:
     withheld: tuple[str, ...] = ()  # files that stay out because they may hold a secret
     kind: str = patch_kind.CHANGE  # what the new tests have to prove
     has_python: bool = True  # the tests run with pytest, so a project without Python cannot have a patch
+    findings: tuple[str, ...] = ()  # the request is about these
     out_of_reach: bool = False  # nothing in Python uses the files that the request names, so a new test has little to run
 
     @property
@@ -651,6 +652,8 @@ def _implement_locked(preparation: Preparation, provider: str, model: str, blue:
         outcomes = {"diff": diff, "motivos": reasons, "uso": reply.usage, **extras}
         if preparation.repair:
             outcomes["corrige"] = preparation.repair.patch_id
+        if preparation.findings:
+            outcomes["achados"] = [*preparation.findings]
         if response is not None:
             outcomes["resposta"] = {"justificativa": response.justificativa, "testes_novos": list(response.testes_novos),
                                      "riscos": list(response.riscos)}

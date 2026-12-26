@@ -651,14 +651,21 @@ def _c_like_masked(source, suffix):
     A comment at the end of a line is cut, so blanks there are a string: `a ||  // why` goes on and `a + "b"` does not.
     """
     text = _normalized(source)
-    if suffix == ".php" or "#" in text and (suffix == ".cs" or suffix in C_SUFFIXES):
-        masked, state = [], None
+    masked, state, special = [], None, _SPECIAL.search
+    if suffix == ".php":
         for line, (_, state, spans) in zip(text.split("\n"), _spans(source, suffix)):
             masked.append(_masked_line(line, spans))
     else:
-        masked, state, special = [], None, _SPECIAL.search
-        for line in text.split("\n"):
-            if state is None and special(line) is None:
+        lines = text.split("\n")
+        preprocessed = "#" in text and (suffix == ".cs" or suffix in C_SUFFIXES)
+        left_out, continued = _left_out(lines) if preprocessed else frozenset(), False
+        for number, line in enumerate(lines, 1):
+            if preprocessed and (continued or state is None and (number in left_out or "#" in line and _DIRECTIVE.match(line))):
+                # As in `_spans`: a directive goes on after a line that ends with a backslash.
+                directive = state is None and _DIRECTIVE.match(line) is not None
+                state, continued = None, (directive or continued) and suffix != ".cs" and line.endswith("\\")
+                masked.append("")
+            elif state is None and special(line) is None:
                 masked.append(line)  # most lines: nothing opens a comment or a string
             elif state == "block" and "*/" not in line:
                 masked.append("")

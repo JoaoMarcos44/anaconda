@@ -124,7 +124,7 @@ def order(session, index, text: str) -> Continued | None:
     label = ", ".join(f"{report_ui.short_id(finding['finding_id'])} ({finding['path']})" for finding in chosen[:_MOST])
     label += f" (+{len(chosen) - _MOST})" if len(chosen) > _MOST else ""
     return Continued(f"{text}\n\nThe request is about these findings of a static review. They are hypotheses and may be wrong:\n{said}", tuple(paths), (), label, 0,
-                     patch_kind.of(text, tuple(paths)))
+                     patch_kind.of(text, tuple(paths)), tuple(finding["finding_id"] for finding in chosen))
 
 
 def mentions(text: str) -> bool:

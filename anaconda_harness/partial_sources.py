@@ -9,7 +9,7 @@ from . import dependency_context, envelope, file_overview, question_focus, scope
 from .chat_context import _refuse_secrets
 from .context_callers import (
     _INFERENCE_SUFFIXES, _MAX_OVERLOADS, _companions_named, _crowd_note, _definition_alone, _definition_rows, _files_naming, _first_of_many, _named,
-    _oversized_definitions, _oversized_note, _read_all, _same_name_note, _shown, _with_called, _with_companions,
+    _oversized_definitions, _oversized_note, _read_all, _same_name_note, _shown, _with_called, _with_companions, _without_secrets,
 )
 from .context_files import _cited_path
 from .other_definitions import ALONE_SUFFIXES
@@ -60,6 +60,16 @@ def _overview(index, revision, budget, paths, question):
         files.update(captured)
     _refuse_secrets(files)
     return file_overview.select(revision, files, min(budget, MAX_FILE_BYTES), question)
+
+
+def _large_review(index, revision, budget, question, paths):
+    """The outline and the functions of the large files that a review of the project cannot take whole, or None when it has none."""
+    files = {}
+    for path in paths:
+        files |= snapshots.read_inventory(index, [path]).files if path in index.entries else scope_lookup.oversized_texts(index, path=path)
+    files, note = _without_secrets(files)
+    context = file_overview.select(revision, files, min(budget - len(note.encode("utf-8")) - 1, MAX_FILE_BYTES), question) if files else None
+    return _attach_citations(context, note, "", ()) if context and note else context
 
 
 def _usage_context(index, revision, budget, filenames, question):

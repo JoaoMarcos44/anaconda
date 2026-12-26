@@ -14,7 +14,7 @@ from pathlib import PurePosixPath
 from . import lazy_re as re
 from . import chat_context, envelope, file_overview, import_links, question_focus, review_order, snapshot
 from .languages import language_for
-from .name_definitions import readable
+from .name_definitions import readable, understood
 from .partial_sources import _attach_citations
 from .privacy import privacy_flags
 from .scope_lookup import MAX_EXCERPT_FILE_BYTES
@@ -62,6 +62,7 @@ _FILLERS = frozenset("""este esta estes estas deste desta destes destas desse de
     could would should please opinion think good bad read reading first time now say thing things right its our want need like more give bien aqui alla usted puede
     quiero algo favor mejor cest quoi questo cosa ist das was eigentlich""".split())
 _FOLDERS_NOTE = "pastas do escopo com os arquivos de código de cada uma: "
+_LARGE_NOTE = "arquivos grandes que ficaram fora desta revisão, e que pedem uma pergunta própria: "
 _REVIEW_NOTE = "arquivos do escopo cabe nas fontes, com o código de operações sensíveis primeiro"
 _WHOLE_SOURCES = re.compile(rf"(?m)^(?:({_FOLDERS_NOTE})|só uma parte dos \d+ {_REVIEW_NOTE}$)")  # a line of code has its number before it
 _NOT_MODULES = frozenset(b"from import use using mod require require_relative include export static public const class type pub crate self super".split())
@@ -204,12 +205,30 @@ def _readme(revision, limit, first=()):
 def review_files(index, paths):
     """(the files that a review of the project reads first, a note that they are a part of it)."""
     found = (review_order.ordered(index, paths, {}, {}) or [])[:4 * snapshot.MAX_FILES]
-    return found, f"só uma parte dos {len(index.entries)} {_REVIEW_NOTE}" if found else ""
+    large = [envelope.escape(path) for path in _large_code(index)]
+    note = f"\n{_LARGE_NOTE}{', '.join(large[:_KEY_FILES])}" + (f" (+{len(large) - _KEY_FILES})" if len(large) > _KEY_FILES else "") if large else ""
+    return found, f"só uma parte dos {len(index.entries)} {_REVIEW_NOTE}{note}" if found else ""
+
+
+def _large_code(index):
+    """The code files that a capture leaves out for their size, the largest first."""
+    known = readable(index)
+    own = review_order._own_names(list(known))
+    return sorted((path for path in known.keys() - index.entries.keys() if understood(path) or path.endswith(".py")), key=lambda path: (review_order._group(path, own), -known[path].size, path))
+
+
+def review_with_large(index, budget):
+    """The files of a review whose main code is in files too large to go whole: these first, then the others, which leave room for them."""
+    large = [path for path in _large_code(index) if not review_order.is_test(path)]
+    if not large or sum(entry.size for entry in index.entries.values()) > budget // 2:
+        return []
+    others = [path for path in review_order.ordered(index, list(index.entries), {}, {}) or [] if not review_order.is_test(path)]
+    return [*large[:_KEY_FILES], *others][:2 * _KEY_FILES]
 
 
 def small(index, budget):
     """Whether the ordinary selection says enough: every file goes whole, or there are only a few."""
-    return len(index.entries) < _FEW or not index.size_limits and sum(entry.size for entry in index.entries.values()) <= budget
+    return len(index.entries) < _FEW and readable(index).keys() <= index.entries.keys() or not index.size_limits and sum(entry.size for entry in index.entries.values()) <= budget
 
 
 def overview(index, revision, budget, question, *, first=()):

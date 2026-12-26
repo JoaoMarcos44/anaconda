@@ -82,14 +82,29 @@ def _patch_to_copy(session: Session, value: str) -> tuple[str, str, str] | None:
     return implementation.short_id(record["id"]), diff, rest
 
 
-def _save(text: str, destination: str) -> None:
+def _save(text: str, destination: str, *, code: int = 0) -> None:
+    target = Path(destination).expanduser()
+    if code and not target.parent.exists() and target.parent.absolute().is_relative_to(Path.cwd()):
+        target.parent.mkdir(parents=True)  # a new file of the project can start a folder
     try:
         emit(Note(f"Saved: {_path_label(write_markdown(text, Path(destination).expanduser()))}", "ok"))
     except FileExistsError:
+        if code and target.suffix.casefold() != ".py":
+            raise ValueError(f"O arquivo já existe, e nada foi gravado. Para trocar só a função nele, escreva: aplique o código {code} em {_path_label(destination)}") from None
         raise ValueError("The file already exists. Choose another name. Nothing was saved.") from None
 
 
 _NO_CLIPBOARD = "The system did not accept the text in the clipboard. Save it to a file: /copy N FILE, or /copy FILE for the whole answer."
+
+
+def offer_to_apply(session: Session) -> None:
+    """Say once in a window that the code of the answer can go to its file."""
+    if session.apply_offered or session.one_shot or "```" not in session.last_answer and "~~~" not in session.last_answer:
+        return
+    from . import apply_answer  # lazy: most answers have no code for a file of the project
+    if files := apply_answer.hint(session):
+        session.apply_offered = True
+        emit(Line(f"  Para trocar a função em {files}, escreva aplique isso. O diff aparece antes.", "muted"))
 
 
 _MOST_TRANSCRIPT = 4 * 1024 * 1024  # characters of one window
@@ -165,7 +180,7 @@ def copy_answer(session: Session, value: str) -> None:
                          else "The last answer has no code block. Use /copy to copy the whole answer.")
     text = clipboard.clean(blocks[number - 1] if number else session.last_answer)
     if destination := _argument(path):
-        _save(text, destination)
+        _save(text, destination, code=number)
         return
     if not clipboard.copy(text):
         raise ValueError(_NO_CLIPBOARD)
