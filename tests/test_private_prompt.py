@@ -163,6 +163,21 @@ def test_windows_read_boundary_does_not_expose_the_end_of_a_long_paste():
     assert prompt_privacy.sensitive_entry(text)
 
 
+@pytest.mark.parametrize("path", [
+    r"src\notas\total@abril.py", r"src\relatorios\renda@ano.go", r"tests\new@site.ts",
+    r"src\\notas\\total@abril.py", r"src\x64@build.cpp", r"tests\u1234@mock.rs",
+])
+def test_escaped_controls_cannot_turn_a_windows_path_into_an_email(path):
+    line = f'Compare "{path}"'
+    assert not prompt_privacy.sensitive_entry(line)
+    assert not prompt_privacy.sensitive_literal(line)
+    assert prompt_privacy.without_private(line) == line
+    assert prompt_privacy.sensitive(line + r"\nCPF: " + uuid4().hex)
+    assert prompt_privacy.sensitive(line + r"\tAuthorization\tBasic " + uuid4().hex)
+    assert prompt_privacy.sensitive_literal(line + r'\nCPF: "' + uuid4().hex + '"')
+    assert prompt_privacy.sensitive(line + " " + uuid4().hex + "%40example.test")
+
+
 def test_private_keywords_and_file_paths_survive_outside_a_private_command():
     source = "private static int tamanho() { return 4; }"
     assert not prompt_privacy.sensitive(source)

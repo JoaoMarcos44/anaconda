@@ -263,6 +263,12 @@ def _unescape(match) -> str:
     if value[0] == "&":
         from html import unescape
         return unescape(value)
+    # In paths like src\total@abril.py or src\x64@build.cpp, the slash introduces
+    # a file name. Dropping it would turn the reference into an apparent email.
+    if value[1].isalpha():
+        member = _EMAIL.match(match.string, match.start() + 1)
+        if member and language_for(member["domain"]):
+            return value
     if len(value) > 2:
         return chr(int(value[2:], 16))
     return " " if value[1] in "nrt" else value[1]
