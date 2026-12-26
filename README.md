@@ -345,6 +345,14 @@ python tools/run_local_tests.py --installed --batch-size 4 --timeout 900 > batch
 
 Sem nomes de arquivos, o executor percorre `tests/test_*.py` em ordem. Use `--installed` com o Python que já contém a wheel para testar fora do checkout. Sem essa opção, ele verifica a origem do pacote na árvore local. A trava impede duas cópias deste executor no mesmo checkout. Uma chamada direta a pytest não participa da trava.
 
+Use `--require-all-passed` quando todos os casos precisarem passar. Por exemplo, para testar as entradas privadas no checkout, rode o comando abaixo.
+
+```sh
+python tools/run_local_tests.py --require-all-passed --batch-size 2 test_private_prompt.py test_prompt_disclosures.py
+```
+
+No JSON, `batches[].pytest` separa aprovações, falhas, erros, pulos, falhas esperadas e resultados de subtestes. Um encerramento sem relatório deixa esse campo nulo. `batches[].accepted` indica se o lote satisfez a política escolhida. O modo estrito recusa até um único módulo, caso ou subteste pulado ou com falha esperada. Os dois modos recusam uma execução incompleta, um módulo sem casos, casos excluídos da seleção e aprovações inesperadas de testes marcados com `xfail`.
+
 O prazo padrão é de 900 segundos por lote, incluindo os descendentes. Um erro, cancelamento, prazo esgotado, descendente adotado ou novo zumbi observado sob o PID 1 interrompe a sequência e resulta em código 1. No cancelamento ou prazo esgotado, o executor sinaliza somente filhos diretos confirmados pelo sistema, incluindo os que ele próprio adotou. O relatório traz até 16 exemplos por lote com identidade do processo, grupo, sessão e estado de saída, sem os argumentos da linha de comando. Esses dados permitem correlacionar eventos. O pai original de um processo já adotado pode ser desconhecido.
 
 Os picos de memória e tarefas dependem da disponibilidade das métricas do cgroup v2 e incluem outros processos do grupo. A contagem de zumbis sob o PID 1 também pode incluir outros programas. O executor deixa os registros preexistentes e o PID 1 intactos.
