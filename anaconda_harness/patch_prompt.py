@@ -11,6 +11,8 @@ from .python_bindings import physical_lines
 
 
 PATCH_SCHEMA = Path(__file__).with_name("patch_schema.json").resolve()
+PARTIAL = ("Target file (numbered, in part because of its size: a line with only `…` marks lines left out). Change only the lines shown, "
+           "keep up to three shown lines of context around each change, and use the numbers of the file in the hunk headers.")
 MAX_PATCH_REPLY_BYTES = 256 * 1024
 START = "<<<PATCH"
 END = "PATCH>>>"
@@ -55,12 +57,22 @@ def _numbered(text: str) -> str:
     return "\n".join(f"{number:>6}| {line}" for number, line in enumerate(physical_lines(text), 1))
 
 
+def _excerpt(text: str, rows: tuple[int, ...]) -> str:
+    lines, shown, last = physical_lines(text), [], 0
+    for number in rows:
+        if number != last + 1:
+            shown.append("     …")
+        shown.append(f"{number:>6}| {lines[number - 1]}")
+        last = number
+    return "\n".join([*shown, "     …"] if last < len(lines) else shown)
+
+
 def _sections(title: str, files: dict[str, str], output_format) -> list[str]:
     return [f"=== {title}: {path} ===\n{output_format(files[path])}" for path in sorted(files)]
 
 
 def build_request(request: str, target_files: dict[str, str], neighbors: dict[str, str], mapping: str,
-                  required_tests: bool, *, new_files: tuple[str, ...] = (), repair_diff: str = "", kind: str = patch_kind.CHANGE) -> str:
+                  required_tests: bool, *, new_files: tuple[str, ...] = (), repair_diff: str = "", kind: str = patch_kind.CHANGE, excerpts=None) -> str:
     if not isinstance(request, str) or not request.strip():
         raise ValueError("O pedido está vazio.")
     if not isinstance(mapping, str):
@@ -94,8 +106,11 @@ def build_request(request: str, target_files: dict[str, str], neighbors: dict[st
                          "Edit only the listed targets. Only tests may be created.")
     instructions = INSTRUCTIONS.format(editing_scope=editing_scope)
     parts = [instructions + (patch_kind.INSTRUCTIONS[kind] if required_tests and not repair_diff else ""), "Operator request:\n" + request]
-    if target_files:
-        parts.extend(["Target files (complete, numbered):", *_sections("TARGET", target_files, _numbered)])
+    whole = {path: text for path, text in target_files.items() if path not in (excerpts or {})}
+    if whole:
+        parts.extend(["Target files (complete, numbered):", *_sections("TARGET", whole, _numbered)])
+    for path, rows in sorted((excerpts or {}).items()):
+        parts.append(f"{PARTIAL}\n=== TARGET: {path} ===\n{_excerpt(target_files[path], rows)}")
     if neighbors:
         parts.extend(["Related files (signatures only, do not edit):", *_sections("REFERENCE", neighbors, str)])
     if mapping:

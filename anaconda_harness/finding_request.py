@@ -115,7 +115,7 @@ def order(session, index, text: str) -> Continued | None:
     chosen = []
     for finding in findings:
         path = finding["path"]
-        if path in index.entries and not engineering_context.is_test_path(path) and not _protected(path) and (path in paths or len(paths) < Limits().max_files - 1):
+        if (path in index.entries or path in snapshot.large_files(index)) and not engineering_context.is_test_path(path) and not _protected(path) and (path in paths or len(paths) < Limits().max_files - 1):
             paths[path] = None
             chosen.append(finding)
     if not chosen:

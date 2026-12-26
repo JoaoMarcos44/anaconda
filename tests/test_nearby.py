@@ -133,7 +133,7 @@ def test_the_map_of_a_smaller_scope_says_so(session, capsys):
 
 
 def test_a_patch_target_says_what_is_wrong(session):
-    for target, message in (("src/enorme.js", "src/enorme.js passa de 48 KiB, o limite de um arquivo no patch."), ("web/fom.js", "Você quis dizer web/form.js?"), ("nada/x.js", "fora do escopo autorizado.")):
+    for target, message in (("web/fom.js", "Você quis dizer web/form.js?"), ("nada/x.js", "fora do escopo autorizado.")):
         with pytest.raises(ValueError) as error:
             session.execute(f"/implementar --previa --alvo={target} mude o retorno")
         assert message in str(error.value)

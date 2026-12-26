@@ -470,6 +470,7 @@
  "Nothing was sent.": "Nada foi enviado.",
  "Number + Enter": "Número + Enter",
  "Oldest excerpts dropped": "Trechos descartados",
+ "Only a part of {} goes, because of its size: {#} of {#} lines.": "Só uma parte de {0} vai, por causa do tamanho: {1} de {2} linhas.",
  "Only documents change, so there is no test to run.": "Só mudam documentos, então não há teste para rodar.",
  "Open /skill for a tutorial. In the shell, omit the slash.": "Abra /skill para o tutorial. No terminal, escreva sem a barra.",
  "Open /skill for a tutorial. Use /help COMMAND for details or /help keys for keyboard shortcuts.": "Abra /skill para um tutorial. Use /ajuda COMANDO para detalhes ou /ajuda teclas para os atalhos.",

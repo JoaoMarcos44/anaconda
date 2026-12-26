@@ -261,7 +261,7 @@ def test_lookup_reports_searchable_files_against_all_candidates(tmp_path, monkey
     assert match.searched == (snapshot.MAX_FILES, len(files))
 
 
-def test_large_local_definitions_are_counted_once_and_never_become_patch_targets(tmp_path):
+def test_large_local_definitions_are_counted_once_and_can_be_patch_targets(tmp_path):
     repo = tmp_path / "project"
     large = "def calculate_total(): pass\n" + "# padding\n" * 6000
     fixture_repository(repo, {"src/a.py": "pass\n", "src/b.py": large,
@@ -270,7 +270,7 @@ def test_large_local_definitions_are_counted_once_and_never_become_patch_targets
     match = select(inv, "Find the function calculate_total", explore=True)
     assert match.locations == (("src/b.py", 1),)
     assert match.searched == (2, 2) and not match.partial
-    assert not select(inv, "Fix the function calculate_total").targets
+    assert select(inv, "Fix the function calculate_total").targets == ("src/b.py",)  # a part of it goes with the request
     assert select(snapshot.inventory(repo, "src/b.py"), "Find the function calculate_total",
                   explore=True).locations == (("src/b.py", 1),)
 
