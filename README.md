@@ -32,7 +32,7 @@ Start **`anaconda private`** in your shell or type **`/private`** alone in the c
 
 All questions are checked locally, including when `--authorized` is set. ANACONDA rejects recognized credentials and common personal data before sending. Detection is heuristic. Keep real values out of shell arguments such as `--prompt`, which can be recorded before ANACONDA starts. Terminal scrollback, external logs and provider retention are outside this control.
 
-The check also covers common field names in pasted CSV, spreadsheets and Markdown tables, including tables inside JSON logs. Replace values with `<redacted>` before pasting. If the visual console masks a line, press Ctrl+C to clear it. Removing just a label such as `password=` leaves the value protected. Use `/private` for one-line questions that should stay out of chat history.
+The check also covers common field names in pasted CSV, spreadsheets and Markdown tables, including tables inside JSON logs. It checks common command arguments such as `docker login -p` and `redis-cli -a` without running the command. Replace values with `<redacted>` before pasting. If the visual console masks a line, press Ctrl+C to clear it. Removing just a label such as `password=` leaves the value protected. Use `/private` for one-line questions that should stay out of chat history.
 
 ## Language
 

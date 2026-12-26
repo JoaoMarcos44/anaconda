@@ -659,7 +659,7 @@ Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto re
 
 ### Proteção automática de entradas
 
-A verificação local também vale para perguntas comuns, prévias, pedidos de patch, objetivos de checkpoint e notas de investigação. Ela procura formatos conhecidos de tokens, chaves privadas, senhas, cabeçalhos de autenticação, endereços de e-mail e números de documento ou cartão. Reconhece também CNPJ alfanumérico com pontuação e opções de comandos como `curl -u` e `redis-cli -a`.
+A verificação local também vale para perguntas comuns, prévias, pedidos de patch, objetivos de checkpoint e notas de investigação. Ela procura formatos conhecidos de tokens, chaves privadas, senhas, cabeçalhos de autenticação, endereços de e-mail e números de documento ou cartão. Reconhece também CNPJ alfanumérico com pontuação e senhas em comandos como `curl -u`, `redis-cli -a`, `docker login -p` e `net use`. Verifica o texto colado e as listas de argumentos em logs sem executar os comandos. O contexto importa. Por exemplo, `-p` em `docker run -p 8000:80` indica uma porta.
 
 O programa procura campos como `senha`, `API_KEY` e `nome completo` em texto formatado, XML, HTML e tabelas. Na colagem de uma planilha, verifica as colunas identificadas pelo cabeçalho, inclusive depois de uma linha vazia. A verificação reconhece vírgulas, ponto e vírgula, tabulações e barras verticais de tabelas Markdown. Também verifica tabelas em mensagens JSON que representam tabulações e quebras de linha como `\t` e `\n`. Antes de colar, troque os valores reais por `<redacted>`. Por exemplo, para perguntar sobre a importação de um CSV, use dados fictícios como estes.
 

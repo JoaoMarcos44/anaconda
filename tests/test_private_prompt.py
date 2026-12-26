@@ -438,7 +438,11 @@ def test_deleting_just_the_label_does_not_unmask_or_store_the_value(ending):
         assert marker not in screen.getvalue()
 
 
-@pytest.mark.parametrize("line", ["senha={}", "/read token={}", "/ask X\nBearer {}", "/privado {}"])
+@pytest.mark.parametrize("line", [
+    "senha={}", "/read token={}", "/ask X\nBearer {}", "/privado {}",
+    "docker login -p {}", "echo {} | docker login --password-stdin",
+    '["setx", "API_KEY", "{}"]', r"net use Z: \\host\share /user:demo {}",
+])
 def test_pasted_credentials_are_masked_and_removed_from_the_editor(line):
     screen = io.StringIO()
     output = Vt100_Output(screen, lambda: Size(rows=23, columns=90))
@@ -481,6 +485,8 @@ def test_pasted_credentials_are_masked_and_removed_from_the_editor(line):
     "O que é um código de autenticação?", "How does Basic authentication work?", "Basic example",
     "Como o token de autenticação é validado?", "Qual o formato da matrícula?", "O nome completo é obrigatório?",
     "A senha para o banco é obrigatória?", "Access token management", "redis-cli -a <redacted>",
+    "docker login -u ana -p <redacted>", "mysql -p<redacted>", "az login -p '<redacted>'",
+    "session.id=<redacted>", "setx TOKEN <redacted>", "Set-Secret -Name demo -Secret '<redacted>'",
     "/ask | senha | <redacted> |", "**senha**: <redacted>", "<senha><redacted></senha>",
 ])
 @pytest.mark.parametrize("paste", [False, True])

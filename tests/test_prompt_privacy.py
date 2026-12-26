@@ -74,6 +74,33 @@ def absent(path, *values):
     'login;"Data de nascimento"\n"maria";"{}"', "usuário;CPF\njoao;<redacted>\nmaria;{}",
     "usuario\tTOKEN\num\t\ndois\t{}", '| login | senha |\n|---|---|\n| dev | {} |',
     "user|client_secret\nexample|{}", "codigo,token,ambiente\nx,{},teste",
+    "docker login -u ana -p {}", "podman login registry.test -p={}", "az login -u ana -p '{}'",
+    r'"C:\Program Files\Docker\docker.exe" login -p "{}"', "docker login -p <redacted> -p {}",
+    "docker login --username dev \\\n  -p {}", "az.cmd login -u dev ^\r\n -p {}",
+    "docker login -p{} registry", "docker login -p {} -p <redacted>",
+    'docker login -u "name&role" -p {}', "podman login -u 'name;role' -p {}",
+    "net%20use%20Z%3A%20%5C%5Cserver%5Cshare%20/user%3Afoo%20{}",
+    r'docker login -p \"<redacted>\".{}', r'session.id=\"<redacted>.{}\"',
+    'echo "{}" | docker login -u demo --password-stdin', "echo -n {} | podman login --password-stdin",
+    "printf '%s' '{}' | docker login --password-stdin", 'echo <redacted> {} | docker login --password-stdin',
+    "ConvertTo-SecureString -String {} -AsPlainText -Force",
+    "ConvertTo-SecureString -AsPlainText -Force '{}'", "GRANT ALL ON db.* TO dev IDENTIFIED BY '{}'",
+    r"net use Z: \\host\share /user:demo {}", r"net use Z: \\host\share {} /user:demo",
+    r"net.exe use \\host\share {}",
+    "docker --context qa login -p {}", "docker login -p\n{}", "az login -u 'a|b' -p {}",
+    'setx "TOKEN" "{}"', "aws configure set default.aws_access_key_id {}",
+    "mysql -u root -p{}", 'mysql.exe -p"{}"', "mariadb -P 3306 -p{}", "mysqldump -p{} store",
+    "mysql -p {}", "sshpass -p '{}' ssh demo", 'sshpass -p"{}" sftp', "redis-cli -a{}",
+    "redis-cli.exe -h local -a <redacted> -a {}", "redis-cli -a {} -a <redacted>",
+    "aws configure set aws_secret_access_key {}", "aws configure set aws_access_key_id {}",
+    "SETX TOKEN '{}'", 'setx /M APP_SECRET "{}"', 'Set-Secret -Name dev -Secret "{}"',
+    'ConvertTo-SecureString "{}" -AsPlainText -Force', "ConvertTo-SecureString -String '{}' -AsPlainText -Force",
+    "CREATE USER dev IDENTIFIED BY '{}'", "ALTER ROLE dev WITH PASSWORD '{}'",
+    "session.id={}", "session.key: {}", "api.key={}", "config.session.cookie: {}",
+    'echo "$TOKEN" | docker login --password-stdin\necho "{}" | podman login --password-stdin',
+    "Set-Secret\t-Name\ttest\t-Secret\t{}", "name\tSet-Secret\ndev\t{}",
+    "Set-Secret\t{}\t-Secret\t<redacted>", 'Set-Secret\t-Name\tdev\t"-Secret"\t{}',
+    "Set-Secret\t-Name\tdemo\t-Secret\t<redacted>\t-Secret\t{}",
     "<password>{}</password>", "<senha>{}", "<db:password>{}</db:password>", "<access_token>{}</access_token>",
     "<cpf>  {}  </cpf>", "<token scope='test'>{}</token>", "<secret><![CDATA[{}]]></secret>",
     '<add key="ApiKey" value="{}"/>', "<input value='{}' type='password'>", "<input name='senha' value='{}'>",
@@ -171,6 +198,38 @@ def test_credentials_in_quoted_arguments_alongside_masked_logs_are_still_blocked
         assert prompt_privacy.sensitive(text + " " + log)
 
 
+@pytest.mark.parametrize("args", [
+    ["docker", "login", "-u", "a&b", "-p", "{}"], ["podman", "login", "--password", "{}"],
+    ["docker", "login", "-u", '"demo&test"', "-p", "{}"],
+    ["echo", "{}", "|", "docker", "login", "--password-stdin"],
+    ["az", "login", "-p", "{}"], ["mysql", "-uroot", "-p{}"], ["redis-cli", "-a", "{}"],
+    ["curl", "--user", "dev:{}"], ["tool", "--token", "{}"], ["setx", "DB_PASSWORD", "{}"],
+    ["powershell", "Set-Secret", "-Secret", "{}"],
+])
+def test_quoted_argument_lists_in_command_logs_are_checked_before_storage(args, marker, tmp_path, client):
+    data = [arg.format(marker) for arg in args]
+    state = terminal.Session(data_dir=tmp_path)
+    for line in (json.dumps(data), json.dumps({"argv": data}), repr(data)):
+        with pytest.raises(prompt_privacy.SensitivePrompt):
+            state.execute("/ask " + line)
+        assert not state.failed_line
+        assert prompt_privacy.reply(line).get("answer_withheld")
+    assert not list(tmp_path.iterdir())
+    client.assert_not_called()
+
+
+@pytest.mark.parametrize("text", [
+    'docker login -p "<redacted>"', "podman login -p '<redacted>'", 'api.key="<redacted>"',
+    'mysql -p"<redacted>"', 'setx TOKEN "<redacted>"', 'curl -u "ana:<redacted>"',
+    'printf "%s" "<redacted>" | docker login --password-stdin', 'echo "$TOKEN" | docker login --password-stdin',
+])
+def test_masked_command_values_remain_usable_in_single_and_nested_json_logs(text):
+    log = json.dumps({"message": text})
+    for line in (text, log, json.dumps({"log": log})):
+        assert prompt_privacy.reply(line) == {"answer": line}
+        assert prompt_privacy.without_private(line) == line
+
+
 def test_inspection_leaves_an_accepted_question_untouched():
     line = r'Analise o log {\"name\":\"Jo\u00e3o\"} e o caminho &lt;docs%20A&gt;.'
     assert prompt_privacy.without_private(line) == line
@@ -250,6 +309,7 @@ def test_empty_placeholders_and_questions_about_structured_fields_are_safe(text)
     "token de atualização é {}", "MFA_CODE={}", "codigo_de_autenticacao: {}", "authHeader: {}",
     "Authorization Basic {}", "curl -uuser:{}", "curl -u :{}", "redis-cli -a {}", "redis-cli -h host -a '{}'",
     "npm config set //registry.npmjs.org/:_authToken {}", "npm config set _auth {}",
+    "apikey {}", "chave_pix {}", "passwd {}", "token \"{}\"", "dbPassword {}", "secretKey {}",
     "Nome completo: {}", "full name: {}", "nome da mãe: {}", "data_de_nascimento: {}", "minha CNH é {}",
     "fone: {}", "whatsapp: {}", "telefone para contato: {}", "endereço residencial: {}",
     "minha matrícula é {}", "título de eleitor: {}", "meu documento: {}", "CNPJ nº {}", "CPF n.º {}",
@@ -338,6 +398,21 @@ def test_long_pastes_are_fully_checked_without_retrying_every_possible_url_start
     "How can I use Bearer tokens?", "minha senha é <redacted>?",
     "Compare secret codes in the documentation.", "NIT: use uma variável local.", "email: str", "username: str",
     "token de sessão: <redacted>", "curl -uUser:<redacted>", "npm config set registry https://example.invalid",
+    "docker run -p 8080:80 image", "How does docker login --password-stdin work?", "docker login -p",
+    "docker login -p <redacted>", "docker login --help && docker run -p 1234:80 demo", "az login --help",
+    "psql -p 5432", "mysql -h host -P3306", "mysql -u dev -p banco", "mysql -p<redacted> demo",
+    "mysql -p --host db", "redis-cli -p 6379", "redis-cli -a <redacted> -p 6379", "docker login\napp -p 80",
+    "setx PATH novo", "setx ANACONDA_LANG en", "aws configure set region us-east-1",
+    "Como usar o cmdlet ConvertTo-SecureString?", "session.id", "api.key=<redacted>",
+    "Compare token budgets", "API key management", "How is the token generated?",
+    'echo "<redacted>" | docker login --password-stdin', 'echo "$TOKEN" | docker login --password-stdin',
+    'echo "$TOKEN" | docker login --password-stdin\necho "$TOKEN" | podman login --password-stdin',
+    "Set-Secret\t-Name\ttest\t-Secret\t<redacted>",
+    "printf '%s' <redacted> | podman login --password-stdin", "cat path | docker login --password-stdin",
+    r"net use S: \\site\rel /user:alice /persistent:yes", r"net use \\site\rel * /user:user",
+    "ConvertTo-SecureString -String $env:SECRET -AsPlainText -Force",
+    "docker login -p?", "Como usar `docker login -p`?", 'What is "mysql -p" used for?',
+    '["docker", "run", "-p", "8000:80"]', '["docker", "login", "-p", "<redacted>"]',
     "Quais comandos ficam no histórico?", "/privacy --from-line=777", "Como atualizar de 1.4.0 para 1.5.0?",
 ])
 def test_talking_about_sensitive_data_is_still_allowed(text):
