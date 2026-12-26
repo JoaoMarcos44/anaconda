@@ -12,7 +12,7 @@ from itertools import islice
 
 from prompt_toolkit.application.current import get_app_session
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion, ConditionalCompleter
-from prompt_toolkit.filters import Condition, is_done, to_filter
+from prompt_toolkit.filters import Condition, completion_is_selected, has_completions, is_done, to_filter
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings
@@ -59,6 +59,8 @@ class _ConsoleCompleter(Completer):
                          for name, description in commands.items()}
         self.paths: tuple[str, ...] = ()
         self.load_paths = None  # reads the committed paths when a Tab needs them
+        self.menu: path_completion.Menu | None = None
+        self._listed_state: path_completion.Listing | None = None
         self.load_names = None  # and the functions of one of them
         self.model_ids: tuple[str, ...] = ()
         self.model_efforts: dict[str, tuple[str, ...]] = {}
@@ -76,6 +78,7 @@ class _ConsoleCompleter(Completer):
         return matches
 
     def get_completions(self, document, complete_event):
+        self._listed_state = None
         if prompt_privacy.sensitive_entry(document.text):
             return
         text = document.text_before_cursor
@@ -116,7 +119,7 @@ class _ConsoleCompleter(Completer):
                 prefix = named.group(1).rsplit(",", 1)[-1]
                 labels = LANGUAGES
                 if self.paths and command != "indexar":
-                    labels = {language_for(path) for path in self.paths} - {None}
+                    labels = {language_for(path) for path in self.known_paths()} - {None}
                 for label in sorted(labels):
                     value = label.replace(" ", "_")
                     if value.casefold().startswith(prefix.casefold()):
@@ -229,8 +232,9 @@ class _ConsoleCompleter(Completer):
             return
         if "/" + command not in _PATH_COMMANDS:
             return
+        paths = self.known_paths()
         if ":" in argument and (command == "ler" or command == "fatiar" and ".py" not in argument):
-            for name, start in path_completion.of_a_file(self.known_paths(), argument, self.load_names):
+            for name, start in path_completion.of_a_file(paths, argument, self.load_names):
                 yield Completion(name, start_position=start, display=_safe(name))
         quote = argument[0] if argument.startswith(('"', "'")) else ""
         argument_path, suffix = argument, ":" if command == "fatiar" else ""
@@ -242,7 +246,7 @@ class _ConsoleCompleter(Completer):
         if quote and prefix.endswith(quote):
             prefix = prefix[:-1]
         prefix = prefix.replace("\\", "/").removeprefix("./").casefold()
-        for count, (path, kind) in enumerate(self._path_candidates(command, prefix), 1):
+        for count, (path, kind) in enumerate(path_completion.candidates(paths, command, prefix, self.scope_root), 1):
             delimiter = quote
             if not delimiter and (path.startswith(("'", '"')) or path != path.strip()):
                 delimiter = "'" if path.startswith('"') else '"'
@@ -352,9 +356,19 @@ class _ConsoleCompleter(Completer):
 
     def known_paths(self) -> tuple[str, ...]:
         """The paths of the last index. The first Tab reads them when no index was made."""
-        if not self.paths and self.load_paths is not None:
+        if self.menu is not None:
+            self.paths = self.menu.paths()
+            self._listed_state = self.menu.listing
+        elif self.load_paths is not None and not self.paths:
             self.paths = self.load_paths()
         return self.paths
+
+    def stale_paths(self) -> bool:
+        """An open list is traversed without asking the completer for new suggestions."""
+        if self.menu is None or self._listed_state is None:
+            return False
+        self.menu.paths()
+        return self.menu.listing != self._listed_state
 
 
 CTRL_C_WINDOW = 2.0  # seconds between two Ctrl+C on an empty prompt that end the session
@@ -393,8 +407,19 @@ def _field_separator(event) -> bool:
     return False
 
 
-def _console_bindings(ctrl_c: _CtrlC) -> KeyBindings:
+def _console_bindings(ctrl_c: _CtrlC, completer: _ConsoleCompleter | None = None) -> KeyBindings:
     bindings = KeyBindings()
+
+    if completer is not None:
+        stale = has_completions & Condition(completer.stale_paths)
+
+        def cancel_stale(event):
+            event.current_buffer.cancel_completion()
+
+        for key in ("s-tab", "up", "down"):
+            bindings.add(key, filter=stale)(cancel_stale)
+        for key in ("left", "right", "enter"):
+            bindings.add(key, filter=completion_is_selected & stale)(cancel_stale)
 
     @bindings.add("tab")
     def _(event):
@@ -403,7 +428,10 @@ def _console_bindings(ctrl_c: _CtrlC) -> KeyBindings:
             return
         buffer = event.current_buffer
         if buffer.complete_state:
-            buffer.complete_next()
+            if completer is not None and completer.stale_paths():
+                buffer.cancel_completion()
+            else:
+                buffer.complete_next()
             return
         # These candidates are local. Resolve an unambiguous Tab before a queued Enter
         # or argument can turn the unfinished command into a provider question.
@@ -461,7 +489,7 @@ class _ConsoleUI:
             placeholder=self._placeholder,
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
-            key_bindings=_console_bindings(self._ctrl_c),
+            key_bindings=_console_bindings(self._ctrl_c, self._completer),
             input=source,
             output=self._output,
         )
@@ -773,13 +801,16 @@ class _ConsoleUI:
              sources: bool = False, blue: bool = False, scope_root: str = ".", model_ids: Iterable[str] = (),
              model_efforts: dict[str, tuple[str, ...]] | None = None, effort: str | None = None,
              context_indicator: str = "", skill: str | None = None, choosing_model: bool = False,
-             repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None) -> str:
+             repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None, menu=None) -> str:
         label = f"{model} · {effort}" if effort else model
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources
         self._context_indicator = tr(context_indicator)
         self._skill = skill if skill in SKILLS else None
+        self._completer.menu = menu
+        if menu is not None:
+            load_paths, load_names = menu.paths, menu.names
         self._completer.paths, self._completer.load_paths, self._completer.load_names = tuple(paths), load_paths, load_names
         self._completer.model_ids = tuple(model_ids)
         self._choosing_model = choosing_model and bool(self._completer.model_ids)

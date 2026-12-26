@@ -3,12 +3,18 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
-from pathlib import PurePosixPath
+from contextlib import nullcontext
+from functools import lru_cache, partial
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, NamedTuple
 
 from ._syntax.outline import supports_definitions, supports_imports
 from .display import safe_text
 from .languages import language_for
 from .privacy import display_path
+
+if TYPE_CHECKING:
+    from .policy import ScopePolicy
 
 _LAST_WORD = re.compile(r"(?:^|[\s\"'`(\[,;])([\w@.][\w@./\\+-]+)$")
 _LIMIT = 100
@@ -91,20 +97,48 @@ def in_question(paths: Iterable[str], text: str) -> Iterator[tuple[str, int]]:
             return
 
 
-def menu_state(session, location):
-    """A change to the profile can change the permitted names without changing HEAD."""
-    from .git_cache import head_state
-    from .ledger_store import _store
+class MenuState(NamedTuple):
+    revision: tuple[Path, str]
+    selection: tuple
+    policy: ScopePolicy
 
-    def stamp(path):
-        try:
-            info = path.stat()
-        except FileNotFoundError:
-            return None
-        return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
-    db = _store(session.data_dir).path
-    return head_state(location), db, stamp(db), stamp(db.with_name(db.name + "-wal"))
+def menu_state(session, location) -> MenuState:
+    """Use Git's answer when dates cannot establish HEAD. A staged ledger can also invalidate the policy."""
+    from . import git_cache, snapshot
+    from .policy import policy_for
+
+    with git_cache.during(session.git_cache) if git_cache.current() is None else nullcontext():
+        revision = snapshot.repository_revision(location)
+        selection = location, session.lookup_scope(location), session.include_config, session.data_dir
+        return MenuState(revision, selection, policy_for(session.data_dir, revision[0]))
+
+
+class Listing(NamedTuple):
+    state: MenuState | None
+    paths: tuple[str, ...]
+
+
+class Menu:
+    """A single prompt may stay open across several commits or policy changes."""
+
+    def __init__(self, session):
+        self.session = session
+        self.listing: Listing | None = None
+        self._names = lru_cache(maxsize=8)(partial(function_names, session))
+
+    def paths(self) -> tuple[str, ...]:
+        paths = kept(self.session) or load(self.session)
+        chosen, filtered_state = self.session.tab_filter
+        current = Listing(filtered_state if chosen else self.session.tab_state, paths)
+        # A second prompt may already have refreshed the session's paths.
+        if current != self.listing:
+            self._names.cache_clear()
+            self.listing = current
+        return paths
+
+    def names(self, path: str) -> tuple[str, ...]:
+        return self._names(path) if self.paths() else ()
 
 
 def load(session) -> tuple[str, ...]:
@@ -119,9 +153,12 @@ def load(session) -> tuple[str, ...]:
         location = session.lookup_repository(announce=False)
         scope, state = session.lookup_scope(location), menu_state(session, location)
         index = permitted_inventory(session.data_dir, location, scope, include_config=session.include_config)
+        paths = tuple(sorted(readable(index)))
+        if (index.repo, index.commit) != state.revision or state != menu_state(session, location):
+            return ()  # The menu changed while the paths were being collected. The next Tab can retry.
     except Exception:  # noqa: BLE001 - outside a repository, without a commit or with an unreadable policy: no paths
         return ()
-    session.indexed_directory, session.tab_paths, session.tab_state = index.scope, tuple(sorted(readable(index))), state
+    session.indexed_directory, session.tab_paths, session.tab_state = index.scope, paths, state
     return session.tab_paths
 
 
@@ -137,7 +174,9 @@ def function_names(session, path: str) -> tuple[str, ...]:
     from .question_focus import definitions
     try:
         location = session.lookup_repository(announce=False)
-        known = session.tab_filter[0] or session.tab_paths or session.paths
+        known = kept(session)
+        if not known and session.paths:
+            known = load(session)  # An unfiltered /index can also precede a case-insensitive lookup.
         if known and path not in known:
             # A sibling differing only in case might be absent from a filtered menu.
             path = spelled(snapshot.repository_root(location), path)
@@ -151,6 +190,9 @@ def function_names(session, path: str) -> tuple[str, ...]:
         if text is None or privacy_flags({path: text}):
             return ()
         found = [(item.first, name) for item in definitions(path, text) for name in (item.owner, item.name) if name]
+        state = menu_state(session, location)
+        if state.revision != (index.repo, index.commit) or not state.policy.includes(path):
+            return ()
     except Exception:  # noqa: BLE001 - as in `load`: no error interrupts the typing
         return ()
     return tuple(dict.fromkeys(name for _, name in sorted(found) if _shown(name) and ":" not in name))[:_MOST_NAMES]
@@ -161,8 +203,6 @@ def kept(session) -> tuple[str, ...]:
 
     `/indexar --linguagem=Java` limits them to what it listed.
     """
-    from .policy import policy_for
-    from .snapshot import repository_root
     chosen, before = session.tab_filter
     if not chosen and not session.tab_paths:
         return ()
@@ -170,17 +210,12 @@ def kept(session) -> tuple[str, ...]:
         location = session.lookup_repository(announce=False)
         state = menu_state(session, location)
 
-        def changed(previous):
-            return previous is None or previous[0] is not None and state[0] not in (None, previous[0])
-
-        if chosen and changed(before):
+        if chosen and (before is None or before.revision != state.revision or before.selection != state.selection):
             chosen, session.tab_filter = (), ((), None)
-        elif chosen and before[1:] != state[1:]:
-            # Other Ledger writes should keep the language and batch filter.
-            policy = policy_for(session.data_dir, repository_root(location))
-            chosen = tuple(path for path in chosen if policy.includes(path))
+        elif chosen and before != state:
+            chosen = tuple(path for path in chosen if state.policy.includes(path))
             session.tab_filter = chosen, state
-        if session.tab_paths and (changed(session.tab_state) or session.tab_state[1:] != state[1:]):
+        if session.tab_paths and session.tab_state != state:
             session.tab_paths, session.tab_state = (), None
     except Exception:  # noqa: BLE001 - an unreadable checkout or profile cannot supply suggestions
         session.clear_index()

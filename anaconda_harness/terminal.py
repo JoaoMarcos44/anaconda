@@ -8,7 +8,6 @@ import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from functools import lru_cache, partial
 from pathlib import Path
 
 from review_ledger.models import LedgerError
@@ -93,8 +92,8 @@ class Session:
     told_again: bool = field(default=False, init=False, repr=False, compare=False)
     failed_line: str = field(default="", init=False, repr=False, compare=False)  # what "tente de novo" repeats
     cancelled: bool = field(default=False, init=False, repr=False, compare=False)  # Ctrl+C stopped the present line
-    tab_state: tuple | None = field(default=None, init=False, repr=False, compare=False)
-    tab_filter: tuple[tuple[str, ...], tuple | None] = field(default=((), None), init=False, repr=False, compare=False)
+    tab_state: path_completion.MenuState | None = field(default=None, init=False, repr=False, compare=False)
+    tab_filter: tuple[tuple[str, ...], path_completion.MenuState | None] = field(default=((), None), init=False, repr=False, compare=False)
     indexed_directory: str = field(default=".", init=False)
     page: dict | None = None
     audit_id: str | None = None
@@ -247,6 +246,7 @@ class Session:
 
     def clear_index(self):
         self.paths = self.tab_paths = ()
+        self.tab_state = None
         self.tab_filter = (), None
         self.indexed_directory = "."
 
@@ -359,7 +359,7 @@ class Session:
         if refresh_index:
             self.indexed_directory = result["scope"]
             self.paths = tuple(entry["path"] for entry in result["files"])
-            if filters:
+            if state is not None and state.revision == (Path(result["repository"]), result["commit"]):
                 self.tab_filter = self.paths, state
         if command == "/cobertura":
             old = prior_git_blobs(self.data_dir, result["repository"], self.paths)
@@ -834,11 +834,10 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                 try:
                     line = (console.read(state.repo, state.scope, state.model, paths=path_completion.kept(state),
                                          provider=state.provider, sources=state.use_sources, blue=state.blue,
-                                         scope_root=state.indexed_directory, model_ids=state.model_ids,
+                                         scope_root=state.lookup_scope(state.local_checkout or state.repo), model_ids=state.model_ids,
                                          model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
                                          skill=state.skill, choosing_model=state.choosing_model,
-                                         repository_choices=state.repository_choices, load_paths=lambda: path_completion.load(state),
-                                         load_names=lru_cache(maxsize=8)(partial(path_completion.function_names, state)))
+                                         repository_choices=state.repository_choices, menu=path_completion.Menu(state))
                             if console else prompt_privacy.read_line(f"\n{tr(meter)}{focus} | {tr_usage('/context-window')} | /skill\nanaconda> "))
                 except prompt_privacy.SensitivePrompt as exc:
                     state.failed_line = ""
