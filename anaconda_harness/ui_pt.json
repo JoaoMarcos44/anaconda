@@ -92,6 +92,7 @@
  "Analyzing the repository": "Analisando o repositório",
  "Analyzing {}": "Analisando {0}",
  "Analyzing {} at the local commit…": "Analisando {0} no commit local…",
+ "Another ANACONDA is using this project. Waiting for its turn": "Outro ANACONDA está usando este projeto. Esperando a vez",
  "Another program is using this file.": "Outro programa está usando este arquivo.",
  "Another program is using this file: {}": "Outro programa está usando este arquivo: {0}",
  "Answer": "Resposta",

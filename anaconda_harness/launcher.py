@@ -58,6 +58,10 @@ def main() -> int:
         if not reader_left():
             raise
         return PIPE_CLOSED
+    except KeyboardInterrupt:  # while the program still starts, or in a command that does not report it
+        from .i18n import tr
+        print(tr("ANACONDA: comando interrompido."), file=sys.stderr)
+        return 130
     return PIPE_CLOSED if reader_left(failed=False) else code
 
 

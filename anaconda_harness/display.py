@@ -1,6 +1,7 @@
 """Render untrusted text in a terminal."""
 from dataclasses import dataclass
 import errno
+import os
 import sys
 import unicodedata
 
@@ -41,8 +42,6 @@ _GIT_ERRORS = {
     "Git command failed": "O Git não conseguiu ler o repositório. Confira se a pasta é um repositório Git com pelo "
                           "menos um commit (git log).",
     "Git operation timed out": "O Git demorou demais para responder. Tente de novo.",
-    "Git executable not found in absolute PATH entries": "O Git não foi encontrado. Instale o Git e confira com "
-                                                         "git --version.",
     "Git tree command failed": "O Git não conseguiu listar os arquivos do commit.",
     "Git tree could not be read": "O Git não conseguiu listar os arquivos do commit.",
     "O repositório ainda não tem commits; faça um commit antes de escolher a pasta.":
@@ -232,6 +231,9 @@ def source_error(text: str, *, console: bool, repo=None, conversation: bool = Fa
         return f"Prompt exceeds the local budget. Shorten the question or {budget_hint}."
     if text == "Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar.":
         return "Possible sensitive data in a message. Edit the question" + (" or use /clear." if console else ".")
+    if text == "Git executable not found in absolute PATH entries":
+        return ("O Git não foi encontrado. Rode winget install --id Git.Git em um terminal, abra outro terminal e tente de novo." if os.name == "nt" else
+                "O Git não foi encontrado. Instale o Git e confira com git --version.")
     if text == "Cancelado. Nada foi enviado.":
         return "Cancelled. Nothing was sent."
     if text == "Arquivo indisponível no escopo permitido.":

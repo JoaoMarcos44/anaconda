@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import PurePosixPath
 
+from . import lazy_re as re
 from . import dependency_context, envelope, file_overview, question_focus, scope_lookup, snapshot as snapshots, usage_context
 from .chat_context import _refuse_secrets
 from .context_callers import (
@@ -19,6 +20,13 @@ from .snapshot import MAX_FILE_BYTES
 from .target_context import _FILE_TARGET_CONTEXT, _excerpt_context
 
 _NOTE_BYTES = 256  # room for the line that says what the sources leave out
+
+
+# The word next to "função" or "method", or right before "em ARQUIVO". The name of the file is a NUL here.
+_PLAIN = re.compile(r"\b(?:fun[çc][ãa]o|m[ée]todo|function|method|funci[óo]n|func|fn)[ \t]{1,3}[\"'“‘]?(?P<after>[^\W\d]\w{0,79})"
+                    r"|\b(?P<before>[^\W\d]\w{0,79})[\"'”’]?[ \t]{1,3}(?:function|method)\b"
+                    r"|\b(?P<here>[^\W\d]\w{0,79})[\"'”’]?[ \t]{1,3}(?:em|no|na|do|da|de|in|from|of|en|del|dans)[ \t]{1,3}(?:(?:o|the|el|le)[ \t]{1,3})?(?:(?:arquivo|file|archivo|fichier)[ \t]{1,3})?[\"'`“‘]?\0",
+                    re.IGNORECASE)
 
 
 def _attach_citations(context, note, data_text, data_rows):
@@ -114,6 +122,16 @@ def _named_in_file(revision, files, name, budget, full=None):
     others = [(other, _definition_rows(source, other), source) for other in found[1:_MAX_OVERLOADS]]
     context = _with_called(_with_companions(context, others, budget), found[:_MAX_OVERLOADS], source, budget)
     return full.context if full is not None and full.context.size_bytes <= context.size_bytes else context
+
+
+def _plain_name(question, filename, files):
+    """A word such as `vender` in "o que faz vender em loja.ts?" or "a função vender", when this file declares it, or None."""
+    text = question.replace(filename, "\0")
+    asked = dict.fromkeys(match[match.lastgroup] for match in _PLAIN.finditer(text))
+    if not asked:
+        return None
+    declared = {d.leaf for path, source in files.items() for d in question_focus.definitions(path, source)}
+    return next((word for word in asked if word in declared), None)
 
 
 def _with_compared(context, index, question, resolved, budget):

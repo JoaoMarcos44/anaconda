@@ -1,9 +1,17 @@
 """Cross-process exclusion for operations using a review profile."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 import os
 from pathlib import Path
 import stat
 import tempfile
+import time
+
+
+_BUSY = "Outro ANACONDA está usando este projeto agora. Espere ele terminar e tente de novo."
+_LONGEST_WAIT = 20 * 60  # longer than the longest request and its tests
+_PATIENT: ContextVar[bool] = ContextVar("anaconda_waits_for_the_profile", default=False)
+_HELD: set[Path] = set()
 
 
 def _open_lock(path: Path) -> int:
@@ -44,6 +52,44 @@ def ignore_default_profile(data_dir: Path) -> None:
         pass
 
 
+def _take(handle) -> None:
+    handle.seek(0)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _taken_later(handle) -> bool:
+    """Wait for the other program, and say so. Ctrl+C gives up."""
+    from . import motion
+    from .display import activity
+    notice, deadline = "Another ANACONDA is using this project. Waiting for its turn", time.monotonic() + _LONGEST_WAIT
+    if not motion.notice(notice):
+        activity(notice)
+    try:
+        while time.monotonic() < deadline:
+            time.sleep(0.2)
+            with suppress(OSError):
+                _take(handle)
+                return True
+        return False
+    finally:
+        motion.notice(None)
+
+
+@contextmanager
+def patient():
+    """In the console, a second window of the same project waits instead of losing the question."""
+    token = _PATIENT.set(True)
+    try:
+        yield
+    finally:
+        _PATIENT.reset(token)
+
+
 @contextmanager
 def audit_lock(data_dir: Path):
     """One live provider invocation per ledger directory; the OS releases on exit."""
@@ -56,15 +102,15 @@ def audit_lock(data_dir: Path):
         opened = os.fstat(handle.fileno())
         if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or not os.path.samestat(opened, path.lstat()):
             raise ValueError("O arquivo de bloqueio do Ledger mudou.")
-        handle.seek(0)
         try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _take(handle)
         except OSError as exc:
-            raise ValueError("Não foi possível obter o bloqueio exclusivo do Ledger. "
-                             "Confira se já há uma auditoria em andamento.") from exc
-        yield
+            # The same program would wait for itself for ever.
+            if not _PATIENT.get() or path in _HELD or not _taken_later(handle):
+                raise ValueError(_BUSY) from exc
+        _HELD.add(path)
+        try:
+            yield
+        finally:
+            _HELD.discard(path)
+

@@ -142,7 +142,8 @@ def _chosen(found, files, names):
     if not chosen:
         return _crowd(found, files, names)
     blocked = {d.path for d in chosen if privacy.privacy_flags({d.path: files[d.path]})}
-    target, *others = sorted(chosen, key=lambda d: d.path in blocked)
+    from .usage_context import _is_test
+    target, *others = sorted(chosen, key=lambda d: (d.path in blocked, _is_test(d.path)))  # a helper of the tests is rarely the one asked about
     return target, files[target.path], _as_companions(others, files), total
 
 

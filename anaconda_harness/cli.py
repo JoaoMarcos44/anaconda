@@ -153,6 +153,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
     argv = _command_help(list(argv))
     parser = _build_parser()
     args = parser.parse_intermixed_args(argv)
+    command = question = None
     try:
         args.words = _cli_alias(_undo_msys_words(args.words))
         if args.format == "compact" and args.search is None:
@@ -398,5 +399,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False, repo=args.repo or Path.cwd(), context=ErrorContext.of(exc))}")
         return 1
     except KeyboardInterrupt:
-        _fail(tr("ANACONDA: revisão interrompida."))
+        from .terminal_views import _CANCELLED
+        stopped = _CANCELLED.get("/perguntar" if question is not None else command[0] if command else "")
+        _fail(f"ANACONDA: {tr(stopped)}" if stopped else tr("ANACONDA: comando interrompido."))
         return 130

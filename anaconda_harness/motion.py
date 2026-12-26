@@ -48,15 +48,16 @@ def announce(message: str) -> bool:
     return True
 
 
+def notice(message: str | None) -> bool:
+    """Show a message in the place of the label of the active progress line, or the label again. Say whether there is a line."""
+    if _current:
+        _current[-1].interrupt(None if message is None else tr(message))
+    return bool(_current)
+
+
 def reconnecting(client: str, attempt: int = 0, attempts: int = 0) -> None:
-    """Say on the active progress line that the client asks again after a dropped connection. Without an attempt, it is back."""
-    if not _current:
-        return
-    waiting = _current[-1]
-    if attempt:
-        waiting.interrupt(tr(f"{client} is reconnecting ({attempt} of {attempts})"))
-    else:
-        waiting.interrupt(None)
+    """Say that the client asks again after a dropped connection. Without an attempt, it is back."""
+    notice(f"{client} is reconnecting ({attempt} of {attempts})" if attempt else None)
 
 
 _terminal_keys: tuple[int, list] | None = None  # the descriptor and its settings while typed keys are hidden
