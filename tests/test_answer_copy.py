@@ -56,7 +56,7 @@ def test_a_file_instead_of_the_clipboard(session, tmp_path, copied, capsys):
     session.execute("/copiar 1 a.go")
     session.execute('/copiar "minha resposta.md"')
     assert (tmp_path / "a.go").read_bytes() == b"func A() {\n\treturn 1\n}\n" and (tmp_path / "minha resposta.md").read_text(encoding="utf-8") == clipboard.clean(ANSWER)
-    assert not copied and "Saved: a.go" in capsys.readouterr().out.replace(str(tmp_path) + "/", "").replace("./", "")
+    assert not copied and f"Saved: {tmp_path / 'a.go'}" in capsys.readouterr().out
     with pytest.raises(ValueError, match="escreva: aplique o código 2 em a.go|type: apply code 2 to a.go"):
         session.execute("/copiar 2 a.go")
     assert "func A" in (tmp_path / "a.go").read_text(encoding="utf-8")
@@ -115,16 +115,17 @@ def test_controls_never_reach_the_clipboard():
 # ------------------------------------------------------------------------------------------------------------------ the system
 
 @pytest.mark.parametrize("environment, program, encoding", [({"WAYLAND_DISPLAY": "w"}, "wl-copy", "utf-8"), ({"DISPLAY": ":0"}, "xclip", "utf-8"), ({"WSL_DISTRO_NAME": "Ubuntu"}, "clip.exe", "utf-16-le")])
-def test_the_program_of_the_desktop(monkeypatch, environment, program, encoding):
+def test_the_program_of_the_desktop(tmp_path, monkeypatch, environment, program, encoding):
     for name in ("WAYLAND_DISPLAY", "DISPLAY", "WSL_DISTRO_NAME", "TERM_PROGRAM"):
         monkeypatch.delenv(name, raising=False)
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(sys, "platform", "linux")
     calls = []
-    monkeypatch.setattr(clipboard.shutil, "which", lambda name: f"/usr/bin/{name}" if name == program else None)
+    executable = str(tmp_path / program)
+    monkeypatch.setattr(clipboard.shutil, "which", lambda name: executable if name == program else None)
     monkeypatch.setattr(clipboard.subprocess, "run", lambda command, **options: calls.append((command[0], options["input"])) or type("Done", (), {"returncode": 0})())
-    assert clipboard.copy("é\n") and calls == [(f"/usr/bin/{program}", ("é\r\n" if program == "clip.exe" else "é\n").encode(encoding))]
+    assert clipboard.copy("é\n") and calls == [(executable, ("é\r\n" if program == "clip.exe" else "é\n").encode(encoding))]
 
 
 def test_a_terminal_that_accepts_the_text(monkeypatch):
