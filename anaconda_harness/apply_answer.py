@@ -1,29 +1,33 @@
 """Put a function of the last answer in its file, for the languages whose tests pytest cannot run.
 
-In Python, a change is a patch with tests. For the other languages the answer brought the code, and the person had to find the place and
-paste it. Here the function is found by its name in the file as it is now, the diff is shown, and only the word yes writes it. Nothing
-runs. Whatever leaves a doubt, such as two functions with the name or code cut short with `// ...`, is refused with the reason.
+In Python, a change is a patch with tests. Elsewhere a replacement is found by name and an insertion needs one clear
+destination. Nothing runs. The diff comes first and only a yes writes it.
 """
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import ExitStack
 import difflib
+import errno
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from . import lazy_re as re
 from . import answer_ui, console_ui, patching, question_focus, snapshot
-from .bounded_io import read_limited, when_free
-from .kept_files import Kept
+from .bounded_io import when_free
+from .contained_files import regular_file
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, language_for
 from .policy import policy_for
-from .question_mentions import _DEFINITION_SUFFIXES
+from .question_mentions import _DEFINITION_SUFFIXES, _TYPE_HEADER
 from .slicing import physical_lines
+from .source_layout import _masked
 from .theme import Line, Note, Title, emit
 from .terminal_views import _path_label
 
 _MAX_FILE = 1024 * 1024
 _SUFFIXES = tuple(sorted(_DEFINITION_SUFFIXES - {".py"}))
-_FAMILIES = (frozenset(SCRIPT_SUFFIXES), frozenset(C_SUFFIXES), frozenset({".kt", ".kts"}))
+_FAMILIES = (frozenset({".ts", ".tsx", ".cts", ".mts"}), frozenset({".js", ".jsx", ".cjs", ".mjs"}),
+             frozenset(C_SUFFIXES), frozenset({".kt", ".kts"}))
 _TAGS = {"typescript": ".ts", "javascript": ".js", "csharp": ".cs", "c#": ".cs", "golang": ".go", "kotlin": ".kt", "rust": ".rs", "ruby": ".rb", "c++": ".cpp", "python": ".py", "python3": ".py"}
 # A method alone is no declaration for a reader that expects its class around it.
 _IN_A_CLASS = frozenset({".java", ".cs", ".kt", ".kts", ".php", ".dart", ".swift", *SCRIPT_SUFFIXES})
@@ -38,6 +42,7 @@ class Change(NamedTuple):
     path: str
     names: tuple[str, ...]  # the functions that change or are new
     left_out: tuple[str, ...]  # lines of the code that belong to no function
+    inserts: bool = False
 
 
 class _Place(NamedTuple):
@@ -45,6 +50,8 @@ class _Place(NamedTuple):
     owner: str
     first: int
     last: int
+    member: bool
+    shared: bool
 
 
 def _suffix_of(tag: str) -> str:
@@ -56,7 +63,7 @@ def _related(suffix: str) -> frozenset[str]:
     return next((family for family in _FAMILIES if suffix in family), frozenset({suffix}))
 
 
-def _blocks(answer: str) -> list[tuple[str, str, str]]:
+def _blocks(answer: str, *, complete: bool = False) -> list[tuple[str, str, str]]:
     """[(suffix of its language, code, the file named just before it)] in the order that the answer numbers them."""
     found, fence, prose = [], "", ""
     codes = iter(answer_ui.codes(answer))
@@ -70,17 +77,32 @@ def _blocks(answer: str) -> list[tuple[str, str, str]]:
             prose = ""
         else:
             prose = line if line.strip() else prose
+    if fence and complete:
+        suffix, _, cited = found[-1]
+        found[-1] = (suffix, "", cited)
     return found
 
 
-def _places(suffix: str, code: str) -> list[_Place]:
+def _places(suffix: str, code: str, *, whole: bool = False) -> list[_Place]:
     """The functions of a piece of code, also when it is one method without its class or PHP without its tag."""
-    for before, after, owned in (("", "", True), ("class Aqui {\n", "\n}\n", False)) if suffix in _IN_A_CLASS else (("", "", True),):
-        tag = "<?php\n" if suffix == ".php" and "<?" not in code else ""
+    for before, after in (("", ""), ("class Aqui {\n", "\n}\n")) if suffix in _IN_A_CLASS and not whole else (("", ""),):
+        tag = "<?php\n" if suffix == ".php" and "<?" not in code and not whole else ""
         shift = (tag + before).count("\n")
         found = question_focus.definitions(f"resposta{suffix}", tag + before + code + after)
         if found:
-            return [_Place(item.leaf, item.owner if owned else "", item.start - shift, item.last - shift) for item in found]
+            rows, places = code.split("\n"), []
+            for item in found:
+                start, end = item.start - shift, item.last - shift
+                if start < 1 or end > len(rows):
+                    return []  # the closing brace of the artificial class is not part of the answer
+                tail = rows[end - 1][item.body_columns[1]:] if item.body_columns else ""
+                shared = not re.fullmatch(r"\}?[ \t]*[;,]?[ \t]*(?://.*|/\*.*\*/)?", tail)
+                header = rows[item.first - shift - 1]
+                member = bool(before or suffix in {".cs", ".java"}
+                              or suffix == ".php" and re.match(r"\s*(?:public|private|protected|static|final)\b", header)
+                              or suffix == ".rs" and re.search(r"\bself\b", header))
+                places.append(_Place(item.leaf, "" if before else item.owner, start, end, member, shared))
+            return places
     return []
 
 
@@ -99,14 +121,40 @@ def _fitted(lines: list[str], base: str, tabs: bool) -> list[str]:
     return [base + (line[len(own):] if line.startswith(own) else line.lstrip(" \t")) if line.strip() else "" for line in lines]
 
 
-def replaced(path: str, text: str, code: str) -> tuple[str, Change]:
+def _insertion(suffix, text, rows, here, new, previous, body):
+    """Return the line after which to insert, the indentation and the required owner of the new definition."""
+    standalone = suffix == ".go" or suffix in C_SUFFIXES and "::" in body[0]
+    if not standalone and (new.owner or new.member):
+        owners = {old.owner for old in here if old.owner}
+        if suffix in SCRIPT_SUFFIXES or suffix in {".cs", ".java", ".php"}:
+            declared = {match[1] for line in _masked(suffix, text) or () for match in _TYPE_HEADER.finditer(line)}
+            owners.update(declared)
+            if suffix in SCRIPT_SUFFIXES:
+                owners &= declared  # object literals need commas, unlike class methods
+        owner = new.owner or (next(iter(owners)) if len(owners) == 1 else "")
+        anchor = next((old for old in reversed(here) if old.owner == owner and owner in owners), None)
+        if not anchor or anchor.shared:
+            raise ValueError(f"Não encontrei uma única classe para inserir {new.name}. Indique a classe no código da resposta.")
+        return anchor.last, _indent(rows[anchor.first - 1]), owner
+    if suffix in SCRIPT_SUFFIXES:
+        binding = re.compile(rf"^\s*(?:export\s+)?(?:const|let|var|class|enum)\s+{re.escape(new.name)}(?![\w$])")
+        if any(binding.match(row) for row in _masked(suffix, text) or ()):
+            raise ValueError(f"O nome {new.name} já está em uso no arquivo. Escolha outro nome.")
+    if previous and previous.owner == new.owner:
+        return previous.last, _indent(rows[previous.first - 1]), new.owner
+    if suffix == ".php" and ("<?" not in text or "?>" in text):
+        raise ValueError("Não encontrei um ponto de inserção seguro no bloco PHP.")
+    return len(rows) - int(rows[-1] == ""), "", new.owner
+
+
+def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> tuple[str, Change]:
     """The file with the functions of the code in the place of its own, or a ValueError that says why not."""
     suffix = PurePosixPath(path).suffix.casefold()
     shown = _path_label(path)
     if _CUT.search(code):
         raise ValueError("O código da resposta está abreviado, com partes como “...”. Peça a função inteira.")
     wanted, lines, rows = _places(suffix, code), code.split("\n"), text.split("\n")
-    here = [_Place(item.leaf, item.owner, item.start, item.last) for item in question_focus.definitions(path, text)]
+    here = _places(suffix, text, whole=True)
     if not wanted:
         raise ValueError("Esse código não tem uma função inteira para trocar.")
     pairs: list[tuple[_Place, _Place | None]] = []
@@ -115,33 +163,45 @@ def replaced(path: str, text: str, code: str) -> tuple[str, Change]:
         if len(same) > 1:
             raise ValueError(f"{shown} tem {len(same)} funções com o nome {new.name}. Troque à mão, com /copiar.")
         pairs.append((new, same[0] if same else None))
-    if not any(old for _, old in pairs):
+    if not allow_insert and not any(old for _, old in pairs):
         raise ValueError(f"Nenhuma função do código da resposta existe em {shown}.")
-    for place in (*(old for _, old in pairs if old), ):
-        if any(other is not place and other.first <= place.last and place.first <= other.last for other in here):
+    if len({(new.owner, new.name) for new in wanted}) != len(wanted):
+        raise ValueError("Há funções repetidas no código da resposta. Peça uma versão única de cada função.")
+    for new, place in pairs:
+        if new.shared:
+            raise ValueError(f"Há mais código na última linha de {new.name}. Peça a função em linhas separadas.")
+        if place and (place.shared or any(other is not place and other.first <= place.last and place.first <= other.last for other in here)):
             raise ValueError(f"{shown} tem outra função na mesma linha de {place.name}. Troque à mão, com /copiar.")
     tabs = sum(row.startswith("\t") for row in rows) > sum(row.startswith("  ") for row in rows)
     edits: list[tuple[int, int, list[str]]] = []  # first line, line after the last, the new lines
-    last_old = next(old for _, old in pairs if old)
+    additions: dict[int, list[str]] = {}
+    expected = Counter((old.owner, old.name) for old in here)
+    last_old = next((old for _, old in pairs if old), None)
     for new, old in pairs:
         body = lines[new.first - 1:new.last]
         if old:
             edits.append((old.first, old.last + 1, _fitted(body, _indent(rows[old.first - 1]), tabs)))
             last_old = old
         else:
-            edits.append((last_old.last + 1, last_old.last + 1, ["", *_fitted(body, _indent(rows[last_old.first - 1]), tabs)]))
+            at, indent, owner = _insertion(suffix, text, rows, here, new, last_old, body)
+            extra = additions.setdefault(at, [])
+            if extra or at and rows[at - 1].strip():
+                extra.append("")
+            extra.extend(_fitted(body, indent, tabs))
+            expected[owner, new.name] += 1
+    edits.extend((at + 1, at + 1, lines) for at, lines in additions.items())
     result = list(rows)
-    for first, after, new_lines in sorted(edits, key=lambda edit: edit[0], reverse=True):
+    for first, after, new_lines in sorted(edits, key=lambda edit: edit[:2], reverse=True):
         result[first - 1:after - 1] = new_lines
     changed = "\n".join(result)
-    kept = {(item.owner, item.leaf) for item in question_focus.definitions(path, changed)}
-    if not {(place.owner, place.name) for place in here} <= kept or not {new.name for new, _ in pairs} <= {name for _, name in kept}:
+    kept = Counter((item.owner, item.leaf) for item in question_focus.definitions(path, changed))
+    if expected != kept:
         raise ValueError("O código da resposta não fecha todas as chaves. Peça a função inteira.")
     inside = {number for new, _ in pairs for number in range(new.first, new.last + 1)}
     known = {row.strip() for row in rows}
     left_out = tuple(line.strip() for number, line in enumerate(lines, 1) if number not in inside and not _ONLY_MARKS.fullmatch(line) and not _COMMENT.match(line)
                      and line.strip() not in known and line.strip() != "<?php")
-    return changed, Change(path, tuple(dict.fromkeys(new.name for new, _ in pairs)), left_out)
+    return changed, Change(path, tuple(dict.fromkeys(new.name for new, _ in pairs)), left_out, bool(additions))
 
 
 class _File(NamedTuple):
@@ -155,17 +215,23 @@ class _File(NamedTuple):
         return (b"\xef\xbb\xbf" if self.bom else b"") + (text.replace("\n", "\r\n") if self.crlf else text).encode("utf-8")
 
 
-def _opened(session, root: Path, path: str) -> _File:
+def _target(session, root: Path, path: str) -> Path:
     policy = policy_for(session.data_dir, root)
-    target = root.joinpath(*path.split("/"))
-    shown = _path_label(path)
-    if snapshot.exclusion(path, b"100644", policy.includes) or patching._protected(path) or not target.resolve().is_relative_to(root.resolve()) or target.is_symlink():
-        raise ValueError(f"{shown} está fora do que o ANACONDA pode mudar neste projeto.")
+    if patching._invalid_path(path) or snapshot.exclusion(path, b"100644", policy.includes) or patching._protected(path):
+        raise ValueError(f"{_path_label(path)} está fora do que o ANACONDA pode mudar neste projeto.")
+    return root.resolve() / path
+
+
+def _opened(session, root: Path, path: str) -> _File:
+    target = _target(session, root, path)
     try:
-        data = read_limited(target, _MAX_FILE, follow_symlinks=False)
+        with regular_file(target, single_link=True) as stream:
+            data = stream.read(_MAX_FILE + 1)
+        if len(data) > _MAX_FILE or b"\0" in data:
+            raise ValueError
         text = data.removeprefix(b"\xef\xbb\xbf").decode("utf-8")
     except (OSError, ValueError):
-        raise ValueError(f"Não foi possível ler {shown} como texto UTF-8.") from None
+        raise ValueError(f"Não foi possível ler {_path_label(path)} como texto UTF-8.") from None
     crlf = text.count("\r\n") * 2 > text.count("\n")
     return _File(path, text.replace("\r\n", "\n"), crlf, data.startswith(b"\xef\xbb\xbf"))
 
@@ -177,30 +243,38 @@ def _edited_since(session, root: Path, file: _File, names) -> str:
     if commit is None:
         return ""
     try:
-        index = snapshot.inventory(root, ".", permits=policy_for(session.data_dir, root).includes)
-        source = snapshot.read_inventory(index, [file.path]).files.get(file.path) if index.commit == commit else None
+        index = snapshot.inventory(root, file.path, missing_ok=True, permits=policy_for(session.data_dir, root).includes)
+        if index.commit != commit:
+            return names[0]
+        if file.path in index.oversized:
+            source, _ = snapshot.oversized_text(index, file.path, snapshot.MAX_EXCERPT_FILE_BYTES)
+        else:
+            source = snapshot.read_inventory(index, [file.path]).files.get(file.path)
     except (OSError, ValueError):
-        return ""
+        source = None
     if source is None:
+        if file.path in context.paths:
+            raise ValueError(f"Não consegui comparar {_path_label(file.path)} com o commit da conversa. Pergunte de novo.")
         return ""
 
     def texts(content: str) -> dict:
         rows = physical_lines(content)
         return {(item.owner, item.leaf): [row.rstrip() for row in rows[item.start - 1:item.last]] for item in question_focus.definitions(file.path, content) if item.leaf in names}
     before, now = texts(source.replace("\r\n", "\n")), texts(file.text)
-    return next((key[1] for key in now if before.get(key) != now[key]), "")
+    return next((key[1] for key in (*now, *before) if before.get(key) != now.get(key)), "")
 
 
-def _targets(session, root: Path, suffix: str, code: str, cited: str) -> list[str]:
-    """The files of the conversation that declare a function of this code, the one named just before it first."""
+def _targets(session, root: Path, suffix: str, code: str, cited: str, number: int) -> list[str]:
+    """Prefer a known declaration. Only infer a new destination from the files of this conversation."""
     context = session.chat.context
-    names = {place.name for place in _places(suffix, code)} if suffix else set()
-    found = []
-    for path in dict.fromkeys(filter(None, (cited, *(context.paths if context else ())))):
+    paths = context.paths if context else ()
+    found, possible = [], []
+    for path in dict.fromkeys(filter(None, (cited, *paths))):
         kind = PurePosixPath(path).suffix.casefold()
-        if kind not in _SUFFIXES or suffix and kind not in _related(suffix) or not (root / path).is_file():
+        if kind not in _SUFFIXES or suffix and kind not in _related(suffix):
             continue
-        wanted = names or {place.name for place in _places(kind, code)}
+        if not (wanted := {place.name for place in _places(kind, code)}):
+            continue
         try:
             text = _opened(session, root, path).text
         except ValueError:
@@ -209,7 +283,15 @@ def _targets(session, root: Path, suffix: str, code: str, cited: str) -> list[st
             found.append(path)
             if path == cited:
                 return found
-    return found
+        if path in paths:
+            possible.append(path)
+    if cited in possible:
+        return [cited]
+    if found:
+        return found
+    if len(possible) > 1 or cited and possible:
+        raise ValueError(f"Para inserir a função, indique o arquivo com aplique o código {number} em ARQUIVO.")
+    return possible
 
 
 class Planned(NamedTuple):
@@ -220,7 +302,7 @@ class Planned(NamedTuple):
 
 def plan(session, number: int | None = None, path: str = "") -> Planned | None:
     """What the code of the last answer would change, or None when that is a matter for a patch in Python or there is no code."""
-    blocks = _blocks(session.last_answer) if session.last_answer else []
+    blocks = _blocks(session.last_answer, complete=True) if session.last_answer else []
     chosen = [(at, block) for at, block in enumerate(blocks, 1) if number in (None, at)]
     if path.casefold().endswith(".py") or not chosen or all(suffix == ".py" for _, (suffix, *_) in chosen):
         return None
@@ -230,18 +312,25 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
         if suffix == ".py":
             continue
         try:
-            found = [path] if path else _targets(session, root, suffix, code, cited)
+            kind = PurePosixPath(path).suffix.casefold()
+            if path and (kind not in _SUFFIXES or suffix and kind not in _related(suffix)):
+                raise ValueError("A linguagem do código não corresponde à do arquivo.")
+            found = [path] if path else _targets(session, root, suffix, code, cited, at)
             if len(found) != 1:
                 raise ValueError("Mais de um arquivo tem uma função com esse nome: " + ", ".join(map(_path_label, found[:4])) + "." if found else "Nenhum arquivo desta conversa tem uma função desse código."
                                  if _places(suffix or ".ts", code) else "Esse código não tem uma função inteira para trocar.")
             file, text = planned.files.get(found[0]) or ((opened := _opened(session, root, found[0])), opened.text)
-            changed, change = replaced(found[0], text, code)
+            changed, change = replaced(found[0], text, code, allow_insert=True)
+            if any(previous.path == change.path and set(change.names).intersection(previous.names) for previous in planned.changes):
+                raise ValueError(f"A resposta traz mais de uma versão da função. Escolha um bloco com aplique o código {at}.")
+            if len(file.contents(changed)) > _MAX_FILE:
+                raise ValueError("O arquivo ficaria maior que 1 MiB. Nada foi gravado.")
             if edited := _edited_since(session, root, file, change.names):
                 raise ValueError(f"{edited} mudou em {_path_label(found[0])} depois do commit que o modelo leu. Faça o commit e pergunte de novo.")
         except ValueError as reason:
             planned.refused.append((at, str(reason)))
             continue
-        if changed != file.text:
+        if changed != text:
             planned.files[found[0]] = (file, changed)
             planned.changes.append(change)
     context = session.chat.context
@@ -281,20 +370,57 @@ def run(session, number: int | None = None, path: str = "") -> bool:
     return True
 
 
+def _replace(stream, contents):
+    stream.seek(0)
+    remaining = memoryview(contents)
+    while remaining:
+        if not (written := stream.write(remaining)):
+            raise OSError(errno.EIO, "short write")
+        remaining = remaining[written:]
+    stream.truncate()
+
+
+def _exchange(session, root: Path, before, after, *, undoing=False):
+    """Read, compare, write and, on failure, restore on the same checked file handles."""
+    with ExitStack() as opened:
+        streams, touched = {}, []
+        for path, contents in before.items():
+            target = _target(session, root, path)
+            try:
+                stream = opened.enter_context(regular_file(target, single_link=True, update=True))
+                if stream.read(len(contents) + 1) == contents:
+                    streams[path] = stream
+                    continue
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            except OSError as error:
+                if error.errno != errno.ELOOP:
+                    raise
+                raise ValueError(f"{_path_label(path)} está fora do que o ANACONDA pode mudar neste projeto.") from None
+            if undoing:
+                raise ValueError(f"{_path_label(path)} mudou depois disso, e desfazer apagaria essa mudança. Nada foi gravado.")
+            raise ValueError(f"{_path_label(path)} mudou agora há pouco. Nada foi gravado. Tente de novo.")
+        try:
+            for path, contents in after.items():
+                touched.append(path)
+                when_free(lambda: _replace(streams[path], contents))
+        except BaseException:
+            failures = []
+            for path in reversed(touched):
+                try:
+                    _replace(streams[path], before[path])
+                except OSError as error:
+                    failures.append(error)
+            if failures:
+                raise failures[0]
+            raise
+
+
 def write(session, root: Path, planned: Planned) -> None:
     """All the files or none, and only when nobody changed them while the question waited."""
     before = {path: file.contents(file.text) for path, (file, _) in planned.files.items()}
-    for path in planned.files:
-        if (root / path).read_bytes() != before[path]:
-            raise ValueError(f"{_path_label(path)} mudou agora há pouco. Nada foi gravado. Tente de novo.")
-    kept = Kept(root, list(planned.files), [])
     after = {path: file.contents(text) for path, (file, text) in planned.files.items()}
-    try:
-        for path, contents in after.items():
-            when_free(lambda path=path, contents=contents: (root / path).write_bytes(contents))
-    except BaseException:
-        kept.put_back()
-        raise
+    _exchange(session, root, before, after)
     session.applied_code = (root, before, after)
 
 
@@ -303,20 +429,21 @@ def undo(session) -> bool:
     if session.applied_code is None:
         return False
     root, before, after = session.applied_code
-    for path, contents in after.items():
-        if not (root / path).is_file() or (root / path).read_bytes() != contents:
-            raise ValueError(f"{_path_label(path)} mudou depois disso, e desfazer apagaria essa mudança. Nada foi gravado.")
-    for path, contents in before.items():
-        when_free(lambda path=path, contents=contents: (root / path).write_bytes(contents))
+    _exchange(session, root, after, before, undoing=True)
     session.applied_code = None
     emit(Note(f"De volta ao que era antes: {', '.join(map(_path_label, before))}.", "ok"))
     return True
 
 
 def hint(session) -> str:
-    """The files that `aplique isso` would change, or an empty text."""
+    """Offer the operation that would actually be previewed."""
     try:
         planned = plan(session)
     except (OSError, ValueError):
         return ""
-    return ", ".join(map(_path_label, planned.files)) if planned else ""
+    if not planned or not planned.files:
+        return ""
+    files = ", ".join(map(_path_label, planned.files))
+    if any(change.inserts for change in planned.changes):
+        return f"Para inserir o código em {files}, escreva aplique isso. O diff aparece antes."
+    return f"Para trocar a função em {files}, escreva aplique isso. O diff aparece antes."

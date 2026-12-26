@@ -1,0 +1,153 @@
+"""A new function needs an unambiguous destination and the same confirmation and undo as a replacement."""
+import os
+
+import pytest
+
+from anaconda_harness import apply_answer, i18n, question_focus
+from anaconda_harness.display import Cancelled
+from tests.test_apply_answer import FILES, TS, console
+
+
+ADD = "export function dobro(n: number): number {\n  return n * 2;\n}\n"
+ANSWER = "Em `web/preco.ts`:\n\n```typescript\n" + ADD + "```"
+
+
+@pytest.mark.parametrize("lang, apply, undo, hint", [
+    ("pt", "aplique isso", "desfaça", "Para inserir"),
+    ("en", "apply this", "undo", "To insert"),
+])
+def test_one_new_function_diff_confirm_undo(tmp_path, monkeypatch, capsys, lang, apply, undo, hint):
+    files = {**FILES, "web/preco.ts": "\ufeff" + TS.replace("\n", "\r\n")}
+    with i18n.using(lang):
+        made = console(tmp_path, monkeypatch, answer=ANSWER, files=files, typed="yes" if lang == "en" else "sim")
+        target = tmp_path / "repo/web/preco.ts"
+        before = target.read_bytes()
+        assert hint in capsys.readouterr().out
+        made.session.execute(apply)
+        assert "+export function dobro" in capsys.readouterr().out
+        assert target.read_bytes() == before + ("\n" + ADD).replace("\n", "\r\n").encode()
+        assert len(made.sent) == 1 and made.typed
+        made.session.execute(undo)
+        assert target.read_bytes() == before
+
+
+def test_a_unique_source_and_an_explicit_target(tmp_path, monkeypatch):
+    made = console(tmp_path, monkeypatch, answer="```ts\n" + ADD + "```", files={"web/preco.ts": TS})
+    assert set(apply_answer.plan(made.session).files) == {"web/preco.ts"}
+    monkeypatch.setattr(apply_answer.console_ui, "agreed", lambda *_: False)
+    with pytest.raises(Cancelled):
+        made.session.execute("apply code 1 to web/preco.ts")
+    assert (tmp_path / "repo/web/preco.ts").read_text() == TS and made.session.applied_code is None
+
+
+def test_ambiguous_destination_needs_the_file(tmp_path, monkeypatch, capsys):
+    made = console(tmp_path, monkeypatch, answer="```ts\n" + ADD + "```", question="compare web/preco.ts e web/taxa.ts")
+    assert {"web/preco.ts", "web/taxa.ts"} <= set(made.session.chat.context.paths)
+    capsys.readouterr()
+    with i18n.using("en"):
+        made.session.execute("apply this")
+    assert "apply code 1 to" in " ".join(capsys.readouterr().out.split())
+    assert made.session.applied_code is None
+    made.session.execute("aplique o código 1 em web/taxa.ts")
+    assert (tmp_path / "repo/web/taxa.ts").read_text().endswith("\n\n" + ADD)
+    assert (tmp_path / "repo/web/preco.ts").read_text() == TS
+
+
+@pytest.mark.parametrize("path, before, code, owner", [
+    ("a.ts", TS, "dobro(n: number) { return n * 2; }", "Loja"),
+    ("a.js", "const k = 2;", "const dobro = n => n * k;", ""),
+    ("a.c", "#include <stdlib.h>\n", "int dobro(int n) { return n * 2; }", ""),
+    ("A.java", "class A {\n    int a() { return 1; }\n}\n", "int dobro(int n) { return n * 2; }", "A"),
+    ("a.go", "package a\n", "func (x *A) dobro(n int) int { return n * 2 }", "A"),
+    ("a.rs", "impl A {\n    fn a(&self) {}\n}\n", "impl A {\n    fn dobro(&self, n: i32) -> i32 { n * 2 }\n}", "A"),
+    ("a.php", "<?php\nclass A {\n    public function a() {}\n}\n", "public function dobro($n) { return $n * 2; }", "A"),
+    ("a.rb", "# Ruby\n", "def dobro(n)\n  n * 2\nend", ""),
+])
+def test_new_functions_keep_their_scope_and_final_newline(path, before, code, owner):
+    text, change = apply_answer.replaced(path, before, code, allow_insert=True)
+    assert [(d.owner, d.leaf) for d in question_focus.definitions(path, text) if d.leaf == "dobro"] == [(owner, "dobro")]
+    assert text.endswith("\n") == before.endswith("\n") and change.names == ("dobro",)
+
+
+def test_several_new_helpers_stay_in_answer_order_between_adjacent_replacements():
+    before = "function a() { return 1; }\nfunction b() { return 2; }\n"
+    code = "\n".join("function " + name + "() { return 3; }" for name in ("a", "x", "y", "b"))
+    changed, _ = apply_answer.replaced("x.js", before, code)
+    assert changed.replace("\n\n", "\n") == code + "\n"
+
+
+@pytest.mark.parametrize("text, code", [
+    (TS + "class B {\n  x() {}\n}\n", "dobro(n: number) { return n * 2; }"),
+    (TS, "class Unknown {\n  dobro() {}\n}"),
+    (TS, "function dobro() { return 2;"),
+    (TS, "function dobro() { /* ... */ }"),
+    (TS, ADD + ADD),
+    ("export const dobro = 3;\n", ADD),
+    (TS, "function dobro() {} function other() {}"),
+    ("function a() {} const keep = 2;\n", "function a() { return 1; }"),
+])
+def test_unclear_insertions_are_refused(text, code):
+    with pytest.raises(ValueError):
+        apply_answer.replaced("x.ts", text, code, allow_insert=True)
+
+
+def test_a_mismatched_language_is_never_appended(tmp_path, monkeypatch):
+    made = console(tmp_path, monkeypatch, answer="```java\nint dobro(int n) { return n * 2; }\n```")
+    assert not apply_answer.plan(made.session, 1, "web/preco.ts").files
+
+
+def test_an_open_fence_is_not_an_instruction_to_write(tmp_path, monkeypatch):
+    made = console(tmp_path, monkeypatch, answer=ANSWER[:-3])
+    assert not apply_answer.plan(made.session, 1, "web/preco.ts").files
+
+
+def test_deleting_a_function_after_the_commit_does_not_turn_replacement_into_insertion(tmp_path, monkeypatch):
+    made = console(tmp_path, monkeypatch)
+    target = tmp_path / "repo/web/preco.ts"
+    target.write_text(TS[TS.index("export class"):])
+    planned = apply_answer.plan(made.session)
+    assert not planned.files and "abater mudou" in planned.refused[0][1]
+
+
+def test_failing_undo_restores_all_changes_and_can_be_retried(tmp_path, monkeypatch):
+    made = console(tmp_path, monkeypatch, answer=ANSWER + "\n" + ANSWER.replace("preco.ts", "taxa.ts"),
+                   question="compare web/preco.ts e web/taxa.ts")
+    made.session.execute("aplique isso")
+    root, before, after = made.session.applied_code
+    assert len(after) == 2
+    write = apply_answer._replace
+    calls = 0
+
+    def fail_second(stream, contents):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            write(stream, b"partial")
+            raise OSError("interrupted")
+        write(stream, contents)
+
+    monkeypatch.setattr(apply_answer, "_replace", fail_second)
+    with pytest.raises(OSError):
+        made.session.execute("undo")
+    assert all((root / path).read_bytes() == data for path, data in after.items())
+    made.session.execute("undo")
+    assert all((root / path).read_bytes() == data for path, data in before.items())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires links")
+@pytest.mark.parametrize("link", ["symlink", "parent", "hardlink"])
+def test_a_link_swapped_after_the_preview_is_not_written(tmp_path, monkeypatch, link):
+    made = console(tmp_path, monkeypatch, answer=ANSWER)
+    root = tmp_path / "repo"
+    planned = apply_answer.plan(made.session)
+    assert planned.files
+    path = root / "web/preco.ts"
+    if link == "parent":
+        path.parent.rename(tmp_path / "outside")
+        path.parent.symlink_to(tmp_path / "outside", target_is_directory=True)
+    else:
+        path.rename(tmp_path / "other.ts")
+        (path.symlink_to if link == "symlink" else path.hardlink_to)(tmp_path / "other.ts")
+    with pytest.raises(ValueError):
+        apply_answer.write(made.session, root, planned)
+    assert path.read_text() == TS

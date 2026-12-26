@@ -102,9 +102,9 @@ def offer_to_apply(session: Session) -> None:
     if session.apply_offered or session.one_shot or "```" not in session.last_answer and "~~~" not in session.last_answer:
         return
     from . import apply_answer  # lazy: most answers have no code for a file of the project
-    if files := apply_answer.hint(session):
+    if hint := apply_answer.hint(session):
         session.apply_offered = True
-        emit(Line(f"  Para trocar a função em {files}, escreva aplique isso. O diff aparece antes.", "muted"))
+        emit(Line(f"  {hint}", "muted"))
 
 
 _MOST_TRANSCRIPT = 4 * 1024 * 1024  # characters of one window
