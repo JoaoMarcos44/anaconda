@@ -93,7 +93,7 @@ def test_explicitly_editable_files_must_not_be_protected_or_tests(focused_repo, 
 
 def test_focused_target_must_actually_be_read(focused_repo, monkeypatch):
     repo, profile = focused_repo
-    monkeypatch.setattr(implementation, "read_inventory", lambda *_args, **_kwargs: SimpleNamespace(files={}))
+    monkeypatch.setattr(snapshot, "read_inventory", lambda *_args, **_kwargs: SimpleNamespace(files={}))
     with pytest.raises(ValueError):
         implementation.prepare(repo, "pkg", profile, "Atualize", target_paths=("pkg/target.py",))
 
@@ -105,13 +105,13 @@ def test_focused_reads_share_one_budget(tmp_path, monkeypatch):
         "pkg/two.py": "VALUE = 1\n" + "#" * 40000,
         "pkg/dep.py": "def helper():\n    return 1\n" + "#" * 30000,
     }, "budget fixture")
-    real_read, observed = implementation.read_inventory, []
+    real_read, observed = snapshot.read_inventory, []
 
     def capture(index, paths, **kwargs):
         observed.extend(index.entries[path].size for path in paths)
         return real_read(index, paths, **kwargs)
 
-    monkeypatch.setattr(implementation, "read_inventory", capture)
+    monkeypatch.setattr(snapshot, "read_inventory", capture)
     result = implementation.prepare(repo, "pkg", tmp_path / "profile", "Atualize",
                                     target_paths=("pkg/one.py", "pkg/two.py"))
     assert result.targets == ("pkg/one.py", "pkg/two.py")

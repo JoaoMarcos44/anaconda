@@ -122,9 +122,11 @@ def test_the_file_that_blocks_a_patch_is_named(tmp_path, request_text, options, 
 
 
 @pytest.mark.parametrize("request_text", ["mude somar_tudo()", "corrija grande.py", "refatore somar_tudo"])
-def test_a_large_file_is_named_instead_of_sending_others(tmp_path, request_text):
+def test_a_large_file_goes_in_part_instead_of_others(tmp_path, request_text):
     files = {"src/grande.py": "def somar_tudo():\n    return 1\n" + "# filler\n" * 9_000} | {f"m{n}.py": f"def f{n}():\n    return {n}\n" + "# filler\n" * 900 for n in range(40)}
-    assert patch_error(tmp_path, files, request_text) == "src/grande.py passa de 48 KiB, o limite de um arquivo no patch. Escolha um arquivo menor ou divida este antes."
+    fixture_repository(tmp_path / "repo", files, "Pedido")
+    prepared = implementation.prepare(tmp_path / "repo", ".", tmp_path / "p", request_text, preview=True)
+    assert prepared.targets == ("src/grande.py",) and "def somar_tudo():" in prepared.prompt and prepared.bytes < 40_000
 
 
 # ------------------------------------------------------------------------------------------------------------------ a text search

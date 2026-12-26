@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from anaconda_harness import scope_lookup, snapshot
+from anaconda_harness import patch_sources, scope_lookup, snapshot
 from anaconda_harness.context_callers import _MAX_HOMONYMS
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
 from anaconda_harness.experiment_data import fixture_repository
@@ -474,18 +474,16 @@ def test_a_request_that_writes_a_name_or_a_file_carries_it(tmp_path, request_tex
 
 
 def test_a_file_whose_name_ends_like_the_cited_one_is_not_cited(tmp_path):
-    from anaconda_harness import implementation
     files = {f"a/m{n:02}.py": f"X = {n}\n" + "# x\n" * 900 for n in range(40)} | {"b.py": "Y = 1\n", "lib/ab.py": "Z = 1\n", "lib/b.py": "W = 1\n"}
     fixture_repository(tmp_path / "repo", files, "Pedido")
     index = snapshot.inventory(tmp_path / "repo", ".")
-    assert implementation._about(index, sorted(index.entries), "mude lib/ab.py")[:1] == ["lib/ab.py"]
-    assert "b.py" not in implementation._about(index, sorted(index.entries), "mude lib/ab.py")
-    assert implementation._about(index, sorted(index.entries), "mude b.py")[:2] == ["b.py", "lib/b.py"]
+    assert patch_sources.about(index, sorted(index.entries), "mude lib/ab.py")[:1] == ["lib/ab.py"]
+    assert "b.py" not in patch_sources.about(index, sorted(index.entries), "mude lib/ab.py")
+    assert patch_sources.about(index, sorted(index.entries), "mude b.py")[:2] == ["b.py", "lib/b.py"]
 
 
 @pytest.mark.parametrize("piece", ["a", "a.", "a/", "./", "\\", "a.py ", "`a` "])
 def test_long_requests_are_read_fast(tmp_path, piece):
-    from anaconda_harness import implementation
     started = time.monotonic()
-    implementation._WRITTEN_FILE.findall(piece * (60_000 // len(piece)))
+    patch_sources._WRITTEN_FILE.findall(piece * (60_000 // len(piece)))
     assert time.monotonic() - started < 2
