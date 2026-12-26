@@ -534,15 +534,17 @@ def _python_batch(chosen, deadline=None):
     return rows
 
 
-def _script_batch(chosen, root):
+def _script_batch(chosen, root, deadline):
     batch = _language("typescript_context").dependency_batch
+    limits = {} if deadline is None else {"deadline": deadline}
     grouped = _type_members(chosen)
     entries = [(path, source, *member) if member else (path, source, name)
                for (path, source, name), member in zip(chosen, grouped)]
-    rows = [found for found, _ in batch(entries, repo=root)]
+    rows = [found for found, _ in batch(entries, repo=root, **limits)]
     retry = [number for number, found in enumerate(rows) if not found and grouped[number]]
     if retry:
-        for number, (found, _) in zip(retry, batch([chosen[number] for number in retry], repo=root)):
+        _in_time(deadline)
+        for number, (found, _) in zip(retry, batch([chosen[number] for number in retry], repo=root, **limits)):
             rows[number] = found
     return rows
 
@@ -577,7 +579,7 @@ def dependency_batch(items, root, *, deadline=None):
         if language == "python":
             rows = _python_batch(chosen, deadline)
         elif language == "script":
-            rows = _script_batch(chosen, root)
+            rows = _script_batch(chosen, root, deadline)
         elif language == "java":
             rows = _java_batch(chosen, root)
         else:
@@ -592,23 +594,41 @@ def _unresolved(rows, unresolved):
     return tuple(Unresolved(*item) for item in unresolved) if rows else None
 
 
-def prepare_targets(path, source, names, root, deadline):
-    """Answer `unresolved_names` of several targets of one file with a single parser process.
-
-    When that process fails nothing is kept, and `unresolved_names` tries each target alone.
-    """
+def prepare_targets(path, source, names, root, deadline, *, have_imports=False):
+    """Resolve a file in one process. Split a failed batch once before isolating individual names."""
     cache = _CACHE.get()
-    pending = [name for name in dict.fromkeys(names) if cache is not None
-               and _cache_key("target", path, source, name) not in cache]
-    if len(pending) < 2 or _LANGUAGES.get(PurePosixPath(path).suffix.casefold()) != "script":
+    if cache is None or _LANGUAGES.get(PurePosixPath(path).suffix.casefold()) != "script":
         return
-    try:
-        found = _language("typescript_context").resolve_batch(
-            [(path, source, name) for name in pending], repo=root, deadline=deadline)
-    except (OSError, ProviderError, ValueError, RecursionError):
-        return
-    for name, (rows, unresolved) in zip(pending, found):
-        cache[_cache_key("target", path, source, name)] = _unresolved(rows, unresolved)
+    keys = {name: _cache_key("target", path, source, name) for name in dict.fromkeys(names)}
+    pending = [name for name, key in keys.items() if key not in cache]
+
+    def resolve(group, limit, *, split=False):
+        try:
+            found = _language("typescript_context").resolve_batch(
+                [(path, source, name) for name in group], repo=root, deadline=limit)
+        except (OSError, ProviderError, ValueError, RecursionError):
+            if len(group) == 1:
+                return
+            # If we already have imports to verify, reserve half the remaining
+            # time for reading and proving those definitions after a failure.
+            if split and have_imports:
+                now = time.monotonic()
+                limit = min(limit, now + (limit - now) / 2)
+            # Avoid one process per function when only the large request failed.
+            size = (len(group) + 1) // 2 if split and len(group) >= 4 else 1
+            for start in range(0, len(group), size):
+                if time.monotonic() >= limit:
+                    return
+                resolve(group[start:start + size], limit)
+            return
+        for name, (rows, unresolved) in zip(group, found):
+            cache[keys[name]] = _unresolved(rows, unresolved)
+
+    if pending:
+        resolve(pending, deadline, split=True)
+        # An unbounded lookup for an abandoned name would spend the time we just reserved.
+        for name in pending:
+            cache.setdefault(keys[name], None)
 
 
 def unresolved_names(path, source, name, root):

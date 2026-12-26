@@ -326,13 +326,13 @@ def resolve_batch(entries, *, repo=None, deadline=float("inf")):
     return [found.get(index, result) for index, result in enumerate(results)]
 
 
-def dependency_batch(entries, *, repo=None):
+def dependency_batch(entries, *, repo=None, deadline=float("inf")):
     """`resolve_batch` for optional context: a failure leaves every target as `({}, ())`."""
     from .review import ProviderError
 
     entries = list(entries)
     try:
-        return resolve_batch(entries, repo=repo)
+        return resolve_batch(entries, repo=repo, deadline=deadline)
     except (OSError, ProviderError, ValueError, RecursionError):
         return [({}, ())] * len(entries)
 

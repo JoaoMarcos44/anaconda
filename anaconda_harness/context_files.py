@@ -132,7 +132,7 @@ def _file_unresolved(path, source, root, deadline):
     if path.casefold().endswith(_DEFINITION_SCRIPTS):
         names = [definition.name for definition in question_focus.definitions(path, source)[:_WHOLE_DEFINITIONS]]
         _check_deadline(deadline)
-        cross_file.prepare_targets(path, source, names, root, deadline)
+        cross_file.prepare_targets(path, source, names, root, deadline, have_imports=bool(found))
         for name in names:
             _check_deadline(deadline)
             found.extend(cross_file.unresolved_names(path, source, name, root) or ())
