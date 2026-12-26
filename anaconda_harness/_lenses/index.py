@@ -103,10 +103,9 @@ class _Index:
         is logged as non-reproducible). Whole-project facts are then reported as unknown (no suppression)."""
         if self.spent > self.work:
             return True
-        if time.monotonic() > self.limit:
+        if time.monotonic() >= self.limit:
             if not self.timed_out:
-                _LOG_LENSES.warning("lens selection hit the %.0f s wall-clock cap: result is not reproducible",
-                                    TIME_BUDGET_SECONDS)
+                _LOG_LENSES.warning("Lens selection reached its deadline and may not be reproducible.")
             self.timed_out = True
             return True
         return False
