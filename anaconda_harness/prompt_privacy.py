@@ -339,6 +339,12 @@ def without_private(text: str) -> str:
         raise SensitivePrompt()
     visible.append(text[start:])
     question = "".join(visible).strip()
+    # Windows getpass reads UTF-16 code units. Combine only the visible text before checking its labels.
+    if not question.isascii() and re.search(r"[\ud800-\udfff]", question):
+        try:
+            question = question.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+        except UnicodeDecodeError:
+            raise ValueError("O prompt contém texto UTF-8 inválido.") from None
     if not question.replace(MASK, "").strip():
         raise ValueError("Digite uma pergunta.")
     check(question)

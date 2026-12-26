@@ -212,6 +212,36 @@ def test_private_prompt_discards_pending_commands_before_and_after_hidden_input(
         assert not during
 
 
+def test_private_windows_keys_form_whole_characters_only_outside_the_markers(tmp_path, fake_terminal, capsys):
+    hidden, send, confirm = fake_terminal
+    marker = uuid4().hex
+    hidden.return_value = f"Como usar \ud83d\udd12 para \ud840\udc03 em [privado]\ud83d{marker}[/privado]?"
+    state = terminal.Session(data_dir=tmp_path)
+    state.execute("/privado")
+    confirm.assert_called_once()
+    wire = send.call_args.args[0]
+    assert json.loads(wire.splitlines()[-1]) == {"role": "user", "content": "Como usar 🔒 para 𠀃 em <redacted>?"}
+    captured = capsys.readouterr()
+    assert marker not in wire + captured.out + captured.err
+    assert not state.last_answer and not state.transcript and not state.chat.history
+
+
+@pytest.mark.parametrize("text", ["Como usar \ud83d {}?", "Como usar \udc03 {}?", "\ud835\udde6enha={}"])
+def test_incomplete_character_or_reassembled_credential_stops_before_consent(tmp_path, fake_terminal, capsys, text):
+    hidden, send, confirm = fake_terminal
+    marker = uuid4().hex
+    hidden.return_value = text.format(marker)
+    state = terminal.Session(data_dir=tmp_path)
+    with pytest.raises(ValueError) as error:
+        state.execute("/private")
+    confirm.assert_not_called()
+    send.assert_not_called()
+    captured = capsys.readouterr()
+    assert marker not in str(error.value) + captured.out + captured.err
+    assert not state.chat.history and not state.last_answer and not state.transcript
+    assert not list(tmp_path.iterdir())
+
+
 def test_redaction_is_before_encoding_or_a_prompt_budget():
     s = "múltiplo" * 50_000
     assert prompt_privacy.without_private("x[private]" + s + "[/private] e [PRIVADO]ok[/PRIVADO]") == "x<redacted> e <redacted>"
