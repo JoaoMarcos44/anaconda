@@ -17,7 +17,7 @@ from .snapshot import SECRET_NAME_SKIP
 from .static_rules import RULES
 from .theme import Field, Item, Line, Meter, Note, Spans, Title, emit
 
-from .terminal_views import _amount, _blocked_excerpt, _cli, _count, _fields, _heading, _next_excerpt, _none, _path_label, _rich, _scope_field, _yes
+from .terminal_views import _amount, _cli, _count, _excerpt_notes, _fields, _heading, _none, _path_label, _rich, _scope_field, _yes
 
 # Omission reasons recorded by the snapshot and the analysis (keys stay in the JSON; people read these).
 _SKIP_REASONS = {
@@ -196,22 +196,6 @@ def _omissions(skipped: dict) -> Field:
         return Field("Omissões", ", ".join(f"{_skip_label(reason)}: {_safe(count)}" for reason, count in skipped.items()),
                      tone="warn")
     return Field("Omissões", "nenhuma registrada", tone="muted")
-
-
-def _excerpt_notes(result, one_shot=False):
-    if result.get("excerpt_blocked"):
-        return _blocked_excerpt(result, one_shot)
-    if part := result.get("source_excerpt"):
-        first, last, total = (part[key] for key in ("first_line", "last_line", "total_lines"))
-        notes = [Note(f"Partial review of lines {first}–{last} of {total}.", "warn")]
-        if last < total:
-            notes.append(Line(_next_excerpt(result, last + 1, one_shot), "muted"))
-        return notes
-    if result.get("skipped", {}).get("file_size"):
-        return [Line(_cli("Use /scope FILE and /plan to preview an excerpt of a file up to 768 KiB.", one_shot), "muted")]
-    if result.get("skipped", {}).get("prompt_budget") and not result.get("selected"):
-        return [Note("No complete source fits. Check the prompt budget or select a shorter line.", "warn")]
-    return []
 
 
 def _show_plan(result: dict, one_shot: bool = False) -> None:
@@ -396,7 +380,7 @@ def _forensic_blocks(result: dict, *, brief: bool = False, one_shot: bool = Fals
     return blocks
 
 
-def _report_blocks(result: dict, one_shot: bool = False) -> list:
+def _report_blocks(result: dict, one_shot: bool = False, *, can_continue: bool = True) -> list:
     """Rich /relatorio: a summary on top, then compact findings (the full Markdown is for /exportar)."""
     findings = result.get("findings") or []
     coverage = result.get("coverage")
@@ -414,7 +398,7 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
              ("Escopo", (("", tr_field("Escopo", ".")[1] if result.get("scope") == "." else _path_label(result.get("scope"))),)),
              ("Método", (("", tr(_method(result))),))]
     blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows, fit=("Repositório",))]
-    blocks += _excerpt_notes(result, one_shot)
+    blocks += _excerpt_notes(result, one_shot, can_continue=can_continue)
     blocks += _batch_lines(coverage)
     if partial:
         blocks.append(Line("A revisão leu só uma parte do escopo. Repita a auditoria para ler o próximo lote: o que já foi enviado fica para o fim.", "muted"))
@@ -432,9 +416,9 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
     return blocks
 
 
-def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
+def _show_report(result: dict, data_dir: Path, one_shot: bool = False, *, can_continue: bool = True) -> None:
     if _rich():
-        emit(*_report_blocks(result, one_shot))
+        emit(*_report_blocks(result, one_shot, can_continue=can_continue))
         labels = classes_by_finding(data_dir, [f["finding_id"] for f in result.get("findings", [])])
         if labels:
             emit(Title("Classes de falha", level=2),

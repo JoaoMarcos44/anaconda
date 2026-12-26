@@ -546,6 +546,12 @@ def numbered_choice[T](items: tuple[T, ...], number: str) -> T | None:
     return items[index] if index < len(items) else None
 
 
+def _review_range(name: str, value: str) -> bool:
+    """A line option distinguishes a local review command from a sentence such as “plan a trip”."""
+    return (name in {"/plano", "/privacidade", "/auditar"} and value.startswith("--")
+            and bool(re.search(r"(?<!\S)--(?:from-line|da-linha)(?=[=\s]|$)", value)))
+
+
 def parse_command(line: str) -> tuple[str, str] | None:
     """Reserve command syntax locally. Free text can still be sent with /perguntar."""
     parts = line.strip().split(maxsplit=1)
@@ -580,9 +586,16 @@ def parse_command(line: str) -> tuple[str, str] | None:
         verb = "esforco" if _bare(parts[0]) == "/esforço" else parts[0]
         if not verb.isascii() or _reads_as_sentence(verb, value):
             return None  # "histórico de vendas" and "testar a função soma" are questions.
-    if name == "/anaconda" and value.casefold().split() in (["update"], ["update", "main"]):
-        # A pasted shell command is local. Questions about the command stay questions.
-        return "/update", " ".join(value.casefold().split()[1:])
+    if _review_range(name, value):
+        return name, value
+    if name == "/anaconda" and value:
+        verb, *args = value.split(maxsplit=1)
+        if args and _review_range(command_name(verb.removeprefix("--")), args[0]):
+            # The shell hint can specify a different file. Never apply it to the active scope.
+            raise ValueError("Run this review command in your shell. Nothing was sent.")
+        if value.casefold().split() in (["update"], ["update", "main"]):
+            # A pasted shell command is local. Questions about the command stay questions.
+            return "/update", " ".join(value.casefold().split()[1:])
     if _bare(parts[0]) == "/modelos" and value and value.split(maxsplit=1)[0].isalpha():
         return None  # "modelos disponíveis" stays a question. An explicit /modelos stays local.
     if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:

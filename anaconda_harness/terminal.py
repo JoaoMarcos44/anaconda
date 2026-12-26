@@ -43,7 +43,7 @@ from .terminal_reports import (
     _CONTEXT_BEFORE, _TAB, _analysis_blocks, _batch_lines, _closing, _forensic_blocks, _nothing_analyzed, _numbered_fragments,
     _privacy_reason as _privacy_reason, _program, _screen_markdown as _screen_markdown,
     _screen_report as _screen_report, _search_fragments as _search_fragments, _show_index, _show_plan,
-    _batch_hint, _show_policy, _show_privacy, _show_report, _skipped_notes, code_fragments as code_fragments,
+    _batch_hint, _show_policy, _show_privacy, _skipped_notes, code_fragments as code_fragments,
 )
 from .terminal_views import (
     _CANCELLED, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NOTHING_FOUND, _NOTHING_SENT, _plan_hints,
@@ -441,7 +441,7 @@ class Session:
             with motion.Waiting(f"Reviewing with {self.provider}"):
                 result = self.repository_action("audit", **settings, expected_selection=preview["selection_id"])
             self.audit_id = result.get("audit_id")
-            _show_report(result, self.data_dir, self.one_shot)
+            terminal_dispatch.show_report(self, result)
             return None if result.get("findings") else "clean"
 
     def _plan_secrets(self, settings: dict) -> bool:

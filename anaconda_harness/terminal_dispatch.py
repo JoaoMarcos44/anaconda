@@ -384,6 +384,17 @@ def _resume(session: Session):
         emit(Note("O HEAD mudou desde o checkpoint. A próxima leitura usará o commit atual.", "warn"))
 
 
+def show_report(session: Session, report: dict) -> None:
+    """A report may be reopened under a new scope or arrive after a switch of commits."""
+    can_continue = True
+    if _rich() and (part := report.get("source_excerpt")) and part["last_line"] < part["total_lines"]:
+        try:
+            can_continue = session.scope == report["scope"] and repository_revision(session.repo)[1] == report["commit"]
+        except (OSError, ValueError):
+            can_continue = False  # The saved evidence is still readable without a current commit.
+    _show_report(report, session.data_dir, session.one_shot, can_continue=can_continue)
+
+
 def _english_name(command: str) -> str:
     return next(key for key in ENGLISH_HELP if command_name(key) == command)
 
@@ -650,7 +661,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         _show_benchmark(benchmark(Path(arg)) if arg else benchmark_cases())
     elif command == "/relatorio":
         report = repository_report(session.data_dir, repository_root(session.repo), arg, directory=session.repo)
-        _show_report(report, session.data_dir, session.one_shot)
+        show_report(session, report)
         session.audit_id = arg
     else:
         session.inspect_saved(command, arg)

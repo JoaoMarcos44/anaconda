@@ -151,6 +151,25 @@ def _plan_hints(provider: str, first: int | None, allowed: bool) -> list[Line]:
     return [check, Line(f"Request a review with /audit --from-line={first}.", "muted")]
 
 
+def _excerpt_notes(result: dict, one_shot: bool = False, *, can_continue: bool = True) -> list:
+    if result.get("excerpt_blocked"):
+        return _blocked_excerpt(result, one_shot)
+    if part := result.get("source_excerpt"):
+        first, last, total = (part[key] for key in ("first_line", "last_line", "total_lines"))
+        notes = [Note(f"Partial review of lines {first}–{last} of {total}.", "warn")]
+        if last < total:
+            if can_continue:
+                notes.append(_next_excerpt(result, last + 1, one_shot))
+            else:
+                notes.append(Note("Check that the selected file and commit match this report before continuing.", "warn"))
+        return notes
+    if result.get("skipped", {}).get("file_size"):
+        return [Line(_cli("Use /scope FILE and /plan to preview an excerpt of a file up to 768 KiB.", one_shot), "muted")]
+    if result.get("skipped", {}).get("prompt_budget") and not result.get("selected"):
+        return [Note("No complete source fits. Check the prompt budget or select a shorter line.", "warn")]
+    return []
+
+
 def _blocked_excerpt(result: dict, one_shot: bool) -> list:
     part = result["excerpt_blocked"]
     first, following = part["first_line"], part["next_line"]
@@ -164,18 +183,19 @@ def _blocked_excerpt(result: dict, one_shot: bool) -> list:
         reason = f"All lines from line {first} to the end are blank."
     notes = [Note(reason, "warn")]
     if following:
-        notes.append(Line(_next_excerpt(result, following, one_shot), "muted"))
+        notes.append(_next_excerpt(result, following, one_shot))
     return notes
 
 
-def _next_excerpt(result: dict, start: int, one_shot: bool) -> str:
+def _next_excerpt(result: dict, start: int, one_shot: bool) -> Line:
     """Shell invocations have no memory of the selected scope. Only quote ordinary path characters."""
     if not one_shot:
-        return f"Preview the next excerpt with /plan --from-line={start}."
+        return Line(f"Preview the next excerpt with /plan --from-line={start}.", "muted")
     path = result.get("scope") or ""
     if (re.fullmatch(r"[\w./ -]{1,300}", path) and " /" not in path and path != "." and _path_label(path) == path):
-        return f'With the same repository and options, run anaconda plan --from-line={start} --scope="{path}".'
-    return f"Keep --scope and the other options when running anaconda plan --from-line={start}."
+        message = tr(f'With the same repository and options, run anaconda plan --from-line={start} --scope="{{}}".')
+        return Line(message.format(path), "muted", data=True)
+    return Line(f"Keep --scope and the other options when running anaconda plan --from-line={start}.", "muted")
 
 
 _HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe, /ajuda investigação para comandos de casos e "
