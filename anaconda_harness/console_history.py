@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.clipboard import DynamicClipboard, InMemoryClipboard
@@ -137,3 +138,51 @@ class ProtectedSession(PromptSession[str]):
         self.app.emacs_state.macro = None
         buffer.history = DummyHistory() if mask else self.history
         buffer.reset(document=buffer.document)  # forget undo and redo for the previous text
+
+
+class MenuGuard:
+    """Check an open Git menu before a key can edit, accept or save its current selection."""
+
+    def __init__(self, stale_paths: Callable[[], bool]):
+        self.stale_paths = stale_paths
+        self.cancelled = self.selected = False
+
+    def watch(self, session: ProtectedSession) -> None:
+        buffer = session.default_buffer
+        rendered = None
+
+        def check(_):
+            if (state := buffer.complete_state) and self.stale_paths():
+                self.cancelled, self.selected = True, state.complete_index is not None
+                buffer.cancel_completion()
+                # Earlier choices can still be restored with Undo. A full reset
+                # also drops loaded history before a queued Up can use it.
+                undo, redo = getattr(buffer, "_undo_stack", None), getattr(buffer, "_redo_stack", None)
+                if undo is None or redo is None:
+                    buffer.reset(document=state.original_document)
+                else:
+                    undo.clear()
+                    redo.clear()
+
+        def before_render(app):
+            nonlocal rendered
+            # Check once before publishing a new menu, never on animation frames.
+            if not app.is_done and buffer.complete_state is not rendered:
+                check(app)
+                rendered = buffer.complete_state
+
+        def after_key(_):
+            self.cancelled = self.selected = False
+
+        def ignore(event):
+            # This key targeted the old menu. Do not navigate history or submit the prefix.
+            pass
+
+        for key in ("s-tab", "up", "down", "c-n", "c-p"):
+            session.key_bindings.add(key, filter=Condition(lambda: self.cancelled))(ignore)
+        for key in ("left", "right", "enter"):
+            session.key_bindings.add(key, filter=Condition(lambda: self.selected))(ignore)
+        session.app.on_reset += after_key
+        session.app.before_render += before_render
+        session.app.key_processor.before_key_press += check
+        session.app.key_processor.after_key_press += after_key

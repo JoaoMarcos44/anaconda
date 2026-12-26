@@ -12,7 +12,7 @@ from itertools import islice
 
 from prompt_toolkit.application.current import get_app_session
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion, ConditionalCompleter
-from prompt_toolkit.filters import Condition, completion_is_selected, has_completions, is_done, to_filter
+from prompt_toolkit.filters import Condition, is_done, to_filter
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings
@@ -36,7 +36,7 @@ from .console_hints import (bar, basename, choice_toolbar, cut_right, developmen
 from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage, word
 from .languages import LANGUAGES, language_for
 from .model_ui import model_by_number
-from .console_history import CommandHistory, ProtectedSession
+from .console_history import CommandHistory, MenuGuard, ProtectedSession
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -407,28 +407,17 @@ def _field_separator(event) -> bool:
     return False
 
 
-def _console_bindings(ctrl_c: _CtrlC, completer: _ConsoleCompleter | None = None) -> KeyBindings:
+def _console_bindings(ctrl_c: _CtrlC, menu: MenuGuard | None = None) -> KeyBindings:
     bindings = KeyBindings()
-
-    if completer is not None:
-        stale = has_completions & Condition(completer.stale_paths)
-
-        def cancel_stale(event):
-            event.current_buffer.cancel_completion()
-
-        for key in ("s-tab", "up", "down"):
-            bindings.add(key, filter=stale)(cancel_stale)
-        for key in ("left", "right", "enter"):
-            bindings.add(key, filter=completion_is_selected & stale)(cancel_stale)
 
     @bindings.add("tab")
     def _(event):
         # A path like token_parser.py must never turn "token<Tab>value" into a single word.
-        if _field_separator(event):
+        if _field_separator(event) or menu is not None and menu.cancelled:
             return
         buffer = event.current_buffer
         if buffer.complete_state:
-            if completer is not None and completer.stale_paths():
+            if menu is not None and menu.stale_paths():
                 buffer.cancel_completion()
             else:
                 buffer.complete_next()
@@ -478,6 +467,7 @@ class _ConsoleUI:
         self._start_editor(input, CommandHistory())
 
     def _start_editor(self, source, history) -> None:
+        menu = MenuGuard(self._completer.stale_paths)
         self._session = ProtectedSession(
             message=self._message,
             completer=ConditionalCompleter(self._completer, Condition(lambda: not self._session.masked)),
@@ -489,10 +479,11 @@ class _ConsoleUI:
             placeholder=self._placeholder,
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
-            key_bindings=_console_bindings(self._ctrl_c, self._completer),
+            key_bindings=_console_bindings(self._ctrl_c, menu),
             input=source,
             output=self._output,
         )
+        menu.watch(self._session)
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         self._session.app.layout.current_window.dont_extend_height = to_filter(True)
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
