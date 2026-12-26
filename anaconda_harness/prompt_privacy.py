@@ -52,7 +52,8 @@ _URL_LOGIN = re.compile(r"://[^/\s?#@]+@")
 _NUMBERS = re.compile(
     r"(?<!\w)(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}|\d{3}-\d{2}-\d{4}|"
     r"\d{11}|(?!([0-9])\1{12})(?:\d[ -]?){12,18}\d|\+?\d{1,3}[ .-]?\(\d{2,3}\)[ .-]?\d{4,5}[ .-]?\d{4}|"
-    r"\(\d{2,3}\)\s?\d{4,5}[ .-]?\d{4})(?!\w)")
+    r"\(\d{2,3}\)\s?\d{4,5}[ .-]?\d{4}|(?:\+55[ .-]?)?\d{2} \d{4,5}-\d{4}|\d{3}-\d{3}-\d{4})(?!\w)")
+_LOCATION = re.compile(r"\.([a-zA-Z0-9]{1,16}):$")
 _FORMAT = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 _PRIVATE = re.compile(r"\[\s*(?:/\s*)?(?:privado|private)\b", re.I)
 _PRIVATE_ARGS = re.compile(r"^\s*/(?:private|privado)(?:\s+|=)\S", re.I)
@@ -82,6 +83,20 @@ def _contact(text: str) -> bool:
     return False
 
 
+def _personal_number(text: str) -> bool:
+    for match in _NUMBERS.finditer(text):
+        start = match.start()
+        if match[0].isdecimal():
+            # A source reference or a decimal fraction is not an isolated identifier.
+            if start >= 2 and text[start - 1] == "." and text[start - 2].isdecimal():
+                continue
+            suffix = _LOCATION.search(text, max(0, start - 18), start)
+            if suffix and language_for("file." + suffix[1]):
+                continue
+        return True
+    return False
+
+
 def sensitive(text: str) -> bool:
     """Check one message, before processing, retaining, or forwarding it. Never cache inputs."""
     if not text:
@@ -93,7 +108,7 @@ def sensitive(text: str) -> bool:
     return bool(
         _PRIVATE.search(text) or _PRIVATE_ARGS.match(text) or privacy.credential_format(text)
         or "@" in text and _contact(text)
-        or _NUMBERS.search(text) or _contains_value(text)
+        or _personal_number(text) or _contains_value(text)
     )
 
 

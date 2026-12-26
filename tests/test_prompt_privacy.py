@@ -57,7 +57,7 @@ def test_unknown_values_are_never_in_diagnostics(pattern, marker):
 @pytest.mark.parametrize("text", [
     "senha=123", "password='test'", "password=0000", "AUTHORIZATION: Basic abc", "cpf 000.000.000-00",
     "00.000.000/0000-00", "meu cartão é 4111 1111 1111 1111", "nome 4111111111111111", "123-45-6789",
-    "telefone (11) 90000-0000", "ghp_" + "x" * 32, "sk-" + "x" * 23, "token=<redacted>suffix",
+    "telefone (11) 90000-0000", "11 90000-0000", "555-000-0000", "ghp_" + "x" * 32, "sk-" + "x" * 23, "token=<redacted>suffix",
 ])
 def test_an_example_or_a_short_value_can_still_be_sensitive(text):
     assert prompt_privacy.sensitive(text)
@@ -69,7 +69,7 @@ def test_an_example_or_a_short_value_can_still_be_sensitive(text):
     "Corrija forgotPassword() em src/auth.py", 'Compare "src/total@abril.py" e total.py.',
     "/budget tokens how many tokens?", "max_tokens=12345", "--budget-tokens 32000",
     "Como configurar password=<redacted>?", "O que quer dizer CPF?", "/private", "/privado",
-    "/search callers:soma@a.py", "senha e token são iguais?", "Authorization: Bearer <redacted>",
+    "/read src/shop.py:9223372036854775808", "0.0018749999999999997", "/search callers:soma@a.py", "senha e token são iguais?", "Authorization: Bearer <redacted>",
     "How can I use Bearer tokens?", "minha senha é <redacted>?",
     "Quais comandos ficam no histórico?", "/privacy --from-line=777", "Como atualizar de 1.4.0 para 1.5.0?",
 ])
