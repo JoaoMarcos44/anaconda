@@ -143,8 +143,10 @@ def _usage(reply, usage, source):
         counts = {dst: usage[src] for src, dst in _TOKEN_FIELDS.items()
                   if type(usage.get(src)) is int and usage[src] >= 0}
         if counts:
-            reply.usage = counts
-            reply.execution["usage_source"] = source
+            # These are snapshots of a single turn. Keep omitted counters, but never add a repeated one.
+            previous = reply.usage or {}
+            reply.usage = previous | counts
+            reply.execution["usage_source"] = "assistant_message" if previous.keys() - counts.keys() else source
 
 
 def _result(event, reply, requested):

@@ -171,6 +171,14 @@ def _read_events(stream, reply):
         kind = event.get("type")
         if not isinstance(kind, str):
             raise ProviderError("invalid_response", "Evento sem tipo textual do Codex.")
+        if kind in ("turn.completed", "turn.failed"):
+            # A terminal failure can still report usage. Preserve aggregates as lower bounds for RSI.
+            counters = event.get("usage")
+            if isinstance(counters, dict):
+                reply.usage = {key: counters[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens",
+                                                              "cache_write_input_tokens", "reasoning_output_tokens",
+                                                              "total_input_tokens", "total_tokens")
+                               if type(counters.get(key)) is int and counters[key] >= 0} or None
         if failure is not None and kind.startswith("item."):
             motion.reconnecting("Codex")
         if kind == "thread.started":
@@ -193,11 +201,6 @@ def _read_events(stream, reply):
                 raise ProviderError("unexpected_output", "O Codex registrou uma ação fora da revisão textual.")
         elif kind == "turn.completed":
             completed = True
-            counters = event.get("usage")
-            if isinstance(counters, dict):
-                reply.usage = {key: counters[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens",
-                                                              "cache_write_input_tokens", "reasoning_output_tokens")
-                               if type(counters.get(key)) is int and counters[key] >= 0} or None
         elif kind != "turn.started":
             raise ProviderError("invalid_response", "Evento fora do protocolo documentado de codex exec.")
     if failure is not None and not completed:

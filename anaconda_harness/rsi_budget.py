@@ -68,7 +68,9 @@ def spending(reply, provider: str, usd_per_mtok: float, *,
     """Keep complete counts exact. Only completed calls supply estimates for missing counters."""
     usage = getattr(reply, "usage", None)
     valid = {k: v for k, v in usage.items() if _count(v)} if isinstance(usage, dict) else {}
-    total = token_counts(valid, provider)[TOTAL]
+    execution = getattr(reply, "execution", None)
+    partial = isinstance(execution, dict) and execution.get("usage_source") == "assistant_message"
+    total = None if partial else token_counts(valid, provider)[TOTAL]
     # Included counters set lower bounds even when the provider omits or understates the enclosing total.
     if provider in ("claude-code", "claude-code-cli"):
         inputs = sum(valid.get(field, 0) for field in (INPUT, CACHE_READ, CACHE_CREATION))
@@ -79,7 +81,6 @@ def spending(reply, provider: str, usd_per_mtok: float, *,
     if total is None:
         inputs, outputs = max(estimated_input, inputs), max(max_output, outputs)
     tokens = max(inputs + outputs, valid.get(TOTAL, 0))
-    execution = getattr(reply, "execution", None)
     receipt = execution.get(ESTIMATED_COST) if isinstance(execution, dict) else None
     if _amount(receipt):
         return tokens, float(receipt), "recibo"

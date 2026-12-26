@@ -155,6 +155,8 @@ Se a soma do gasto com a reserva ultrapassar um dos tetos, o terminal mostra a r
 
 Com contadores completos, o ANACONDA usa os tokens informados, inclusive quando o total é zero. O Claude Code informa separadamente a leitura e a gravação de cache. O Codex já inclui a leitura na entrada. Em respostas concluídas com contadores incompletos, o ANACONDA usa o maior valor entre a estimativa e o consumo conhecido em cada parte, entrada e saída. Por exemplo, com previsão de 20 tokens de entrada e 10 de saída, um recibo que informa apenas 250 de entrada leva a uma estimativa de 260 tokens.
 
+No Claude Code, quando o resultado omite um contador já recebido em uma mensagem parcial, o RSI preserva esse valor e trata a medição como incompleta. Um contador repetido entra uma só vez. No Codex, os totais de entrada e de tokens informados no evento final também servem como limites inferiores do consumo, mesmo em caso de falha.
+
 Se o cliente falhar ou a geração for interrompida, a entrada `abortado` soma aos ciclos anteriores apenas os tokens já informados pelo cliente. O custo vem do recibo, quando disponível, ou da tarifa aplicada aos tokens conhecidos. Sem recibo nem contadores, o diário mantém o total anterior. Esse total pode ficar abaixo da cobrança efetiva do provedor.
 
 O prazo começa na confirmação inicial. A preparação, a avaliação da base, o pedido ao provedor, a revisão do diff e os testes compartilham esse tempo. A suíte e o avaliador recebem o menor valor entre seus limites individuais e o tempo restante. O terminal deixa você terminar a resposta à revisão. Se o prazo já passou, a aprovação não inicia os testes. A limpeza das cópias de trabalho e a gravação do diário ainda podem levar alguns segundos.
