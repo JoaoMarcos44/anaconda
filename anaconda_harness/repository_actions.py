@@ -513,3 +513,4 @@ def verify(answer: dict, files: dict[str, str]) -> None:
             if location in seen:
                 raise ValueError("Referência duplicada.")
             seen.add(location)
+    review_answer.check_privacy(answer)

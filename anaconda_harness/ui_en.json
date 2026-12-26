@@ -154,6 +154,7 @@
  "A variável {} deste terminal desvia o Claude Code da sua assinatura pessoal. Nada foi enviado. Feche o ANACONDA, rode {} e abra de novo. Se você quer usar uma chave ou conta comercial, defina ANACONDA_CLAUDE_AUTH_MODE=client.": "The variable {0} of this terminal takes Claude Code away from your personal subscription. Nothing was sent. Close ANACONDA, run {1} and open it again. If you want to use a key or a commercial account, set ANACONDA_CLAUDE_AUTH_MODE=client.",
  "A verificação de privacidade achou um possível segredo em {}, então o arquivo não vai para o modelo. Troque o valor por uma variável de ambiente ou escolha outro arquivo com --alvo.": "The privacy check found a possible secret in {0}, so the file does not go to the model. Replace the value with an environment variable or choose another file with --target.",
  "A verificação de privacidade bloqueou a proposta.": "The privacy check blocked the proposal.",
+ "A verificação de privacidade bloqueou o relatório.": "The privacy check blocked the report.",
  "A verificação de privacidade bloqueou o envio do diff anterior.": "The privacy check blocked sending the previous diff.",
  "A versão do corpus difere da referência instalada.": "The corpus version differs from the installed reference.",
  "A última alteração foi feita em outro repositório. Volte a ele para desfazer.": "The last change belongs to a different repository. Return to it to undo the change.",

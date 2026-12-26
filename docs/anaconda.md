@@ -661,6 +661,8 @@ A proteção automática vale também para perguntas comuns, prévias, pedidos d
 
 Ao receber uma proposta de código, o harness verifica a justificativa, os riscos, os nomes de arquivos e o diff antes de mostrar ou salvar a proposta. Se detectar dados sensíveis, registra a rejeição sem incluir esses textos. A leitura de uma variável como `os.environ["API_KEY"]` continua permitida. Antes de exibir, copiar, corrigir ou aplicar um diff salvo, o programa repete a verificação com as regras atuais, sem alterar o registro anterior.
 
+Na revisão formal, o programa também verifica os textos do relatório, incluindo as citações. Se detectar dados sensíveis, recusa o relatório e registra apenas a tentativa com as métricas disponíveis. O identificador de modelo informado pelo cliente passa pela mesma verificação que o identificador pedido.
+
 O filtro pode deixar passar um valor sem formato conhecido ou sinalizar um exemplo inocente. Prefira omitir dados reais desde o início. A linha de comando, o histórico do shell, gravações da tela, a área de transferência e os registros do provedor têm controles próprios. O recurso não apaga arquivos anteriores nem garante limpeza física da memória. Se uma credencial real já tiver sido exposta, revogue ou substitua a credencial.
 
 ### Verificação de fontes
