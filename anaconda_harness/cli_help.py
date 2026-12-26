@@ -16,7 +16,7 @@ import textwrap
 
 from . import prompt_privacy, theme
 from .display import safe_text
-from .i18n import tr, usage as tr_usage, word
+from .i18n import language, tr, usage as tr_usage, word
 
 HELP_POSITION_MAX = 32  # wide help: the description column of argparse
 HELP_POSITION_MIN = 18  # narrow help: never squeeze the description column below this
@@ -66,6 +66,22 @@ def hint_parts(suggestion: str) -> tuple[tuple[str, str], ...]:
         return (("", "Did you mean "), ("accent", suggestion), ("", "?  Use "), ("accent", HELP_COMMAND),
                 ("", "."))
     return ("", "Use "), ("accent", HELP_COMMAND), ("", " to see the options.")
+
+
+_QUOTED_VALUE = re.compile(r"""argument [^"']*+("(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+')""")
+
+
+def _argument_error(source: str) -> str:
+    """Translate the argparse message without treating a quoted value as part of its template."""
+    if language() != "pt":
+        return source
+    prefix = "unrecognized arguments: "
+    if source.startswith(prefix):
+        return tr(prefix) + source[len(prefix):]
+    if match := _QUOTED_VALUE.match(source):
+        # safe_text has escaped any actual NUL before this point.
+        return tr(source.replace(match[1], "\0", 1)).replace("\0", match[1])
+    return tr(source)
 
 
 class _Formatter(argparse.HelpFormatter):
@@ -172,7 +188,8 @@ class Parser(argparse.ArgumentParser):
         # argparse may quote the original value even when it never reaches the command.
         source = safe_text(message)
         # Hints come only from the parser's own option names, never from the supplied value.
-        message = tr(prompt_privacy.BLOCKED if self.hide_arguments or prompt_privacy.sensitive(message) else source)
+        blocked = self.hide_arguments or message == prompt_privacy.BLOCKED or prompt_privacy.sensitive(message)
+        message = tr(prompt_privacy.BLOCKED) if blocked else _argument_error(source)
         options = [s for action in self._actions for s in action.option_strings]
         if source.startswith("argument --skill:"):
             hint = (("", "Use "), ("accent", "anaconda skill"), ("", " to see the available review focuses."))
@@ -180,11 +197,13 @@ class Parser(argparse.ArgumentParser):
             hint = hint_parts(_suggestion(source, options))
         hint = tuple((style, tr(text)) for style, text in hint)
         if theme.mode(sys.stderr).rich:
-            theme.emit(theme.Note(message, kind="error"), theme.Spans((("", "  "), *hint), hang=2),
+            theme.emit(theme.Note(message, kind="error", data=True), theme.Spans((("", "  "), *hint), hang=2),
                        stream=sys.stderr)
         else:
             print(f"{self.prog}: {word('error')}: {message}", file=sys.stderr)
             print("".join(text for _, text in hint), file=sys.stderr)
+        if blocked:
+            theme.emit(theme.Line("For hidden input, run anaconda private without arguments. /clear is a console command."), stream=sys.stderr)
         self.exit(2)
 
 

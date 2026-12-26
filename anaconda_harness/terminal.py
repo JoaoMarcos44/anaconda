@@ -452,8 +452,9 @@ class Session:
         paths = list(dict.fromkeys(_safe(flag["path"]) for flag in preview.get("flags", [])
                                    if flag["path"] in selected))
         if paths:
-            emit(Note(f"{_count(len(paths), 'arquivo', 'arquivos')} com possível segredo "
-                      f"{'bloqueia' if len(paths) == 1 else 'bloqueiam'} o envio: {', '.join(paths)}.", "warn"))
+            message = tr(f"{_count(len(paths), 'arquivo', 'arquivos')} com possível segredo "
+                         f"{'bloqueia' if len(paths) == 1 else 'bloqueiam'} o envio: {{}}.")
+            emit(Note(message.format(", ".join(paths)), "warn", data=True))
         return bool(preview.get("allowed_to_send"))
 
     def configure_review(self, command, arg):
@@ -604,7 +605,7 @@ class Session:
             raise prompt_privacy.SensitivePrompt()
         if self.failed_line and retry_line.asked(line):
             line = self.failed_line
-            emit(Line(f"Repeating: {_safe(retry_line.shown(line))}", "muted"))
+            emit(Line(tr("Repeating: ") + retry_line.shown(line), "muted", data=True))
         pending = self.failed_line
         if not (pending and line.startswith("/login")):  # a login that fails is a step of the question that waits for it
             self.failed_line = line

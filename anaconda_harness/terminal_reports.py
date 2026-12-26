@@ -230,7 +230,7 @@ def _show_plan(result: dict, one_shot: bool = False) -> None:
     if rich:
         eligible = [Field("Arquivos elegíveis", result["eligible_count"]), Field("Arquivos lidos", result["read_count"])]
     selected = result["selected"]
-    files = [Item(_path_label(path)) for path in selected]
+    files = [Item(_path_label(path), data=True) for path in selected]
     if result.get("review_order") == "sensitive_code_first":
         files.append(Line("Ordem: arquivos novos ou alterados, depois código com operações sensíveis. Testes e arquivos quase vazios ficam por último.", "muted"))
     planning = result["planning"]
@@ -513,14 +513,14 @@ _PRIVACY_REASONS = {
 
 
 def _privacy_reason(rule) -> str:
-    return _PRIVACY_REASONS.get(rule, _safe(rule))
+    return tr(_PRIVACY_REASONS[rule]) if rule in _PRIVACY_REASONS else _safe(rule)
 
 
 def _show_privacy(result: dict, one_shot: bool = False) -> None:
     rich = _rich()
     blocks = [Title("Privacidade local"), Field("Commit", _safe(result["commit"])),
               Field("Escopo", _path_label(result["scope"]), data=result["scope"] != "."), _heading("Arquivos selecionados")]
-    blocks += [Item(_path_label(path)) for path in result["selected"]]
+    blocks += [Item(_path_label(path), data=True) for path in result["selected"]]
     if rich and not result["selected"]:
         blocks.append(_none())
     blocks.append(_heading("Sinais encontrados"))
@@ -530,7 +530,7 @@ def _show_privacy(result: dict, one_shot: bool = False) -> None:
         location = _safe(flag["path"])
         if flag["line"] is not None:
             location += ":" + _safe(flag["line"])
-        blocks.append(Item(f"{location} — {_privacy_reason(flag['rule'])}"))
+        blocks.append(Item(f"{location} — {_privacy_reason(flag['rule'])}", data=True))
     if rich and not result["flags"]:
         blocks.append(_none())
     allowed = result["allowed_to_send"]
@@ -553,13 +553,14 @@ def _show_privacy(result: dict, one_shot: bool = False) -> None:
 
 def _show_policy(result: dict) -> None:
     policy = result["policy"]
-    blocks = [Title("Política local"), Field("Repositório", _path_label(result["repository"])),
+    blocks = [Title("Política local"), Field("Repositório", _path_label(result["repository"]), data=True),
               Field("Configurada", _yes(policy["configured"]), tone="ok" if policy["configured"] else "muted"),
               Field("Envio permitido", _yes(policy["allow_send"]),
                     tone="ok" if policy["allow_send"] else "error")]
     for key, label in (("allow", "Permitir"), ("deny", "Negar")):
         blocks.append(_heading(label))
-        blocks += [Item("whole repository" if pattern == "." and _rich() else _path_label(pattern)) for pattern in policy[key]]
+        blocks += [Item("whole repository" if pattern == "." and _rich() else _path_label(pattern), data=pattern != ".")
+                   for pattern in policy[key]]
         if not policy[key] and _rich():
             blocks.append(_none())
     emit(*blocks)

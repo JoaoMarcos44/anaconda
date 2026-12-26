@@ -55,7 +55,7 @@ def _codex_login_ready(session: Session) -> None:
     emit(Note("Codex confirmed the local ChatGPT login.", "ok"),
          Line(f"To choose an OpenAI model, use {command}.", "muted"))
     if session.failed_line and not session.failed_line.startswith("/login") and not prompt_privacy.sensitive_entry(session.failed_line):
-        emit(Line(f"Type try again to repeat: {_safe(retry_line.shown(session.failed_line))}", "muted"))
+        emit(Line(tr("Type try again to repeat: ") + retry_line.shown(session.failed_line), "muted", data=True))
 
 
 def _login(session: Session, arg):
