@@ -169,7 +169,7 @@ def inspect_snapshot(index, policy, profile, *, budget, rule_ids=None, results_p
     report = {
         "repository": str(index.repo), "commit": index.commit, "scope": index.scope, "harness": "ANACONDA",
         "harness_version": package_version(), "model": ENGINE, "provider": "local", "method": "static_ast",
-        "rule_ids": [r.id for r in rules], "policy": policy.as_dict(), "started_at": started,
+        "rule_ids": [r.id for r in rules], "policy": policy.evidence(), "started_at": started,
         "finished_at": datetime.now(timezone.utc).isoformat(), "evidence_check": "literal_source_line",
         "eligible_count": len(eligible), "read_count": len(snap.files),
         "selection_status": "partial" if skips or len(order) < len(eligible) else "selected_scope",

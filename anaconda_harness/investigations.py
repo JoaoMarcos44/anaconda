@@ -151,7 +151,7 @@ def _fresh(data_dir, state, location, root, env, deadline):
     reasons = []
     if commit != state["commit"]:
         reasons.append("commit")
-    if current_policy.as_dict() != state["policy"]:
+    if current_policy.evidence() != state["policy"]:
         reasons.append("policy")
     return commit, current_policy, reasons
 
@@ -257,16 +257,16 @@ def create(data_dir, repo, scope, *, authorized, hypothesis, contract, budgets=N
     policy._ensure_untracked(store, policy._repository(root))
     stamp, iid = _stamp(), "investigation_" + uuid4().hex
     state = {"id": iid, "repository": policy._repository(root), "authorized_directory": directory,
-             "scope": scope, "commit": commit, "policy": current_policy.as_dict(),
+             "scope": scope, "commit": commit, "policy": current_policy.evidence(),
              "hypothesis": hypothesis, "contract": contract, "targets": [], "configs": [],
              "dependencies": [], "controls": [], "alternatives": [], "sources": [],
              "source_validation": {"blob_oid": "verified_at_recording", "line_ranges": "declared_by_operator_not_verified"},
              "next_action": "", "stop_reason": "", "completion_reason": "", "status": "active", "budgets": limits,
-             "baselines": [{"commit": commit, "policy": current_policy.as_dict()}],
+             "baselines": [{"commit": commit, "policy": current_policy.evidence()}],
              "audits": [], "attempts": [], "created_at": stamp, "updated_at": stamp}
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
-        if policy.policy_for(data_dir, root).as_dict() != state["policy"]:
+        if policy.policy_for(data_dir, root).evidence() != state["policy"]:
             raise ValueError("policy changed while creating investigation")
         if snapshot._head(root, env, deadline) != commit:
             raise ValueError("commit changed while creating investigation")
@@ -515,7 +515,7 @@ def resume(data_dir, repo, investigation_id):
             can_rebase = session_state._head(root, state["scope"], env, deadline) == commit
         except ValueError:
             can_rebase = False
-    return {**state, "current_commit": commit, "current_policy": current_policy.as_dict(),
+    return {**state, "current_commit": commit, "current_policy": current_policy.evidence(),
             "stale": bool(reasons), "stale_reasons": reasons,
             "can_rebase": can_rebase}
 
@@ -616,10 +616,10 @@ def update(data_dir, repo, investigation_id, event, *, request_id):
                 raise ValueError("scope is not permitted by policy")
             if session_state._head(root, state["scope"], env, deadline) != commit:
                 raise ValueError("commit changed while rebasing investigation")
-            baseline = {"commit": commit, "policy": current_policy.as_dict()}
+            baseline = {"commit": commit, "policy": current_policy.evidence()}
             if baseline not in state["baselines"]:
                 state["baselines"].append(baseline)
-            state.update(commit=commit, policy=current_policy.as_dict(), sources=[], targets=[], configs=[])
+            state.update(commit=commit, policy=current_policy.evidence(), sources=[], targets=[], configs=[])
         else:
             raise ValueError("invalid investigation event")
 

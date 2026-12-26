@@ -647,7 +647,11 @@ anaconda --repo C:\lab\meu-projeto --scope src --privacy --authorized
 
 Os caminhos são literais, relativos à raiz e comparados por componentes. Repita `--allow-path` ou `--deny-path` para informar várias regras. A negação tem precedência. Para permitir envio, substitua a política informando seus caminhos e `--send-mode allow`. Cada auditoria continua exigindo autorização do operador. O perfil inicial admite o escopo explícito da chamada. Um perfil separado tem regras próprias.
 
-Um caminho permitido é exato. Uma exclusão também cobre as outras grafias do mesmo nome: maiúsculas, minúsculas e acentos gravados de forma composta ou decomposta, como ocorre em commits feitos no macOS. Arquivos como `senhas.py` e `credenciais.json` ficam fora da seleção, assim como `passwords.py`.
+Um caminho permitido é exato. Uma exclusão também cobre as outras grafias do mesmo nome, incluindo maiúsculas, minúsculas e acentos gravados de forma composta ou decomposta, como ocorre em commits feitos no macOS. Arquivos como `senhas.py` e `credenciais.json` ficam fora da seleção, assim como `passwords.py`.
+
+Se a raiz ou uma regra contiver dados que a verificação considera sensíveis, a tabela de políticas guarda um resumo SHA-256 desse caminho. Nas regras, guarda também o número de componentes para comparar somente o prefixo correto. A prévia mostra `[caminho oculto]` no lugar da regra. Duas regras ocultas diferentes continuam exigindo confirmações distintas. Os relatórios e as investigações guardam também o resumo do conjunto de regras. Se uma regra oculta mudar, a investigação pede uma nova autorização e cada relatório permanece vinculado às regras vigentes na revisão.
+
+O resumo permite comparar caminhos, reconhecer repetições e testar nomes previsíveis. Evite incluir segredos em nomes de arquivos e opções do shell. A leitura de uma política antiga preserva o banco. Ao substituí-la com `--set-policy`, a nova gravação usa o formato protegido. Isso não apaga dados antigos de cópias, páginas livres ou históricos externos. Use a versão atual do harness para reabrir perfis com regras ocultas.
 
 Se o banco do histórico local estiver danificado, os comandos informam o caminho e param sem alterar o arquivo. Restaure uma cópia ou mova o arquivo para começar outro histórico. O histórico novo não contém a política anterior. Defina a política de novo antes de permitir envios.
 

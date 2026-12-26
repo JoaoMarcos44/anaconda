@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,15 +17,69 @@ from review_ledger.models import LedgerError
 from review_ledger.storage import MIN_SQLITE_VERSION
 
 from . import git_cache, ledger_schema
+from .integrity import digest, unique_object
 from .ledger import _store
 from .ledger_store import damaged_database, storage_failure
-from .snapshot import MAX_TREE_BYTES, MAX_TREE_ENTRIES, _environment, _git_executable, _scope
+from .snapshot import MAX_TREE_BYTES, MAX_TREE_ENTRIES, _MAX_PATH_BYTES, _environment, _git_executable, _scope
 
 
-def _rules(value) -> tuple[str, ...]:
+def _private(value: str) -> bool:
+    from .prompt_privacy import sensitive
+    return value != "." and sensitive(value)
+
+
+def _fingerprint(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class _PrivateRule:
+    """Compare whole Git path components without retaining a sensitive rule in the profile."""
+
+    depth: int
+    sha256: str
+
+    def __post_init__(self):
+        if (type(self.depth) is not int or not 1 <= self.depth <= (_MAX_PATH_BYTES + 1) // 2
+                or not isinstance(self.sha256, str) or len(self.sha256) != 64
+                or not all(c in "0123456789abcdef" for c in self.sha256)):
+            raise ValueError("invalid stored private path rule")
+
+    def covers(self, path: str) -> bool:
+        parts = path.split("/", self.depth)
+        return len(parts) >= self.depth and _fingerprint("/".join(parts[:self.depth])) == self.sha256
+
+    def stored(self) -> dict:
+        return {"components": self.depth, "sha256": self.sha256}
+
+
+def _load_rules(raw: str):
+    rules = json.loads(raw, object_pairs_hook=unique_object)
+    if not isinstance(rules, list):
+        raise ValueError("invalid stored scope policy")
+    for i, rule in enumerate(rules):
+        if not isinstance(rule, dict):
+            continue  # Plain paths, including older records, still go through _scope.
+        if set(rule) != {"components", "sha256"}:
+            raise ValueError("invalid stored private path rule")
+        rules[i] = _PrivateRule(rule["components"], rule["sha256"])
+    return rules
+
+
+def _rules(value, *, deny: bool = False) -> tuple[str | _PrivateRule, ...]:
     if not isinstance(value, (list, tuple)):
         raise ValueError("scope rules must be a list of relative paths")
-    return tuple(_scope(path) for path in value)
+    rules = []
+    for item in value:
+        if isinstance(item, _PrivateRule):
+            rules.append(item)
+            continue
+        path = _scope(item)
+        if _private(path):
+            rules.append(_PrivateRule(path.count("/") + 1, _fingerprint(_comparable(path) if deny else path)))
+        else:
+            rules.append(path)
+    return tuple(rules)
 
 
 def _comparable(path: str) -> str:
@@ -33,7 +88,9 @@ def _comparable(path: str) -> str:
         "NFC", unicodedata.normalize("NFC", path).casefold())
 
 
-def _covers(rule: str, path: str) -> bool:
+def _covers(rule: str | _PrivateRule, path: str) -> bool:
+    if isinstance(rule, _PrivateRule):
+        return rule.covers(path)
     return rule == "." or path == rule or path.startswith(rule + "/")
 
 
@@ -41,14 +98,14 @@ def _covers(rule: str, path: str) -> bool:
 class ScopePolicy:
     """Literal path selection; a policy alone does not authorize an audit."""
 
-    allow: tuple[str, ...] = (".",)
-    deny: tuple[str, ...] = ()
+    allow: tuple[str | _PrivateRule, ...] = (".",)
+    deny: tuple[str | _PrivateRule, ...] = ()
     allow_send: bool = True
     configured: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allow", _rules(self.allow))
-        object.__setattr__(self, "deny", _rules(self.deny))
+        object.__setattr__(self, "deny", _rules(self.deny, deny=True))
         if type(self.allow_send) is not bool or type(self.configured) is not bool:
             raise ValueError("policy flags must be booleans")
 
@@ -60,18 +117,53 @@ class ScopePolicy:
         if not self.deny:
             return True
         path = _comparable(path)
-        return not any(_covers(_comparable(rule), path) for rule in self.deny)
+        return not any(_covers(_comparable(rule) if isinstance(rule, str) else rule, path) for rule in self.deny)
 
     def as_dict(self) -> dict:
-        return {"allow": list(self.allow), "deny": list(self.deny),
+        def shown(paths):
+            return [path if isinstance(path, str) else "[caminho oculto]" for path in paths]
+
+        return {"allow": shown(self.allow), "deny": shown(self.deny),
+                "allow_send": self.allow_send, "configured": self.configured}
+
+    def evidence(self) -> dict:
+        """Record changes to hidden rules in audits and investigation baselines."""
+        preview = self.as_dict()
+        binding = self.binding()
+        if preview != binding:
+            preview["path_binding_sha256"] = digest(binding)
+        return preview
+
+    def binding(self) -> dict:
+        """Different hidden paths still require different confirmations."""
+        def stored(paths):
+            return [path if isinstance(path, str) else path.stored() for path in paths]
+
+        return {"allow": stored(self.allow), "deny": stored(self.deny),
                 "allow_send": self.allow_send, "configured": self.configured}
 
 
-def _repository(repository: Path) -> str:
+def _resolved_repository(repository: Path) -> str:
     try:
-        return os.path.normcase(str(Path(repository).resolve()))
+        return str(Path(repository).resolve())
     except (OSError, TypeError, ValueError, RuntimeError):
         raise ValueError("invalid repository path") from None
+
+
+def _repository(repository: Path) -> str:
+    return os.path.normcase(_resolved_repository(repository))
+
+
+def _record(conn, root: str):
+    # Canonical paths are absolute, so the private key cannot collide with a literal one.
+    key = "sha256:" + _fingerprint(root)
+    rows = conn.execute(
+        "SELECT repository, allow_json, deny_json, allow_send FROM anaconda_scope_policy WHERE repository IN (?, ?)",
+        (root, key),
+    ).fetchall()
+    if len(rows) > 1:
+        raise ValueError("ambiguous stored scope policy")
+    return key, rows[0] if rows else None
 
 
 def _windows_tracked(repository: str, args: list[str], path: str, env: dict[str, str]) -> bool:
@@ -223,18 +315,18 @@ def policy_for(data_dir: Path, repository: Path) -> ScopePolicy:
                 table = conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'anaconda_scope_policy'"
                 ).fetchone()
-                row = conn.execute(
-                    "SELECT allow_json, deny_json, allow_send FROM anaconda_scope_policy WHERE repository = ?",
-                    (root,),
-                ).fetchone() if table else None
+                row = _record(conn, root)[1] if table else None
                 if row is None:
                     return ScopePolicy()
-                if type(row[2]) is not int or row[2] not in (0, 1):
+                _, allow, deny, send = row
+                if type(send) is not int or send not in (0, 1):
                     raise ValueError("invalid stored policy flag")
                 try:
-                    return ScopePolicy(json.loads(row[0]), json.loads(row[1]), bool(row[2]), True)
-                except (TypeError, json.JSONDecodeError, RecursionError) as exc:
-                    raise ValueError("invalid stored scope policy") from exc
+                    return ScopePolicy(_load_rules(allow), _load_rules(deny), bool(send), True)
+                except (TypeError, ValueError, RecursionError):
+                    # A JSON exception can retain the entire document or a duplicate sensitive key.
+                    pass
+                raise ValueError("invalid stored scope policy")
             finally:
                 conn.rollback()
     except sqlite3.OperationalError as exc:
@@ -246,15 +338,25 @@ def set_policy(
 ) -> ScopePolicy:
     """Atomically replace the trusted policy for a canonical repository path."""
     policy = ScopePolicy(allowed, denied, allow_send, True)
-    root = _repository(repository)
+    resolved = _resolved_repository(repository)
+    root = os.path.normcase(resolved)
+    private = _private(resolved) or resolved != root and _private(root)
+    binding = policy.binding()
     store = _store(data_dir)
     _ensure_untracked(store, root)
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
         ledger_schema.migrate(conn, "policy")
+        hidden, existing = _record(conn, root)
+        # An older profile can still use the original absolute path. Migrate on write only.
+        key = existing[0] if existing else root
+        if private:
+            if existing and key == root:
+                conn.execute("UPDATE anaconda_scope_policy SET repository = ? WHERE repository = ?", (hidden, root))
+            key = hidden
         conn.execute("""INSERT INTO anaconda_scope_policy VALUES (?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET allow_json = excluded.allow_json,
                 deny_json = excluded.deny_json, allow_send = excluded.allow_send""",
-            (root, json.dumps(policy.allow, ensure_ascii=False),
-             json.dumps(policy.deny, ensure_ascii=False), int(policy.allow_send)))
+            (key, json.dumps(binding["allow"], ensure_ascii=False),
+             json.dumps(binding["deny"], ensure_ascii=False), int(policy.allow_send)))
     return policy

@@ -309,7 +309,7 @@ def _review(request, context):
     if prompt_focus:
         flags.extend(privacy_flags({"investigation.txt": "\n".join(prompt_focus.values())}))
     # Bind a preview to the exact destination, revision and ordered prompt.
-    selection_id = digest([context.stamp, destination, policy.as_dict(), render(selected),
+    selection_id = digest([context.stamp, destination, policy.binding(), render(selected),
                            selection.get("context_selection")])
     if request.action == "privacy":
         return {**context.stamp, "repository": display_path(context.stamp["repository"]),
@@ -340,7 +340,7 @@ def _audit(request, context, selected, options, destination, selection_id, base,
     case = context.case
     started = datetime.now(timezone.utc).isoformat()
     execution = {"requested_model": request.model, "prompt_bytes": base["planning"]["prompt_reserve_bytes"],
-                 "request_configuration_sha256": digest([destination, context.budget, context.policy.as_dict()])}
+                 "request_configuration_sha256": digest([destination, context.budget, context.policy.binding()])}
     with audit_attempt(request.profile, selection_id=selection_id, commit=context.index.commit,
                        provider=destination["provider"], model=request.model, started_at=started,
                        execution=execution) as attempt_id:
@@ -366,7 +366,7 @@ def _audit(request, context, selected, options, destination, selection_id, base,
             **base, "provider_execution": {**execution, "outcome": "completed"}, "selection_id": selection_id,
             "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
             "timeout_seconds": TIMEOUT_SECONDS, "provider_usage": reply.usage, "method": "static_inspection",
-            "policy": context.policy.as_dict(), "evidence_check": "literal_source_line", "coverage": coverage, **answer,
+            "policy": context.policy.evidence(), "evidence_check": "literal_source_line", "coverage": coverage, **answer,
         }
         report = patiently(lambda: save(request.profile, finished, attempt_id=attempt_id))
     if case is not None:
