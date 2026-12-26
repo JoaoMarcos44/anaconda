@@ -99,6 +99,7 @@ def test_a_review_that_cannot_be_saved_names_the_disk(tmp_path, monkeypatch):
     ("[Errno 30] Read-only file system: '/p/.anaconda.lock'", "O disco está só para leitura: /p/.anaconda.lock"),
     (r"[WinError 32] O arquivo já está sendo usado por outro processo: 'C:\p\.anaconda.lock'", r"Outro programa está usando este arquivo: C:\p\.anaconda.lock"),
     (r"[WinError 5] Acesso negado: 'C:\p'", r"Sem permissão para acessar: C:\p"), (r"[WinError 112] Espaço insuficiente no disco: 'C:\p'", r"O disco está cheio: C:\p"),
+    ("[Errno 28] No space left on device", "O disco está cheio."), ("[WinError 5] Acesso negado", "Sem permissão para acessar."), ("[Errno 5] Input/output error", "[Errno 5] Input/output error"),
     ("[Errno 5] Input/output error: '/p'", "[Errno 5] Input/output error: '/p'")])
 def test_the_errors_of_files_are_in_plain_words(monkeypatch, text, message):
     monkeypatch.setenv("ANACONDA_LANG", "pt")

@@ -71,7 +71,14 @@ def scope_state(session):
             session.chat.approved, session.ast_cache, session.use_sources)
 
 
-@pytest.mark.parametrize("scope", ["other", "."])
+def test_a_dot_is_the_selected_subdirectory(selected_subdirectory_case):
+    session, _ = selected_subdirectory_case
+    before = scope_state(session)
+    session.execute_command("/escopo", ".")
+    assert session.scope == "src" and scope_state(session) == before
+
+
+@pytest.mark.parametrize("scope", ["other"])
 def test_scope_outside_subdirectory_preserves_case_and_navigation(selected_subdirectory_case, capsys, scope):
     from anaconda_harness import investigations
 
@@ -127,7 +134,7 @@ def test_scope_is_refused_before_selecting_a_git_repository(tmp_path, monkeypatc
     assert session.scope != "src"
 
 
-@pytest.mark.parametrize("scope", ["other", "."])
+@pytest.mark.parametrize("scope", ["other"])
 def test_cli_plan_still_rejects_scope_outside_subdirectory(project, tmp_path, capsys, scope):
     from anaconda_harness import cli
 

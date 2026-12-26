@@ -209,6 +209,32 @@ def test_failed_git_initialization_removes_only_new_directory(tmp_path, monkeypa
     assert original.read_text(encoding="utf-8") == "keep"
 
 
+@pytest.mark.parametrize("step", ["init", "add", "commit", "rev-parse"])
+@pytest.mark.parametrize("failure", [KeyboardInterrupt(), subprocess.CalledProcessError(128, ["git"])])
+def test_a_project_left_halfway_can_be_created_again(tmp_path, monkeypatch, step, failure):
+    real = subprocess.run
+
+    def fail(command, **kwargs):
+        done = real(command, **kwargs)
+        if step in command:
+            raise failure
+        return done
+    monkeypatch.setattr(project.subprocess, "run", fail)
+    with pytest.raises((ValueError, KeyboardInterrupt)):
+        project.create(tmp_path, "demo")
+    assert not (tmp_path / "demo").exists()
+    monkeypatch.setattr(project.subprocess, "run", real)
+    assert project.create(tmp_path, "demo").commit
+
+
+def test_a_full_disk_is_named_when_git_cannot_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(project.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(subprocess.CalledProcessError(128, ["git"])))
+    monkeypatch.setattr(project.shutil, "disk_usage", lambda path: type("Usage", (), {"free": 0}))
+    with pytest.raises(OSError, match="No space left|space") as error:
+        project.create(tmp_path, "demo")
+    assert error.value.filename == str(tmp_path / "demo") and not (tmp_path / "demo").exists()
+
+
 def test_failed_creation_preserves_files_added_by_another_actor(tmp_path, monkeypatch):
     def fail(command, **kwargs):
         (tmp_path / "demo" / "foreign.txt").write_text("do not remove", encoding="utf-8")

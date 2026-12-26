@@ -102,10 +102,11 @@ def test_nested_repo_limits_command_reads_and_paths_with_spaces(repo, tmp_path, 
     options = ["--repo", str(repo / "src"), "--ledger-dir", str(tmp_path / "profile")]
     assert cli.main(["/ler", "src/um arquivo.py", *options]) == 0
     assert "saldo = 17" in capsys.readouterr().out
-    for args in (["/ler", "fora.py"], ["/indexar", "--scope", "."]):
-        assert cli.main([*options, *args]) != 0
-        captured = capsys.readouterr()
-        assert captured.err and "externo = True" not in captured.out + captured.err
+    assert cli.main([*options, "/ler", "fora.py"]) != 0
+    captured = capsys.readouterr()
+    assert captured.err and "externo = True" not in captured.out + captured.err
+    assert cli.main([*options, "/indexar", "--scope", "."]) == 0  # "." is the folder of --repo, and never the one above it
+    assert "src/um arquivo.py" in (out := capsys.readouterr().out) and "fora.py" not in out
 
 
 def test_search_reuses_local_scope_in_the_cli_and_console(repo, tmp_path, capsys, monkeypatch):
@@ -121,8 +122,8 @@ def test_search_reuses_local_scope_in_the_cli_and_console(repo, tmp_path, capsys
         assert "src/um arquivo.py" in output and "fora.py" not in output
     assert cli.main([*options, "--scope", "src", "--search", "saldo"]) != 0
     assert "--authorized" in capsys.readouterr().err
-    assert cli.main([*options, "--scope", ".", "--authorized", "--search", "externo"]) != 0
-    assert not capsys.readouterr().out
+    assert cli.main([*options, "--scope", ".", "--authorized", "--search", "externo"]) == 0
+    assert "fora.py" not in capsys.readouterr().out
     assert not (tmp_path / "profile").exists()
 
 
