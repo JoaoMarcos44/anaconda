@@ -1,4 +1,5 @@
 include harness.py
-recursive-include benchmarks *.py *.json
-recursive-include docs *.md *.html
+include tools/build_catalog.py tools/run_local_tests.py
+recursive-include benchmarks *.py *.json *.jsonl *.md
+recursive-include docs *.md *.html *.json *.csv
 recursive-include tests *.py

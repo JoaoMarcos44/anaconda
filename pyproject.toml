@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=75,<82"]
+requires = ["setuptools>=77.0.3,<82"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,7 @@ name = "anaconda-research-harness"
 version = "1.4.0"
 description = "Terminal assistant for software engineering and defensive code review"
 readme = "README.md"
+license-files = ["THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "packaging>=24.2",  # compare editable installation metadata even when pip is absent
