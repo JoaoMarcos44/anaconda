@@ -16,6 +16,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 import tomllib
 from urllib.parse import urlsplit
@@ -139,6 +140,33 @@ def _set_aside() -> set[str]:
     return found
 
 
+@contextlib.contextmanager
+def _defer_ctrl_c():
+    """Only deliver Ctrl+C where the updater can finish or stop the entire child process tree."""
+    pending = False
+
+    def remember(signum, frame):
+        nonlocal pending
+        pending = True
+
+    def check():
+        nonlocal pending
+        if pending:
+            pending = False
+            raise KeyboardInterrupt
+
+    previous = signal.getsignal(signal.SIGINT)
+    if previous is not signal.default_int_handler or threading.current_thread() is not threading.main_thread():
+        yield check
+        return
+    try:
+        # An asynchronous exception inside Popen can lose the handle to an already running installer.
+        signal.signal(signal.SIGINT, remember)
+        yield check
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
 def _apart(command: list[str], *, scratch: Path, env: dict[str, str], description: str, cwd: Path | None = None, whole: bool = False) -> None:
     """Run a program that changes the installation out of the reach of Ctrl+C and of a window that closes.
 
@@ -148,14 +176,18 @@ def _apart(command: list[str], *, scratch: Path, env: dict[str, str], descriptio
     before, told, deadline = _set_aside(), False, time.monotonic() + _PIP_SECONDS
     alone: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
     log = scratch / "pip.log"
-    with log.open("wb") as output:
+    with log.open("wb") as output, _defer_ctrl_c() as check_interrupt:
         try:
             process = subprocess.Popen(command, cwd=cwd or scratch, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, **alone)
         except OSError:
             raise UpdateError(f"Não foi possível {description}.") from None
-        while process.poll() is None:
+        while True:
             try:
+                if process.poll() is not None:
+                    break
+                check_interrupt()
                 time.sleep(0.1)  # Ctrl+C reaches a sleep on Windows, and not a wait for another program
+                check_interrupt()
                 if time.monotonic() < deadline:
                     continue
                 error: BaseException = UpdateError(f"Tempo esgotado ao {description}.")

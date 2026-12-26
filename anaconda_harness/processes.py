@@ -31,17 +31,19 @@ def process_alive(pid: int) -> bool:
     if os.name != "nt":
         try:
             os.kill(pid, 0)
+            if sys.platform.startswith("linux"):
+                try:
+                    # A zombie still responds to kill(pid, 0) even though it has released the worktree.
+                    state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2]
+                    return not state.startswith((b"Z ", b"X "))
+                except OSError:
+                    # The process may have been reaped since the first probe. A missing
+                    # or restricted /proc alone does not mean the process is gone.
+                    os.kill(pid, 0)
         except ProcessLookupError:
             return False
         except PermissionError:
             return True
-        if sys.platform.startswith("linux"):
-            try:
-                # A zombie still responds to kill(pid, 0) even though it has released the worktree.
-                state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2]
-                return not state.startswith((b"Z ", b"X "))
-            except OSError:
-                pass  # The host may not expose /proc.
         return True
     # Avoid os.kill(pid, 0) on Windows because it terminates the process.
     import ctypes
