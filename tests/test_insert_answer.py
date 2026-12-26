@@ -1,10 +1,12 @@
 """A new function needs an unambiguous destination and the same confirmation and undo as a replacement."""
 import os
+import subprocess
 
 import pytest
 
 from anaconda_harness import apply_answer, i18n, question_focus
 from anaconda_harness.display import Cancelled
+from anaconda_harness.experiment_data import fixture_repository
 from tests.test_apply_answer import FILES, TS, console
 
 
@@ -107,6 +109,51 @@ def test_deleting_a_function_after_the_commit_does_not_turn_replacement_into_ins
     target.write_text(TS[TS.index("export class"):])
     planned = apply_answer.plan(made.session)
     assert not planned.files and "abater mudou" in planned.refused[0][1]
+
+
+@pytest.mark.parametrize("switch", ["commit", "repo"])
+def test_the_same_bytes_in_another_revision_do_not_reuse_a_preview(tmp_path, monkeypatch, switch):
+    made = console(tmp_path, monkeypatch, answer=ANSWER)
+    root = tmp_path / "repo"
+    other = tmp_path / "other"
+    fixture_repository(other, FILES, "other")
+    before = (root / "web/preco.ts").read_bytes()
+
+    def approve(_):
+        if switch == "commit":
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost",
+                            "commit", "--quiet", "--allow-empty", "-m", "elsewhere"], cwd=root, check=True)
+        else:
+            made.session.repo = other
+        return True
+
+    monkeypatch.setattr(apply_answer.console_ui, "agreed", approve)
+    with pytest.raises(ValueError, match="prévia"):
+        made.session.execute("aplique isso")
+    assert all((repo / "web/preco.ts").read_bytes() == before for repo in (root, other))
+    assert made.session.applied_code is None
+
+
+def test_undo_cannot_change_the_previous_project_from_another_repo(tmp_path, monkeypatch):
+    made = console(tmp_path, monkeypatch, answer=ANSWER)
+    root, other = tmp_path / "repo", tmp_path / "other"
+    fixture_repository(other, FILES, "other")
+    made.session.execute("aplique isso")
+    made.session.execute(f'/repo "{other}"')
+    with pytest.raises(ValueError, match="repositório"):
+        made.session.execute("undo")
+    assert "dobro" in (root / "web/preco.ts").read_text()
+    made.session.execute(f'/repo "{root}"')
+    made.session.execute("undo")
+    assert (root / "web/preco.ts").read_text() == TS
+
+
+def test_two_versions_require_a_block_number_before_either_can_be_written(tmp_path, monkeypatch):
+    made = console(tmp_path, monkeypatch, answer=ANSWER + "\n" + ANSWER.replace("* 2", "* 3"))
+    proposed = apply_answer.plan(made.session)
+    assert not proposed.files and not proposed.changes and "mais de uma versão" in proposed.refused[0][1]
+    made.session.execute("aplique o código 2 em web/preco.ts")
+    assert "n * 3" in (tmp_path / "repo/web/preco.ts").read_text()
 
 
 def test_failing_undo_restores_all_changes_and_can_be_retried(tmp_path, monkeypatch):

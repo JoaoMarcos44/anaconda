@@ -298,6 +298,7 @@ class Planned(NamedTuple):
     files: dict[str, tuple[_File, str]]  # path -> (the file as it is, its new text)
     changes: list[Change]
     refused: list[tuple[int, str]]  # (number of the code, why it has no place)
+    revision: tuple[Path, str]
 
 
 def plan(session, number: int | None = None, path: str = "") -> Planned | None:
@@ -306,8 +307,9 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
     chosen = [(at, block) for at, block in enumerate(blocks, 1) if number in (None, at)]
     if path.casefold().endswith(".py") or not chosen or all(suffix == ".py" for _, (suffix, *_) in chosen):
         return None
-    root = snapshot.repository_root(session.repo)
-    planned = Planned({}, [], [])
+    root, commit = snapshot.repository_revision(session.repo)
+    planned = Planned({}, [], [], (root, commit))
+    conflicts = set()
     for at, (suffix, code, cited) in chosen:
         if suffix == ".py":
             continue
@@ -321,7 +323,10 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
                                  if _places(suffix or ".ts", code) else "Esse código não tem uma função inteira para trocar.")
             file, text = planned.files.get(found[0]) or ((opened := _opened(session, root, found[0])), opened.text)
             changed, change = replaced(found[0], text, code, allow_insert=True)
+            if changed == text:
+                continue
             if any(previous.path == change.path and set(change.names).intersection(previous.names) for previous in planned.changes):
+                conflicts.add(change.path)
                 raise ValueError(f"A resposta traz mais de uma versão da função. Escolha um bloco com aplique o código {at}.")
             if len(file.contents(changed)) > _MAX_FILE:
                 raise ValueError("O arquivo ficaria maior que 1 MiB. Nada foi gravado.")
@@ -330,9 +335,13 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
         except ValueError as reason:
             planned.refused.append((at, str(reason)))
             continue
-        if changed != text:
-            planned.files[found[0]] = (file, changed)
-            planned.changes.append(change)
+        planned.files[found[0]] = (file, changed)
+        planned.changes.append(change)
+    if conflicts:
+        # Each block builds on the preceding diff. Do not keep the first version or edits based on it.
+        for target in conflicts:
+            del planned.files[target]
+        planned.changes[:] = [change for change in planned.changes if change.path not in conflicts]
     context = session.chat.context
     if not planned.files and not path and (context is None or any(known.casefold().endswith(".py") for known in context.paths)):
         return None  # the conversation is about Python, or about no file
@@ -418,6 +427,8 @@ def _exchange(session, root: Path, before, after, *, undoing=False):
 
 def write(session, root: Path, planned: Planned) -> None:
     """All the files or none, and only when nobody changed them while the question waited."""
+    if root != planned.revision[0] or snapshot.repository_revision(session.repo) != planned.revision:
+        raise ValueError("O repositório ou o commit mudou depois da prévia. Nada foi gravado. Confira o código de novo.")
     before = {path: file.contents(file.text) for path, (file, _) in planned.files.items()}
     after = {path: file.contents(text) for path, (file, text) in planned.files.items()}
     _exchange(session, root, before, after)
@@ -429,6 +440,8 @@ def undo(session) -> bool:
     if session.applied_code is None:
         return False
     root, before, after = session.applied_code
+    if snapshot.repository_root(session.repo) != root:
+        raise ValueError("A última alteração foi feita em outro repositório. Volte a ele para desfazer.")
     _exchange(session, root, after, before, undoing=True)
     session.applied_code = None
     emit(Note(f"De volta ao que era antes: {', '.join(map(_path_label, before))}.", "ok"))
