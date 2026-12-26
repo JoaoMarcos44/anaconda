@@ -661,6 +661,8 @@ Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto re
 
 A verificação local também vale para perguntas comuns, prévias, pedidos de patch, objetivos de checkpoint e notas de investigação. Ela procura formatos conhecidos de tokens, chaves privadas, senhas, cabeçalhos de autenticação, endereços de e-mail e números de documento ou cartão. Reconhece também CNPJ alfanumérico com pontuação e senhas em comandos como `curl -u`, `redis-cli -a`, `docker login -p` e `net use`. Verifica o texto colado e as listas de argumentos em logs sem executar os comandos. O contexto importa. Por exemplo, `-p` em `docker run -p 8000:80` indica uma porta.
 
+Campos como `senha atual`, `código de login`, `chave de recuperação`, `nome do titular`, `conta corrente` e `JSESSIONID` podem identificar um valor sensível. Uma pergunta como `Como trocar minha senha atual?` continua válida. Se o objetivo de um checkpoint contiver um valor reconhecido, o console recusa a gravação e mantém o objetivo anterior. O filtro também verifica códigos de acesso em texto de QR Code de Wi-Fi e valores de cookies na linha de comando.
+
 O filtro reconhece também valores literais usados ao ler ou gravar configurações. Por exemplo, uma senha escrita como valor padrão em `settings.get` ou um CPF informado a `params.set` podem causar a recusa. A consulta `settings.get("api_key")` só usa o nome do campo e pode ser analisada.
 
 As chamadas diretas aos clientes Python verificam o texto antes de abrir o cliente ou criar metadados de execução. O harness verifica separadamente os campos da pergunta e o código selecionado. Assim, uma referência como `os.getenv("API_KEY")` pode ser analisada. Se você acrescentar texto a um prompt já verificado e o enviar pela API, o programa verifica o texto completo de novo.
@@ -672,7 +674,7 @@ usuario,senha
 exemplo,<redacted>
 ```
 
-Ao reconhecer um possível dado sensível, o console visual mascara a linha e bloqueia o envio, o preenchimento automático, a recuperação por setas e a cópia interna. A busca com Ctrl+R ou Ctrl+S usa a mesma proteção. O editor descarta gravações de atalhos que possam repetir o valor. Em uma confirmação, cancela a operação e descarta as teclas pendentes.
+Ao reconhecer um possível dado sensível, o console visual mascara a linha e bloqueia o envio, o preenchimento automático, a recuperação por setas e a cópia interna. A busca com Ctrl+R ou Ctrl+S usa a mesma proteção. Depois de um rótulo completo como `token`, a tecla Tab separa as células da planilha, mesmo quando há arquivos com esse prefixo. Para completar um caminho nesse caso, use parte do nome, como `/ler tok`, e pressione Tab. O editor descarta gravações de atalhos que possam repetir o valor. Em uma confirmação, cancela a operação e descarta as teclas pendentes.
 
 **Pressione Ctrl+C para limpar a linha** e digite novamente com o valor omitido. Apagar apenas o rótulo, como `senha=`, mantém o restante protegido. Para deixar a pergunta inteira fora do histórico, use [uma pergunta privada](#pergunta-privada). Esse modo aceita uma linha por vez e não guarda uma cópia recuperável dos trechos removidos.
 

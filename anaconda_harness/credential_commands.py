@@ -4,7 +4,7 @@ from __future__ import annotations
 from . import lazy_re as re
 
 
-ASSIGN = r"""["'\x60]?\s*(?:\]\s*)?(?::=|=>|<-|->|[:=])\s*"""
+ASSIGN = r"""["'\x60]?\s*(?:\]\s*)?(?::=|=>|<-|->|[:=—–→])\s*"""
 FLAG = (r"""(?:--|\bsetx(?:\.exe)?(?:\s+/m)?\s+["']?|\baws(?:\.exe)?\s+configure\s+set\s+(?:[\w-]++\.){0,4})"""
         r"""(?P<flag>[a-z][\w-]{1,127})["']?\s+""")
 MIXED = r"(?=\d{4}|(?=\S{12})\S{0,63}\d)"
@@ -24,7 +24,7 @@ NET_USE = re.compile(
     r"""\bnet(?:\.exe)?[ \t]++use[ \t]++(?:(?:[a-z]:|\*)[ \t]++)?(?:"\\\\[^"\n\r]++"|\\\\\S++)[ \t]++"""
     r"""(?:/user:(?:"[^"\r\n]++"|\S++)[ \t]++)?(?![/*])""", re.I)
 # The colon of a dotted key can be inside the first of two quoted arguments.
-DOTTED = re.compile(r"\b(?:session\.(?:id|key|cookie)|api\.key|access\.key(?:\.id)?)"
+DOTTED = re.compile(r"\b(?:session\.(?:id|key|cookie)|api\.key|access\.key(?:\.id)?|connect\.sid|asp\.net[_-]?sessionid)"
                     + ASSIGN + r"""(?P<item>["']\s*,\s*["'](?=[^\r\n]))?""", re.I)
 # The same short option can specify a port in a different command.
 _PASSWORD_TOOL = re.compile(

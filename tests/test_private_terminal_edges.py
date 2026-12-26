@@ -49,3 +49,40 @@ def test_tab_still_completes_an_unambiguous_prefix_of_the_same_path():
         pipe.send_text("/read tok\t\r")
         assert ui.read("repo", ".", "model", load_paths=load) == "/read token_parser.py"
         load.assert_called_once_with()
+
+
+@pytest.mark.parametrize("line", [
+    "curl --cookie cookies.txt https://example.invalid",
+    "curl.exe --cookie='jar.cookies' https://example.invalid",
+    "curl --cookie C:\\dados\\sessao.jar https://example.invalid",
+    "Como trocar minha senha atual?", "A senha era inválida", "Meu token atual é válido?",
+    "A senha do banco de dados é validada?", "How do I change my current password?",
+    "WIFI:T:nopass;S:Demo;P:;;", "WIFI:T:WPA;S:Demo;P:<redacted>;;",
+])
+@pytest.mark.parametrize("paste", [False, True])
+def test_non_secret_arguments_still_work_key_by_key_or_pasted(line, paste):
+    with create_pipe_input() as pipe:
+        ui = _editor(pipe, io.StringIO())
+        pipe.send_text(("\x1b[200~" + line + "\x1b[201~" if paste else line) + "\r")
+        assert ui.read("repo", ".", "model") == line
+
+
+@pytest.mark.parametrize("template", [
+    "curl --cookie sid={}.txt", "curl --cookie='id={}.jar'", "curl --cookie cookies.txt --cookie sid={}",
+    "--cookie {}.txt", "curl --cookie '{}.txt", "curl --cookie cookies.txt={}", "curl -b sid={}.txt",
+    "WIFI:S:Demo;P:{};;", "A senha era {}", "Senha do banco de dados: {}", "Código de login: {}",
+])
+def test_a_value_cannot_hide_behind_a_filename_or_status(template):
+    marker = uuid4().hex
+    line = template.format(marker)
+    assert prompt_privacy.sensitive_entry(line)
+    with create_pipe_input() as pipe:
+        screen = io.StringIO()
+        ui = _editor(pipe, screen)
+        pipe.send_text(line + "\r")
+        with pytest.raises(prompt_privacy.SensitivePrompt):
+            ui.read("repo", ".", "model")
+        assert not ui._session.history.get_strings()
+        assert not ui._session.default_buffer.text
+        assert not ui._session.app.clipboard.get_data().text
+        assert marker[:8] not in screen.getvalue()

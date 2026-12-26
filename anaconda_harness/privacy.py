@@ -165,11 +165,11 @@ _SENSITIVE_SUFFIXES = (
 )
 # Every rule in _has_assignment needs one of these in the normalized text.
 _NAME_HINTS = _any_of(*_SENSITIVE_SUFFIXES, "pwd", "pass", "identified", "authorization", "securestring",
-                      "session.id", "session.key", "session.cookie", "sessionid", "sessionkey", "api.key", "access.key", "npm", "auth=")
+                      "session.id", "session.key", "session.cookie", "connect.sid", "sessionid", "sessionkey", "api.key", "access.key", "npm", "auth=")
 # Portuguese puts the noun first: senha_banco and SENHA_SMTP correspond to db_password and SMTP_PASSWORD.
 _PORTUGUESE_PASSWORD = re.compile(
     r"(?:.*[^a-z])?senhas?(?:d[eoa])?(?:banco(?:dedados)?|bd|db|smtp|email|admin|administrador|root|usuario|api|app|"
-    r"mestra|servidor|producao|prod|acesso|rede|wifi|postgres|mysql|redis|sistema|certificado)\Z")
+    r"mestra|atual|anterior|antiga|nova|servidor|producao|prod|acesso|rede|wifi|postgres|mysql|redis|sistema|certificado)\Z")
 _CONCATENATION = re.compile(r"\s*[+.]\s*[\w$.()\[\]]+\s*[+.]\s*")
 _LABEL = re.compile(r"[^\W\d_]+(?:[ '-][^\W\d_]+)*[ .:!?…*]*\Z")
 
@@ -295,6 +295,8 @@ _COMMAND_FLAG = re.compile(commands.FLAG + r"|--(?P<equal>[a-z][\w-]{1,127})=\s*
 _LOGIN_OPTION = re.compile(r"-(?<![A-Za-z0-9-]-)u|--(?:proxy-)?user(?=\s|=)")
 FIELD_NAMES = frozenset({
     "auth", "authorization", "proxyauthorization", "bearer", "cookie", "setcookie", "sessionid",
+    "jsessionid", "phpsessid", "asp.netsessionid", "connect.sid", "xsessionid", "xsessionkey", "xgoogsignature",
+    "passwordconfirm", "pincode", "codeverifier", "logincode", "accesscode", "palavrapasse",
     "sessionkey", "sessioncookie", "xauth", "xkey", "signature", "xsignature", "xamzsignature", "sig",
     "accesskeyid", "awsaccesskeyid", "passwordadmin", "passcode", "pin", "otp", "totp", "2fa", "cvv", "cvc",
     "cpf", "cnpj", "rg", "ssn", "passport", "passaporte", "telefone", "phone", "celular", "cartao", "cardnumber",

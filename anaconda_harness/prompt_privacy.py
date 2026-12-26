@@ -23,50 +23,62 @@ class SensitivePrompt(ValueError):
 # Source scanners allow examples, short literals, test tokens and repeated characters.
 # A person pasting a value may have a credential with exactly those properties.
 _LABEL = re.compile(
-    r"(?<![\w-])(?:--)?(?P<name>[a-z_$2][\w$-]{1,127})" + commands.ASSIGN
+    r"(?<![\w-])(?:--)?(?P<name>[a-z_$2][\w$-]{1,127})(?:\[\d{0,8}\])?" + commands.ASSIGN
     + "|" + commands.FLAG, re.I)
 _ACCOUNT = (
     r"(?:pin|credencial) de acesso|api[ -]key|key api|private key|access (?:key|token)|(?:auth|refresh) token|secret key|client secret|"
-    r"chave (?:de |da )?(?:api|acesso|pix|privada|secreta|seguran[cç]a)|segredo (?:do cliente|da api)|session id"
+    r"chave (?:de |da )?(?:api(?: do servi[cç]o)?|acesso|pix(?: aleat[oó]ria)?|privada|secreta|seguran[cç]a|"
+    r"assinatura|criptografia|recupera[cç][aã]o)|segredo (?:do cliente|da api)|session id|chave ssh privada|"
+    r"senha (?:do banco de dados|(?:do )?wi[ -]?fi|que (?:eu )?uso)|palavra[ -]passe|frase de recupera[cç][aã]o|"
+    r"credencial de produ[cç][aã]o|token de acesso da conta|pin do (?:cart[aã]o|aplicativo)|"
+    r"(?:current|previous|old|new|master|wi[ -]?fi) password|(?:signing|encryption|recovery) key|recovery phrase"
 )
 _PERSONAL = (
-    r"data de nascimento|date of birth|credit card|cart[aã]o de cr[eé]dito|n[uú]mero (?:do cart[aã]o|da conta)|"
-    r"nome (?:completo|da m[ãa]e)|full name|matr[ií]cula|t[ií]tulo de eleitor|meu documento|meu nome|my name|"
-    r"cpf|cnpj|cnh|ssn|rg|passaporte|passport|cep|pix|iban|telefone(?: celular| para contato| residencial)?|"
-    r"celular|cel|fone|whatsapp|phone(?: number)?|endere[cç]o(?: residencial)?|address|cart[aã]o|(?:card|account) number"
+    r"data de nascimento|date of birth|credit card|cart[aã]o de cr[eé]dito|n[uú]mero (?:do cart[aã]o|da conta(?: banc[aá]ria)?)|"
+    r"nome (?:(?:completo )?do titular|completo|da m[ãa]e)|full name|matr[ií]cula|t[ií]tulo de eleitor|meu documento|meu nome|my name|"
+    r"cpf|cnpj|cnh|ssn|rg(?: do titular)?|passaporte|passport|cep|pix|iban|telefone(?: celular| para contato| residencial)?|"
+    r"celular|cel|fone|whatsapp|phone(?: number)?|endere[cç]o(?: residencial| completo| de entrega)?|address|cart[aã]o|"
+    r"(?:card|account) number|ag[eê]ncia banc[aá]ria|conta (?:corrente|banc[aá]ria|poupan[cç]a)"
 )
 _CODE = (
     r"(?:c[oó]digo|token) de (?:acesso|verifica[cç][aã]o|autentica[cç][aã]o|confirma[cç][aã]o|seguran[cç]a|recupera[cç][aã]o)|"
     r"(?:c[oó]digo|code) (?:2fa|mfa)|(?:2fa|mfa|auth|authentication|secret|recovery|backup|security|verification) code|"
     r"one[ -]time (?:code|password|passcode)"
 )
+_LOGIN_CODE = (
+    r"c[oó]digo (?:de (?:login|uso [uú]nico|autentica[cç][aã]o de dois fatores|valida[cç][aã]o)|"
+    r"(?:recebido )?por sms|do autenticador|tempor[aá]rio)|(?:login|access|sign[ -]?in) code"
+)
 _ADJECTIVES = ("temporária", "temporaria", "temporário", "temporario",
-               "provisória", "provisoria", "provisório", "provisorio", "pessoal")
+               "provisória", "provisoria", "provisório", "provisorio", "pessoal",
+               "atual", "anterior", "antiga", "antigo", "nova", "novo", "mestra", "mestre")
 _ADJECTIVE = "(?:" + "|".join(_ADJECTIVES) + ")"
 _QUALIFIED = rf"(?:senha|token|chave|credencial) {_ADJECTIVE}"
+_NAMED_FIELD = rf"(?:{_ACCOUNT}|{_PERSONAL}|{_CODE}|{_LOGIN_CODE}|{_QUALIFIED})"
 _PHRASE = re.compile(
-    rf"\b(?:{_ACCOUNT}|{_PERSONAL}|{_CODE}|{_QUALIFIED}|"
+    rf"\b(?:{_NAMED_FIELD}|"
     r"(?:senha|token) (?:d[oea]|para(?: [ao])?) [\w-]{1,32}|"
     r"password for (?:the )?[\w-]{1,32}|senha|password|passwd|passphrase|secret|segredo|token|"
     r"pin|otp|totp|cvv|cvc|chave|credencia(?:l|is)|credentials?|verifica[cç][aã]o)"
-    r"(?:(?P<verb>\s+(?:é|is)\b)\s*(?P<operator>[:=]\s*)?|" + commands.ASSIGN + r")", re.I)
+    r"(?:(?P<verb>\s+(?:é|is|era|was)\b)\s*(?P<operator>[:=]\s*)?|" + commands.ASSIGN + r")", re.I)
 _QUESTION = re.compile(r"\b(?:como|onde|quando|por que|se|how|where|when|why|if|whether|which) (?:a |o |the )?$", re.I)
-_ARTICLE = re.compile(r"\b(?:a|o|the) $", re.I)
+_SUBJECT = re.compile(r"\b(?:a|o|the|minha|meu|my) $", re.I)
+_PAST_FAILURE = re.compile(r"(?:invalid|inv[aá]lid[oa])\Z", re.I)
 _HOW = re.compile(r"\b(?:(?:how|como)(?: [\w-]+){0,5}|is (?:an?|the)) $", re.I)
 _ADVERB = re.compile(r"(?:com seguran[cç]a|safely|securely|correctly|manager (?:works?|stores?|helps?))\??\s*$", re.I)
 _PREDICATE = re.compile(
     r"(?:(?:validad|verificad|apagad|armazenad|salv|gravad|definid|lid|usad|protegid|gerad|exigid|"
-    r"obrigat[oó]ri|inv[aá]lid|v[aá]lid)[oa]|(?:not )?(?:stored|saved|read|used|checked|verified|validated|"
+    r"obrigat[oó]ri|inv[aá]lid|v[aá]lid|p[uú]blic)[oa]|(?:not )?(?:stored|saved|read|used|checked|verified|validated|"
     r"generated|expired|deleted|required|encrypted|invalid|valid))(?=$|\s|[.?!,](?:\s|$))", re.I)
 _CONNECTORS = ("é", "is", "do", "da", "de", "no", "na", "em", "para", "for", "from", "in",
-               "está", "foi", "was", "has", "expires", "expirou")
+               "está", "foi", "era", "was", "has", "expires", "expirou")
 _DISCLOSURE = re.compile(
     rf"\b(?:(?:minha|meu|my)\s+(?:{_QUALIFIED}|senha|password|passphrase|token|secret|segredo|chave|credencial|"
     rf"{_ACCOUNT}|{_PERSONAL})\s++(?:e\s++)?"
     rf"|(?:{_CODE}|{_QUALIFIED}|senha d[oea] [\w-]{{1,32}}|api[_-]key|access[_-]token|client[_-]secret|"
     r"db[_-]password|x[_-]api[_-]key)\s++"
     r"|(?:2fa|mfa|otp|totp|pin|cvv|cvc|cpf|cnpj|ssn|cep)\s+(?=\d))"
-    r"(?!:|=|(?:" + "|".join(_CONNECTORS) + r")(?=\s|$|[.?!,](?:\s|$))|" + _ADJECTIVE + r"(?=\s|$))", re.I)
+    r"(?![:=—–→]|(?:" + "|".join(_CONNECTORS) + r")(?=\s|$|[.?!,](?:\s|$))|" + _ADJECTIVE + r"(?=\s|$|[.?!,](?:\s|$)))", re.I)
 # A field without a separator can be ordinary prose. Look for an explicit number or a value with mixed characters.
 _NUMBERED = re.compile(r"\b(?:cpf|cnpj|cnh|rg|passaporte)\s+n(?:\.?°|\.?o\.|[uú]mero)(?:\s*[:=]\s*|\s+)", re.I)
 _NUMERIC = re.compile(r"\b(?:ag[eê]ncia|nit|pis|pasep)" + commands.ASSIGN + r"(?=\d)", re.I)
@@ -89,14 +101,24 @@ _FORMAT = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 _PRIVATE = re.compile(r"\[\s*(?:/\s*)?(?:privado|private)\b", re.I)
 _COMMAND_ARGS = re.compile(r"^\s*(?P<slash>/?)(?P<name>[^\s/:=]++)(?:\s++|[:=]\s*+)\S")
 # Only unwrap emphasis around words and operators. Never strip punctuation out of a value like "a*b".
-_EMPHASIS = re.compile(r"(?<![\w*])(\*{1,3})([\w$][\w$ .-]{0,95}|[:=])\1(?!\*)")
+_EMPHASIS = re.compile(r"(?<![\w*])(\*{1,3})([\w$][\w$ .-]{0,95}(?:\[\d{0,8}\])?|[:=])\1(?!\*)")
 # Inspect pasted markup locally without parsing a document or resolving entities.
 _ELEMENT = re.compile(r"(?<!\w)<((?:[\w.-]{1,64}:)?([a-z_][\w.-]{0,127}))((?:\s[^<>]{0,2048})?/?)>", re.I)
 _FIELD = re.compile(r"""\b(?:name|key|id|type)\s*=\s*["']?([\w.-]{1,128})""", re.I)
 _VALUE = re.compile(r"""\bvalue\s*=\s*(?:"\s*[^"\s]|'\s*[^'\s]|[^\s/>"'])""", re.I)
 _CONTENT = re.compile(r"\s*(?:<!\[CDATA\[)?[^<\s][^<]*")
 _TABLE = re.compile(r"\|([\w$ \t.-]{1,128})(?=\|([^|\r\n]*))")
-_VALUES = (_BEARER, commands.USER_LOGIN, commands.COMMAND, commands.NET_USE, commands.DOTTED, _NUMBERED, _NUMERIC, _BARE_VALUE)
+# Only a cookie pair supplies a value. curl also accepts file names in the same option.
+_CURL = re.compile(r"\bcurl(?:\.exe)?[ \t]+$", re.I)
+_COOKIE_PATH = r"(?:[a-z]:[\\/])?[\w./\\-]{1,256}"
+_COOKIE_FILE = re.compile(rf"""(["']?){_COOKIE_PATH}\.(?:txt|cookies|jar)\1(?=\s|$)""", re.I)
+_COOKIE_PART = re.compile(rf"""["']?(?:[a-z]:[\\/]?|{_COOKIE_PATH})\Z""", re.I)
+_COOKIE_PAIR = re.compile(r"""(?<!\S)(?:-b\s*|--cookie(?:\s+|=))["']?[\w.$-]{1,128}=""", re.I)
+# A Wi-Fi QR payload can escape the semicolon in an SSID or put the password first.
+_WIFI = re.compile(r"\bwifi:(?:(?:T|S|H|E|PH2|A|I|V|R):(?:\\[^\r\n]|[^;\\\r\n])*+;){0,12}+P:(?=[^;\r\n])", re.I)
+_LOGIN_NUMBER = re.compile(rf"\b(?:{_LOGIN_CODE})\s+(?=\d)", re.I)
+_VALUES = (_BEARER, commands.USER_LOGIN, commands.COMMAND, commands.NET_USE, commands.DOTTED,
+           _NUMBERED, _NUMERIC, _BARE_VALUE, _COOKIE_PAIR, _WIFI, _LOGIN_NUMBER)
 
 
 def _literal(text: str, start: int) -> bool:
@@ -110,23 +132,32 @@ def _topic(text: str, match, *, typing: bool = False) -> bool:
     start = match.start()
     if _QUESTION.search(text, max(0, start - 24), start):
         return True
-    if not _ARTICLE.search(text, max(0, start - 5), start):
+    past = match["verb"].strip().casefold() in {"era", "was"}
+    if past and (typing or _PAST_FAILURE.fullmatch(text, match.end())):
+        return True
+    subject = _SUBJECT.search(text, max(0, start - 8), start)
+    if not subject:
         return False
     if typing:
         return True
     predicate = _PREDICATE.match(text, match.end())
     return bool(predicate and (text[predicate.end():] == "?" or
-                predicate.end() == len(text) and text.startswith("not ", match.end())))
+                predicate.end() == len(text) and subject[0].casefold() == "the " and text.startswith("not ", match.end())))
 
 
 def _how_to(text: str, match) -> bool:
     return bool(_HOW.search(text, max(0, match.start() - 48), match.start()))
 
 
+def _curl_file_option(text: str, match) -> bool:
+    return (match[0].casefold().rstrip() in {"--cookie", "--cookie="}
+            and bool(_CURL.search(text, max(0, match.start() - 16), match.start())))
+
+
 def unfinished_entry(text: str) -> bool:
     """Allow the operator to finish typing a question or a mask. Never retain a copy of the text."""
     text = _normalized(text)
-    start = max(0, len(text) - 192)
+    start = max(0, len(text) - 320)
     if "\t" in text[start:] and MASK.startswith(text.rsplit("\t", 1)[1].lstrip(" \"'\x60").lower()):
         return True
     if "|" in text:
@@ -136,6 +167,8 @@ def unfinished_entry(text: str) -> bool:
                 return True
     for rule in (_PHRASE, _DISCLOSURE, _LABEL, commands.SHORT_OPTION, *_VALUES):
         for match in rule.finditer(text, start):
+            if rule is _LABEL and _curl_file_option(text, match) and _COOKIE_PART.fullmatch(text, match.end()):
+                return True
             if len(text) - match.end() > 24:
                 continue
             part = text[match.end():].lower().lstrip("'\x60\"")
@@ -162,6 +195,8 @@ def _private_arguments(text: str, entry: bool) -> bool:
 
 
 _COLUMN = re.compile(r"[\w$][\w$ .-]{0,127}(?:\([^()\r\n]{1,64}\))?")
+_COLUMN_INDEX = re.compile(r"\[\d{0,8}\]\Z")
+_NAMED_COLUMN = re.compile(_NAMED_FIELD, re.I)
 _DIVIDER = re.compile(r":?-+:?")
 # Do not interpret source statements such as "token, count = parse(s)" as column names.
 _STATEMENT = re.compile(
@@ -183,19 +218,23 @@ def _column_name(cell: str) -> str:
     if cell.startswith("/") and cell.partition(" ")[0][1:].isalpha():
         cell = cell.partition(" ")[2].lstrip()
     name = cell.strip("\"'\x60").removesuffix("*").rstrip()
-    return "".join(name.split()) if _COLUMN.fullmatch(name) else ""
+    name = _COLUMN_INDEX.sub("", name)
+    return " ".join(name.split()) if _COLUMN.fullmatch(name) else ""
 
 
 def _sensitive_column(name: str) -> bool:
     # Notes like "CPF (titular)" can identify a column. Never exempt the note itself as a caption.
-    base = name.partition("(")[0]
-    return bool(base and (_field_name(base) or base.casefold() in {"email", "e-mail", "emailaddress"}))
+    base = name.partition("(")[0].rstrip()
+    compact = base.replace(" ", "")
+    return bool(base and (_field_name(compact) or compact.casefold() in {"email", "e-mail", "emailaddress"}
+                          or _NAMED_COLUMN.fullmatch(base)))
 
 
 def _field_suffix(cell: str) -> bool:
     # The first cell can follow a command, several options or a short introduction.
-    words = cell[-256:].replace("=", " ").replace(":", " ").rsplit(None, 4)
-    return any(_sensitive_column(_column_name(" ".join(words[-count:]))) for count in range(1, min(len(words), 4) + 1))
+    # "Código de autenticação de dois fatores" spans six words.
+    words = cell[-256:].replace("=", " ").replace(":", " ").rsplit(None, 6)
+    return any(_sensitive_column(_column_name(" ".join(words[-count:]))) for count in range(1, min(len(words), 6) + 1))
 
 
 def ends_in_field(text: str) -> bool:
@@ -205,7 +244,8 @@ def ends_in_field(text: str) -> bool:
 
 
 def _caption(name: str) -> bool:
-    return privacy.unaccented(name).casefold().replace("_", "").replace("-", "") in _CAPTIONS
+    compact = privacy.unaccented(name).casefold().replace(" ", "").replace("_", "").replace("-", "")
+    return compact in _CAPTIONS or bool(_NAMED_COLUMN.fullmatch(name))
 
 
 def _mask_headings(lines, sep, header, row) -> bool:
@@ -279,7 +319,11 @@ def _table_exposed(lines, sep, rows) -> bool:
         if sep == "\t":
             pair = any(i + 1 < len(row) and row[i + 1].strip() and not commands.HIDDEN.fullmatch(row[i + 1].strip())
                        for i in labels)
-        if all(map(_caption, names)):
+        # Markdown's optional outer pipes are not captions. Preserve their indices
+        # for matching the data row, but require actual labels between them.
+        first = int(sep == "|" and not row[0].strip())
+        last = end if sep == "|" else len(row)
+        if last - first >= 2 and all(map(_caption, names[first:last])):
             header = rows.line_num - 1, len(row), labels
     return pair
 
@@ -336,12 +380,13 @@ def _contains_value(text: str) -> bool:
         return True
     if "|" in text:
         for row in _TABLE.finditer(text):
-            label = "".join(row[1].split())
-            if _field_name(label) and _literal(row[2].strip(), 0):
+            if _sensitive_column(_column_name(row[1])) and _literal(row[2].strip(), 0):
                 return True
     for match in _LABEL.finditer(text):
         name = match["name"] or match["flag"]
         if _field_name(name) and _literal(text, match.end()):
+            if _curl_file_option(text, match) and _COOKIE_FILE.match(text, match.end()):
+                continue
             return True
     for match in _PHRASE.finditer(text):
         if _topic(text, match) and _PREDICATE.match(text, match.end()):
