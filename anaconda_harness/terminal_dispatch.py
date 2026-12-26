@@ -429,10 +429,13 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
             raise ValueError(f"Use /clear keep N with N from 0 to {MAX_PAIRS}.")
         history = session.chat.history
         before = len(history)
-        del history[:max(0, before - int(match[1]))]
+        keep = int(match[1])
+        del history[:max(0, before - keep)]
         session.chat.forget_old_questions()
         session.failed_line = ""
-        del session.transcript[:max(0, len(session.transcript) - int(match[1]))]
+        del session.transcript[:max(0, len(session.transcript) - keep)]
+        if keep == 0:
+            session.last_answer = ""
         session.chat.excerpts = ()
         emit(Note(f"Kept {len(history)} of {before} full turn{'s' if before != 1 else ''}. Git context preserved.", "ok"))
         return

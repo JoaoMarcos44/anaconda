@@ -465,13 +465,13 @@ O console prepara a seleção de fontes em memória e verifica o commit e a pol�
 Para selecionar a função de uma linha específica, defina `/escopo src/loja.py`
 e use `/fatiar 12`. Veja como indicar [caminhos e linhas em uma pergunta](context-search.md#caminhos-e-linhas).
 
-O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Alterar a seleção de fontes exige nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes obrigatórias exceder o limite, o console informa o erro.
+O histórico comporta até oito pares completos e até 1 MiB em UTF-8. Esse limite inclui o texto dos trechos compactados. Os trechos também têm um limite conjunto de 4.096 bytes após a serialização em JSON. Alterar a seleção de fontes exige nova confirmação. Quando a próxima pergunta precisa de espaço, o harness descarta os pares mais antigos. Se a própria pergunta com as fontes obrigatórias exceder o limite, o console informa o erro.
 
 Para conferir o tamanho antes de enviar, use `/orcamento prever Como funciona total() em src/loja.py?`. A prévia usa a mesma seleção e o mesmo ajuste ao limite da pergunta real. Mostra o commit, os arquivos e as linhas que cabem, além dos bytes UTF-8 das instruções com a pergunta, das fontes e do histórico. A prévia é local, dispensa o cliente do provedor e preserva a conversa. O envio seguinte verifica de novo o commit, a política e a autorização. Para uma prévia avulsa no terminal, execute `anaconda orcamento prever "Como funciona total() em src/loja.py?" --repo . --scope src`.
 
 Para incluir uma contagem local, use `/orcamento tokens TEXTO` ou `anaconda budget tokens "TEXTO"`. O cálculo considera a prévia completa, já ajustada ao orçamento. Se a biblioteca opcional `tiktoken` e o vocabulário `cl100k_base` estiverem disponíveis localmente, o resultado mostra esse método. Caso contrário, a estimativa divide os bytes UTF-8 por quatro e arredonda para cima. A prévia não baixa o vocabulário. O provedor pode usar outro método. Use `/tokens` para consultar o consumo informado.
 
-No console, `/limpar manter 0` remove os turnos anteriores das próximas perguntas e preserva as fontes aprovadas. Use `/limpar manter 2` para conservar apenas os dois turnos mais recentes. O valor pode ir de 0 a 8. As medidas da última resposta continuam disponíveis em `/cache`.
+No console, `/limpar manter 0` remove os turnos e os trechos compactados, inclusive a última resposta disponível para `/copiar`, e preserva as fontes aprovadas. Use `/limpar manter 2` para conservar apenas os dois turnos mais recentes. O valor pode ir de 0 a 8. As medidas da última resposta continuam disponíveis em `/cache`.
 
 Confira [como ler as linhas selecionadas](context-search.md#linhas-do-prompt) e identificar o que ficou de fora do recorte.
 

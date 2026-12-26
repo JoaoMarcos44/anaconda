@@ -1,4 +1,4 @@
-"""Bounded, extractive chat history. All sizes include JSON escaping and the leading newline."""
+"""Bounded chat history. Stored text and serialized messages have separate UTF-8 limits."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,6 +7,7 @@ from . import prompt_privacy
 from .chat_context import _json
 
 
+MAX_HISTORY_BYTES = 1024 * 1024
 MAX_EXCERPT_BYTES = 4096
 
 
@@ -29,6 +30,12 @@ def excerpt_message(excerpts: tuple[str, ...]) -> dict[str, str]:
     return {"role": "history_excerpts", "content": "\n".join(excerpts)}
 
 
+def text_bytes(history, excerpts=()) -> int:
+    """Text in memory, including excerpt labels and excluding JSON framing."""
+    full = sum(len(text.encode("utf-8")) for pair in history for text in pair)
+    return full + sum(len(text.encode("utf-8")) for text in excerpts)
+
+
 def wire_bytes(history, excerpts: tuple[str, ...]) -> int:
     size = sum(1 + len(_json(msg).encode("utf-8")) for msg in messages(history))
     if excerpts:
@@ -36,11 +43,25 @@ def wire_bytes(history, excerpts: tuple[str, ...]) -> int:
     return size
 
 
-def fit_excerpts(excerpts: tuple[str, ...], budget: int) -> tuple[str, ...]:
+def fit_excerpts(excerpts: tuple[str, ...], budget: int = MAX_EXCERPT_BYTES, *,
+                 text_budget: int | None = None) -> tuple[str, ...]:
     """Retain a chronological suffix of whole excerpts, including both sides of every exchange."""
-    while excerpts and wire_bytes((), excerpts) > budget:
+    while excerpts and (wire_bytes((), excerpts) > budget or
+                        text_budget is not None and text_bytes((), excerpts) > text_budget):
         excerpts = excerpts[1:]
     return excerpts
+
+
+def fit_storage(history, excerpts, *, max_pairs: int, max_bytes: int):
+    """Keep recent whole turns first. Only stored text counts against the space left for excerpts."""
+    recent = []
+    for pair in reversed(history[-max_pairs:]):
+        cost = text_bytes((pair,))
+        if cost > max_bytes:
+            break
+        recent.append(pair)
+        max_bytes -= cost
+    return recent[::-1], fit_excerpts(excerpts, text_budget=max_bytes)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -52,7 +73,8 @@ def _clip(text: str, limit: int) -> str:
     return text
 
 
-def compact(history, excerpts, *, keep: int, max_pairs: int) -> tuple[Compaction, tuple[str, ...]]:
+def compact(history, excerpts, *, keep: int, max_pairs: int,
+            max_bytes: int = MAX_HISTORY_BYTES) -> tuple[Compaction, tuple[str, ...]]:
     if type(keep) is not int or not 0 <= keep <= max_pairs:
         raise ValueError(f"Use /compact keep N with N from 0 to {max_pairs}.")
     before = wire_bytes(history, excerpts)
@@ -67,8 +89,9 @@ def compact(history, excerpts, *, keep: int, max_pairs: int) -> tuple[Compaction
     if any(prompt_privacy.sensitive(msg["content"]) for msg in messages(older)) or any(map(prompt_privacy.sensitive, excerpts)):
         raise ValueError(warning)
     combined = (*excerpts, *(f"Q: {_clip(q, 144)}\nA: {_clip(a, 288)}" for q, a in older))
-    fitted = fit_excerpts(combined[-max_pairs:], MAX_EXCERPT_BYTES)
-    after = wire_bytes(history[count:], fitted)
+    recent = history[count:]
+    fitted = fit_excerpts(combined[-max_pairs:], text_budget=max_bytes - text_bytes(recent))
+    after = wire_bytes(recent, fitted)
     if not fitted or after >= before:
         return unchanged, excerpts
     if prompt_privacy.sensitive(excerpt_message(fitted)["content"]):

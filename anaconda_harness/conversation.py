@@ -13,6 +13,7 @@ from . import (
     asked_actions, changes_context, chat_context, chat_history, dependency_context, document_context, error_places, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, project_context,
     git_batch, prompt_privacy, providers, question_focus, scope_lookup, snapshot as snapshots, type_context, value_lines, word_context,
 )
+from .chat_history import MAX_HISTORY_BYTES
 from .chat_prompt import Prompt, PromptPreview, _messages, _within_confirmed as _within_confirmed, source_budget
 from .display import Cancelled
 from .engineering_context import is_test_path
@@ -60,7 +61,6 @@ from .target_context import (
 )
 
 MAX_PAIRS = 8
-MAX_HISTORY_BYTES = 1024 * 1024
 MAX_QUESTION_BYTES = MAX_REPLY_BYTES
 
 # Experimental C5 switch for slicing targets and dependencies by question focus.
@@ -529,7 +529,8 @@ class Conversation:
     _frames: tuple[_TraceFrame, ...] | None = field(default=None, init=False, repr=False)
 
     def compact(self, *, keep: int = 1, preview: bool = False) -> chat_history.Compaction:
-        plan, excerpts = chat_history.compact(self.history, self.excerpts, keep=keep, max_pairs=MAX_PAIRS)
+        plan, excerpts = chat_history.compact(self.history, self.excerpts, keep=keep, max_pairs=MAX_PAIRS,
+                                              max_bytes=MAX_HISTORY_BYTES)
         if not preview and plan.summarized:
             self.excerpts = excerpts
             del self.history[:plan.summarized]
@@ -732,21 +733,12 @@ class Conversation:
             raise ValueError("O provedor devolveu uma resposta vazia ou grande demais.")
         self.approved = self.context is not None
         self.last_history_window = (len(history), len(self.history))
-        # Keep the newest whole turns under both bounds, including multibyte text.
-        recent = []
-        remaining = MAX_HISTORY_BYTES
         reply = prompt_privacy.reply(answer)
         if not reply.get("answer_withheld"):
             history.append((question, answer))
-        for pair in reversed(history[-MAX_PAIRS:]):
-            cost = len(pair[0].encode("utf-8")) + len(pair[1].encode("utf-8"))
-            if cost > remaining:
-                break
-            recent.append(pair)
-            remaining -= cost
-        self.history = recent[::-1]
+        self.history, self.excerpts = chat_history.fit_storage(
+            history, prompt.excerpts, max_pairs=MAX_PAIRS, max_bytes=MAX_HISTORY_BYTES)
         self.forget_old_questions()
-        self.excerpts = chat_history.fit_excerpts(prompt.excerpts, remaining)
         self.last_usage = usage
         self.last_prompt_bytes = size
         execution = metadata.get("provider_execution") or {}

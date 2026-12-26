@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 
-from . import answer_ui, clipboard, theme
+from . import answer_ui, chat_history, clipboard, theme
 from .commands import COMPACT_WORDS, english_name, portuguese_name
 from .conversation import MAX_PAIRS, SourceContext
 from .display import print_answer, safe_text as _safe
@@ -368,12 +368,6 @@ def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ..
     emit(*blocks)
 
 
-def _history_text_bytes(session: Session) -> int:
-    """Text kept in memory, excluding JSON framing and separators added for the provider."""
-    full = sum(len(text.encode("utf-8")) for pair in session.chat.history for text in pair)
-    return full + sum(len(text.encode("utf-8")) for text in session.chat.excerpts)
-
-
 def _lookup_usage(session):
     cache = session.lookup_cache
     files = _count(len(cache.blobs.files), "file", "files")
@@ -400,7 +394,7 @@ def show_cache(session: Session):
     if base is not None:
         blocks.append(Field("Base Git slice in memory", f"{base.size_bytes}{utf8} (stored separately)"))
     blocks += [
-        measured("Stored chat text", _history_text_bytes(session), utf8),
+        measured("Stored chat text", chat_history.text_bytes(chat.history, chat.excerpts), utf8),
         Field("Full turns in memory", f"{len(chat.history)}/{MAX_PAIRS}"),
     ]
     if chat.excerpts:
