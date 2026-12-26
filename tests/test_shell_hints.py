@@ -1,4 +1,6 @@
 """Outside the console, a message names the step as the shell takes it."""
+from types import SimpleNamespace
+
 import pytest
 
 from anaconda_harness import cli, i18n, shell_hints
@@ -27,9 +29,13 @@ def test_anything_else_stays_as_it_is(text):
     assert shell_hints.spelled(text) == text
 
 
-def test_a_folder_with_the_name_of_a_command_is_a_folder(monkeypatch):
-    monkeypatch.setattr(shell_hints.os, "name", "posix")
-    monkeypatch.setattr(shell_hints.sys, "argv", ["anaconda", "--repo", "/repo", "indexar"])
+@pytest.mark.parametrize("in_arguments", [True, False])
+def test_a_folder_with_the_name_of_a_command_is_a_folder(monkeypatch, in_arguments):
+    # Changing the process-wide os.name breaks pathlib and the test runner on Windows.
+    path = SimpleNamespace(exists=lambda value: not in_arguments and value == "/repo")
+    argv = ["anaconda", "--repo", "/repo", "indexar"] if in_arguments else ["anaconda", "indexar"]
+    monkeypatch.setattr(shell_hints, "os", SimpleNamespace(name="posix", path=path))
+    monkeypatch.setattr(shell_hints, "sys", SimpleNamespace(argv=argv))
     assert shell_hints.spelled("Repositório: /repo. Consulte /patches.") == "Repositório: /repo. Consulte anaconda patches."
 
 
