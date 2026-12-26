@@ -2,7 +2,8 @@
 
 Starting `git` takes about 3 ms on Linux and from 30 to 100 ms on Windows, and a question about the code used to start it up
 to 23 times. The names and sizes of a commit never change, so they stay for the session. The contents only stay until the
-command ends or the prompt is ready. A read outside the console starts Git as before.
+command ends or the prompt is ready. Standalone questions and previews share reads only while selecting their sources.
+Other reads outside the console start Git as before.
 
 The parsers of the other languages are programs too. What they answered about a source, line numbers and names by the hash of
 that source, also stays for the session.

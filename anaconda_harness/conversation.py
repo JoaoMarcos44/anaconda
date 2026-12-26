@@ -678,12 +678,14 @@ class Conversation:
             raise ValueError(f"A pergunta excede o orçamento de {limit} bytes UTF-8.")
         if not question.strip():
             raise ValueError("Digite uma pergunta.")
-        revision = source.revision() if source else None
-        try:
-            self._bind(settings, revision, question)
-        except _InvalidTraceLine:
-            self.clear(preserve_last_response=True)
-            raise
+        standalone = source is not None and git_cache.current() is None
+        with git_cache.during(git_cache.GitCache()) if standalone else nullcontext():
+            revision = source.revision() if source else None
+            try:
+                self._bind(settings, revision, question)
+            except _InvalidTraceLine:
+                self.clear(preserve_last_response=True)
+                raise
         history = self.history.copy()
         prompt = Prompt(settings.instructions, self.context, _messages(history, question))
         size = prompt.fit_history(history, settings.budget, excerpts=self.excerpts)

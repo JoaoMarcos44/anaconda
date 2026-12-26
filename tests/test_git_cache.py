@@ -189,6 +189,33 @@ def test_the_console_asks_git_less_and_answers_the_same(repo, tmp_path, started,
     assert counts[1] <= 8
 
 
+def test_standalone_trace_reads_the_tree_once_and_sees_the_next_commit(repo, tmp_path, started):
+    source = GitScope(repo, ".", tmp_path / "profile")
+    question = "Erro em usar (loja/uso.py:4:5)"
+    prompts = []
+
+    def count(text):
+        assert git_cache.current() is None
+        prompts.append(text)
+        return 0
+
+    def preview():
+        started.clear()
+        view = Conversation().preview(question, ChatSettings(), source, count_tokens=count)
+        assert sum("ls-tree" in call for call in started) == 1
+        assert git_cache.current() is None
+        return view.commit
+
+    first = preview()
+    path = repo / "loja/uso.py"
+    path.write_text(FILES["loja/uso.py"].replace("[1]", "[235]"), encoding="utf-8")
+    git(repo, "commit", "-qam", "novo")
+    path.write_text("raise RuntimeError('uncommitted')\n", encoding="utf-8")
+    assert preview() != first
+    assert "total([1])" in prompts[0] and "total([235])" in prompts[1]
+    assert "uncommitted" not in prompts[1]
+
+
 def test_a_question_forgets_the_contents_before_the_confirmation(repo, tmp_path):
     seen = []
 
