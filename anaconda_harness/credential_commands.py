@@ -1,0 +1,105 @@
+"""Shared syntax for recognizing credentials in commands. No shell evaluation or retained inputs."""
+from __future__ import annotations
+
+from . import lazy_re as re
+
+
+ASSIGN = r"""["'\x60]?\s*(?:\]\s*)?(?::=|=>|<-|->|[:=])\s*"""
+FLAG = (r"""(?:--|\bsetx(?:\.exe)?(?:\s+/m)?\s+["']?|\baws(?:\.exe)?\s+configure\s+set\s+(?:[\w-]++\.){0,4})"""
+        r"""(?P<flag>[a-z][\w-]{1,127})["']?\s+""")
+MIXED = r"(?=\d{4}|(?=\S{12})\S{0,63}\d)"
+MIXED_VALUE = re.compile(MIXED)
+_LOGIN_FLAG = r"(?<![\w-])_*-(?:u(?![|;&])|-(?:proxy-)?user(?=\s|=))"
+# For an attached username, all flags in the same run would reach the
+# same colon. Start once per run and commit to the first flag.
+USER_LOGIN = re.compile(rf"(?:{_LOGIN_FLAG}\s++|(?<![^\s:/])(?>[^\s:/]*?{_LOGIN_FLAG}))[^:/\s]*:")
+COMMAND = re.compile(
+    r"\b(?:env\s+(?:secret|password|token|api[_-]key)|npm\s+config\s+set\s+(?:\S{1,256}:)?_auth(?:token)?|"
+    r"authorization\s+(?:basic|token)|convertto-securestring(?:\s+-(?:string|asplaintext|force)\b){0,3}+"
+    r"""(?=\s+(?:['"]|[^\s$-]\S*+\s+-asplaintext\b))|"""
+    r"(?:(?:create|alter)\s+(?:user|role)|grant(?:\s++\S++){1,12}\s+to)\s+\S++\s+"
+    r"(?:identified\s+by|(?:with\s+)?(?:encrypted\s+)?password))\s+"
+    r"|(?<![\w-])-(?:secret|password|apikey|token)\s+", re.I)
+NET_USE = re.compile(
+    r"""\bnet(?:\.exe)?[ \t]++use[ \t]++(?:(?:[a-z]:|\*)[ \t]++)?(?:"\\\\[^"\n\r]++"|\\\\\S++)[ \t]++"""
+    r"""(?:/user:(?:"[^"\r\n]++"|\S++)[ \t]++)?(?![/*])""", re.I)
+# The colon of a dotted key can be inside the first of two quoted arguments.
+DOTTED = re.compile(r"\b(?:session\.(?:id|key|cookie)|api\.key|access\.key(?:\.id)?)"
+                    + ASSIGN + r"""(?P<item>["']\s*,\s*["'](?=[^\r\n]))?""", re.I)
+# The same short option can specify a port in a different command.
+_PASSWORD_TOOL = re.compile(
+    r"""\b(?:(?P<login>docker|podman|az)(?:\.(?:exe|cmd))?["']?"""
+    r"(?:[ \t]++(?:--(?:context|config|host|connection)|-[ch])(?:[ \t]++|=)\S++){0,4}[ \t]+login|"
+    r"""(?:(?P<sql>mysql(?:dump|admin)?|mariadb(?:-dump)?)|(?P<redis>redis-cli)|sshpass)(?:\.exe)?["']?)"""
+    r"""(?P<args>[ \t]++(?:[^\r\n;&|'"]++|"[^"\r\n]*+"|'[^'\r\n]*+'|['"])*+)""", re.I)
+# A literal quote can be escaped again by a log enclosing another JSON log.
+_LOG_QUOTE = r"""\\{0,3}["'\x60]"""
+PIPE_INPUT = re.compile(
+    rf"\b(?:echo(?:[ \t]+-n)?|printf(?:[ \t]+(?:{_LOG_QUOTE})?%s(?:\\n)?(?:{_LOG_QUOTE})?)?)[ \t]++", re.I)
+VARIABLE = re.compile(r"""(\\{0,3}")?(?:\$(?:(?:env:)?\w+|\{\w+\})|%\w+%)(?(1)\1)""", re.I)
+SHORT_OPTION = re.compile(r"(?<!\S)-(?P<option>[pa])(?P<space>[ \t]++)?=?+(?=\S)")
+_OPTION_END = re.compile(r"""["'\x60]?[.?!]?(?=\s|$)""")
+_CONTINUED = re.compile(r"(?:[\\^\x60]|(?<=-p)|(?<=-a))\r?\n")
+_ARGUMENT = r"""(?:"(?:[^"\\]++|\\.)*+"|'(?:[^'\\]++|\\.)*+')"""
+_ARGUMENTS = re.compile(rf"\[\s*+{_ARGUMENT}(?:\s*+,\s*+{_ARGUMENT})++\s*+\]")
+_ITEM = re.compile(_ARGUMENT)
+HIDDEN = re.compile(
+    rf"(?:{_LOG_QUOTE})?(?:(?:bearer|basic|token)\s+)?<redacted>(?:{_LOG_QUOTE})?"
+    r"(?=(?:[,.;!?\)\]}]|" + _LOG_QUOTE + r")*+(?:\s|$))", re.I)
+
+
+def _pipe_input(text: str, previous: int, stop: int):
+    prefix = text[previous:stop].rstrip()
+    if not prefix.endswith("|"):
+        return
+    end = previous + len(prefix) - 1
+    start = text.rfind("\n", previous, end) + 1
+    command = PIPE_INPUT.search(text, max(previous, start), end)
+    if command:
+        value = text[command.end():end].rstrip()
+        if value and not VARIABLE.fullmatch(value):
+            yield text, command.end(), command.end() + len(value)
+
+
+def password_fields(text: str):
+    """Yield inspection text, value position and the end of a piped expression, if any."""
+    if "-p" not in text and "-a" not in text:
+        return
+    lower = text.lower()
+    if not any(word in lower for word in ("login", "mysql", "mariadb", "redis-cli", "sshpass")):
+        return
+    if "\n" in text:
+        # Preserve offsets into the original source for line-number diagnostics.
+        text = _CONTINUED.sub(lambda match: " " * len(match[0]), text)
+    previous = 0
+    for tool in _PASSWORD_TOOL.finditer(text):
+        if tool["login"] and "--password-stdin" in tool["args"]:
+            yield from _pipe_input(text, previous, tool.start())
+        previous = tool.end()
+        option = "a" if tool["redis"] else "p"
+        for flag in SHORT_OPTION.finditer(text, *tool.span("args")):
+            if flag["option"] != option:
+                continue
+            start = flag.end()
+            if not flag["space"] and _OPTION_END.match(text, start):
+                continue
+            # mysql -p database prompts separately. Still protect a quoted or
+            # token-like value pasted by mistake after the space.
+            if tool["sql"] and flag["space"] and text[start] not in "'\"" and not MIXED_VALUE.match(text, start):
+                continue
+            yield text, start, None
+
+
+def argument_lines(text: str, decode=None):
+    # Inspect flat lists of quoted arguments in logs. No shell or code evaluation.
+    for array in _ARGUMENTS.finditer(text):
+        parts = []
+        for item in _ITEM.finditer(text, *array.span()):
+            part = item[0][1:-1]
+            if decode:
+                part = decode(part)
+            # An operator inside an argument is data, not the end of the command.
+            if part != "|" and any(c in part for c in ";&|") and not (part[0] in "'\"" and part.endswith(part[0])):
+                part = '"' + part + '"'
+            parts.append(part)
+        yield array.start(), " ".join(parts)

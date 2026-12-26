@@ -5,7 +5,7 @@ import json
 from itertools import chain
 import tomllib
 
-from . import credential_text, lazy_re as re
+from . import credential_commands as commands, credential_text, lazy_re as re
 from .integrity import unique_object
 from .languages import language_for
 
@@ -60,8 +60,12 @@ _TOKEN_FORMS = (
 
 def _any_of(*literals: str) -> re.Pattern:
     """One scan for the literals that a rule needs. Drop those that contain another one."""
-    shortest = [text for text in literals if not any(other != text and other in text for other in literals)]
-    return re.compile("|".join(map(re.escape, dict.fromkeys(shortest))))
+    # Group by initial so a common character does not retry every unrelated prefix.
+    shortest = dict.fromkeys(text for text in literals if not any(other != text and other in text for other in literals))
+    groups = {}
+    for word in shortest:
+        groups.setdefault(word[0], []).append(re.escape(word[1:]))
+    return re.compile("|".join(re.escape(key) + "(?:" + "|".join(rest) + ")" for key, rest in groups.items()))
 
 
 _TOKEN_HINTS = _any_of(*(prefix for prefix, _, _ in _TOKEN_FORMS), ":AA", "uthorization", "UTHORIZATION")
@@ -91,7 +95,6 @@ _SQL_PASSWORD = re.compile(
 _HTML_PASSWORD = re.compile(
     r"<input\b(?=[^<>]*\btype\s*=\s*['\"]?password\b)[^<>]*\bvalue\s*=\s*(?P<quote>['\"])(?P<value>[^'\"<>\r\n]*)(?P=quote)",
     re.IGNORECASE)
-_LONG_OPTION = re.compile(r"(?<!\S)--(?P<name>[A-Za-z][A-Za-z0-9-]{0,63})=(?P<value>[^\s'\"`]+)")
 _PAIR = r"(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})"
 _VALUE = r"(?P<value>\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s;'\"#&|]+)"
 _DOCKER = re.compile(r"^\s*(?:ENV|ARG)\s", re.IGNORECASE)
@@ -108,7 +111,6 @@ _UNQUOTED = {
     "SQL": (_SQL_PASSWORD,),
 }
 _SHELL_LANGUAGES = frozenset({"Bash", "Shell", "Zsh"})
-_COMMAND_LANGUAGES = _SHELL_LANGUAGES | {"Dockerfile", "Batch", "Make", "Fish", "PowerShell", "Groovy"}
 _SHELL_ASSIGNMENT = re.compile(
     r"^\s*(?:export\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]{0,127})"
     r"\s*=\s*(?P<value>[^\s;'\"#]+)"
@@ -156,7 +158,8 @@ _SENSITIVE_SUFFIXES = (
     "chaveprivada", "chaveacesso", "chavedeacesso", "chavemestra",
 )
 # Every rule in _has_assignment needs one of these in the normalized text.
-_NAME_HINTS = _any_of(*_SENSITIVE_SUFFIXES, "pwd", "pass", "identified")
+_NAME_HINTS = _any_of(*_SENSITIVE_SUFFIXES, "pwd", "pass", "identified", "authorization", "securestring",
+                      "session.id", "session.key", "session.cookie", "sessionid", "sessionkey", "api.key", "access.key", "npm", "auth=")
 # Portuguese puts the noun first: senha_banco and SENHA_SMTP correspond to db_password and SMTP_PASSWORD.
 _PORTUGUESE_PASSWORD = re.compile(
     r"(?:.*[^a-z])?senhas?(?:d[eoa])?(?:banco(?:dedados)?|bd|db|smtp|email|admin|administrador|root|usuario|api|app|"
@@ -264,6 +267,88 @@ def _label(name: str, value: str) -> bool:
     ) and _LABEL.fullmatch(value.strip()) is not None
 
 
+# Unlike an operator prompt, a program can legitimately reference variables and fields.
+_COMMAND_FLAG = re.compile(commands.FLAG + r"|--(?P<equal>[a-z][\w-]{1,127})=\s*", re.I)
+_LOGIN_OPTION = re.compile(r"-(?<![A-Za-z0-9-]-)u|--(?:proxy-)?user(?=\s|=)")
+_COMMAND_NAMES = frozenset({"awsaccesskeyid", "accesskeyid", "authorization", "sessionid", "sessionkey"})
+_OPERAND = re.compile(
+    r""""(?:[^"\\\r\n]++|\\.)*+"|'(?:[^'\\\r\n]++|\\.)*+'|[^\s'";&|\x60]+""")
+_QUOTED_END = re.compile(r"""(?:\\{0,3}["'])+(?=\s|$|[,}\])])""")
+_EXPANSION = re.compile(r"(?:\$env:[\w-]+|%[0-9]|\$\d+|\$\{[^{}]+\}|\$\([^\r\n]+\))", re.I)
+
+
+def _supplied(text: str, start: int, end: int | None = None) -> bool:
+    if end is not None:
+        if commands.HIDDEN.fullmatch(text, start, end):
+            return False
+        value = text[start:end]
+    else:
+        if commands.HIDDEN.match(text, start):
+            return False
+        # In a JSON string, the quotes around a shell variable may themselves be escaped.
+        if reference := commands.VARIABLE.match(text, start):
+            stop = reference.end()
+            if stop == len(text) or text[stop].isspace() or _QUOTED_END.match(text, stop):
+                return False
+        match = _OPERAND.match(text, start)
+        if not match:
+            return False
+        value = match[0]
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
+        value = value[1:-1]
+    return not (_placeholder(value) or _EXPANSION.fullmatch(value))
+
+
+def _command_arguments(text: str):
+    if "-u" in text and ":" in text and _LOGIN_OPTION.search(text):
+        for match in commands.USER_LOGIN.finditer(text):
+            if _supplied(text, match.end()):
+                yield match.end()
+    if "\\\\" in text and "net" in text.lower():
+        for match in commands.NET_USE.finditer(text):
+            if _supplied(text, match.end()):
+                yield match.end()
+    for inspection, start, end in commands.password_fields(text):
+        if _supplied(inspection, start, end):
+            yield start
+
+
+def _command_field(line: str) -> bool:
+    for match in _COMMAND_FLAG.finditer(line):
+        name = match["flag"] or match["equal"]
+        sensitive = credential_name(name, extra=_COMMAND_NAMES) or match["equal"] and name.lower() == "auth"
+        if sensitive and _supplied(line, match.end()):
+            return True
+    if any(_supplied(line, match.end()) for match in commands.COMMAND.finditer(line)):
+        return True
+    if "." not in line:
+        return False
+    for match in commands.DOTTED.finditer(line):
+        start = match.end()
+        if start < len(line) and (match["item"] or line[start] in "'\"" or line[start].isdigit()
+                                  or commands.MIXED_VALUE.match(line, start)):
+            if _supplied(line, start):
+                return True
+    return False
+
+
+def _command_lines(source: str) -> set[int]:
+    """Report physical lines even for shell continuations and quoted argument lists."""
+    positions = set(_command_arguments(source))
+    if "[" in source and "," in source:
+        for start, command in commands.argument_lines(source):
+            if any(_command_arguments(command)) or _command_field(command):
+                positions.add(start)
+    lines = set()
+    previous, number = 0, 1
+    for position in sorted(positions):
+        number += (source.count("\n", previous, position) + source.count("\r", previous, position)
+                   - source.count("\r\n", previous, position))
+        lines.add(number)
+        previous = position
+    return lines
+
+
 def _unquoted_assignment(line: str, language: str | None) -> bool:
     patterns = _UNQUOTED.get(language or "", ())
     if language == "Dockerfile" and not _DOCKER.match(line):
@@ -273,13 +358,12 @@ def _unquoted_assignment(line: str, language: str | None) -> bool:
             name = match.groupdict().get("name")
             if (name is None or credential_name(name)) and _literal_value(match.group("value")):
                 return True
-    return language in _COMMAND_LANGUAGES and any(
-        credential_name(match.group("name")) and _literal_value(match.group("value")) for match in _LONG_OPTION.finditer(line))
+    return False
 
 
 def _has_assignment(line: str, path: str) -> bool:
     language = language_for(path)
-    if _unquoted_assignment(line, language):
+    if _command_field(line) or _unquoted_assignment(line, language):
         return True
     if "define" in line and (match := _DEFINE.match(line)):
         return credential_name(match.group("name")) and not (_placeholder(match.group("value")) or credential_text.describes(match.group("name"), match.group("value")))
@@ -377,17 +461,19 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
             continue
         previous, source = len(flags), files[path]
         # Look for the literals that each rule needs in the whole text, then only in the lines that have them.
+        command_lines = _command_lines(source)
         normalized = _normalize_name(source)
         keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
         names, urls = _NAME_HINTS.search(normalized), "@" in source
         # Normalizing before splitting can erase a final line made of dashes or join CR and LF.
-        lines = _source_segments(source) if keys or tokens or names or urls else ()
+        lines = _source_segments(source) if keys or tokens or names or urls or command_lines else ()
         for number, line in lines:
             if keys and _PRIVATE_KEY.search(line):
                 flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
             if tokens and _TOKEN_HINTS.search(line) and _has_token(line):
                 flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
-            if names and _NAME_HINTS.search(_normalize_name(line)) and _has_assignment(line, path):
+            if number in command_lines or names and _NAME_HINTS.search(_normalize_name(line)) and _has_assignment(line, path):
+                command_lines.discard(number)
                 flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
             if urls and _has_credential_url(line):
                 flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})

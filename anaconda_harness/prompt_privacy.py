@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 import unicodedata
 
-from . import lazy_re as re, privacy
+from . import credential_commands as commands, lazy_re as re, privacy
 from .display import whole_characters
 from .languages import language_for
 
@@ -22,11 +22,9 @@ class SensitivePrompt(ValueError):
 
 # Source scanners allow examples, short literals, test tokens and repeated characters.
 # A person pasting a value may have a credential with exactly those properties.
-_ASSIGN = r"""["'\x60]?\s*(?:\]\s*)?(?::=|=>|<-|->|[:=])\s*"""
 _LABEL = re.compile(
-    r"(?<![\w-])(?:--)?(?P<name>[a-z_$2][\w$-]{1,127})" + _ASSIGN
-    + r"""|(?:--|\bsetx(?:\.exe)?(?:\s+/m)?\s+["']?|\baws(?:\.exe)?\s+configure\s+set\s+(?:[\w-]++\.){0,4})"""
-    r"""(?P<flag>[a-z][\w-]{1,127})["']?\s+""", re.I)
+    r"(?<![\w-])(?:--)?(?P<name>[a-z_$2][\w$-]{1,127})" + commands.ASSIGN
+    + "|" + commands.FLAG, re.I)
 _EXTRA = frozenset({
     "auth", "authorization", "proxyauthorization", "bearer", "cookie", "setcookie", "sessionid",
     "sessionkey", "sessioncookie", "xauth", "xkey", "signature", "xsignature", "xamzsignature", "sig",
@@ -64,7 +62,7 @@ _PHRASE = re.compile(
     r"(?:senha|token) (?:d[oea]|para(?: [ao])?) [\w-]{1,32}|"
     r"password for (?:the )?[\w-]{1,32}|senha|password|passwd|passphrase|secret|segredo|token|"
     r"pin|otp|totp|cvv|cvc|chave|credencia(?:l|is)|credentials?|verifica[cç][aã]o)"
-    r"(?:(?P<verb>\s+(?:é|is)\b)\s*(?P<operator>[:=]\s*)?|" + _ASSIGN + r")", re.I)
+    r"(?:(?P<verb>\s+(?:é|is)\b)\s*(?P<operator>[:=]\s*)?|" + commands.ASSIGN + r")", re.I)
 _QUESTION = re.compile(r"\b(?:como|onde|quando|por que|se|how|where|when|why|if|whether|which) (?:a |o |the )?$", re.I)
 _ARTICLE = re.compile(r"\b(?:a|o|the) $", re.I)
 _HOW = re.compile(r"\b(?:(?:how|como)(?: [\w-]+){0,5}|is (?:an?|the)) $", re.I)
@@ -82,46 +80,12 @@ _DISCLOSURE = re.compile(
     r"db[_-]password|x[_-]api[_-]key)\s++"
     r"|(?:2fa|mfa|otp|totp|pin|cvv|cvc|cpf|cnpj|ssn|cep)\s+(?=\d))"
     r"(?!:|=|(?:" + "|".join(_CONNECTORS) + r")(?=\s|$|[.?!,](?:\s|$))|" + _ADJECTIVE + r"(?=\s|$))", re.I)
-_LOGIN_FLAG = r"(?<![\w-])_*(?:-u|--(?:proxy-)?user(?=\s|=))"
-# For an attached username, all flags in the same run would reach the
-# same colon. Start once per run and commit to the first flag.
-_USER_LOGIN = re.compile(rf"(?:{_LOGIN_FLAG}\s++|(?<![^\s:/])(?>[^\s:/]*?{_LOGIN_FLAG}))[^:/\s]*:")
-_COMMAND = re.compile(
-    r"\b(?:env\s+(?:secret|password|token|api[_-]key)|npm\s+config\s+set\s+(?:\S{1,256}:)?_auth(?:token)?|"
-    r"authorization\s+(?:basic|token)|convertto-securestring(?:\s+-(?:string|asplaintext|force)\b){0,3}+"
-    r"""(?=\s+(?:['"]|[^\s$-]\S*+\s+-asplaintext\b))|"""
-    r"(?:(?:create|alter)\s+(?:user|role)|grant(?:\s++\S++){1,12}\s+to)\s+\S++\s+"
-    r"(?:identified\s+by|(?:with\s+)?(?:encrypted\s+)?password))\s+"
-    r"|(?<![\w-])-(?:secret|password|apikey|token)\s+", re.I)
-_NET_USE = re.compile(
-    r"""\bnet(?:\.exe)?[ \t]++use[ \t]++(?:(?:[a-z]:|\*)[ \t]++)?(?:"\\\\[^"\n\r]++"|\\\\\S++)[ \t]++"""
-    r"""(?:/user:(?:"[^"\r\n]++"|\S++)[ \t]++)?(?![/*])""", re.I)
-_DOTTED = re.compile(r"\b(?:session\.(?:id|key|cookie)|api\.key|access\.key(?:\.id)?)" + _ASSIGN, re.I)
-# The same short option can specify a port in a different command.
-_PASSWORD_TOOL = re.compile(
-    r"""\b(?:(?P<login>docker|podman|az)(?:\.(?:exe|cmd))?["']?"""
-    r"(?:[ \t]++(?:--(?:context|config|host|connection)|-[ch])(?:[ \t]++|=)\S++){0,4}[ \t]+login|"
-    r"""(?:(?P<sql>mysql(?:dump|admin)?|mariadb(?:-dump)?)|(?P<redis>redis-cli)|sshpass)(?:\.exe)?["']?)"""
-    r"""(?P<args>[ \t]++(?:[^\r\n;&|'"]++|"[^"\r\n]*+"|'[^'\r\n]*+'|['"])*+)""", re.I)
-# A literal quote can be escaped again by a log enclosing another JSON log.
-_LOG_QUOTE = r"""\\{0,3}["'\x60]"""
-_PIPE_INPUT = re.compile(
-    rf"\b(?:echo(?:[ \t]+-n)?|printf(?:[ \t]+(?:{_LOG_QUOTE})?%s(?:\\n)?(?:{_LOG_QUOTE})?)?)[ \t]++", re.I)
-_VARIABLE = re.compile(r"""(\\{0,3}")?(?:\$(?:(?:env:)?\w+|\{\w+\})|%\w+%)(?(1)\1)""", re.I)
-_SHORT_OPTION = re.compile(r"(?<!\S)-(?P<option>[pa])(?P<space>[ \t]++)?=?+(?=\S)")
-_OPTION_END = re.compile(r"""["'\x60]?[.?!]?(?=\s|$)""")
-_CONTINUED = re.compile(r"(?:[\\^\x60]|(?<=-p)|(?<=-a))\r?\n")
-_ARGUMENT = r"""(?:"(?:[^"\\]++|\\.)*+"|'(?:[^'\\]++|\\.)*+')"""
-_ARGUMENTS = re.compile(rf"\[\s*+{_ARGUMENT}(?:\s*+,\s*+{_ARGUMENT})++\s*+\]")
-_ITEM = re.compile(_ARGUMENT)
 # A field without a separator can be ordinary prose. Look for an explicit number or a value with mixed characters.
 _NUMBERED = re.compile(r"\b(?:cpf|cnpj|cnh|rg|passaporte)\s+n(?:\.?°|\.?o\.|[uú]mero)(?:\s*[:=]\s*|\s+)", re.I)
-_NUMERIC = re.compile(r"\b(?:ag[eê]ncia|nit|pis|pasep)" + _ASSIGN + r"(?=\d)", re.I)
-_MIXED = r"(?=\d{4}|(?=\S{12})\S{0,63}\d)"
-_MIXED_VALUE = re.compile(_MIXED)
+_NUMERIC = re.compile(r"\b(?:ag[eê]ncia|nit|pis|pasep)" + commands.ASSIGN + r"(?=\d)", re.I)
 _BARE_VALUE = re.compile(
     r"\b(?:senha|password|passwd|passphrase|(?:auth|access|refresh) token|basic|token|"
-    r"apikey|dbpassword|secretkey|chave[_-]pix|session[_-]?(?:id|key|cookie))\s+" + _MIXED, re.I)
+    r"apikey|dbpassword|secretkey|chave[_-]pix|session[_-]?(?:id|key|cookie))\s+" + commands.MIXED, re.I)
 _BEARER = re.compile(r"\bbearer\s+(?!tokens?\b(?:[?.!](?:\s|$)|$))", re.I)
 # Treat even an overlong local part as private. Start once per run of possible mailbox characters.
 _MAIL_CHAR = r"[\w.!#$%&'*+=?^_\x60{|}~-]"
@@ -145,14 +109,11 @@ _FIELD = re.compile(r"""\b(?:name|key|id|type)\s*=\s*["']?([\w.-]{1,128})""", re
 _VALUE = re.compile(r"""\bvalue\s*=\s*(?:"\s*[^"\s]|'\s*[^'\s]|[^\s/>"'])""", re.I)
 _CONTENT = re.compile(r"\s*(?:<!\[CDATA\[)?[^<\s][^<]*")
 _TABLE = re.compile(r"\|([\w$ \t.-]{1,128})(?=\|([^|\r\n]*))")
-_VALUES = (_BEARER, _USER_LOGIN, _COMMAND, _NET_USE, _DOTTED, _NUMBERED, _NUMERIC, _BARE_VALUE)
-_HIDDEN = re.compile(
-    rf"(?:{_LOG_QUOTE})?(?:(?:bearer|basic|token)\s+)?<redacted>(?:{_LOG_QUOTE})?"
-    r"(?=(?:[,.;!?\)\]}]|" + _LOG_QUOTE + r")*+(?:\s|$))", re.I)
+_VALUES = (_BEARER, commands.USER_LOGIN, commands.COMMAND, commands.NET_USE, commands.DOTTED, _NUMBERED, _NUMERIC, _BARE_VALUE)
 
 
 def _literal(text: str, start: int) -> bool:
-    return start < len(text) and not _HIDDEN.match(text, start)
+    return start < len(text) and not commands.HIDDEN.match(text, start)
 
 
 def _topic(text: str, match, *, typing: bool = False) -> bool:
@@ -186,7 +147,7 @@ def unfinished_entry(text: str) -> bool:
             value = row[2].strip()
             if row.end(2) == len(text) and value and MASK.startswith(value.lower()):
                 return True
-    for rule in (_PHRASE, _DISCLOSURE, _LABEL, _SHORT_OPTION, *_VALUES):
+    for rule in (_PHRASE, _DISCLOSURE, _LABEL, commands.SHORT_OPTION, *_VALUES):
         for match in rule.finditer(text, start):
             if len(text) - match.end() > 24:
                 continue
@@ -270,7 +231,7 @@ def _mask_headings(lines, sep, header, row) -> bool:
     # A second caption beside "password" looks like a value. Only relax that check
     # when every sensitive column has a complete mask underneath it.
     number, width, labels = header
-    if len(row) != width or not all(_HIDDEN.fullmatch(row[i].strip()) for i in labels):
+    if len(row) != width or not all(commands.HIDDEN.fullmatch(row[i].strip()) for i in labels):
         return False
     parts = lines[number].split(sep)
     if len(parts) != width:
@@ -284,13 +245,13 @@ def _mask_headings(lines, sep, header, row) -> bool:
 def _command_cell(row, sep: str) -> bool:
     """A command can use a table delimiter without declaring a column."""
     first = row[0].strip()
-    if sep == "|" and (command := _PIPE_INPUT.match(first)):
-        return bool(_VARIABLE.fullmatch(first, command.end()))
+    if sep == "|" and (command := commands.PIPE_INPUT.match(first)):
+        return bool(commands.VARIABLE.fullmatch(first, command.end()))
     if sep == "\t" and first.casefold() == "set-secret" and len(row) % 2:
         # Only exempt a command made of named arguments with every secret masked.
         options = [cell.strip().casefold() for cell in row[1::2]]
         return "-secret" in options and all(
-            name == "-name" or name == "-secret" and _HIDDEN.fullmatch(value.strip())
+            name == "-name" or name == "-secret" and commands.HIDDEN.fullmatch(value.strip())
             for name, value in zip(options, row[2::2])
         )
     return False
@@ -313,7 +274,7 @@ def _table_exposed(lines, sep, rows) -> bool:
         end = len(row) - int(not row[-1].strip())
         for i, cell in enumerate(row):
             labelled = i in columns or end >= 2 and i - end in pipe_columns
-            if labelled and cell.strip() and not _HIDDEN.fullmatch(cell.strip()):
+            if labelled and cell.strip() and not commands.HIDDEN.fullmatch(cell.strip()):
                 return True
         if header and _mask_headings(lines, sep, header, row):
             pair = False
@@ -335,7 +296,7 @@ def _table_exposed(lines, sep, rows) -> bool:
             pipe_columns.update(i - end for i in labels)
             divider = True
         if sep == "\t":
-            pair = any(i + 1 < len(row) and row[i + 1].strip() and not _HIDDEN.fullmatch(row[i + 1].strip())
+            pair = any(i + 1 < len(row) and row[i + 1].strip() and not commands.HIDDEN.fullmatch(row[i + 1].strip())
                        for i in labels)
         if all(map(_caption, names)):
             header = rows.line_num - 1, len(row), labels
@@ -362,41 +323,13 @@ def _checked_table(text: str) -> str | None:
     return "".join(lines)
 
 
-def _piped_password(prefix: str) -> bool:
-    prefix = prefix.rstrip()
-    if not prefix.endswith("|"):
-        return False
-    source = prefix[:-1].rsplit("\n", 1)[-1].rstrip()
-    command = _PIPE_INPUT.search(source)
-    if not command:
-        return False
-    value = source[command.end():]
-    return bool(value and not _HIDDEN.fullmatch(value) and not _VARIABLE.fullmatch(value))
-
-
 def _command_password(text: str) -> bool:
-    if "-p" not in text and "-a" not in text:
-        return False
-    if "\n" in text:
-        text = _CONTINUED.sub(" ", text)
-    previous = 0
-    for tool in _PASSWORD_TOOL.finditer(text):
-        if tool["login"] and "--password-stdin" in tool["args"] and _piped_password(text[previous:tool.start()]):
-            return True
-        previous = tool.end()
-        option = "a" if tool["redis"] else "p"
-        for flag in _SHORT_OPTION.finditer(text, *tool.span("args")):
-            if flag["option"] != option:
-                continue
-            start = flag.end()
-            if not flag["space"] and _OPTION_END.match(text, start):
-                continue
-            # mysql -p database prompts separately. Still protect a quoted or
-            # token-like value pasted by mistake after the space.
-            if tool["sql"] and flag["space"] and text[start] not in "'\"" and not _MIXED_VALUE.match(text, start):
-                continue
-            if _literal(text, start):
+    for inspection, start, end in commands.password_fields(text):
+        if end is None:
+            if _literal(inspection, start):
                 return True
+        elif not commands.HIDDEN.fullmatch(inspection, start, end):
+            return True
     return False
 
 
@@ -541,19 +474,6 @@ def _checked_log(text: str) -> str | None:
     return "".join(parts)
 
 
-def _argument_lines(text: str):
-    # Inspect flat lists of quoted arguments in logs. No shell or code evaluation.
-    for array in _ARGUMENTS.finditer(text):
-        parts = []
-        for item in _ITEM.finditer(text, *array.span()):
-            part = _ESCAPED.sub(_unescape, item[0][1:-1])
-            # An operator inside an argument is data, not the end of the command.
-            if part != "|" and any(c in part for c in ";&|") and not (part[0] in "'\"" and part.endswith(part[0])):
-                part = '"' + part + '"'
-            parts.append(part)
-        yield " ".join(parts)
-
-
 def _inspection_forms(text: str, *, structured: bool = False):
     text = _normalized(text)
     for level in range(3):
@@ -561,7 +481,8 @@ def _inspection_forms(text: str, *, structured: bool = False):
             text = _checked_log(text)
         yield text
         if structured and text and "[" in text and "," in text:
-            yield from _argument_lines(text)
+            for _, line in commands.argument_lines(text, lambda part: _ESCAPED.sub(_unescape, part)):
+                yield line
         if level == 2 or not text or not ("%" in text or "\\" in text or "&" in text):
             break
         decoded = text

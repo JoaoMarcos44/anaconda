@@ -97,6 +97,23 @@ def test_privacy_gate(change):
         _request(**change)
 
 
+@pytest.mark.parametrize("command", ["docker login -p {}", "curl -u dev:{}", "redis-cli -a {}"])
+def test_literal_command_does_not_reach_a_review_or_a_second_proposal(command):
+    from uuid import uuid4
+    marker = uuid4().hex
+    script = command.format(marker)
+    with pytest.raises(ValueError, match="privacidade") as error:
+        review.submission_prompt({"ci/deploy.sh": script})
+    assert marker not in str(error.value)
+    for sign in "+- ":
+        with pytest.raises(ValueError, match="privacidade") as error:
+            _request(repair_diff=sign + "# " + script)
+        assert marker not in str(error.value)
+    clean = command.format("$PASS")
+    assert clean in review.submission_prompt({"ci/deploy.sh": clean})
+    assert clean in _request(repair_diff="+# " + clean)
+
+
 def test_request_exceeds_input_limit(monkeypatch):
     monkeypatch.setattr(review, "MAX_INPUT_BYTES", 200)
     with pytest.raises(ValueError):

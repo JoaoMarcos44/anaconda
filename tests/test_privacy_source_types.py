@@ -1,4 +1,5 @@
 """Credential checks follow the languages and token formats that can reach a provider."""
+import json
 import time
 
 import pytest
@@ -69,6 +70,74 @@ def test_portuguese_credential_names_are_sensitive(name):
 ])
 def test_portuguese_interface_text_is_not_a_credential(line):
     assert rules(line) == set()
+
+
+@pytest.mark.parametrize("path, command", [
+    ("deploy.sh", "docker login -u dev -p {}"),
+    ("build.ps1", 'az.cmd login -u demo -p "{}"'),
+    ("build.ps1", "Set-Secret -Name demo -Secret '{}'"),
+    ("config.cmd", 'net use Z: \\\\server\\share /user:demo {}'),
+    ("actions.yml", 'run: printf "%s" "{}" | podman login --password-stdin'),
+    ("README.md", "redis-cli -h dev -a{}"),
+    ("run.py", 'run(["sshpass", "-p", "{}", "ssh", "dev"])'),
+    ("deploy.json", '["docker", "login", "-p", "{}"]'),
+    ("ci.yaml", "run: mysql -P3306 -u demo -p{} db"),
+    ("demo.py", 'cmd = "curl --user demo:{}"'),
+    ("README.md", "tool --api-key '{}'"),
+    ("run.sh", "tool --token={}"),
+    ("deploy.ps1", 'setx DB_PASSWORD "{}"'),
+    ("deploy.sh", 'aws configure set default.aws_access_key_id "{}"'),
+    ("db.py", 'query = "CREATE USER demo IDENTIFIED BY \'{}\'"'),
+    ("config.py", 'client.api.key = "{}"'),
+])
+def test_literal_command_values_are_private_even_outside_shell_files(path, command):
+    line = command.format(VALUE)
+    assert privacy_flags({path: "\r\n" + line}) == [
+        {"path": path, "line": 2, "rule": "sensitive_assignment"}]
+
+
+@pytest.mark.parametrize("line", [
+    'docker login -u demo -p "$PASSWORD"', 'echo "$PASS" | docker login --password-stdin',
+    'curl -u "demo:$PASS"', 'curl --user demo:${TOKEN}', "psql -p 5432", "mysql -P3306",
+    "mysql -p banco", "docker run -p 8090:80 demo", "redis-cli -p 6379", "sshpass -p <redacted>",
+    'az login -p $env:PASSWORD', "tool --password %PASSWORD%", "setx TOKEN !TOKEN!",
+    'run(["docker", "login", "-p", password])', 'run(["tool", "--token", os.getenv("TOKEN")])',
+    'parser.add_argument("--token", required=True)', 'client.api.key = os.getenv("API_KEY")',
+    'session.id = user.id', "if session.id == data.id:", 'session.id = make_id()',
+])
+def test_command_references_and_non_password_options_are_safe(line):
+    assert rules(line) == set()
+
+
+@pytest.mark.parametrize("line", [
+    'docker login -p "{}"', 'curl -u "demo:{}"', 'header.session.key: "{}"', 'aws configure set aws_secret_access_key "{}"'
+])
+@pytest.mark.parametrize("form", ["message", "args"])
+def test_json_commands_distinguish_values_masks_and_escaped_variables(line, form):
+    def flags_for(value):
+        command = line.format(value)
+        text = json.dumps({form: command if form == "message" else command.split()})
+        return rules(text, "logs.json")
+
+    assert flags_for(VALUE) == {"sensitive_assignment"}
+    assert not flags_for("<redacted>")
+    assert not flags_for("$TOKEN")
+    assert flags_for("$TOKEN" + "-" + VALUE) == {"sensitive_assignment"}
+
+
+def test_flags_do_not_turn_code_and_help_examples_into_logins():
+    assert not rules('pattern = r"(-u|--(?:proxy-)?user)"')
+    assert not rules('# "--auth" -> "--authorized"')
+    assert not rules('argv = ["--auth", "/ajuda"]')
+    assert not rules('# use an env secret\nNAME = "sample"')
+    assert rules('curl -u "name|group:' + VALUE + '"') == {"sensitive_assignment"}
+
+
+@pytest.mark.parametrize("continuation", ["\\\n", "^\r\n", "\x60\n"])
+def test_report_points_to_the_option_value_after_a_continuation(continuation):
+    source = f"# build\n  docker login {continuation}    -u demo -p {VALUE}\n"
+    assert privacy_flags({"run.sh": source}) == [
+        {"path": "run.sh", "line": 3, "rule": "sensitive_assignment"}]
 
 
 @pytest.mark.parametrize("token", [

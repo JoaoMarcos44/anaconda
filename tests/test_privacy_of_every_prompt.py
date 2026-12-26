@@ -72,3 +72,22 @@ def test_no_command_sends_the_secret(tmp_path, sent, place):
                 assert KEY not in str(error), command
         assert not any(KEY in prompt for prompt in sent), command
     assert sent, "nenhum comando chegou ao provedor: o teste não provou nada"
+
+
+def test_login_in_dependency_is_omitted_before_submission(tmp_path, sent, capsys):
+    from uuid import uuid4
+    marker = uuid4().hex
+    source = f"def cobrar(v):\n    return v  # docker login -p {marker}\n"
+    fixture_repository(tmp_path / "repo", BASE | {"loja/b.py": source}, "Loja")
+    session = terminal.Session(repo=tmp_path / "repo", data_dir=tmp_path / "perfil", use_sources=True)
+    session.execute("explique loja/a.py")
+    with pytest.raises(ValueError, match="privacidade") as error:
+        session.execute("explique loja/b.py")
+    assert marker not in str(error.value)
+    session.execute("o que faz vender() em loja/a.py?")
+    assert sent and any("def vender(" in prompt for prompt in sent)
+    assert all(marker not in prompt for prompt in sent)
+    assert marker not in str(capsys.readouterr())
+    for path in (tmp_path / "perfil").rglob("*"):
+        if path.is_file():
+            assert marker.encode() not in path.read_bytes()
