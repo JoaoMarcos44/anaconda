@@ -5,6 +5,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import sqlite3
+import stat
 import subprocess
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -733,7 +734,9 @@ def test_the_folders_of_new_files_leave_with_them(tmp_path):
     assert kept.put_back() == [] and (tmp_path / "a/b/da_pessoa.txt").is_file()
 
 
-def test_a_second_ctrl_c_does_not_stop_the_return(tmp_path, monkeypatch):
+@pytest.mark.parametrize("system, expected_checks", [("posix", 3), ("nt", 4)])
+def test_a_second_ctrl_c_does_not_stop_the_return(tmp_path, monkeypatch, system, expected_checks):
+    monkeypatch.setattr(kept_files, "os", SimpleNamespace(name=system))
     (tmp_path / "a.py").write_bytes(b"antes\r\n")
     kept, real, calls = Kept(tmp_path, ["a.py"], []), kept_files._write, []
 
@@ -745,7 +748,54 @@ def test_a_second_ctrl_c_does_not_stop_the_return(tmp_path, monkeypatch):
         real(path, before)
     monkeypatch.setattr(kept_files, "_write", interrupted)
     (tmp_path / "a.py").unlink()
-    assert kept.put_back() == [] and (tmp_path / "a.py").read_bytes() == b"antes\r\n" and len(calls) == 3
+    assert kept.put_back() == [] and (tmp_path / "a.py").read_bytes() == b"antes\r\n"
+    assert len(calls) == expected_checks  # Windows checks once more after a possible late write.
+
+
+@pytest.mark.parametrize("contents", [b"antes\r\n", b"meio\n"])
+def test_put_back_restores_permissions_even_if_the_original_bytes_are_already_back(tmp_path, contents):
+    path = tmp_path / "a.py"
+    path.write_bytes(b"antes\r\n")
+    before = stat.S_IMODE(path.stat().st_mode)
+    kept = Kept(tmp_path, [path.name], [])
+    try:
+        path.write_bytes(contents)
+        path.chmod(stat.S_IREAD)
+        assert stat.S_IMODE(path.stat().st_mode) != before
+        assert kept.put_back() == []
+        assert stat.S_IMODE(path.stat().st_mode) == before
+        assert path.read_bytes() == b"antes\r\n"
+    finally:
+        path.chmod(before)
+
+
+def test_a_retry_after_interrupted_chmod_finishes_restoring_a_read_only_file(tmp_path, monkeypatch):
+    path = tmp_path / "a.py"
+    path.write_bytes(b"antes\n")
+    writable = stat.S_IMODE(path.stat().st_mode)
+    path.chmod(stat.S_IREAD)
+    before = stat.S_IMODE(path.stat().st_mode)
+    kept = Kept(tmp_path, [path.name], [])
+    path.chmod(writable)
+    path.unlink()
+    chmod = type(path).chmod
+    attempts = []
+
+    def interrupt_once(file, mode, **options):
+        if file == path:
+            attempts.append(file.read_bytes())
+            if len(attempts) == 1:
+                raise KeyboardInterrupt
+        return chmod(file, mode, **options)
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(type(path), "chmod", interrupt_once)
+            assert kept.put_back() == []
+        assert attempts == [b"antes\n", b"antes\n"]
+        assert stat.S_IMODE(path.stat().st_mode) == before
+    finally:
+        path.chmod(writable)
 
 
 def test_a_write_that_arrives_late_on_windows_is_undone(tmp_path, monkeypatch):

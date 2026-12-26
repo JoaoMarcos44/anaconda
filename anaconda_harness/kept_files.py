@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import suppress
 import os
 from pathlib import Path
+import stat
 import time
 from typing import NamedTuple
 
@@ -46,7 +47,15 @@ class Kept:
 
 def _write(path: Path, before: _File) -> None:
     with suppress(FileNotFoundError):
-        if path.read_bytes() == before.contents:
+        mode = path.lstat().st_mode
+        if not stat.S_ISREG(mode):
+            raise OSError("Expected a regular file during rollback.")
+        same = path.read_bytes() == before.contents
+        # A retry may find the right bytes but the wrong permissions. A file
+        # that was writable may also have become read-only during the patch.
+        if mode != before.mode and (same or before.mode & stat.S_IWUSR):
+            path.chmod(before.mode)
+        if same:
             return
     path.write_bytes(before.contents)
     path.chmod(before.mode)
