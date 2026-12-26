@@ -35,28 +35,37 @@ def enable_collection():
 
 def _processes():
     # Some Linux environments expose stat but omit /proc/.../task/.../children.
-    for path in Path("/proc").glob("[0-9]*/stat"):
+    for name in os.listdir("/proc"):
+        if not name.isdecimal():
+            continue
         try:
-            fields = path.read_bytes().rsplit(b")", 1)[1].split()
+            with open(f"/proc/{name}/stat", "rb", buffering=0) as stream:
+                fields = stream.read().rsplit(b")", 1)[1].split()
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
-        yield int(path.parent.name), int(fields[1]), fields[0], fields[19]
+        yield int(name), int(fields[1]), fields[0], fields[19]
 
 
 def _init_zombies():
     return {(pid, start) for pid, parent, state, start in _processes() if parent == 1 and state == b"Z"}
 
 
-def _stop_children(sig, notified):
-    """Confirm ownership before signalling a direct child, including a newly adopted one."""
+def _stop_children(deadlines):
+    """Give each direct child its own grace period, even if it was adopted during shutdown."""
     for pid, parent, state, start in _processes():
-        if parent != os.getpid() or state == b"Z" or (pid, start, sig) in notified:
+        if parent != os.getpid() or state == b"Z":
             continue
+        key = pid, start
+        sig = signal.SIGTERM
+        if key in deadlines:
+            if deadlines[key] is None or time.monotonic() < deadlines[key]:
+                continue
+            sig = signal.SIGKILL
         try:
             # The runner is single-threaded. A live child PID cannot be reused before we reap it.
             if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
                 os.kill(pid, sig)
-                notified.add((pid, start, sig))
+                deadlines[key] = time.monotonic() + 1 if sig == signal.SIGTERM else None
         except (ChildProcessError, ProcessLookupError):
             continue
 
@@ -108,7 +117,7 @@ def monitored_batch(command, env, work, timeout):
     import resource
 
     peak, adopted, examples = {}, Counter(), []
-    notified = set()
+    deadlines = {}
     interrupted = None
 
     def cancel(signum, frame):
@@ -118,18 +127,15 @@ def monitored_batch(command, env, work, timeout):
     handlers = {s: signal.signal(s, cancel) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
-    stopping = None
     timed_out = False
     try:
         with subprocess.Popen(command, env=env, cwd=work, start_new_session=True, stdout=sys.stderr) as child:
             while _drain(child, adopted, examples):
                 _sample(peak)
-                now = time.monotonic()
-                if stopping is None and (interrupted or now - started >= timeout):
-                    timed_out = not interrupted
-                    stopping = now
-                if stopping is not None:
-                    _stop_children(signal.SIGKILL if now - stopping >= 1 else signal.SIGTERM, notified)
+                if not interrupted and time.monotonic() - started >= timeout:
+                    timed_out = True
+                if interrupted or timed_out:
+                    _stop_children(deadlines)
                 time.sleep(0.05)
     finally:
         for signum, handler in handlers.items():

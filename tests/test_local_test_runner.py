@@ -96,3 +96,26 @@ time.sleep(3)
     event, = result["adoption_examples"]
     assert event["pid"] == int((tmp_path / "child").read_text())
     assert event["signal"] == signal.SIGTERM
+
+
+@pytest.mark.parametrize("ignore", [False, True])
+def test_a_late_adoption_gets_its_own_chance_to_exit(tmp_path, ignore):
+    import signal
+
+    result = _run(tmp_path, f"""
+import os, signal, subprocess, sys, time
+from pathlib import Path
+if {ignore}:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(9)"])
+Path("child").write_text(str(child.pid))
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+os.kill(int(sys.argv[1]), signal.SIGHUP)
+time.sleep(9)
+""")
+    assert result["interrupted"] == signal.SIGHUP and not result["timed_out"]
+    assert result["exit_code"] == -signal.SIGKILL
+    event, = result["adoption_examples"]
+    assert event["pid"] == int((tmp_path / "child").read_text())
+    assert event["signal"] == (signal.SIGKILL if ignore else signal.SIGTERM)
+    assert not Path(f"/proc/{event['pid']}").exists()
