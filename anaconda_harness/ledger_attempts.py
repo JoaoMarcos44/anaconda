@@ -122,22 +122,26 @@ def _save_audit_metrics(conn, attempt_id, started_at, execution):
 
 
 def _finish_open_attempt(store, attempt_id, started_at, execution, started, state, exc, *, unknown_elapsed=False):
-    with store.connect() as conn, store.transaction(conn):
-        store._checked_version(conn)
+    with store.connect() as conn:
+        # A saved report already closed its attempt. Another client can now own the writer lock.
         row = conn.execute("SELECT state FROM anaconda_attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
         if row is None:
             raise LedgerError("missing_attempt", "Audit attempt is missing")
         if row["state"] != "started":
             return False
-        if execution is not None:
-            if unknown_elapsed:
-                execution.setdefault("elapsed_ms", None)
-            _failure_metrics(execution, exc, started, state)
-        conn.execute("""UPDATE anaconda_attempts SET state=?, finished_at=?
-            WHERE attempt_id=? AND state='started'""",
-            (state, datetime.now(timezone.utc).isoformat(), attempt_id))
-        _save_audit_metrics(conn, attempt_id, started_at, execution)
-        return True
+        with store.transaction(conn):
+            store._checked_version(conn)
+            updated = conn.execute("""UPDATE anaconda_attempts SET state=?, finished_at=?
+                WHERE attempt_id=? AND state='started'""",
+                (state, datetime.now(timezone.utc).isoformat(), attempt_id))
+            if not updated.rowcount:  # A concurrent save won while we waited.
+                return False
+            if execution is not None:
+                if unknown_elapsed:
+                    execution.setdefault("elapsed_ms", None)
+                _failure_metrics(execution, exc, started, state)
+            _save_audit_metrics(conn, attempt_id, started_at, execution)
+            return True
 
 
 @contextmanager

@@ -80,7 +80,7 @@ def _taken_later(handle, *, remaining: Callable[[], float] | None = None) -> boo
             time.sleep(delay)
             if remaining is not None and (remaining() <= 0 or time.monotonic() >= deadline):
                 return False
-            with suppress(OSError):
+            with suppress(BlockingIOError, PermissionError):
                 _take(handle)
                 return True
         return False
@@ -110,16 +110,18 @@ def audit_lock(data_dir: Path, *, remaining: Callable[[], float] | None = None):
         opened = os.fstat(handle.fileno())
         if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or not os.path.samestat(opened, path.lstat()):
             raise ValueError("O arquivo de bloqueio do Ledger mudou.")
+        # The same profile can be reached through both a relative and an absolute path.
+        key = path.resolve(strict=True)
         try:
             _take(handle)
-        except OSError as exc:
+        except (BlockingIOError, PermissionError) as exc:  # flock reports EAGAIN, msvcrt reports EACCES
             # The same program would wait for itself for ever.
             options = {"remaining": remaining} if remaining is not None else {}
-            if not _PATIENT.get() or path in _HELD or not _taken_later(handle, **options):
+            if not _PATIENT.get() or key in _HELD or not _taken_later(handle, **options):
                 raise ValueError(_BUSY) from exc
-        _HELD.add(path)
+        _HELD.add(key)
         try:
             yield
         finally:
-            _HELD.discard(path)
+            _HELD.discard(key)
 

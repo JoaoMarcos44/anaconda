@@ -237,9 +237,12 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
         conn.execute("UPDATE anaconda_audits SET report_json = ? WHERE audit_id = ?", (_json(metadata), audit_id))
         conn.execute("INSERT INTO anaconda_audit_seals VALUES (?, ?)", (audit_id, report["evidence_seal"]["root"]))
         if attempt_id is not None:
+            # A report can omit the provider, but a stated destination must match the open attempt.
             updated = conn.execute("""UPDATE anaconda_attempts SET state='completed', finished_at=?, audit_id=?
-                WHERE attempt_id=? AND selection_id=? AND commit_oid=? AND state='started'""",
-                (metadata["finished_at"], audit_id, attempt_id, metadata["selection_id"], metadata["commit"]))
+                WHERE attempt_id=? AND selection_id=? AND commit_oid=? AND model=?
+                  AND provider=COALESCE(?, provider) AND state='started'""",
+                (metadata["finished_at"], audit_id, attempt_id, metadata["selection_id"], metadata["commit"],
+                 metadata["model"], metadata.get("provider")))
             if updated.rowcount != 1:
                 raise ValueError("A tentativa não corresponde à auditoria em andamento.")
             _save_audit_metrics(conn, attempt_id, metadata.get("started_at"), metadata.get("provider_execution"))

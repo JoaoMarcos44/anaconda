@@ -251,6 +251,13 @@ def transition_patch(data_dir: Path, patch_id: str, state: str, *, expected_stat
         return _save_patch(conn, _transition(current, state, **fields), new=False)
 
 
+def _reject_open_patch(data_dir: Path, patch_id: str, reason: str) -> bool:
+    # An already decided patch needs no writer lock. Recheck under the lock if it still looks open.
+    if patch_record(data_dir, patch_id)["estado"] != "PROPOSTO":
+        return False
+    return transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO", reason=reason) is not None
+
+
 @contextmanager
 def patch_attempt(data_dir: Path, *, commit_base: str, request_sha256: str, diff_sha256: str | None = None,
                   files=()):
@@ -264,10 +271,9 @@ def patch_attempt(data_dir: Path, *, commit_base: str, request_sha256: str, diff
             kind = type(exc).__name__
             if not kind.isidentifier() or prompt_privacy.sensitive(kind):
                 kind = "Exception"
-            transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO", reason=f"erro: {kind}")
+            _reject_open_patch(data_dir, patch_id, f"erro: {kind}")
         raise
-    if transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO",
-                          reason="tentativa encerrada sem desfecho") is not None:
+    if _reject_open_patch(data_dir, patch_id, "tentativa encerrada sem desfecho"):
         raise RuntimeError("Tentativa de patch encerrada sem desfecho.")
 
 
