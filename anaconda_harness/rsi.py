@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import partial
 import hashlib
 import io
 import json
@@ -227,6 +228,8 @@ class Report:
     stop: str
     tokens: int
     cost_usd: float
+    reserve_tokens: int = 0
+    reserve_cost_usd: float = 0.0
 
 
 def _sha_bytes(data: bytes) -> str:
@@ -518,10 +521,10 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             return [EVALUATOR_FAILED], None
 
 
-def _run_cycle(ctx, base, request, generate_patch, approve_patch, data_dir, inventory, policy, journal_hash,
+def _run_cycle(ctx, base, request, generate, approve_patch, data_dir, inventory, policy, journal_hash,
                target_paths=()):
     with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request)) as patch_id:
-        proposal = generate_patch(request)
+        proposal = generate()
         reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch,
                                         target_paths=target_paths)
         if candidate is not None:
@@ -588,7 +591,20 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             while (stop := _stop(budget, len(cycles), tokens, cost, start, clock,
                                      reserve, reserve_cost)) is None:
                 request = metrics_request(data_base, previous)
-                proposal, result = _run_cycle(ctx, base, request, generate_patch, approve_patch, data_dir,
+                if isinstance(generate_patch, _ImplementationGenerator):
+                    # Metrics and previous rejections were absent from the preview.
+                    # Reserve the prompt we will send before opening a patch attempt.
+                    plan = generate_patch.prepare(request)
+                    needed = plan.estimated_tokens + generate_patch.max_output
+                    reserve = max(reserve, needed)
+                    reserve_cost = max(reserve_cost, _estimated_cost(needed, generate_patch.usd_per_mtok))
+                    stop = _stop(budget, len(cycles), tokens, cost, start, clock, reserve, reserve_cost)
+                    if stop is not None:
+                        break
+                    generate = partial(generate_patch.send, plan)
+                else:
+                    generate = partial(generate_patch, request)
+                proposal, result = _run_cycle(ctx, base, request, generate, approve_patch, data_dir,
                                                 inventory, policy, journal_hash, target_paths)
                 cycles.append(result)
                 tokens += proposal.tokens
@@ -612,7 +628,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                 exc.add_note(f"Falha ao registrar 'abortado' no diário RSI: {type(failure).__name__}")
             raise
         record(data_dir, "fim", {"parada": stop, "ciclos": len(cycles), "tokens": tokens, "custo_usd": float(cost)})
-    return Report(base, tuple(cycles), stop, tokens, float(cost))
+    return Report(base, tuple(cycles), stop, tokens, float(cost), reserve, reserve_cost)
 
 
 # Patch generation and CLI
@@ -624,6 +640,18 @@ def _valid_cost(value) -> bool:
 def _estimated_cost(tokens: int, usd_per_mtok: float) -> float:
     """Round once, so that a reservation equal to the configured ceiling fits."""
     return float(Decimal(tokens) * Decimal(str(usd_per_mtok)) / 1_000_000)
+
+
+@dataclass(frozen=True)
+class _ImplementationGenerator:
+    """Allow a cycle to check the exact preparation without building the prompt twice."""
+    prepare: Callable[[str], implementation.Preparation]
+    send: Callable[[implementation.Preparation], Proposal]
+    max_output: int
+    usd_per_mtok: float
+
+    def __call__(self, request: str) -> Proposal:
+        return self.send(self.prepare(request))
 
 
 def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider: str, model: str,
@@ -639,7 +667,7 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
                                  or not -float("inf") < deadline < float("inf")):
         raise ValueError("O prazo absoluto do ciclo deve ser finito.")
 
-    def generate(request: str) -> Proposal:
+    def prepare(request: str) -> implementation.Preparation:
         if deadline is not None and time.monotonic() >= deadline:
             raise ValueError("O prazo do ciclo esgotou antes do envio.")
         preparation = implementation.prepare(repo, scope, data_dir, request, target_paths=target_paths, kind=patch_kind.CHANGE)
@@ -647,6 +675,9 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
             raise ValueError("O commit mudou desde a estimativa. Repita o pedido.")
         if expected_targets and set(preparation.targets) != set(expected_targets):
             raise ValueError("Os alvos mudaram desde a estimativa. Repita o pedido.")
+        return preparation
+
+    def send(preparation: implementation.Preparation) -> Proposal:
         if deadline is not None:
             if time.monotonic() >= deadline:
                 raise ValueError("O prazo do ciclo esgotou antes do envio.")
@@ -667,7 +698,7 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
         except ValueError:
             diff = ""
         return Proposal(diff, tokens, cost, source)
-    return generate
+    return _ImplementationGenerator(prepare, send, max_output, usd_per_mtok)
 
 
 def _status(args) -> int:
@@ -833,6 +864,10 @@ def _cycle(args) -> int:
                                expected_commit=preparation.commit)
     say(f"Stopped: {report.stop}. Baseline: {report.base.to_record()}. Tokens: {report.tokens}. "
           f"Estimated cost: USD {_budget_number(report.cost_usd)}.")
+    if report.stop == "max_tokens_previsto":
+        say(f"The next request was not sent. Reserving ~{report.reserve_tokens} tokens would exceed --max-tokens.")
+    elif report.stop == "max_custo_previsto":
+        say(f"The next request was not sent. Reserving ~USD {_budget_number(report.reserve_cost_usd)} would exceed --max-cost.")
     for c in report.cycles:
         print(f"  {safe_text(c.patch_id)} {safe_text(c.state)} {safe_text('; '.join(c.reasons)[:200])}")
     say("Accepted patches remain validated. Review each diff before using /apply PATCH_ID.")

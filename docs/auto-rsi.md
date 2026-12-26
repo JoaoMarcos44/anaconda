@@ -137,7 +137,9 @@ Em todos os sistemas, a saída JSON do avaliador deve ser um arquivo regular, se
 
 O código do candidato roda no mesmo processo do avaliador. Um candidato pode, em princípio, interferir na própria medição. O hash do avaliador congelado e o selo do conjunto detectam alterações em disco, mas não em memória.
 
-O orçamento é conferido antes de cada ciclo, com reserva. Um novo ciclo só começa se o gasto acumulado mais a reserva couber nos tetos de tokens e de custo. A reserva inicial é a entrada estimada mais `--max-saida`. Depois de cada ciclo, ela passa a ser o máximo entre o valor anterior e o maior ciclo visto, e nunca diminui. A saída máxima não é imposta ao provedor, então uma única resposta ainda pode ultrapassar o teto.
+O orçamento é conferido antes de cada ciclo. A reserva inicial é a entrada estimada mais `--max-saida`. Antes do envio, o ANACONDA refaz a estimativa com as métricas e os motivos de rejeição já incluídos no pedido. Para tokens e custo, vale sempre o maior valor entre a reserva anterior, a estimativa atual e o maior consumo observado em um ciclo.
+
+Se a soma do gasto com a reserva ultrapassar um dos tetos, o terminal mostra a reserva que não coube. O pedido fica sem envio e nenhuma tentativa de patch é aberta para ele. A saída máxima não é imposta ao provedor, então uma única resposta ainda pode ultrapassar o teto.
 
 O campo `parada` da entrada `fim` traz um destes motivos, conferidos nesta ordem:
 
