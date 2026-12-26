@@ -12,7 +12,7 @@ from review_ledger.models import LedgerError
 from .commands import SUGGESTION_NAMES, command_name, english_name, meant_command, portuguese_name
 from .i18n import language
 from .implementation import short_id
-from .ledger_patches import patches
+from .ledger_patches import matching_patch_ids
 from .theme import Line, Note, emit
 from .workflow import resolve_finding_id
 
@@ -44,15 +44,21 @@ def whole_characters(line: str) -> str:
     return line.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
-def _patch(session, digits: str) -> str:
-    """The short ID of the only patch that starts with these digits."""
-    found = {short_id(record["id"]) for record in patches(session.data_dir, 1000) if record["id"].startswith(f"patch_{digits}")}
-    return found.pop() if len(found) == 1 else ""
+def _patch(session, digits: str) -> Note | None:
+    """Suggest a short ID only when the same command will resolve it unambiguously."""
+    ids = matching_patch_ids(session.data_dir, digits[:8])
+    matches = [pid for pid in ids if pid.startswith("patch_" + digits)]
+    if not matches:
+        return None
+    if len(matches) > 1:
+        return Note(f"ID curto ambíguo ({len(matches)} patches). Use o ID completo.", "warn")
+    shown = short_id(matches[0]) if len(ids) == 1 else matches[0]
+    return Note(f"{shown} is a patch. Use /patches {shown} to see it, /test {shown} or /apply {shown}.", "info")
 
 
 def _meaning(session, kind: str | None, digits: str) -> Note | None:
-    if kind in {None, "patch"} and (short := _patch(session, digits)):
-        return Note(f"{short} is a patch. Use /patches {short} to see it, /test {short} or /apply {short}.", "info")
+    if kind in {None, "patch"} and (note := _patch(session, digits)):
+        return note
     if kind in {None, "finding"}:
         try:
             if resolve_finding_id(session.data_dir, digits).startswith("finding_"):

@@ -10,7 +10,7 @@ from review_ledger.models import LedgerError
 
 from . import implementation, report_ui
 from .i18n import tr
-from .ledger import patches
+from .ledger_patches import finding_links
 from .theme import Field, Line, Note
 from .workflow import status
 
@@ -22,9 +22,9 @@ LABELS = {"VALIDADO": "VALIDATED", "APLICADO": "APPLIED", "REJEITADO": "REJECTED
 
 
 def _records(data_dir) -> dict[str, dict]:
-    """The last patches by ID, the newest first. A damaged record is reported by /patches, and here it only hides the patches."""
+    """Patches with finding or repair links, newest first. Damage hides the links, not the finding."""
     try:
-        return {record["id"]: record for record in patches(data_dir)}
+        return {record["id"]: record for record in finding_links(data_dir)}
     except (ValueError, LedgerError, OSError, sqlite3.Error):
         return {}
 
@@ -54,10 +54,12 @@ def fields(data_dir, finding_id: str, when) -> list[Field]:
 def earlier(data_dir, finding_ids, commit: str) -> list[Note]:
     """What "corrija ID" says when a patch of this commit for the same finding is ready or applied."""
     notes = []
+    records = _records(data_dir) if finding_ids else {}
     for finding_id in finding_ids[:_SHOWN]:
-        ready = next((record for record in _of(data_dir, finding_id) if record["commit_base"] == commit and record["estado"] in ("VALIDADO", "APLICADO")), None)
+        ready = next((r for r in records.values() if r["commit_base"] == commit and r["estado"] in ("VALIDADO", "APLICADO")
+                      and finding_id in _findings(r, records)), None)
         if ready is not None:
-            finding, patch = report_ui.short_id(finding_id), implementation.short_id(ready["id"])
+            finding, patch = report_ui.short_id(finding_id), implementation.command_id(data_dir, ready["id"])
             notes.append(Note(f"Patch {patch} for finding {finding} was already applied on this commit. Check git diff before you request another one.", "warn") if ready["estado"] == "APLICADO"
                          else Note(f"Patch {patch} for finding {finding} is waiting for your review. Use /apply {patch} to see it.", "warn"))
     return notes

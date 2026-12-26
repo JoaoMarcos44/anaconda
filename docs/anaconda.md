@@ -415,7 +415,9 @@ Para gerar a proposta, retire `--previa` e confirme o envio no console. No shell
 
 ### Testar e aplicar uma proposta
 
-Use `/patches` para localizar a proposta. Com `/patches PATCH_ID`, consulte o diff, o commit base, o modelo e o esforço solicitados quando disponíveis, além dos resultados já registrados. A consulta aceita o ID completo ou os oito primeiros caracteres hexadecimais, funciona fora do Git e não executa o candidato.
+Use `/patches` para listar as 100 propostas mais recentes do perfil. Com `/patches PATCH_ID`, consulte o diff, o commit base, o modelo e o esforço solicitados quando disponíveis, além dos resultados já registrados. A consulta abrange o histórico inteiro, funciona fora do Git e não executa o candidato. Os oito primeiros caracteres hexadecimais bastam quando identificam um único patch. Se houver mais de um, use o ID completo com o prefixo `patch_`.
+
+No console, `teste o patch` e `aplique o patch` selecionam a proposta mais recente que aguarda revisão no commit atual, assim como `/testar` e `/aplicar` sem ID. Como o descarte é definitivo, `descarte o patch` e `/descartar` sem ID mostram o comando para você conferir. Só `/descartar PATCH_ID` efetiva o descarte.
 
 Com `/testar PATCH_ID`, revise o diff completo e confirme com `sim` e o ID curto. O teste novo deve falhar na base e passar com a mudança, ou passar nas duas se o pedido mantém o comportamento. Cada versão roda em uma árvore de trabalho descartável. Os testes adicionais também precisam passar. A execução usa sua autoridade local. Revise o código antes de autorizá-la.
 

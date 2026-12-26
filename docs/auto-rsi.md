@@ -115,7 +115,7 @@ Use o mesmo `--ledger-dir` do ciclo. No console:
 
 | Comando | Ação |
 | --- | --- |
-| `/patches [ID]` | Listar os patches do perfil ou abrir os detalhes e o diff salvo de uma proposta sem executá-la. |
+| `/patches [ID]` | Listar os 100 patches mais recentes do perfil ou consultar uma proposta de qualquer data sem executá-la. Se os oito primeiros caracteres coincidirem com os de outro patch, use o ID completo. |
 | `/aplicar ID` | Mostrar o commit base, o resultado dos testes e o diff; pedir `sim` e depois o ID curto do patch; aplicar na árvore de trabalho sem commit. |
 | `/descartar ID` | Marcar um patch `VALIDADO` como `DESCARTADO`. |
 

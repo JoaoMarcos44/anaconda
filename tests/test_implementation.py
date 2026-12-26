@@ -571,12 +571,13 @@ def test_discard_reports_current_state(environment):
         implementation.discard(profile, pid)
 
 
-def test_distinguish_unknown_and_ambiguous_ids(environment, monkeypatch):
+def test_distinguish_unknown_and_ambiguous_ids(environment):
     _, profile = environment
     with pytest.raises(ValueError, match=r"ID curto desconhecido\. Consulte /patches\."):
         implementation.resolve_id(profile, "deadbeef")
-    twins = [{"id": "patch_deadbeef" + "0" * 24}, {"id": "patch_deadbeef" + "1" * 24}]
-    monkeypatch.setattr(implementation, "patches", lambda *a, **k: twins)
+    for digit in "01":
+        with patch("anaconda_harness.ledger_patches.uuid4", return_value=SimpleNamespace(hex="deadbeef" + digit * 24)):
+            ledger.record_patch(profile, commit_base="a" * 40, request_sha256="b" * 64)
     with pytest.raises(ValueError, match=r"ambíguo \(2 patches\)"):
         implementation.resolve_id(profile, "deadbeef")
 

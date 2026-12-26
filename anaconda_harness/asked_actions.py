@@ -181,10 +181,13 @@ def _there(session, path: str) -> bool:
 
 
 def _patch(session, state: str) -> dict | None:
-    """The newest patch in this state."""
-    from .ledger_patches import patches
+    """Use the current commit for a pending review, as the slash commands do."""
+    from .implementation import pending_patch
+    from .ledger_patches import latest_patch
     try:
-        return next((record for record in patches(session.data_dir, 200) if record["estado"] == state), None)
+        if state == "VALIDADO":
+            return pending_patch(session.data_dir, session.repo)
+        return latest_patch(session.data_dir, state)
     except (ValueError, LedgerError, OSError, sqlite3.Error):
         return None
 
@@ -193,12 +196,13 @@ def _next_step(session, name: str, words: tuple[str, ...]) -> list | None:
     """What to show, or None when the line is about something else after all."""
     one, two = (*map(_written, words), "", "")[:2]
     if name == "tests":
-        from .implementation import short_id
+        from .implementation import command_id
         command = _test_command(session.repo)
         blocks: list = [Note(f"O ANACONDA não roda os testes do projeto. Rode {command} em outro terminal e cole aqui o erro, se algum falhar." if command else
                        "O ANACONDA não roda os testes do projeto. Pergunte “como eu rodo os testes?” para ver o comando.", "info")]
         if ready := _patch(session, "VALIDADO"):
-            blocks.append(Line(f"Para testar o patch {short_id(ready['id'])} em uma cópia do projeto, use /testar {short_id(ready['id'])}."))
+            pid = command_id(session.data_dir, ready["id"])
+            blocks.append(Line(f"Para testar o patch {pid} em uma cópia do projeto, use /testar {pid}."))
         return blocks
     if name == "undo":
         from . import apply_answer
@@ -273,8 +277,8 @@ def _repeated(session) -> bool | None:
 
 
 def _patch_command(session, verb: str) -> bool:
-    """`aplique o patch` is about the newest one. The command shows it and asks, as when the ID is typed."""
-    from .implementation import short_id
+    """Offer the same review or discard hint as a slash command without an ID."""
+    from .implementation import command_id
     from .ledger_patches import patches
     command = "/aplicar" if verb.startswith("appl") or verb.startswith("apli") else "/testar" if verb.startswith("test") else "/descartar" if verb.startswith(("descart", "discard")) else "/patches"
     newest = _patch(session, "VALIDADO") if command != "/patches" else next(iter(patches(session.data_dir, 1)), None)
@@ -283,7 +287,11 @@ def _patch_command(session, verb: str) -> bool:
     elif newest is None:
         emit(Note("Nenhum patch validado espera por isso. Use /patches para ver os que já existem ou /implementar TEXTO para pedir um.", "info"), Line("Nothing was sent.", "muted"))
     else:
-        session.execute_command(command, short_id(newest["id"]))
+        pid = command_id(session.data_dir, newest["id"])
+        if command == "/descartar":
+            emit(Note(f"Use /discard {pid} to discard the newest patch.", "info"), Line("Nothing was sent.", "muted"))
+        else:
+            session.execute_command(command, pid)
     return True
 
 

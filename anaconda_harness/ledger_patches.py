@@ -1,6 +1,7 @@
 """Record patch states, validate transitions and verify stored patch history."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 import hmac
 import json
@@ -196,24 +197,26 @@ def patch_attempt(data_dir: Path, *, commit_base: str, request_sha256: str, diff
         raise RuntimeError("Tentativa de patch encerrada sem desfecho.")
 
 
-def _read_patches(data_dir: Path, sql: str, parameters: tuple) -> list[dict] | None:
+def _read_patches(data_dir: Path, sql: str, parameters: tuple) -> Iterator[dict]:
+    """Read and verify one record at a time in a single snapshot."""
     store = _store(data_dir)
     if _missing(store):
-        return None
+        return
     with store.connect() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
             if not _has_table(conn, "anaconda_patches"):
-                return None
-            return [_patch_record(row) for row in conn.execute(sql, parameters)]
+                return
+            for row in conn.execute(sql, parameters):
+                yield _patch_record(row)
         finally:
             conn.rollback()
 
 
 def patch_record(data_dir: Path, patch_id: str) -> dict:
     """Look up a patch by ID and verify its seal."""
-    records = _read_patches(data_dir, "SELECT * FROM anaconda_patches WHERE id=?", (patch_id,))
+    records = list(_read_patches(data_dir, "SELECT * FROM anaconda_patches WHERE id=?", (patch_id,)))
     if not records:
         raise ValueError(f"Patch desconhecido: {patch_id}")
     return records[0]
@@ -223,4 +226,31 @@ def patches(data_dir: Path, limit: int = 100) -> list[dict]:
     """List patches newest first without initializing an empty profile."""
     if type(limit) is not int or limit < 1:
         raise ValueError("limite deve ser inteiro positivo.")
-    return _read_patches(data_dir, "SELECT * FROM anaconda_patches ORDER BY rowid DESC LIMIT ?", (limit,)) or []
+    return list(_read_patches(data_dir, "SELECT * FROM anaconda_patches ORDER BY rowid DESC LIMIT ?", (limit,)))
+
+
+def matching_patch_ids(data_dir: Path, short: str) -> list[str]:
+    """Find every match for an eight-digit ID, including collisions outside the recent page."""
+    prefix = "patch_" + _hex(short, "ID", (8,))
+    sql = "SELECT * FROM anaconda_patches WHERE id GLOB ? ORDER BY rowid DESC"
+    return [record["id"] for record in _read_patches(data_dir, sql, (prefix + "*",))]
+
+
+def latest_patch(data_dir: Path, state: str, commit: str | None = None) -> dict | None:
+    """Filter by state and optionally commit before selecting the newest patch."""
+    sql = ("SELECT * FROM anaconda_patches WHERE estado=? AND (? IS NULL OR commit_base=?) "
+           "ORDER BY rowid DESC LIMIT 1")
+    rows = list(_read_patches(data_dir, sql, (state, commit, commit)))
+    return rows[0] if rows else None
+
+
+def finding_links(data_dir: Path) -> Iterator[dict]:
+    """Keep only the verified fields used by the finding view, without retaining the diffs."""
+    sql = """SELECT * FROM anaconda_patches
+             WHERE instr(desfechos, '"achados"') OR instr(desfechos, '"corrige"')
+             ORDER BY rowid DESC"""
+    for record in _read_patches(data_dir, sql, ()):
+        outcomes = record["desfechos"]
+        if isinstance(outcomes, dict) and ("achados" in outcomes or "corrige" in outcomes):
+            yield {**{key: record[key] for key in ("id", "criado_em", "estado", "commit_base")},
+                   "desfechos": {key: outcomes[key] for key in ("achados", "corrige") if key in outcomes}}

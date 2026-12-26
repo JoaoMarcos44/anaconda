@@ -1,7 +1,9 @@
 """Answers to nothing and copied IDs are explained instead of reaching the model as questions."""
+from uuid import UUID
+
 import pytest
 
-from anaconda_harness import codex, implementation, patch_ui, terminal, terminal_dispatch
+from anaconda_harness import codex, implementation, ledger_patches, patch_ui, terminal
 from anaconda_harness.i18n import tr
 from tests.test_recent_changes import Repo
 
@@ -55,11 +57,13 @@ def test_an_unknown_id_is_an_ordinary_question(console, line):
 
 def records(monkeypatch, repo, *items):
     head = implementation._head(repo.path)
-    rows = [{"id": f"patch_{digits * 8}{'0' * 24}", "estado": state, "commit_base": head if current else "0" * 40, "arquivos": [],
-             "criado_em": "2026-12-24T10:00:00+00:00", "motivo": ""} for digits, state, current in items]
-    from anaconda_harness import stray_input
-    for module in (patch_ui, implementation, stray_input, terminal_dispatch):
-        monkeypatch.setattr(module, "patches", lambda data_dir, limit=100: rows)
+    for digits, state, current in reversed(items):
+        with monkeypatch.context() as m:
+            m.setattr(ledger_patches, "uuid4", lambda: UUID(hex=digits * 8 + "0" * 24))
+            pid = ledger_patches.record_patch(repo.profile, commit_base=head if current else "0" * 40, request_sha256="d" * 64)
+        if state == "APLICADO":
+            ledger_patches.transition_patch(repo.profile, pid, "VALIDADO")
+        ledger_patches.transition_patch(repo.profile, pid, state)
 
 
 def test_a_command_without_an_id_uses_the_newest_patch_that_waits(console, monkeypatch, capsys):
@@ -85,6 +89,17 @@ def test_without_a_waiting_patch_the_error_says_so(console, monkeypatch):
     for command in ("/testar", "/aplicar", "/descartar"):
         with pytest.raises(ValueError, match="No patch is waiting"):
             session.execute(command)
+
+
+@pytest.mark.parametrize("order", ["descarte o patch", "discard the patch"])
+def test_discard_in_plain_words_only_shows_the_id(console, monkeypatch, capsys, order):
+    session, repo, sent = console
+    records(monkeypatch, repo, ("a", "VALIDADO", False), ("b", "VALIDADO", True))
+    session.execute(order)
+    assert "Use /discard bbbbbbbb" in capsys.readouterr().out and not sent
+    assert [p["estado"] for p in ledger_patches.patches(repo.profile)] == ["VALIDADO", "VALIDADO"]
+    session.execute("/discard bbbbbbbb")
+    assert [p["estado"] for p in ledger_patches.patches(repo.profile)] == ["VALIDADO", "DESCARTADO"]
 
 
 def test_without_any_patch_the_error_shows_the_command(console):

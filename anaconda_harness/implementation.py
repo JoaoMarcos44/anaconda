@@ -15,8 +15,8 @@ import unicodedata
 from . import lazy_re as re
 from . import engineering_context, patch_kind, patch_sources, plain_names, providers, scope_lookup, snapshot
 from .kept_files import Kept
-from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
-from .ledger_patches import record_verification
+from .ledger import patch_attempt, patch_record, transition_patch, verify_patch
+from .ledger_patches import latest_patch, matching_patch_ids, record_verification
 from .ledger_store import patiently
 from .locking import audit_lock
 from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_request
@@ -603,12 +603,22 @@ def resolve_id(data_dir: Path, text: str) -> str:
         return text
     if not _SHORT.match(text):
         raise ValueError("Informe o ID do patch (patch_…) ou o ID curto de 8 caracteres. Consulte /patches.")
-    findings = [r["id"] for r in patches(data_dir, 1000) if short_id(r["id"]) == text]
-    if not findings:
+    matches = matching_patch_ids(data_dir, text)
+    if not matches:
         raise ValueError("ID curto desconhecido. Consulte /patches.")
-    if len(findings) > 1:
-        raise ValueError(f"ID curto ambíguo ({len(findings)} patches). Use o ID completo.")
-    return findings[0]
+    if len(matches) > 1:
+        raise ValueError(f"ID curto ambíguo ({len(matches)} patches). Use o ID completo.")
+    return matches[0]
+
+
+def pending_patch(data_dir: Path, repo: Path) -> dict | None:
+    return latest_patch(data_dir, "VALIDADO", _head(repository_root(repo)))
+
+
+def command_id(data_dir: Path, patch_id: str) -> str:
+    """Use a short command only when it identifies this patch on its own."""
+    short = short_id(patch_id)
+    return short if matching_patch_ids(data_dir, short) == [patch_id] else patch_id
 
 
 def _head(root: Path) -> str:

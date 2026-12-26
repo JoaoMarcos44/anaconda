@@ -616,15 +616,14 @@ _STATE_LABELS = finding_patches.LABELS
 
 def _pending_patch(session, command: str) -> str:
     """The newest patch still waiting for a review on the current commit, for a command without an ID."""
-    head = implementation._head(repository_root(session.repo))
-    waiting = [r["id"] for r in patches(session.data_dir) if r["estado"] == "VALIDADO" and r["commit_base"] == head]
+    waiting = implementation.pending_patch(session.data_dir, session.repo)
     if not waiting:
         raise ValueError("No patch is waiting for a review on this commit. Use /patches to see the others.")
-    short = implementation.short_id(waiting[0])
+    pid = implementation.command_id(session.data_dir, waiting["id"])
     if command == "/descartar":  # It cannot be undone and has no other confirmation.
-        raise ValueError(f"Use /discard {short} to discard the newest patch.")
-    emit(Line(f"Using the newest patch ({short})", "muted"))
-    return waiting[0]
+        raise ValueError(f"Use /discard {pid} to discard the newest patch.")
+    emit(Line(f"Using the newest patch ({pid})", "muted"))
+    return waiting["id"]
 
 
 def handle_patch(session, command: str, arg: str | None, *, authorized: bool = False) -> None:

@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from anaconda_harness import asked_actions, cli, i18n, implementation, patch_ui
+from anaconda_harness import asked_actions, cli, i18n, implementation, ledger, patch_ui
 from anaconda_harness.experiment_data import fixture_repository
 from tests.test_patch_follow_up import Console, FILES
 
@@ -131,13 +131,18 @@ def test_the_answer_is_shown_again_without_a_new_request(console, capsys):
     assert len(console.sent) == 3
 
 
+def pending(session, files=()):
+    pid = ledger.record_patch(session.data_dir, commit_base=implementation._head(session.repo), request_sha256="b" * 64, files=files)
+    return ledger.transition_patch(session.data_dir, pid, "VALIDADO")
+
+
 def test_a_patch_in_plain_words_is_the_newest_one(console, monkeypatch):
-    calls, record = [], {"id": "patch_" + "b" * 32, "estado": "VALIDADO", "arquivos": []}
-    monkeypatch.setattr("anaconda_harness.ledger_patches.patches", lambda *_: [record])
+    pending(console.session)
+    calls, record = [], pending(console.session)
     monkeypatch.setattr(console.session, "execute_command", lambda command, value, **_: calls.append((command, value)))
-    for line in ("aplique o patch", "teste o patch", "descarte o patch", "mostre o diff"):
+    for line in ("aplique o patch", "teste o patch", "mostre o diff"):
         console.session.execute(line)
-    assert calls == [(command, implementation.short_id(record["id"])) for command in ("/aplicar", "/testar", "/descartar", "/patches")]
+    assert calls == [(command, implementation.short_id(record["id"])) for command in ("/aplicar", "/testar", "/patches")]
 
 
 @pytest.mark.parametrize("word, near", [("hisotrico", "histor"), ("analizar", "anal"), ("implementr", "implement"), ("compra", ""), ("compras", ""), ("pergunta", ""), ("historia", ""), ("total", ""), ("desconto", ""), ("loja", ""), ("caixas", ""), ("arquitetura2", "")])
@@ -146,13 +151,13 @@ def test_a_lone_word_that_almost_spells_a_command(word, near):
     assert (near in (_mistyped(word) or "")) if near else _mistyped(word) is None
 
 
-def test_undo_names_the_files_of_the_last_patch(console, capsys, monkeypatch):
-    record = {"id": "patch_" + "a" * 32, "estado": "APLICADO", "arquivos": ["loja/preco.py", "tests/test_novo.py"]}
-    monkeypatch.setattr("anaconda_harness.ledger_patches.patches", lambda *_: [record])
+def test_undo_names_the_files_of_the_last_patch(console, capsys):
+    record = pending(console.session, files=["loja/preco.py", "tests/test_novo.py"])
+    ledger.transition_patch(console.session.data_dir, record["id"], "APLICADO")
     console.session.execute("desfaça a última mudança")
     out = capsys.readouterr().out
     assert implementation.short_id(record["id"]) in out and "git --literal-pathspecs restore -- loja/preco.py" in out and "tests/test_novo.py" in out and not console.sent
-    monkeypatch.setattr("anaconda_harness.ledger_patches.patches", lambda *_: [{**record, "estado": "VALIDADO"}])
+    record = pending(console.session)
     console.session.execute("rode os testes")
     assert f"/testar {implementation.short_id(record['id'])}" in capsys.readouterr().out
 
