@@ -8,8 +8,9 @@ import re
 import time
 from difflib import SequenceMatcher
 from pathlib import Path
+from types import SimpleNamespace
 
-from . import name_definitions
+from . import cited_files, name_definitions, snapshot
 from .languages import language_for
 from .path_completion import load
 from .path_spelling import typed_scope
@@ -116,6 +117,9 @@ def definition(session, text: str) -> tuple[str, int] | None:
     places = dict(found.locations)
     for method in sorted(found.methods)[:_LISTED + 1]:
         places.update(name_definitions.find(index, method).locations)
+    types = {path for (path, _), kinds in places.items() if not {"function", "method", "macro"}.issuperset(kinds)}
+    # The constructors have the name of the type and are inside it.
+    places = {place: kinds for place, kinds in places.items() if place[0] not in types or set(kinds) != {"method"}}
     if not places:
         if match["path"]:
             raise ValueError(f"Nenhuma função com o nome “{name}” em {display_path(scope)}. Procure com /buscar {name}.")
@@ -132,6 +136,9 @@ def to_read(session, location: Path, text: str, line: int | None, last: int | No
     if _OUTSIDE.match(typed):  # the absolute paths of this repository are already relative here
         raise ValueError("scope must be a relative POSIX path")
     if location == session.lookup_repository(announce=False) and (paths := load(session)) and typed not in paths:
+        folder = "" if typed.strip("/") == "." else typed.strip("/") + "/"
+        if inside := [path for path in paths if path.startswith(folder)]:
+            raise ValueError(f"{display_path(folder or '.')} é uma pasta. Arquivos dela: {some_of(inside)}. Abra um com /ler CAMINHO.")
         similar = _similar(paths, text)
         if len(similar) == 1 and similar[0].casefold().endswith("/" + typed.casefold()):  # only the first folders are missing
             return similar[0] + (f":{line}" if line else "") + (f"-{last}" if last else "")
@@ -141,6 +148,10 @@ def to_read(session, location: Path, text: str, line: int | None, last: int | No
             raise ValueError(f"Arquivo indisponível no escopo permitido. Você quis dizer {some_of(similar)}?")
         if line is None and text.isidentifier():
             raise ValueError(f"Nenhum arquivo permitido e nenhuma função com o nome “{text}” no escopo. Procure com /buscar {text}.")
+        policy = policy_for(session.data_dir, location)
+        here = SimpleNamespace(root=repository_root(location), scope=session.lookup_scope(location), policy=policy)
+        if (path := cited_files.only_in_folder(here, typed)) and not snapshot.exclusion(path, b"100644", policy.includes):
+            raise ValueError(f"O arquivo {display_path(path)} está na pasta, mas não no último commit, de onde sai a leitura. Faça o commit dele e tente de novo.")
     raise ValueError(_UNAVAILABLE)
 
 

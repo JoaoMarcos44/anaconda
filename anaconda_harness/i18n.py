@@ -23,6 +23,8 @@ from pathlib import Path
 import re
 import sys
 
+from . import shell_hints
+
 ENVIRONMENT = "ANACONDA_LANG"
 LANGUAGES = ("pt", "en")
 CHOICES = (*LANGUAGES, "auto")
@@ -166,7 +168,11 @@ def _sentence(text: str, target: str) -> str:
 
 
 def tr(text: object) -> str:
-    """The message in the interface language. Text outside the catalogue comes back unchanged."""
+    """The message in the interface language, with the commands as they are typed here. Other text comes back unchanged."""
+    return shell_hints.shown(_in_language(text))
+
+
+def _in_language(text: object) -> str:
     value, target = str(text), language()
     if not value or len(value) > _MAX_TEXT or target == "source":
         return value
@@ -177,6 +183,8 @@ def tr(text: object) -> str:
         return value
     if target == "pt" and (match := _NO_ARGUMENTS.fullmatch(core)):  # a catalogue entry would keep the command in English
         return f"{usage(match[1])} não recebe argumentos. Veja {usage(match[2])}."
+    if " See " in core and _USE.fullmatch(core):  # the general "Use {} {}." would keep the rest in English
+        return _syntax(core, target)
     shown = _translated(value, target)
     if shown != value:
         return shown

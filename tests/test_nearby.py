@@ -216,3 +216,11 @@ def test_a_quoted_path_takes_a_function(session, capsys):
 def test_slice_says_how_to_use_a_range(session):
     with pytest.raises(ValueError, match=r"/ler web/form.js:2-6\. Para perguntar sobre ele, escreva: explique web/form.js:2-6"):
         session.execute("/fatiar web/form.js:2-6")
+
+
+@pytest.mark.parametrize("path, source", [("Loja.java", "class Loja {\n    Loja(int x) { }\n    Loja() { }\n}\n"), ("loja.cpp", "class Loja {\npublic:\n    Loja() { x = 1; }\n    int x;\n};\n"), ("loja.dart", "mixin Loja {}\n")])
+def test_the_name_of_a_class_opens_the_class_and_not_its_constructors(tmp_path, monkeypatch, capsys, path, source):
+    from anaconda_harness import terminal
+    fixture_repository(tmp_path / "repo", {path: source}, "Base")
+    terminal.Session(repo=tmp_path / "repo", data_dir=tmp_path / "p").execute("/ler Loja")
+    assert source.split("\n")[0] in capsys.readouterr().out

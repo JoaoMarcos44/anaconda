@@ -76,6 +76,7 @@ class Preparation:
     withheld: tuple[str, ...] = ()  # files that stay out because they may hold a secret
     kind: str = patch_kind.CHANGE  # what the new tests have to prove
     has_python: bool = True  # the tests run with pytest, so a project without Python cannot have a patch
+    out_of_reach: bool = False  # nothing in Python uses the files that the request names, so a new test has little to run
 
     @property
     def bytes(self) -> int:
@@ -399,11 +400,13 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
         # Keep the root-wide collision inventory local; only the selected directory may reach the provider.
         mapping = tuple(sorted(path for path in overall.entries if (root / path).is_relative_to(location)))
     kind = repair.kind if repair else patch_kind.CHANGE if new_files else patch_kind.of(request, tuple(targets)) if kind is None else kind
+    named = [path for path in targets if any(f"/{path}".endswith(f"/{name}") for name in _WRITTEN_FILE.findall(request.replace("\\", "/")))]
     prompt = build_request(request, targets, neighbors, "\n".join(mapping), True, new_files=new_files,
                            repair_diff=repair.diff if repair else "", kind=kind)
     return Preparation(root, index.commit, request, prompt, tuple(sorted(targets)), frozenset(overall.entries),
                        policy, tests, location, mapping, new_files, tuple(sorted(neighbors)), suggestions, preview,
-                       repair=repair, withheld=withheld, kind=kind, has_python=any(path.casefold().endswith(".py") for path in overall.entries))
+                       repair=repair, withheld=withheld, kind=kind, has_python=any(path.casefold().endswith(".py") for path in overall.entries),
+                       out_of_reach=patch_kind.out_of_reach(overall, named or tuple(targets)))
 
 
 def send(prompt: str, provider: str, model: str, blue: bool, *, effort: str | None = None,

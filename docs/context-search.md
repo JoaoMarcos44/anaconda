@@ -30,7 +30,7 @@ A associação entre tipo e método usa a sintaxe de Python, Java, Rust, Go, Jav
 
 Em buscas com `::`, `coverage.methods_without_owner` conta métodos de nome compatível sem tipo identificado. Eles ficam fora dos resultados qualificados. Um arquivo sem estrutura disponível contribui para `coverage.definition_files_unavailable`. Tente `/buscar calcular` para localizar o texto, inclusive em comentários. A sessão pode reutilizar a estrutura do último lote após conferir a política, o commit, os arquivos e a privacidade. As relações de chamadas têm como destino funções de módulo Python.
 
-`defs:` percorre o escopo inteiro, com arquivos de até 1 MiB, e dispensa as gramáticas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift e Ruby. Em C e C++, encontra também `typedef` e `#define`. Nas outras linguagens, continua valendo o lote abaixo, e o aviso de busca parcial aparece quando um arquivo que escreve o nome ficou sem leitura.
+`defs:` percorre o escopo inteiro, com arquivos de até 1 MiB, e dispensa as gramáticas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift, Dart e Ruby. Em C e C++, encontra também `typedef` e `#define`. Nas outras linguagens, continua valendo o lote abaixo, e o aviso de busca parcial aparece quando um arquivo que escreve o nome ficou sem leitura.
 
 A busca de texto percorre o escopo inteiro, com arquivos de até 1 MiB, e conta todas as linhas com o termo. Em um escopo maior que uma captura, as palavras inteiras vêm primeiro, o código vem antes dos testes, e um arquivo com muitos resultados deixa espaço para os outros na página. Use `/mais` para ver os próximos 20. O aviso final lista os arquivos com mais resultados fora da página: use `/escopo CAMINHO` e repita a busca para ver um deles. As chamadas entre funções Python são conferidas só no lote capturado. Para o projeto inteiro, use `callers:NOME` ou `calls:NOME`. Um arquivo com um possível segredo entra na contagem de retidos e não aparece. Se a leitura passar de alguns segundos, a busca responde com o que leu e avisa que é parcial.
 
@@ -50,7 +50,7 @@ Use `imports:` para encontrar o nome literal de um módulo, sem carregar depend�
 
 A busca abrange as formas de importação reconhecidas em Python, Java, Rust, JavaScript, TypeScript, Go, C, C++, CUDA, Objective-C, C#, Kotlin, Swift, Scala, PHP e Dart, além de scripts locais em componentes web compatíveis. Uma referência agrupada como `use std::io::{self, Write}` registra o caminho comum `std::io`. O Anaconda reconhece declarações como `extern crate serde as data` em Rust e `import Ui = require("widgets")` em TypeScript. Em JavaScript e TypeScript, `require("modulo")` e `import("modulo")` com texto literal também contam. Para incluir menções textuais, procure pelo nome sem o seletor.
 
-A busca percorre o escopo inteiro e dispensa as gramáticas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, Kotlin, Swift e PHP. Nas outras linguagens, usa a gramática instalada e um lote de fontes.
+A busca percorre o escopo inteiro e dispensa as gramáticas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, Kotlin, Swift, Dart e PHP. Nas outras linguagens, usa a gramática instalada e um lote de fontes.
 
 O campo `import_modules` agrupa os nomes distintos encontrados em cada linha. `coverage.matched_imports` conta as referências, inclusive repetições. Confira `coverage.import_files_unavailable` para saber quantos arquivos pesquisáveis ficaram sem extração de importações. Uma busca parcial pode omitir resultados.
 

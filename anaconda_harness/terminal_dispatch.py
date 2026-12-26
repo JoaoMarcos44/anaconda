@@ -410,7 +410,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
             emit(Line("Goodbye.", "muted"))
         return False
     if command == "/ajuda":
-        _help(arg, active_skill=session.skill, short=not session.one_shot)
+        _help(arg, active_skill=session.skill, short=not session.one_shot, one_shot=session.one_shot)
     elif command == "/update":
         from .updater import update_package
         channel = arg.casefold() if arg else ""

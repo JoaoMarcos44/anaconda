@@ -211,7 +211,9 @@ _WINDOWS_ERRORS = {2: "File not found", 3: "File not found", 5: "Permission deni
 
 def human_error(text: str, **options) -> str:
     """The message people read for an error, in the interface language (see ``source_error``)."""
-    return tr(source_error(text, **options))
+    from . import shell_hints
+    shown = tr(source_error(text, **options))
+    return shown if options["console"] else shell_hints.spelled(shown)
 
 
 def source_error(text: str, *, console: bool, repo=None, conversation: bool = False, in_doctor: bool = False,
@@ -242,6 +244,7 @@ def source_error(text: str, *, console: bool, repo=None, conversation: bool = Fa
             return f"O arquivo excede o limite de {MAX_READ_BYTES // 1024} KiB da leitura local."
         if context.read_refusal in _READ_REFUSALS:
             return _READ_REFUSALS[context.read_refusal][console]
+        return text + " Use /indexar para listar os arquivos."
     if text in _CASE_ERRORS:
         return _CASE_ERRORS[text][console]
     if text == "Git command failed" and repo is not None and (hint := repository_hint(repo, console=console)):

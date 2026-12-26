@@ -24,7 +24,7 @@ _MAX_LINE = 2_000
 _MOST_BYTES = 24 * 1024 * 1024
 _TYPE_WORDS = {"class": "class", "struct": "struct", "union": "type", "interface": "interface", "enum": "enum", "trait": "trait",
                "object": "class", "record": "record", "module": "module", "namespace": "module", "extension": "type",
-               "protocol": "interface", "actor": "class", "type": "type", "mod": "module"}
+               "protocol": "interface", "actor": "class", "mixin": "class", "type": "type", "mod": "module"}
 
 
 class Found(NamedTuple):
@@ -123,7 +123,7 @@ def _types(rows, name, prefix):
     written = re.escape(name) + (r"[\w$]*" if prefix else "")
     # `class EXPORT Shop {` has a macro before the name, and `typedef struct { ... } shop;` ends with it.
     declared = re.compile(rf"(?<![\w$.])({'|'.join(_TYPE_WORDS)})[ \t]+(?:[A-Z][A-Z0-9_]+[ \t]+)?(?:[\w.:]*[.:])?({written})"
-                          r"(?![\w$])(?=[ \t]*(?:$|[{:<(=]|extends\b|implements\b|where\b|final\b|sealed\b|permits\b|struct\b|interface\b|func\b|\w+[ \t]*$))")
+                          r"(?![\w$])(?=[ \t]*(?:$|[{:<(=]|extends\b|implements\b|where\b|final\b|sealed\b|permits\b|struct\b|interface\b|func\b|on\b|with\b|\w+[ \t]*$))")
     closed = re.compile(rf"\}}[ \t]*\*?({written})[ \t]*;")
     found, names = [], set()
     for number, row in enumerate(rows, 1):

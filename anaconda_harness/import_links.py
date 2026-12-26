@@ -1,6 +1,6 @@
 """Which files of the scope depend on which, in the languages other than Python.
 
-Scripts, C and Ruby name a file, so the operand of the import is resolved against the paths of the commit. Go names a
+Scripts, C, Dart and Ruby name a file, so the operand of the import is resolved against the paths of the commit. Go names a
 directory, and Rust names modules. Java, Kotlin, C#, PHP and Swift name types, so a type written in a file links to the
 file that declares it, when the package or an import makes it visible. So do the names of a Go package, and the
 constants of Ruby whose file has the name that autoloading asks for. Nothing is downloaded or executed, and a name with
@@ -22,7 +22,7 @@ from .slicing import physical_lines
 from .source_layout import _masked
 
 TYPED = frozenset({".java", ".kt", ".kts", ".cs", ".php", ".swift"})
-SUFFIXES = frozenset({*SCRIPT_SUFFIXES, *C_SUFFIXES, *TYPED, ".go", ".rs", ".rb"})
+SUFFIXES = frozenset({*SCRIPT_SUFFIXES, *C_SUFFIXES, *TYPED, ".go", ".rs", ".rb", ".dart"})
 # These files load or expand in the order of the imports, so a cycle among them can fail. The others only name types.
 ORDERED = frozenset({*SCRIPT_SUFFIXES, *C_SUFFIXES, ".rb"})
 _TYPED_SCRIPT = (".ts", ".tsx", ".d.ts", ".mts", ".cts")
@@ -31,8 +31,9 @@ _SCRIPT_ORDER = (*_TYPED_SCRIPT, *_PLAIN_SCRIPT, ".vue", ".svelte")
 _COMPILED = {".js": (".ts", ".tsx", ".d.ts"), ".jsx": (".tsx",), ".mjs": (".mts", ".d.mts"), ".cjs": (".cts", ".d.cts"),
              ".ts": (".d.ts",), ".tsx": (".d.ts",), ".mts": (".d.mts",), ".cts": (".d.cts",)}
 # A name after `.` belongs to a type or a package. `$name` is a PHP variable, and `->name` and `::name` are its members.
-MANIFESTS = frozenset({"go.mod", "package.json"})  # what gives the name of a module or package of the project
+MANIFESTS = frozenset({"go.mod", "package.json", "pubspec.yaml"})  # what gives the name of a module or package of the project
 _GO_MODULE = re.compile(r"(?m)^module[ \t]+\"?([^\s\"/][^\s\"]*)")
+_DART_PACKAGE = re.compile(r"(?m)^name:[ \t]*[\"']?(\w+)")
 _NAMED = re.compile(r"(?:(?<![\w$.])|(?<=\.\.))[^\W\d]\w*")
 _NAMED_PHP = re.compile(r"(?<![\w$\\])(?<!->)(?<!::)[^\W\d]\w*(?!\\)")
 _QUALIFIED = re.compile(r"(?<![\w$.\\])[^\W\d]\w*(?:[.\\]\w+){1,12}")
@@ -90,6 +91,8 @@ def module_names(manifests: dict[str, str]) -> dict[str, dict[str, str]]:
         folder, _, name = path.rpartition("/")
         if name == "go.mod":
             module = match[1] if (match := _GO_MODULE.search(text)) else None
+        elif name == "pubspec.yaml":
+            module = match[1] if (match := _DART_PACKAGE.search(text)) else None
         else:
             try:
                 value = json.loads(text)
@@ -120,6 +123,8 @@ def link(files: dict[str, str], names: dict[str, dict[str, str]] | None = None, 
             found = _scripts(group, tree, names.get("package.json", {}))
         elif family == ".go":
             found = _go(group, tree, names.get("go.mod", {}))
+        elif family == ".dart":
+            found = _dart(group, tree, names.get("pubspec.yaml", {}))
         else:
             found = {"c": _includes, ".rb": _ruby, ".rs": _rust}.get(family, _types)(group, tree)
         for source, target, deferred in found:
@@ -180,6 +185,23 @@ def _scripts(files, tree, packages):
                 continue  # an external package
             line = lines[number - 1] if number <= len(lines) else ""
             yield path, target, number in typed or re.search(r"\bimport[ \t]*\(", line) is not None
+
+
+def _dart(files, tree, packages):
+    """`../loja.dart` starts at the file, and `package:loja/loja.dart` in the `lib` folder of that package."""
+    for path, source in files.items():
+        for _, module in references(path, source) or ():
+            scheme, colon, inner = module.partition(":")
+            if not colon:
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), module))
+            elif scheme == "package" and (name := inner.partition("/"))[0] in packages:
+                target = posixpath.normpath(posixpath.join(packages[name[0]], "lib", name[2]))
+            else:
+                continue  # the language or another package
+            if target in files:
+                yield path, target, False
+            elif target not in tree.paths and not re.search(r"\.\w+\.dart$", target):  # `loja.g.dart` is generated and often has no commit
+                yield path, None, module
 
 
 def _script_file(known, base, typed):

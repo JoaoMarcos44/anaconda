@@ -38,7 +38,8 @@ _DOTTED[".kts"] = _DOTTED[".kt"]
 _PHP = re.compile(r"[ \t]*use[ \t]+(?:function[ \t]+|const[ \t]+)?([\w\\][\w\\ \t,]*)([;{]|$)")
 _PHP_BODY = re.compile(r"[ \t]*(?:(?:abstract|final|readonly)[ \t]+)*(?:class|trait|interface|enum|function)\b")
 _GO_OPERAND = re.compile(r"[ \t]*(?:[\w.]+[ \t]+)?([\"`])([^\"`]+)\1")
-_SUFFIXES = frozenset({".py", ".go", ".php", *_DOTTED, *C_SUFFIXES, *SCRIPT_SUFFIXES})
+_DART = re.compile(r"[ \t]*(?:import|export|part(?:[ \t]+of)?)(?=[ \t]*(?:$|;|(?:as|show|hide|if|deferred)\b))")
+_SUFFIXES = frozenset({".py", ".go", ".php", ".dart", *_DOTTED, *C_SUFFIXES, *SCRIPT_SUFFIXES})
 
 
 class Found(NamedTuple):
@@ -71,7 +72,7 @@ def references(path, source):
     else:
         rows = _masked(suffix, source) or ()
         pairs = [(n, line, row) for n, (line, row) in enumerate(zip(lines, rows), 1) if len(line) <= _MAX_LINE]
-        reader = _script if suffix in SCRIPT_SUFFIXES else _go if suffix == ".go" else _php if suffix == ".php" else None
+        reader = _script if suffix in SCRIPT_SUFFIXES else _go if suffix == ".go" else _php if suffix == ".php" else _dart if suffix == ".dart" else None
         found = list(reader(pairs)) if reader else [
             (n, match[1]) for n, _, row in pairs for match in [_DOTTED[suffix].match(row)] if match]
     return [(line, module) for line, module in found if module_name(module) or suffix in SCRIPT_SUFFIXES and _ABOVE.fullmatch(module)]
@@ -103,6 +104,13 @@ def _go(pairs):
             block = match[1] is not None and ")" not in row
             if operand := _GO_OPERAND.match(line, match.end()):
                 yield number, operand[2]
+
+
+def _dart(pairs):
+    """`import "m";`, `export "m" show A;` and `part of "m";`. The mask leaves blanks in place of the operand."""
+    for number, line, row in pairs:
+        if (match := _DART.match(row)) and (operand := _QUOTED.match(line, match.end())):
+            yield number, operand[2]
 
 
 def _php(pairs):

@@ -89,7 +89,20 @@ SWIFT = [
     ("@discardableResult\nfunc soma<C>(_ x: C) -> Int\n    where C: Collection, C.Element == Int\n{\n    let a = \"\\(nomes[\"}\"] ?? \"{\")\"\n    return 1\n}\nfunc b() {}\n", [("soma", 2, 7), ("b", 8, 8)]),
     ("protocol P {\n    func ler(a: Int) -> Int\n    var x: Int { get }\n}\nstruct S {\n    let r = #\"a \"{ \"#\n    let t = \"\"\"\n      {\n      \"\"\"\n    func f() {\n    }\n}\n", [("S.f", 10, 11)]),
 ]
-CASES = [(suffix, *case) for suffix, cases in ((".go", GO), (".rs", RUST), (".java", JAVA), (".cs", CS), (".php", PHP), (".kt", KT), (".swift", SWIFT),
+DART = [
+    ("void main() {\n  runApp(const App());\n}\nint soma(int a, int b) => a +\n    b;\nvar x = soma(1, 2);\nexternal int nativa(int x);\nFuture<Map<String, List<int>>> ler(String url, {int vezes = 3}) async {\n  return {};\n}\nStream<int> contar() async* {\n  yield 1;\n}\n",
+     [("main", 1, 3), ("soma", 4, 5), ("ler", 8, 10), ("contar", 11, 13)]),
+    ("class Loja<T extends Object> extends Base<T> with Avisos {\n  Loja(this.nome) : itens = {}, super(id: {1}) {\n    abrir();\n  }\n  const Loja.vazia({super.key});\n  factory Loja.nova(String nome) {\n    return Loja(nome);\n  }\n"
+     "  final f = (int x) {\n    return x;\n  };\n  int get total => itens.length;\n  set total(int v) {\n    x = v;\n  }\n  @override\n  bool operator ==(Object o) => o is Loja;\n  int operator [](int i) {\n    return i;\n  }\n"
+     "  void Function(int) criador(int x) {\n    return (y) => x;\n  }\n  (int, String) par() => (1, nome);\n  T converter(String bruto);\n  Future<void> salvar(\n    String destino, {\n    required int vezes,\n  }) async {\n    await grava(destino);\n  }\n}\n",
+     [("Loja.Loja", 2, 4), ("Loja.nova", 6, 8), ("Loja.total", 12, 12), ("Loja.total", 13, 15), ("Loja.==", 17, 17), ("Loja.[]", 18, 20), ("Loja.criador", 21, 23), ("Loja.par", 24, 24), ("Loja.salvar", 26, 31)]),
+    ("f() {\n  var a = 'item ${lista.map((i) => '${i.nome} { ').join(\"}\")} }';\n  var b = r'cru \\';\n  var c = \"\"\"\n  } ${\n    {1: '}'}\n  } '\n\"\"\";\n  var d = r\"\"\"\n } $\"\"\";\n}\nextension Texto on String {\n  String limpo() => trim();\n}\nextension type Id(int v) {\n  bool valido() => v > 0;\n}\n"
+     "enum Cor {\n  azul(1);\n  const Cor(this.v);\n  final int v;\n  bool forte() => v > 1;\n}\n", [("f", 1, 11), ("Texto.limpo", 13, 13), ("Id.valido", 16, 16), ("Cor.forte", 22, 22)]),
+    ("f(String t) => \"'${t.replaceAll(r'\\', r'\\\\').replaceAll(\"'\", r\"\\'\")}'\";\nclass P extends N<({int a, String b})> {\n  P.de(this.x) : a = switch (x) {\n         A() => 1,\n       }, b = <int>{} {\n    x.y();\n  }\n"
+     "  ({int a, String b}) build() => (a: 1, b: 'x');\n  (String,) get arg => _$args;\n  List<({int a})> on() {\n    return [];\n  }\n  int _$c() => 1;\n}\n", [("f", 1, 1), ("P.de", 3, 7), ("P.build", 8, 8), ("P.arg", 9, 9), ("P.on", 10, 12), ("P._$c", 13, 13)]),
+    ("final rotas = {\n  '/': (BuildContext c) => const Home(),\n  '/x': (c) {\n    return Loja('a');\n  },\n};\nfinal app = App(\n  onPressed: () {\n    sair();\n  },\n);\nmain() {\n}\n", [("main", 12, 13)]),
+]
+CASES = [(suffix, *case) for suffix, cases in ((".go", GO), (".rs", RUST), (".java", JAVA), (".cs", CS), (".php", PHP), (".kt", KT), (".swift", SWIFT), (".dart", DART),
                                                    (".c", C), (".cc", C + CPP), (".rb", RUBY)) for case in cases]
 
 
@@ -100,10 +113,10 @@ def test_definitions(suffix, source, expected):
     assert all(len(line) <= len(text) for line, text in zip(_masked(suffix, source), source.split("\n")))
 
 
-@pytest.mark.parametrize("suffix", [".go", ".rs", ".java", ".cs", ".php", ".kt", ".swift", ".cc", ".rb"])
+@pytest.mark.parametrize("suffix", [".go", ".rs", ".java", ".cs", ".php", ".kt", ".swift", ".dart", ".cc", ".rb"])
 @pytest.mark.parametrize("piece", ["{", "(", "class A {\n", "void f(\n", "fun f() =\n", "fun f(a) =\n\n\n", "impl<", "impl A for\n", "func f[", "int f(a) =>\n",
                                    "function f(\n", "\"", "@\"", "<<<A\n", "#if\n", "a.b(c) {\n", "<", "List<A> f(int a)\n", "[A(", "`", "R\"(", "a::b(", "template<", "#else\n", "#if 1\n",
-                                   "a(b) {} ", "def f\n", "def f(", "end\n", "<<~A\n", "<<A, ", "#{", "\"\\(", "#\"", "func a() -> ", "extension A "])
+                                   "a(b) {} ", "def f\n", "def f(", "end\n", "<<~A\n", "<<A, ", "#{", "\"\\(", "#\"", "func a() -> ", "extension A ", "'${", "'''${'", "r'", "f() : a = ", "int get x", "operator ", "operator ==(", "f() async "])
 def test_hostile_sources_stay_fast(suffix, piece):
     source = ("<?php\n" if suffix == ".php" else "") + "class X {\n" + piece * (200_000 // len(piece))
     started = time.monotonic()
@@ -121,6 +134,8 @@ PROJECTS = {
             "class LojaTest {\n    fun soma() {\n        Loja().fechar(listOf())\n    }\n}\n", "total", "fechar", "tests/LojaTest.kt"),
     ".swift": ("class Loja {\n    func total(_ x: [Int]) -> Int {\n        return x.count\n    }\n\n    func fechar(_ x: [Int]) -> Int { total(x) }\n}\n",
                "class LojaTests: XCTestCase {\n    func testSoma() {\n        _ = Loja().fechar([])\n    }\n}\n", "total", "fechar", "tests/LojaTests.swift"),
+    ".dart": ("class Loja {\n  int total(List<int> x) {\n    return x.length;\n  }\n\n  int fechar(List<int> x) => total(x);\n}\n",
+              "void main() {\n  test('soma', () {\n    Loja().fechar([]);\n  });\n}\n", "total", "fechar", "test/loja_test.dart"),
     ".c": ("static int total(int *x)\n{\n    return x[0];\n}\n\nint fechar(int *x)\n{\n    return total(x);\n}\n",
            "#include \"Loja.h\"\nint main(void)\n{\n    return fechar(0);\n}\n", "total", "fechar", "tests/test_loja.c"),
     ".cc": ("int Loja::total(int* x) {\n  return x[0];\n}\n\nint Loja::fechar(int* x) {\n  return total(x);\n}\n",

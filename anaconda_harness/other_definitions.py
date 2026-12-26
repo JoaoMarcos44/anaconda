@@ -1,6 +1,6 @@
-"""Functions and methods of C#, PHP, Kotlin and Swift, found in the masked text of a file.
+"""Functions and methods of C#, PHP, Kotlin, Swift and Dart, found in the masked text of a file.
 
-Each declaration ends in a body in braces or, in C# and Kotlin, in one expression. A signature without a body defines nothing.
+Each declaration ends in a body in braces or, in C#, Kotlin and Dart, in one expression. A signature without a body defines nothing.
 """
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from . import lazy_re as re
 from .languages import C_SUFFIXES
 from .script_definitions import _CONTINUES, _expression_end, _next_code, bracket_pairs
 
-SUFFIXES = frozenset({".cs", ".php", ".kt", ".kts", ".swift"})
+SUFFIXES = frozenset({".cs", ".php", ".kt", ".kts", ".swift", ".dart"})
 # A question about a function of these files sends the definition alone, without its dependencies.
 ALONE_SUFFIXES = frozenset({*SUFFIXES, *C_SUFFIXES, ".rb"})
 _MAX_LINE = 2000
@@ -46,6 +46,83 @@ _KT_NAME = re.compile(rf"(?:[^()`]*\.)?[ \t]*(?:(?P<name>{_NAME})|`(?P<quoted>[^
 _KT_GOES_ON = re.compile(r"[ \t]*(?:where\b|[:={(,<]|->|async\b|throws\b|rethrows\b)")
 _KT_CONSTRUCTOR = re.compile(r"[ \t]*(?:(?:@[\w.]+|public|private|protected|internal)[ \t]+)*constructor\b")
 _KT_OPEN = re.compile(r"[:,=<]\s*$|->\s*$|\bwhere\s*$")
+
+
+_DART_NAME = r"(?!\d)[\w$]+"
+_DART_TYPE = re.compile(rf"[ \t]*(?:(?:abstract|base|final|interface|sealed|mixin)[ \t]+)*(?:class|mixin|enum|extension(?:[ \t]+type(?:[ \t]+const)?)?)[ \t]+(?!on\b)(?P<name>{_DART_NAME})")
+_DART_GETTER = re.compile(rf"[\w$<>\[\](){{}},.? \t]*\bget[ \t]+(?P<name>{_DART_NAME})[ \t]*(?==>|\{{|async\b|sync\b|$)")
+_DART_CALL = re.compile(_CS_CALL.pattern.replace(_NAME, _DART_NAME, 1))
+_DART_BEFORE = re.compile(r"[\w$\s<>\[\],.?()*&@]*")
+_DART_OPERATOR = re.compile(r"[\w$<>\[\],.? \t]*\boperator[ \t]*(?P<name>==|\[\]=?|<=|>=|<<|>>>?|~/|[-+*/%~<>&|^])[ \t]*(?=\()")
+_DART_KEYWORDS = frozenset("if for while switch catch return throw assert super this new await do else case yield rethrow".split())
+_DART_ASYNC = re.compile(r"[ \t]*(?:a?sync\b[ \t]*\*?)?[ \t]*")
+_DART_LITERAL = re.compile(r"[=?:,(|&>][ \t]*$")
+_DART_SWITCH = re.compile(r"\bswitch[ \t]*$")
+_DART_RECORD = re.compile(r"\([^()]*\)")  # `({int age, String name}) read() {`
+
+
+def _dart_body(masked, pairs, line, column):
+    """((line, column) before the body, (last line, column after it)) after the parameters, or None without a body."""
+    if (start := _next_code(masked, line, column)) is None:
+        return None
+    line, column = start
+    column = _DART_ASYNC.match(masked[line - 1], column).end()
+    if (start := _next_code(masked, line, column)) is None:
+        return None
+    line, column = start
+    text = masked[line - 1]
+    if text.startswith("=>", column):
+        end = _statement_end(masked, pairs, line, column + 2)
+        return ((line, column + 1), end) if end else None
+    if text[column] == "{":
+        return ((line, column), pairs[line, column]) if (line, column) in pairs else None
+    if text[column] != ":":
+        return None
+    # The initializers of a constructor: `Loja(this.nome) : itens = {}, super(key: key) { ... }`.
+    for _ in range(_MAX_SIGNATURE):
+        if line > len(masked):
+            return None
+        if (mark := _MARK.search(masked[line - 1], column)) is None:
+            line, column = line + 1, 0
+            continue
+        if mark[0] == "=":
+            column = mark.end()
+            continue
+        close = pairs.get((line, mark.start())) if mark[0] in "([{" else None
+        if close is None:
+            return None
+        before = masked[line - 1][:mark.start()]
+        if mark[0] == "{" and not _DART_LITERAL.search(before if before.strip() or line == 1 else masked[line - 2].rstrip()):
+            return (line, mark.start()), close
+        line, column = close[0], close[1] + 1
+        if mark[0] == "(" and _DART_SWITCH.search(before) and (cases := _next_code(masked, line, column)) and cases in pairs:
+            line, column = pairs[cases][0], pairs[cases][1] + 1  # `size = switch (kind) { ... }`
+    return None
+
+
+def _dart_declared(masked, pairs, number, text, owner):
+    """(name, span) of the function, getter, operator or constructor that this line of Dart declares, or None."""
+    if found := _DART_GETTER.match(text):
+        span = _dart_body(masked, pairs, number, found.end())
+        return (found["name"], span) if span else None
+    if found := _DART_OPERATOR.match(text):
+        name, column = found["name"], found.end()
+    else:
+        for call in _DART_CALL.finditer(text):
+            name, head, column = call["name"], text[:call.start()], call.end() - 1
+            if name == "Function":  # `void Function(int) handler() {`
+                continue
+            words = re.findall(r"[\w$]+", head)
+            if (name in _DART_KEYWORDS or not _DART_BEFORE.fullmatch(_DART_RECORD.sub("", _DART_RECORD.sub("", head))) or not _CS_STATEMENT.difference({"operator", "var"}).isdisjoint(words) or words[-1:] == ["new"]
+                    or head.rstrip().endswith(".") and (not owner or words[-1:] != [owner])):  # `Loja.vazia()` is a constructor of Loja
+                return None
+            break
+        else:
+            return None
+    if (close := pairs.get((number, column))) is None:
+        return None
+    span = _dart_body(masked, pairs, close[0], close[1] + 1)
+    return (name, span) if span else None
 
 
 def _statement_end(masked, pairs, line, column):
@@ -115,7 +192,7 @@ def _signature(masked, pairs, line, column, *, expression, line_ends):
 
 def _container(suffix, masked, pairs, number, text):
     """(name, last line) of the type whose body starts here, or None."""
-    pattern = {".cs": _CS_TYPE, ".php": _PHP_TYPE, ".swift": _SWIFT_TYPE}.get(suffix, _KT_TYPE)
+    pattern = {".cs": _CS_TYPE, ".php": _PHP_TYPE, ".swift": _SWIFT_TYPE, ".dart": _DART_TYPE}.get(suffix, _KT_TYPE)
     if (found := pattern.match(text)) is None or suffix == ".php" and found["name"].casefold() in ("extends", "implements"):
         return None
     line, column = number, found.end()
@@ -172,6 +249,8 @@ def _declared(suffix, masked, pairs, number, text, owner):
         found = _PHP_FUNCTION.match(text)
         span = found and _signature(masked, pairs, number, found.end(), expression="", line_ends=False)
         return (found["name"], span) if span else None
+    if suffix == ".dart":
+        return _dart_declared(masked, pairs, number, text, owner)
     if suffix == ".cs":
         named = _cs_name(text, owner, masked[number - 2] if number > 1 else "")
         if named is None:

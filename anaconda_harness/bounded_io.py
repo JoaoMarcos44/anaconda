@@ -1,9 +1,10 @@
 """Bound regular-file reads on the open descriptor, including files that grow after stat, and publish files that are new."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import errno
 import os
 from pathlib import Path
 import stat
+import time
 
 
 @contextmanager
@@ -37,15 +38,35 @@ def regular_input(path: str | Path, *, byte_limit: int | None = None, follow_sym
 _WITHOUT_LINKS = {errno.EINVAL, errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
 
 
+_HELD_TRIES = 6
+
+
+def when_free(action):
+    """Run it again for a moment on Windows, where an antivirus, OneDrive or the indexer can hold a file that was just written."""
+    for attempt in range(1, _HELD_TRIES + 1):
+        try:
+            return action()
+        except PermissionError:
+            if os.name != "nt" or attempt == _HELD_TRIES:
+                raise
+            time.sleep(0.05 * attempt)
+
+
+def discard(temporary: str | Path) -> None:
+    """Remove a temporary file. One that stays does not undo what was done with it."""
+    with suppress(OSError):
+        when_free(lambda: Path(temporary).unlink(missing_ok=True))
+
+
 def publish_new(temporary: Path, target: Path) -> None:
     """Give a complete temporary file its name, or raise FileExistsError. The caller removes the temporary name."""
     try:
-        os.link(temporary, target)
+        when_free(lambda: os.link(temporary, target))
     except OSError as error:
         if error.errno not in _WITHOUT_LINKS:
             raise
         if os.name == "nt":
-            os.rename(temporary, target)  # Windows never replaces with it
+            when_free(lambda: os.rename(temporary, target))  # Windows never replaces with it
             return
         with target.open("xb") as stream:
             try:

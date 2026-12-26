@@ -26,7 +26,7 @@ import tempfile
 
 from . import lenses
 from . import guard_verifier as guards
-from .bounded_io import publish_new
+from .bounded_io import discard, publish_new, when_free
 from .integrity import unique_object
 from .privacy import display_path, privacy_flags
 
@@ -621,7 +621,7 @@ def _publish_key(path: Path) -> None:
         except FileExistsError:
             pass  # Another process published its key first.
     finally:
-        temporary.unlink(missing_ok=True)
+        discard(temporary)
 
 
 def hmac_key(path: Path | None = None) -> bytes:
@@ -685,9 +685,9 @@ def _save_cache(folder: Path | None, key: str, response: Response, prompt: str, 
         flow.write(json.dumps(data, ensure_ascii=False))
         temporary = flow.name
     try:
-        os.replace(temporary, folder / f"{key}.json")
+        when_free(lambda: os.replace(temporary, folder / f"{key}.json"))
     except OSError:
-        Path(temporary).unlink(missing_ok=True)
+        discard(temporary)
         raise
 
 

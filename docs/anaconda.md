@@ -219,6 +219,7 @@ ainda existe. Para abrir o console no checkpoint salvo, execute `anaconda --cons
 Se o checkpoint usava a antiga API do Claude, selecione `/provedor claude-code` ou
 `/provedor codex` antes de preparar uma revisão ou pedir um patch. Use `/checkpoint`
 para guardar a escolha.
+Se o caminho for uma pasta, `/ler` mostra os arquivos dela. Se o arquivo está na pasta e ainda não tem commit, a mensagem diz isso.
 Se a próxima página estiver autorizada, a sessão mostra a linha e o comando `/mais` para continuar.
 Se o commit mudar, use `/ler CAMINHO` para recomeçar, mesmo que o arquivo tenha mudado
 de nome. Após uma falha temporária do Git, repita `/mais` para tentar a mesma página.
@@ -280,9 +281,10 @@ Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura
 Um arquivo maior que o limite de leitura ou que o orçamento também pode responder:
 
 - A pergunta sobre uma função envia só o recorte dela, em arquivos de até 256 KiB. O arquivo inteiro é analisado localmente e continua fora do prompt.
-- As funções são reconhecidas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift e Ruby. Em C, C++, C#, PHP, Kotlin, Swift e Ruby vão a definição inteira, as sobrecargas e as funções curtas do mesmo arquivo que ela chama, achadas pelo nome. Um nome com mais de seis definições envia as primeiras e a assinatura de outras, e a fonte diz quantas são. Nas demais linguagens, a pergunta usa os arquivos inteiros que couberem.
+- As funções são reconhecidas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift, Dart e Ruby. Em C, C++, C#, PHP, Kotlin, Swift, Dart e Ruby vão a definição inteira, as sobrecargas e as funções curtas do mesmo arquivo que ela chama, achadas pelo nome. Um nome com mais de seis definições envia as primeiras e a assinatura de outras, e a fonte diz quantas são. Nas demais linguagens, a pergunta usa os arquivos inteiros que couberem.
 - Um método de um arquivo citado também vai sem o resto do arquivo, mesmo quando a pergunta não usa parênteses, como em `o que faz vender em loja.ts?`. Se a pergunta escreve `vender()` e o arquivo não declara esse nome, o console avisa em vez de enviar outra coisa.
 - Quando o nome existe no projeto e nos testes, a definição do projeto vem primeiro.
+- Quando duas a seis definições têm o mesmo nome e não cabem com o que a primeira usa, vão as definições, sem esse apoio. Uma que não couber aparece no aviso, com o arquivo.
 - A pergunta sobre uma função declarada dentro de outra envia a função que a contém e avisa disso.
 - A pergunta sobre o arquivo, como `Explique src/loja.py`, envia uma visão geral: imports, constantes, cabeçalhos de classe e todas as assinaturas. As funções ligadas à pergunta e as mais curtas entram inteiras enquanto couberem.
 - Um arquivo escolhido em `/escopo` usa o orçamento inteiro, como um arquivo citado na pergunta.
@@ -300,14 +302,14 @@ diretamente em `/ler`. Na CLI, use `anaconda ler "src/total mensal.py:61" --repo
 No console, você também pode completar o caminho com Tab e acrescentar a linha depois das aspas, como em `/ler "src/total mensal.py":61`.
 Informe uma linha positiva que exista no arquivo. Ao indicar apenas o caminho, a leitura começa na linha 1.
 `/arquitetura` lê os arquivos do escopo, de até 1 MiB cada, em Python, JavaScript, TypeScript, Go, Rust, Java, Kotlin, C, C++, C#, PHP,
-Ruby e Swift. Em um projeto grande, a tela mostra os totais, os arquivos mais importados e os que mais importam. Use `/escopo PASTA` para ver as ligações uma por uma, ou envie a saída para um arquivo.
+Ruby, Swift e Dart. Em um projeto grande, a tela mostra os totais, os arquivos mais importados e os que mais importam. Use `/escopo PASTA` para ver as ligações uma por uma, ou envie a saída para um arquivo.
 Os ciclos que acontecem no carregamento aparecem com o caminho mais curto, separados dos que só existem por causa de um import
 dentro de uma função, de `if TYPE_CHECKING` ou de `import type`. Go liga o arquivo à pasta que ele importa. Em Java, Kotlin, C#, PHP e
-Swift, um tipo escrito no código liga ao arquivo que o declara. O nome dos módulos vem de `go.mod` e `package.json`, lidos só nesta
+Swift, um tipo escrito no código liga ao arquivo que o declara. O nome dos módulos vem de `go.mod`, `package.json` e `pubspec.yaml`, lidos só nesta
 máquina. `Imports sem arquivo` lista os caminhos que não existem no commit. Imports dinâmicos ou externos podem ficar de fora. `/cobertura` mostra submissões anteriores,
 não uma garantia de que todos os problemas foram encontrados.
 
-Dois consoles podem ficar abertos no mesmo projeto. Enquanto um consulta o modelo ou grava, o outro mostra que está esperando a vez e continua sozinho, em até 20 minutos. Ctrl+C desiste da espera. Fora do console, o comando não espera: ele avisa que o projeto está em uso.
+Dois consoles podem ficar abertos no mesmo projeto. Enquanto um consulta o modelo ou grava, o outro mostra que está esperando a vez e continua sozinho, em até 20 minutos. Ctrl+C desiste da espera. Um comando digitado no terminal também espera. Um script, com a saída de erros em um arquivo ou pipe, recebe na hora o aviso de que o projeto está em uso.
 
 `/doctor` consulta versões locais e executáveis no PATH sem testar autenticação. Para
 exercitar o benchmark sem modelo, abra a sessão na raiz do checkout e use
@@ -393,7 +395,7 @@ O tipo do pedido decide o que os testes novos provam:
 | Refatorar, simplificar, otimizar ou documentar o código | Passam antes e depois do patch |
 | Só documentos, como `atualize o README.md` | Nenhum. O patch vai direto para `/aplicar` |
 
-O patch é testado com pytest. Em um projeto sem arquivos Python, um pedido como `corrija o erro em gin.go` vai como pergunta, e a resposta traz o código para você aplicar.
+O patch é testado com pytest. Em um projeto sem arquivos Python, um pedido como `corrija o erro em gin.go` vai como pergunta, e a resposta traz o código para você aplicar. O mesmo vale para um projeto com Python e outra linguagem, quando nenhum teste em Python usa os arquivos do pedido, como em `corrija o desconto em web/preco.ts`. Com `/implementar`, o pedido segue como patch, depois de um aviso.
 
 As dependências de leitura são limitadas a oito arquivos e a 8 KiB de assinaturas, sem corpos nem valores de parâmetros. A sugestão de até oito testes usa os nomes dos módulos no inventário do escopo. Ela não seleciona testes automaticamente. Sem `--alvo` ou `--novo`, o ANACONDA escolhe os arquivos de que o pedido trata e, se nada no pedido indicar um arquivo, usa a seleção habitual do escopo. Um arquivo com possível segredo fica fora, e a prévia diz qual. Se o pedido trata de um arquivo com mais de 48 KiB, o console diz o nome dele em vez de enviar outros.
 

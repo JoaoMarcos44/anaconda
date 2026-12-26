@@ -9,7 +9,7 @@ from . import dependency_context, envelope, file_overview, question_focus, scope
 from .chat_context import _refuse_secrets
 from .context_callers import (
     _INFERENCE_SUFFIXES, _MAX_OVERLOADS, _companions_named, _crowd_note, _definition_alone, _definition_rows, _files_naming, _first_of_many, _named,
-    _oversized_definitions, _oversized_note, _read_all, _same_name_note, _with_called, _with_companions,
+    _oversized_definitions, _oversized_note, _read_all, _same_name_note, _shown, _with_called, _with_companions,
 )
 from .context_files import _cited_path
 from .other_definitions import ALONE_SUFFIXES
@@ -132,6 +132,42 @@ def _plain_name(question, filename, files):
         return None
     declared = {d.leaf for path, source in files.items() for d in question_focus.definitions(path, source)}
     return next((word for word in asked if word in declared), None)
+
+
+def _with_same_names(index, revision, budget, names, found, targeted):
+    """The first of the definitions that share a name, as `targeted` shows it, with the others and what stayed out."""
+    target, source, others, total = found
+    # The first one is a file without a possible secret when there is any. Otherwise every definition is blocked.
+    _refuse_secrets({target.path: source})
+    alone = lambda: _with_called(_definition_alone(revision, target, source, budget), [target], source, budget)  # noqa: E731
+    try:
+        first = targeted(target)
+    except Exception:  # noqa: BLE001 - its dependencies are not proven and the whole file does not fit
+        first = alone()
+    if first is None:
+        # Found, but not even its signature fits. Other files would not answer.
+        raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
+    context = _with_companions(first, others, budget)
+    if total:
+        counts = total if isinstance(total, dict) else {target.leaf: total}
+        noted = _attach_citations(context, "\n".join(_crowd_note(count, name) for name, count in counts.items()), "", ())
+        return noted if noted.size_bytes <= budget else context
+    if left := _left_out(context, others):
+        # What the first one uses explains less than another definition, which may be the one that the question means.
+        simple = _definition_alone(revision, target, source, budget)
+        less = simple and _with_companions(simple, others, budget)
+        if less and len(_left_out(less, others)) < len(left):
+            context, left = less, _left_out(less, others)
+        context = _with_companions(context, [(d, _definition_rows(text, d, 0), text) for d, _, text in left], budget)
+        left = _left_out(context, others)
+    context = _with_notes(context, index, names, [(d.path, d.leaf) for d in (target, *(d for d, *_ in others))], budget)
+    noted = _attach_citations(context, "\n".join(f"outra definição fora das fontes, acima do orçamento: {d.name} em {_shown(d.path)}" for d, *_ in left), "", ()) if left else context
+    return noted if noted.size_bytes <= budget else context
+
+
+def _left_out(context, others):
+    sent = {path: rows for path, rows in context.lines_by_path}
+    return [item for item in others if item[0].path not in sent or sent[item[0].path] is not None and item[0].first not in sent[item[0].path]]
 
 
 def _with_compared(context, index, question, resolved, budget):

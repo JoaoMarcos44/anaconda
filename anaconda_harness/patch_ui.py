@@ -367,6 +367,8 @@ def offer_patch(session, preparation: implementation.Preparation, *,
     if preparation.preview:
         emit(Title("Local implementation preview"))
     _summary(session, preparation)
+    if testable and preparation.out_of_reach:
+        emit(Note("A patch is tested with pytest, and no Python test uses the files of this request. To get only the code in the chat, write it without /implement.", "warn"))
     repair = preparation.repair
     if repair is not None:
         emit(Field("Repair proposal", repair.patch_id),

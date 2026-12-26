@@ -171,7 +171,7 @@ def command_index(names) -> Spans:
     return Spans(tuple(parts), hang=2)
 
 
-def _help(topic: str | None = None, *, active_skill: str | None = None, short: bool = False) -> None:
+def _help(topic: str | None = None, *, active_skill: str | None = None, short: bool = False, one_shot: bool = False) -> None:
     """``short``: the console shows an index first, because a long list pushes its own start off the screen."""
     if topic and topic.casefold() in _WHOLE_HELP:
         topic, short = None, False
@@ -223,6 +223,8 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
         # rich: one fixed column for every group; a longer usage prints alone with its description below
         blocks.append(Commands(tuple(_usage(command) for command in commands), stack=True, fixed=True))
     blocks += [Line(""), Line(_HELP_FOOTER, "muted")]
+    if one_shot:
+        blocks += [Line("Fora do console, escreva anaconda no lugar da barra, como em anaconda analisar.", "muted")]
     emit(*blocks)
 
 

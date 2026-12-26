@@ -92,7 +92,7 @@ def _own(paths, manifests):
     names = import_links.module_names(manifests)
     folders = {part for path in paths for part in path.split("/")[:-1]}
     stems = {PurePosixPath(path).stem for path in paths}
-    return {"modules": {*names["go.mod"]}, "packages": {*names["package.json"]}, "folders": folders, "stems": stems, "paths": paths,
+    return {"modules": {*names["go.mod"]}, "packages": {*names["package.json"]}, "pubs": {*names["pubspec.yaml"]}, "folders": folders, "stems": stems, "paths": paths,
             "crates": {name.replace("-", "_") for name in folders | stems}}
 
 
@@ -127,6 +127,9 @@ def _package(path, module, own, declared):
     if suffix == ".rb":
         inside = any(path.endswith("/" + module + ".rb") or path == module + ".rb" for path in own["paths"])
         return "" if inside or module.startswith((".", "/")) or first in _RUBY or first in own["folders"] else module.split("/")[0]
+    if suffix == ".dart":
+        scheme, _, inner = module.partition(":")
+        return name if scheme == "package" and (name := inner.partition("/")[0]) not in own["pubs"] else ""
     if suffix == ".swift":
         return "" if first in _APPLE or first in own["folders"] else first
     parts = re.split(r"[.\\]", module.strip("\\"))

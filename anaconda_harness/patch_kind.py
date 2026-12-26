@@ -6,9 +6,16 @@ the base commit too. A patch that only changes documents has nothing to execute.
 """
 from __future__ import annotations
 
+from pathlib import PurePosixPath
+
 from . import lazy_re as re
 from . import snapshot
+from .engineering_context import is_test_path
+from .languages import C_SUFFIXES, SCRIPT_SUFFIXES
 from .question_usage import _folded
+
+# A new Python test cannot import these. It can reach them through what the project builds, as with an extension in C.
+_FOREIGN = (*C_SUFFIXES, *SCRIPT_SUFFIXES, ".go", ".java", ".kt", ".kts", ".cs", ".php", ".rs", ".rb", ".swift", ".dart", ".scala", ".vue", ".svelte")
 
 CHANGE, TESTS, SAME, DOCUMENTS = "", "testes", "mesmo comportamento", "documentos"
 _LONGEST = 2_000
@@ -78,6 +85,21 @@ def of(request: str, targets=()) -> str:
         elif not found or not _JUST_CODE.fullmatch(part):  # the second name of "refatore a() e b()"
             return CHANGE
     return SAME if SAME in found else TESTS if found else CHANGE
+
+
+def out_of_reach(index, targets) -> bool:
+    """Whether pytest has no way to run these files: all are in another language, and no test in Python writes the name of one."""
+    if not targets or not all(path.casefold().endswith(_FOREIGN) for path in targets):
+        return False
+    tests = [path for path in index.entries if path.casefold().endswith(".py") and is_test_path(path)]
+    modules = {PurePosixPath(path).stem.casefold() for path in index.entries if path.casefold().endswith(".py")}
+    # `import preco` is about preco.py when the project has one, and only `preco.ts` is about the other file.
+    names = "|".join(sorted({re.escape(name if (stem := PurePosixPath(name).stem).casefold() in modules else stem)
+                             for name in (PurePosixPath(path).name for path in targets)}))
+    sources = snapshot.read_inventory(index, tests).files.values() if tests else ()
+    if len(sources) < len(tests):
+        return False  # too many to read, so nothing says that no test uses them
+    return not any(re.search(rf"(?<![^\W_])(?:{names})(?![^\W_])", text, re.IGNORECASE) for text in sources)
 
 
 def keeps_behavior(kind) -> bool:
