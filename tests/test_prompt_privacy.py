@@ -105,6 +105,13 @@ def absent(path, *values):
     "<cpf>  {}  </cpf>", "<token scope='test'>{}</token>", "<secret><![CDATA[{}]]></secret>",
     '<add key="ApiKey" value="{}"/>', "<input value='{}' type='password'>", "<input name='senha' value='{}'>",
     '<string name="api_key">{}</string>', '<field name="cpf" value="{}">',
+    "settings.get('api_key', '{}')", "config.get('database', 'password', fallback='{}')",
+    'System.setProperty("db.password", "{}")', 'localStorage.setItem("access_token", "{}")',
+    "env('TOKEN', default='{}')", "headers.append('Authorization', '{}')", "db.set('cpf', '{}')",
+    "fetch('nome completo', '{}')", "params.set('número do cartão', '{}')",
+    "setItem('chave_pix', '{}')", "set('data de nascimento', '{}')",
+    "settings.get(\n    'api_key',\n    '{}')", "config('login_token', default='{}')",
+    """("snippet", 'localStorage.setItem("API_KEY", "{}")')""",
 ])
 def test_formatted_sensitive_fields_never_reach_commands_or_history(pattern, marker, client, tmp_path, capsys):
     text = pattern.format(marker)
@@ -269,6 +276,28 @@ def test_incomplete_and_oversized_escapes_do_not_hide_later_fields(marker):
 ])
 def test_empty_placeholders_and_questions_about_structured_fields_are_safe(text):
     prompt_privacy.check(text)
+
+
+@pytest.mark.parametrize("text", [
+    'config.get("api_key", "dev")', 'setItem("senha", "teste")', 'params.set("chave Pix", "local")',
+])
+def test_operator_value_is_still_private_when_it_looks_like_a_development_default(text):
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        prompt_privacy.check(text)
+
+
+@pytest.mark.parametrize("field", ["api_key", "CPF", "número do cartão"])
+@pytest.mark.parametrize("default", ["", "<redacted>"])
+def test_masked_multiline_getter_is_not_a_spreadsheet_header(field, default, marker):
+    safe = f'prefs.get(\n  "{field}",\n  default="{default}"\n)'
+    for value in (safe, json.dumps({"log": safe}), json.dumps({"event": json.dumps({"log": safe})})):
+        prompt_privacy.check(value)
+    for blocked in (safe.replace(f'default="{default}"', f'default="{default}{marker}"'),
+                    safe + "\nusuario,senha\ncliente," + marker,
+                    safe + "\nusuario,senha\ncliente,<redacted>\ncliente," + marker):
+        for value in (blocked, json.dumps({"log": blocked})):
+            with pytest.raises(prompt_privacy.SensitivePrompt):
+                prompt_privacy.check(value)
 
 
 @pytest.mark.parametrize("pattern", [

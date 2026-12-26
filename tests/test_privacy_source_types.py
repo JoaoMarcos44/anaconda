@@ -16,6 +16,51 @@ def rules(source: str, path: str = "app.py") -> set[str]:
     return {flag["rule"] for flag in privacy_flags({path: source + "\n"})}
 
 
+@pytest.mark.parametrize("line", [
+    "settings.get('api_key', '{}')", 'config("SECRET_KEY", default="{}")',
+    "env('TOKEN', default='{}')", 'localStorage.setItem("access_token", "{}")',
+    "sessionStorage.setItem('user_token','{}')", "params.set('access_token', '{}')",
+    "headers.append('Authorization', '{}')", "put('password', '{}')", "prefs.get('PASSWORD', '{}')",
+    "config.setProperty('DB_PASS','{}')", 'System.getProperty("db.password", "{}")',
+    'Environment.SetEnvironmentVariable("API_TOKEN", "{}");', "cache.put('accessToken','{}')",
+    "config.get('database', 'password', fallback='{}')", "config.get('smtp', 'senha', fallback='{}')",
+    "settings.get(\n 'api_key',\n '{}')", "settings.get('api_key', 'a\"b{}')",
+    "fetch('password', '{}')", "store('API_KEY', '{}')", "setenv('APP_SECRET', '{}', 1)",
+    "TOKEN = os.getenv('KEY', '{}')", "apiKey = config.get('key', default='{}')",
+    "credentials['token'] = config.get('other', '{}')", "value = os.getenv('DB_PASSWORD') or '{}'",
+    "token = settings.get('TOKEN') or '{}'", "token = env.get('KEY') || '{}'", "token = ENV['KEY'] || '{}'",
+    "token = process.env.API_KEY ?? '{}'", "token = key ?? '{}'", "TOKEN = value or '{}'",
+    "credential = get_value() or '{}'", "value = config('app.token', fallback='{}')",
+    """("app.py", 'os.getenv("DB_PASSWORD", "{}")')""", "api_key = fallback\tor\t'{}'",
+])
+def test_literal_options_and_defaults_are_private(line):
+    source = line.format(VALUE)
+    expected = source.count("\n", 0, source.index(VALUE)) + 1
+    assert privacy_flags({"src/app.py": source}) == [
+        {"path": "src/app.py", "line": expected, "rule": "sensitive_assignment"}]
+
+
+@pytest.mark.parametrize("field", ["cpf", "CNPJ", "ssn", "passaporte", "chave_pix", "nome completo", "cvv"])
+def test_configuration_fields_also_protect_personal_data_in_sources(field):
+    assert rules(f"params.set('{field}', '{VALUE}')") == {"sensitive_assignment"}
+    assert not rules(f"params.set('{field}', value)")
+
+
+@pytest.mark.parametrize("line", [
+    "settings.get('api_key')", "settings.get('api_key', None)", "env('TOKEN', default='')",
+    "settings.get('api_key', os.getenv('API_KEY'))", "config.get('db', 'password', fallback=None)",
+    'localStorage.setItem("access_token", token)', "headers.append('Authorization', build_token())",
+    'System.getProperty("db.password", "$TOKEN")', "params.set('access_token', '<redacted>')",
+    "TOKEN = os.getenv('NAME') or read_password()", "token = value or None", "key = value or 'normal'",
+    'config.get("password_policy", "require-strong-pass-1")', 'log("password", "missing value")',
+    'assertEqual("api_key", "changed")', 'fields = ("password", "name")', "os.getenv('DB_PASSWORD', 'dev')",
+    "const token = process.env.API_KEY ?? getToken()", "credentials = cfg.get('names', [])",
+    'db.query("password", "user_name")', 'print("token", "help with tokenizer")',
+])
+def test_references_and_unrelated_calls_are_not_stored_values(line):
+    assert not rules(line)
+
+
 @pytest.mark.parametrize("path, template", [
     ("run.sh", "# export DB_PASSWORD={}"), ("run.sh", "export KIND=prod DB_PASSWORD={}"),
     ("message.txt", "cmd = DB_PASSWORD={}"), ("readme.md", "cmd=token={}"),

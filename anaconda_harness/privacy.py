@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from itertools import chain
 import tomllib
+import unicodedata
 
 from . import credential_commands as commands, credential_text, lazy_re as re
 from .integrity import unique_object
@@ -83,10 +84,6 @@ _ASSIGNMENT = re.compile(
     r"(?::=|=>|<-|:|=(?!=))\s*(?:[rRuUbB]{1,2})?(?P<quote>\"\"\"|\'\'\'|['\"`])"
     r"(?P<value>(?:\\[^\r\n]|(?!(?P=quote))[^\\\r\n])*)(?P=quote)"
 )
-# Default credentials passed to an environment lookup, such as os.getenv("DB_PASSWORD", "...").
-_ENVIRONMENT_DEFAULT = re.compile(
-    r"\b(?:getenv|environ\.get|environ\.setdefault|putenv|setenv|env)\s*\(\s*(?P<quote>['\"])"
-    r"(?P<name>[A-Za-z_][A-Za-z0-9_]{0,127})(?P=quote)\s*,\s*(?P<outer>['\"])(?P<value>[^'\"\r\n]*)(?P=outer)")
 _DEFINE = re.compile(r"^\s*#\s*define\s+(?P<name>[A-Za-z_]\w{0,127})\s+L?\"(?P<value>[^\"\r\n]*)\"")
 _DSL_CALL = re.compile(r"^\s*(?P<name>[A-Za-z_]\w{0,127})\s*\(?\s*(?P<quote>['\"])(?P<value>[^'\"\r\n]*)(?P=quote)")
 _SQL_PASSWORD = re.compile(
@@ -199,6 +196,12 @@ def masked_default_end(text: str, start: int) -> int | None:
     return None
 
 
+def unaccented(name: str) -> str:
+    if name.isascii():
+        return name
+    return "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
+
+
 def _normalize_name(text: str) -> str:
     return text.lower().replace("_", "").replace("-", "")
 
@@ -290,6 +293,20 @@ def _label(name: str, value: str) -> bool:
 # Unlike an operator prompt, a program can legitimately reference variables and fields.
 _COMMAND_FLAG = re.compile(commands.FLAG + r"|--(?P<equal>[a-z][\w-]{1,127})=\s*", re.I)
 _LOGIN_OPTION = re.compile(r"-(?<![A-Za-z0-9-]-)u|--(?:proxy-)?user(?=\s|=)")
+FIELD_NAMES = frozenset({
+    "auth", "authorization", "proxyauthorization", "bearer", "cookie", "setcookie", "sessionid",
+    "sessionkey", "sessioncookie", "xauth", "xkey", "signature", "xsignature", "xamzsignature", "sig",
+    "accesskeyid", "awsaccesskeyid", "passwordadmin", "passcode", "pin", "otp", "totp", "2fa", "cvv", "cvc",
+    "cpf", "cnpj", "rg", "ssn", "passport", "passaporte", "telefone", "phone", "celular", "cartao", "cardnumber",
+    "creditcard", "endereco", "address", "pix", "iban", "birthdate", "dob", "nascimento", "mfa", "cep",
+    "recoverycode", "backupcode", "onetimecode", "securitycode", "verificationcode", "chavepix", "accountnumber",
+    "authcode", "authheader", "authenticationcode", "mfacode", "2facode", "secretcode", "codigodeautenticacao",
+    "cnh", "fone", "cel", "whatsapp", "datadenascimento", "nomecompleto", "nomedamae", "titulodeeleitor",
+    "tokenpessoal", "chavepessoal", "credencialdeacesso", "pindeacesso", "telefoneresidencial",
+    "fullname", "phonenumber", "dateofbirth", "numerodocartao", "numerodaconta",
+    "matricula", "enderecoresidencial", "senhatemporaria", "senhaprovisoria", "chavedeseguranca", "tokendesessao",
+})
+_SETTING_NAMES = FIELD_NAMES | {"email", "emailaddress"}
 _COMMAND_NAMES = frozenset({"awsaccesskeyid", "accesskeyid", "authorization", "sessionid", "sessionkey"})
 _OPERAND = re.compile(
     r""""(?:[^"\\\r\n]++|\\.)*+"|'(?:[^'\\\r\n]++|\\.)*+'|[^\s'";&|\x60]+""")
@@ -352,9 +369,21 @@ def _command_field(line: str) -> bool:
     return False
 
 
-def _command_lines(source: str) -> set[int]:
-    """Report physical lines even for shell continuations and quoted argument lists."""
+def configured_positions(text: str, *, operator: bool = False):
+    """Identify literal settings by position. Never put the value in a finding."""
+    for names, value, position in commands.configuration_values(text):
+        if not value or commands.HIDDEN.fullmatch(value):
+            continue
+        if not operator and (_placeholder(value) or value in {"dev", "development", "testing", "local"}):
+            continue
+        if any(credential_name("".join(unaccented(name).split()), extra=_SETTING_NAMES) for name in names):
+            yield position
+
+
+def _value_lines(source: str) -> set[int]:
+    """Report the line with the value, including multiline calls and shell continuations."""
     positions = set(_command_arguments(source))
+    positions.update(configured_positions(source))
     if "[" in source and "," in source:
         for start, command in commands.argument_lines(source):
             if any(_command_arguments(command)) or _command_field(command):
@@ -428,10 +457,6 @@ def _has_assignment(line: str, path: str) -> bool:
         return credential_name(match.group("name")) and not (_placeholder(match.group("value")) or credential_text.describes(match.group("name"), match.group("value")))
     if "nput" in line or "NPUT" in line:
         if any(not _placeholder(match.group("value")) for match in _HTML_PASSWORD.finditer(line)):
-            return True
-    for match in _ENVIRONMENT_DEFAULT.finditer(line):
-        value = match.group("value")  # A single plain word is a usual stand-in, such as "dev" or "testing".
-        if credential_name(match.group("name")) and not _placeholder(value) and not (value.isalpha() and value.islower()):
             return True
     if ":" not in line and "=" not in line and "<-" not in line:
         return False
@@ -520,19 +545,19 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
             continue
         previous, source = len(flags), files[path]
         # Look for the literals that each rule needs in the whole text, then only in the lines that have them.
-        command_lines = _command_lines(source)
         normalized = _normalize_name(source)
         keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
         names, urls = _NAME_HINTS.search(normalized), "@" in source
+        value_lines = _value_lines(source)
         # Normalizing before splitting can erase a final line made of dashes or join CR and LF.
-        lines = _source_segments(source) if keys or tokens or names or urls or command_lines else ()
+        lines = _source_segments(source) if keys or tokens or names or urls or value_lines else ()
         for number, line in lines:
             if keys and _PRIVATE_KEY.search(line):
                 flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
             if tokens and _TOKEN_HINTS.search(line) and _has_token(line):
                 flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
-            if number in command_lines or names and _NAME_HINTS.search(_normalize_name(line)) and _has_assignment(line, path):
-                command_lines.discard(number)
+            if number in value_lines or names and _NAME_HINTS.search(_normalize_name(line)) and _has_assignment(line, path):
+                value_lines.discard(number)
                 flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
             if urls and _has_credential_url(line):
                 flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})

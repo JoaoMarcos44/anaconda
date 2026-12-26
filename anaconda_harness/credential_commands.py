@@ -48,6 +48,69 @@ HIDDEN = re.compile(
     r"(?=(?:[,.;!?\)\]}]|" + _LOG_QUOTE + r")*+(?:\s|$))", re.I)
 
 
+# A setting can be named by the caller, an argument or the assignment receiving the value.
+_OPTION_LITERAL = r"""(?P<quote>["'\x60])(?P<value>(?:\\[^\r\n]|(?!(?P=quote))[^\\\r\n])*+)(?P=quote)"""
+_OR = r"(?:\bor\b|\|\||\?\?)\s*+"
+_METHOD = re.compile(
+    r"\b(?:get|set|put|append|putenv|setenv|getenv|env|config|fetch|store|parameter|setdefault|"
+    r"(?:set|get)(?:item|attribute|value|header|property|environmentvariable))\Z", re.I)
+_OPTION = re.compile(
+    r"""\(\s*+(?P<q>["'\x60])(?P<key>[\w$][\w.$ -]{0,127})(?P=q)\s*+"""
+    r"(?:\)\s*+" + _OR + r"|,\s*+"
+    # A configparser fallback can follow both a section and a key.
+    r"""(?:(?P<q2>["'])(?P<key2>[\w$][\w.$ -]{0,127})(?P=q2)\s*+,\s*+(?=fallback\b))?"""
+    r"(?:(?:default|fallback|value)\s*+[:=]\s*+)?)" + _OPTION_LITERAL, re.I)
+_RECEIVER = re.compile(
+    r"""(?<![\w-])(?P<target>[\w$-]{1,128})(?:["']\])?\s*+(?:=|:=|:)\s*+(?:[\w$]++\.)*+\Z""")
+_DEFAULT_VALUE = (
+    r"""\s*+(?P<source>[\w$.]++(?:\(\s*+\)|\[["'][\w.-]++["']\])?)\s*+""" + _OR + _OPTION_LITERAL)
+# A fixed leading character lets each scan jump directly to a possible assignment.
+_DEFAULTS = tuple(re.compile(prefix + _DEFAULT_VALUE) for prefix in ("=", ":"))
+_OR_QUOTED = re.compile(r"""or\s*+["'\x60]""")
+_CLOSE_OPTION = re.compile(r"\s*+,?\s*+\)")
+
+
+def _receiver(text: str, start: int) -> str | None:
+    match = _RECEIVER.search(text, max(0, start - 256), start)
+    return match and match["target"]
+
+
+def _calls(text: str):
+    """Find quoted arguments before checking the name of the function to their left."""
+    start = 0
+    while match := _OPTION.search(text, start):
+        # A tuple can contain another call as a string.
+        start = match.start("value")
+        end = match.start()
+        while end and text[end - 1].isspace():
+            end -= 1
+        if method := _METHOD.search(text, max(0, end - 32), end):
+            yield match, method.start()
+
+
+def masked_option_keys(text: str):
+    """A key on a line by itself before a masked default is not a CSV column heading."""
+    for match, _ in _calls(text):
+        if match["value"] and not HIDDEN.fullmatch(match["value"]):
+            continue
+        if _CLOSE_OPTION.match(text, match.end()):
+            yield match.span("key")
+            if match["key2"]:
+                yield match.span("key2")
+
+
+def configuration_values(text: str):
+    if "(" in text:
+        for match, start in _calls(text):
+            keys = (match["key"], match["key2"], _receiver(text, start))
+            yield tuple(key for key in keys if key), match["value"], match.start("value")
+    if "||" in text or "??" in text or _OR_QUOTED.search(text):
+        for pattern in _DEFAULTS:
+            for match in pattern.finditer(text):
+                if name := _receiver(text, match.start("source")):
+                    yield (name,), match["value"], match.start("value")
+
+
 def _pipe_input(text: str, previous: int, stop: int):
     prefix = text[previous:stop].rstrip()
     if not prefix.endswith("|"):

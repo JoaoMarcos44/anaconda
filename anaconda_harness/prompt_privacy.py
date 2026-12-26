@@ -25,19 +25,6 @@ class SensitivePrompt(ValueError):
 _LABEL = re.compile(
     r"(?<![\w-])(?:--)?(?P<name>[a-z_$2][\w$-]{1,127})" + commands.ASSIGN
     + "|" + commands.FLAG, re.I)
-_EXTRA = frozenset({
-    "auth", "authorization", "proxyauthorization", "bearer", "cookie", "setcookie", "sessionid",
-    "sessionkey", "sessioncookie", "xauth", "xkey", "signature", "xsignature", "xamzsignature", "sig",
-    "accesskeyid", "awsaccesskeyid", "passwordadmin", "passcode", "pin", "otp", "totp", "2fa", "cvv", "cvc",
-    "cpf", "cnpj", "rg", "ssn", "passport", "passaporte", "telefone", "phone", "celular", "cartao", "cardnumber",
-    "creditcard", "endereco", "address", "pix", "iban", "birthdate", "dob", "nascimento", "mfa", "cep",
-    "recoverycode", "backupcode", "onetimecode", "securitycode", "verificationcode", "chavepix", "accountnumber",
-    "authcode", "authheader", "authenticationcode", "mfacode", "2facode", "secretcode", "codigodeautenticacao",
-    "cnh", "fone", "cel", "whatsapp", "datadenascimento", "nomecompleto", "nomedamae", "titulodeeleitor",
-    "tokenpessoal", "chavepessoal", "credencialdeacesso", "pindeacesso", "telefoneresidencial",
-    "fullname", "phonenumber", "dateofbirth",
-    "matricula", "enderecoresidencial", "senhatemporaria", "senhaprovisoria", "chavedeseguranca", "tokendesessao",
-})
 _ACCOUNT = (
     r"(?:pin|credencial) de acesso|api[ -]key|key api|private key|access (?:key|token)|(?:auth|refresh) token|secret key|client secret|"
     r"chave (?:de |da )?(?:api|acesso|pix|privada|secreta|seguran[cç]a)|segredo (?:do cliente|da api)|session id"
@@ -164,20 +151,14 @@ def unfinished_entry(text: str) -> bool:
     return False
 
 
-def _unaccented(name: str) -> str:
-    if name.isascii():
-        return name
-    return "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
-
-
 def _field_name(name: str) -> bool:
-    return privacy.credential_name(_unaccented(name), extra=_EXTRA)
+    return privacy.credential_name(privacy.unaccented(name), extra=privacy.FIELD_NAMES)
 
 
 def _private_arguments(text: str, entry: bool) -> bool:
     # The console accepts accented commands. A bare "private" in code is a keyword.
     match = _COMMAND_ARGS.match(text)
-    return bool(match and (entry or match["slash"]) and _unaccented(match["name"]).casefold() in {"private", "privado"})
+    return bool(match and (entry or match["slash"]) and privacy.unaccented(match["name"]).casefold() in {"private", "privado"})
 
 
 _COLUMN = re.compile(r"[\w$][\w$ .-]{0,127}(?:\([^()\r\n]{1,64}\))?")
@@ -188,7 +169,7 @@ _STATEMENT = re.compile(
     r"|\w+\s+\|=\s+|\w+(?:\s*,\s*\w+)*\s*=\s*(?:[\w.]+\(|[({\[]|\w+,\s*\d+\b))"
 )
 # Only exact captions can disambiguate a pasted row. A value can itself end with "token".
-_CAPTIONS = _EXTRA | frozenset({
+_CAPTIONS = privacy.FIELD_NAMES | frozenset({
     "password", "passwd", "senha", "token", "apikey", "secret", "passphrase", "clientsecret",
     "accesstoken", "chaveapi", "chavedaapi", "credencial", "dbpassword", "googleapikey",
     "openaiapikey", "anthropicapikey", "githubtoken", "awssecretaccesskey",
@@ -224,7 +205,7 @@ def ends_in_field(text: str) -> bool:
 
 
 def _caption(name: str) -> bool:
-    return _unaccented(name).casefold().replace("_", "").replace("-", "") in _CAPTIONS
+    return privacy.unaccented(name).casefold().replace("_", "").replace("-", "") in _CAPTIONS
 
 
 def _mask_headings(lines, sep, header, row) -> bool:
@@ -303,6 +284,20 @@ def _table_exposed(lines, sep, rows) -> bool:
     return pair
 
 
+def _mask_option_keys(text: str) -> str:
+    start = 0
+    parts = []
+    for left, right in commands.masked_option_keys(text):
+        if not _sensitive_column(_column_name(text[left:right])):
+            continue
+        parts.extend((text[start:left], MASK))
+        start = right
+    if not parts:
+        return text
+    parts.append(text[start:])
+    return "".join(parts)
+
+
 def _checked_table(text: str) -> str | None:
     """Reject exposed values. Disambiguate verified headings only in the local inspection copy."""
     multiline = "\n" in text or "\r" in text
@@ -310,6 +305,8 @@ def _checked_table(text: str) -> str | None:
         return text
     import csv
 
+    if multiline and "," in text and "(" in text:
+        text = _mask_option_keys(text)
     lines = text.splitlines(keepends=True)
     for sep in ("\t", ",", ";", "|"):
         if sep not in text or sep != "\t" and not multiline:
@@ -523,9 +520,11 @@ def _marked_up_value(text: str) -> bool:
     return False
 
 
-def _identifiable(text: str) -> bool:
+def _identifiable(text: str, *, operator: bool = False) -> bool:
+    if next(privacy.configured_positions(text, operator=operator), None) is not None:
+        return True
     # Only exact tags may omit a span. A near match must stop the turn instead.
-    return bool("[" in text and _PRIVATE.search(_unaccented(text)) or privacy.credential_format(text)
+    return bool("[" in text and _PRIVATE.search(privacy.unaccented(text)) or privacy.credential_format(text)
                 or "@" in text and _contact(text) or _personal_number(text)
                 or "<" in text and _marked_up_value(text))
 
@@ -585,7 +584,7 @@ def sensitive(text: str, *, entry: bool = False) -> bool:
         return False
     if privacy.privacy_flags({"message": text}):
         return True
-    return any(form is None or _private_arguments(form, entry) or _identifiable(form) or _contains_value(form)
+    return any(form is None or _private_arguments(form, entry) or _identifiable(form, operator=True) or _contains_value(form)
                for form in _inspection_forms(text, structured=True))
 
 

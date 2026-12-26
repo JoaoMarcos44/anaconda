@@ -141,6 +141,23 @@ def _change(path, before, after):
 
 
 @pytest.mark.parametrize("path, template", [
+    ("cfg.py", "prefs.get('api_key', '{}')"), ("app.js", "localStorage.setItem('api_key', '{}')"),
+    ("auth.js", "token = env.key || '{}'"), ("deploy.java", 'System.setProperty("db.password", "{}")'),
+])
+def test_configuration_literals_do_not_reach_a_review_or_a_repair(path, template):
+    marker = uuid4().hex
+    secret = template.format(marker)
+    clean = template.format("$TOKEN")
+    with pytest.raises(ValueError, match="privacidade"):
+        review.submission_prompt({path: secret})
+    assert json.dumps(clean) in review.submission_prompt({path: clean})
+    for diff in (_change(path, clean, secret), _change(path, secret, clean)):
+        with pytest.raises(ValueError, match="privacidade"):
+            _request(repair_diff=diff)
+    assert _request(repair_diff=_change(path, "# old", clean)).endswith(_change(path, "# old", clean))
+
+
+@pytest.mark.parametrize("path, template", [
     ("deploy.sh", "DB_PASSWORD={}"), ("config/app.yaml", "password: {}"),
     ("infra/Dockerfile", "ENV DB_PASSWORD={}"), ("config.properties", "svc.token={}"),
     (".env", "API_KEY={}"), ("bin/do setup.cmd", "SET DB_PASSWORD={}"),
