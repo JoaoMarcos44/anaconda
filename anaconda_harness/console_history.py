@@ -83,6 +83,33 @@ class ProtectedSession(PromptSession[str]):
         self.default_buffer.on_text_changed += self._protect_input
         self.search_buffer.on_text_changed += self._protect_search
 
+    def rejects(self, line: str) -> bool:
+        """Check the returned line even if the last edit never fired a change event."""
+        if self.masked or not isinstance(line, str) or sensitive_entry(line):
+            self.discard = True
+            return True
+        return False
+
+    def forget_sensitive_input(self) -> bool:
+        """Purge the retiring session, including when an interrupted prompt keeps it alive."""
+        buffers = self.default_buffer, self.search_buffer
+        if not self.discard and not any(sensitive_entry(buffer.text) for buffer in buffers):
+            return False
+        self.discard = True
+        self.app.key_processor.reset()
+        self.app.emacs_state.reset()
+        self.app.emacs_state.macro = None
+        for buffer in buffers:
+            buffer.reset()
+            # Buffer.reset clears undo and working lines. prompt_toolkit 3 also
+            # keeps the raw text in a document cache and in its eviction queue.
+            cache = getattr(buffer, "_document_cache", None)
+            if cache is not None:
+                cache.clear()
+                if keys := getattr(cache, "_keys", None):
+                    keys.clear()
+        return True
+
     def _protect_search(self, buffer) -> None:
         # Search has its own unmasked input and history. Leave it before rendering
         # or accepting a query, and handle further keystrokes in the masked editor.

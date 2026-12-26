@@ -27,14 +27,20 @@ def inspect_prompt(monkeypatch, *, text="", width=80, choosing=True, models=MODE
     with create_pipe_input() as pipe:
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=Output(width))
 
+        frames = []
+
         def prompt(*, pre_run=None):
+            assert pre_run == ui._session.default_buffer.load_history_if_not_yet_loaded
             ui._session.default_buffer.reset(document=Document(text))
             if interrupt:
                 ui._ctrl_c.press(has_text=False)
-            return ui._placeholder(), ui._toolbar(), ui._message()
+            frames.append((ui._placeholder(), ui._toolbar(), ui._message()))
+            return text
 
         monkeypatch.setattr(ui._session, "prompt", prompt)
-        return ui.read("repo", ".", "model", choosing_model=choosing, model_ids=models)
+        assert ui.read("repo", ".", "model", choosing_model=choosing, model_ids=models) == text
+        frame, = frames
+        return frame
 
 
 def line(fragments):
@@ -119,14 +125,16 @@ def test_repository_choice_previews_the_checkout_instead_of_a_cached_model(monke
         paths = tuple(Path("Projects") / f"shop-{n:02}" for n in range(1, 22))
 
         def prompt(*, pre_run=None):
+            assert pre_run == ui._session.default_buffer.load_history_if_not_yet_loaded
             assert "Enter" in line(ui._placeholder())
             for text, expected in (("21", "shop-21"), ("22", "Invalid")):
                 ui._session.default_buffer.reset(document=Document(text))
                 hint = line(ui._toolbar())
                 assert expected in hint and get_cwidth(hint) <= width
+            return ui._session.default_buffer.text
 
         monkeypatch.setattr(ui._session, "prompt", prompt)
-        ui.read("repo", ".", "model", repository_choices=paths, model_ids=MODELS)
+        assert ui.read("repo", ".", "model", repository_choices=paths, model_ids=MODELS) == "22"
 
 
 def test_ctrl_c_hint_has_priority(monkeypatch):

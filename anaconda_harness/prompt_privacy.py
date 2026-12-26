@@ -51,6 +51,13 @@ _LOCATION = re.compile(r"\.([a-zA-Z0-9]{1,16}):$")
 _FORMAT = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 _PRIVATE = re.compile(r"\[\s*(?:/\s*)?(?:privado|private)\b", re.I)
 _COMMAND_ARGS = re.compile(r"^\s*(?P<slash>/?)(?P<name>[^\s/:=]++)(?:\s++|[:=]\s*+)\S")
+# A pasted private command can be the first argument of a public command or start
+# on a later line. Keep a bare keyword in a code sample or a filename intact.
+_PASTED_PRIVATE = re.compile(
+    r"(?:^|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029])[ \t]*+"
+    r"(?:(?P<verb>/\S++|[\w-]++)[ \t]++(?:/\S++[ \t]++)*)?"
+    r"""["'\x60]?(?P<prefix>/|--)?(?P<name>private|privado)"""
+    r"(?:(?P<assignment>[ \t]*+[:=][ \t]*+)|[ \t]++)(?=\S)", re.I)
 # Only unwrap emphasis around words and operators. Never strip punctuation out of a value like "a*b".
 _EMPHASIS = re.compile(r"(?<![\w*])(\*{1,3})([\w$][\w$ .-]{0,95}(?:\[\d{0,8}\])?|[:=])\1(?!\*)")
 _TABLE = re.compile(r"\|([\w$ \t.-]{1,128})(?=\|([^|\r\n]*))")
@@ -113,7 +120,26 @@ def _field_name(name: str) -> bool:
 def _private_arguments(text: str, entry: bool) -> bool:
     # The console accepts accented commands. A bare "private" in code is a keyword.
     match = _COMMAND_ARGS.match(text)
-    return bool(match and (entry or match["slash"]) and privacy.unaccented(match["name"]).casefold() in {"private", "privado"})
+    if match and (entry or match["slash"]) and privacy.unaccented(match["name"]).casefold() in {"private", "privado"}:
+        return True
+    if "/" not in text and ":" not in text and "=" not in text and "--" not in text:
+        return False
+    for candidate in _PASTED_PRIVATE.finditer(privacy.unaccented(text)):
+        verb = candidate["verb"]
+        assignment = candidate["assignment"]
+        if not candidate["prefix"] and not assignment:
+            continue
+        if not verb:
+            # Leave C++ visibility labels such as "private: int count;" intact.
+            if candidate["prefix"] or candidate["name"].casefold() == "privado" or assignment in (":", "="):
+                return True
+        elif verb.startswith("/"):
+            return True  # An invalid command may still be offered for editing or retry.
+        else:
+            from .commands import COMMANDS, command_name
+            if command_name(verb) in COMMANDS:
+                return True
+    return False
 
 
 _COLUMN = re.compile(r"[\w$][\w$ .-]{0,127}(?:\([^()\r\n]{1,64}\))?")

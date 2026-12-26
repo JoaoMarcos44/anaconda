@@ -788,18 +788,22 @@ class _ConsoleUI:
         self._completer.current_model = model
         self._completer.scope_root = scope_root
         self._ctrl_c.disarm()
+        accepted = False
         try:
             # On Windows the first Up key may arrive before the initial render loads history.
             line = self._session.prompt(pre_run=self._session.default_buffer.load_history_if_not_yet_loaded)
-            if self._session.masked:
-                _drop_typed_ahead(self._session.input)
+            if self._session.rejects(line):
                 del line
                 raise prompt_privacy.SensitivePrompt()
+            accepted = True
             return line
         finally:
             self._session.history.again = ""
-            # Reset also the editor's undo, clipboard and document caches after a sensitive paste.
-            if self._session.discard or prompt_privacy.sensitive_entry(self._session.default_buffer.text):
+            if self._session.forget_sensitive_input():
+                # Typeahead belongs to the terminal. Drop a rejected or interrupted
+                # paste, but keep commands queued after a successful correction.
+                if not accepted:
+                    _drop_typed_ahead(self._session.input)
                 self._start_editor(self._session.input, self._session.history)
 
     def bring_back(self, line: str) -> bool:
@@ -828,12 +832,12 @@ class _ConsoleUI:
         try:
             lines = theme.wrap(_safe(prompt), max(theme.MIN_WIDTH, self._width() - 5))
             answer = session.prompt("\n".join(lines))
-            return "" if session.discard else answer
+            return "" if session.discard or session.rejects(answer) else answer
         except KeyboardInterrupt:
             self._print(FormattedText([("class:muted", "^C")]))
             return ""
         finally:
-            if session.discard:
+            if session.forget_sensitive_input():
                 _drop_typed_ahead(session.input)
 
     def clear_history(self) -> None:
