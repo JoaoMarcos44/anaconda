@@ -142,7 +142,7 @@ def finish(reply, requested):
         raw = reply.text.encode("utf-8") if type(reply.text) is str and len(reply.text) <= MAX_REPLY_BYTES else b""
     except UnicodeError:
         raw = b""
-    if len(raw) > MAX_REPLY_BYTES or not raw.strip():
+    if not raw or len(raw) > MAX_REPLY_BYTES or reply.text.isspace():
         raise invalid_reply(reply)
     actual = hashlib.sha256(raw).hexdigest()
     previous = reply.execution.get("response_sha256")

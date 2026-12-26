@@ -223,10 +223,14 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
     """Validate stored synthetic/legacy JSONL without starting a client."""
     events.seek(0)
     reply = Reply()
-    if not _read_events(events, reply) and not returncode:
-        raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
-    if returncode:
-        raise codex_failures.of_exit(returncode, diagnostics, _NEWEST_WINDOWS_RELEASE)
+    try:
+        if not _read_events(events, reply) and not returncode:
+            raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
+        if returncode:
+            raise codex_failures.of_exit(returncode, diagnostics, _NEWEST_WINDOWS_RELEASE)
+    except (ProviderError, KeyboardInterrupt) as exc:
+        exc.usage = reply.usage
+        raise
     return reply.usage
 
 
