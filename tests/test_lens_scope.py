@@ -77,7 +77,7 @@ def test_an_exhausted_batch_names_only_real_signals(tmp_path, monkeypatch):
 
 def test_large_and_binary_files(tmp_path):
     root = tmp_path / "repo"
-    fixture_repository(root, {"a.py": SINK, "enorme.py": "x = 1\n" * 60_000}, "Lentes")
+    fixture_repository(root, {"a.py": SINK, "enorme.py": "x = 1\n" * 140_000}, "Lentes")
     found = run(tmp_path, "lenses")
     assert found["arquivos"] == {"total": 2, "lidos": 1} and not found["completo"] and found["lentes"]
 

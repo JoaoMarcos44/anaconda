@@ -80,3 +80,13 @@ def test_screens_warn_before_and_after_the_question(project, tmp_path, monkeypat
     monkeypatch.setenv("ANACONDA_LANG", "pt")
     show_sources(session, chat.context)
     assert "As alterações sem commit em 1 arquivo não são enviadas: a.py." in " ".join(capsys.readouterr().out.split())
+
+
+def test_the_listing_of_the_question_serves_the_comparison(project, monkeypatch):
+    from anaconda_harness import git_cache
+    repo, commit = project
+    (repo / "a.py").write_text("def total():\n    return 2\n", encoding="utf-8")
+    with git_cache.during(git_cache.GitCache()):
+        snapshot.inventory(repo, ".")
+        monkeypatch.setattr(snapshot, "_run", lambda *_: pytest.fail("Git started again"))
+        assert uncommitted(repo, commit, list(FILES)) == ["a.py"] and uncommitted(repo, commit, ["pasta/b.py", "fora.py", "pasta"]) == []

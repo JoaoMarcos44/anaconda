@@ -126,7 +126,7 @@ def test_file_with_a_secret_has_no_outline(tmp_path):
 
 
 def test_beyond_the_excerpt_limit_the_size_is_reported(tmp_path):
-    fixture_repository(tmp_path / "repo", {"imenso.py": _python(1_400)}, "Imenso")
+    fixture_repository(tmp_path / "repo", {"imenso.py": _python(4_200)}, "Imenso")
     for question, scope in (("Explique imenso.py", "."), ("Explique este arquivo", "imenso.py")):
         with pytest.raises(ValueError, match="limite de 48 KiB"):
             _sources(tmp_path, question, scope)

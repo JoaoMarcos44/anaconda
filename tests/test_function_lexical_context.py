@@ -17,8 +17,8 @@ from anaconda_harness.slicing import contract_source
     (64 * 1024 + 1, "Confira calcular() em src/grande.py.", "src/grande.py", True),
     (48 * 1024 + 1, "Confira src/grande.py.", "src/grande.py", True),
     (48 * 1024 + 1, "Confira calcular() em src/grande.py.", "src", True),
-    (256 * 1024 + 1, "Confira calcular() em src/grande.py.", "src", False),
-    (256 * 1024 + 1, "Confira src/grande.py.", "src/grande.py", False),
+    (768 * 1024 + 1, "Confira calcular() em src/grande.py.", "src", False),
+    (768 * 1024 + 1, "Confira src/grande.py.", "src/grande.py", False),
     (48 * 1024 + 1, "Confira calcular() em src/outro.py.", "src/grande.py", False),
     (48 * 1024 + 1, "Confira calcular() e outro().", "src/grande.py", False),
 ])

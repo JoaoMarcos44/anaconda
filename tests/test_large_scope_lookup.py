@@ -116,22 +116,24 @@ def unparsed(tmp_path):
 
 
 def test_definition_beyond_the_excerpt_limit_is_reported_instead_of_answered(unparsed):
-    with pytest.raises(ValueError, match="`colossal` está em enorme.py, de 257 KiB") as error:
+    with pytest.raises(ValueError, match="`colossal` está em enorme.py, de 769 KiB") as error:
         _sources(unparsed(), "O que faz colossal()?")
-    assert "até 256 KiB" in str(error.value)
+    assert "até 768 KiB" in str(error.value)
 
 
 def test_name_used_elsewhere_tells_the_model_where_the_definition_is(unparsed):
     sources = _sources(unparsed(usa="def ponte():\n    return colossal()\n"), "Quem chama colossal()?")
     assert "usa.py" in _paths(sources) and "enorme.py" not in _paths(sources)
-    assert "definição fora das fontes, em arquivo de 257 KiB: colossal em enorme.py" in sources.text
+    assert "definição fora das fontes, em arquivo de 769 KiB: colossal em enorme.py" in sources.text
     assert sources.size_bytes == len(sources.text.encode("utf-8"))
 
 
-def test_class_of_an_oversized_file_asks_for_a_function(tmp_path):
+
+
+def test_class_of_an_oversized_file_goes_without_the_rest_of_it(tmp_path):
     fixture_repository(tmp_path / "repo", {"grande.py": "class Motor:\n    limite = 3\n" + "#" * 60_000 + "\n"}, "Só a classe")
-    with pytest.raises(ValueError, match="`Motor` está em grande.py, de 59 KiB.*Pergunte por uma função"):
-        _sources(tmp_path, "O que faz `Motor`?")
+    text = _sources(tmp_path, "O que faz `Motor`?").text
+    assert "class Motor:" in text and "limite = 3" in text and "não encontrado" not in text and len(text) < 500
 
 
 def test_long_function_of_an_oversized_file_sends_what_fits(tmp_path):
@@ -311,7 +313,7 @@ def test_loose_match_in_an_oversized_file_is_not_another_definition(tmp_path):
     for question in ("O que faz `cotar`?", "O que faz cotar()?"):
         sources = _sources(tmp_path / "igual", question)
         assert _paths(sources) == ["loja/frete.py"]
-        assert "outra definição fora das fontes, em arquivo de 257 KiB: cotar em lib/outra.py" in sources.text
+        assert "outra definição fora das fontes, em arquivo de 769 KiB: cotar em lib/outra.py" in sources.text
     explicit = _sources(tmp_path / "igual", "O que faz cotar() em loja/frete.py?")
     assert "outra definição" not in explicit.text
     (tmp_path / "menor").mkdir()
@@ -420,7 +422,7 @@ def test_mixed_repository_names_the_oversized_file_instead_of_an_absent_function
     files = {f"web/m{n:03}.go": f"package web\n\nfunc Tarefa{n}() int {{ return {n} }}\n" for n in range(60)}
     files["app/A.java"] = "class A { }\n"
     files["web/servidor.go"] = "package web\n\nfunc Atender() int { return 1 }\n" + "// linha\n" * 6_000
-    files["web/imenso.go"] = "package web\n\nfunc Colossal() int { return 1 }\n" + "// linha longa de comentário\n" * 12_000
+    files["web/imenso.go"] = "package web\n\nfunc Colossal() int { return 1 }\n" + "// linha longa de comentário\n" * 28_000
     files["web/usa.go"] = "package web\n\nfunc iniciar() int { return Atender() }\n"
     fixture_repository(tmp_path / "repo", files, "Vários idiomas")
     assert _paths(_sources(tmp_path, "What does Tarefa41() do?")) == ["web/m041.go"]
