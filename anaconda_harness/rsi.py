@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from fractions import Fraction
 from functools import partial
 import hashlib
 import io
@@ -359,11 +360,21 @@ def _check_deadline(value):
 @contextmanager
 def _cycle_time(seconds, clock, deadline):
     _check_deadline(deadline)
-    end = clock() + seconds
+    previous = -sys.float_info.max
+
+    def read_clock():
+        nonlocal previous
+        now = clock()
+        if type(now) not in (int, float) or not previous <= now <= sys.float_info.max:
+            raise ValueError("O relógio do ciclo deve fornecer leituras finitas e não decrescentes.")
+        previous = now
+        return now
+
+    end = read_clock() + seconds
     if deadline is not None:
         end = min(end, deadline)
     _check_deadline(end)
-    token = _TIME_LEFT.set(lambda: end - clock())
+    token = _TIME_LEFT.set(lambda: end - read_clock())
     try:
         yield
     finally:
@@ -435,7 +446,7 @@ def metrics_request(data: dict, previous: Sequence[str] = ()) -> str:
 
 # --- Cycle ------------------------------------------------------------------
 
-def _stop(budget: Budget, cycles: int, tokens: int, cost: Decimal,
+def _stop(budget: Budget, cycles: int, tokens: int, cost: Fraction,
             reserve_tokens: int = 0, reserve_cost: float = 0.0) -> str | None:
     if _TIME_LEFT.get()() <= 0:
         return "prazo"
@@ -443,16 +454,16 @@ def _stop(budget: Budget, cycles: int, tokens: int, cost: Decimal,
         return "max_ciclos"
     if tokens >= budget.max_tokens:
         return "max_tokens"
-    if cost >= Decimal(str(budget.max_cost_usd)):
+    if cost >= Fraction(str(budget.max_cost_usd)):
         return "max_custo_usd"
-    return _reservation_limit(budget, tokens + reserve_tokens, cost + Decimal(str(reserve_cost)))
+    return _reservation_limit(budget, tokens + reserve_tokens, cost + Fraction(str(reserve_cost)))
 
 
-def _reservation_limit(budget: Budget, tokens: int, cost: Decimal) -> str | None:
+def _reservation_limit(budget: Budget, tokens: int, cost: Fraction) -> str | None:
     """Use the same inclusive limits for a preview and the next request."""
     if tokens > budget.max_tokens:
         return "max_tokens_previsto"
-    if cost > Decimal(str(budget.max_cost_usd)):
+    if cost > Fraction(str(budget.max_cost_usd)):
         return "max_custo_previsto"
     return None
 
@@ -586,8 +597,7 @@ def _prepare(repo: Path, dev_set: Path, data_dir: Path, evaluate, command_suite)
     manifest_sha = _verify_dev_set(root, dev_set)
     commit = _head(root)
     evaluator, sha = freeze_evaluator(root, commit, data_dir)
-    suite = tuple(command_suite or (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"))
-    return _Context(root, commit, dev_set, evaluator, sha, evaluate, suite, manifest_sha)
+    return _Context(root, commit, dev_set, evaluator, sha, evaluate, command_suite, manifest_sha)
 
 
 def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], Proposal], evaluate: Callable,
@@ -599,10 +609,26 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
     """Run budgeted cycles from HEAD and leave approved patches pending human application."""
     validate_spending(reserve_tokens, reserve_cost)
     data_dir = Path(data_dir)
-    with _cycle_time(budget.timeout_s, clock, deadline), audit_lock(data_dir):
+    with _cycle_time(budget.timeout_s, clock, deadline), ExitStack() as stack:
+        # Freeze and inspect the actual arguments, including a value separated from its option.
+        command_suite = tuple(command_suite or (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"))
+        for argument in command_suite:
+            prompt_privacy.check(argument)
+        prompt_privacy.check(" ".join(command_suite))
+        try:
+            stack.enter_context(audit_lock(data_dir, remaining=_remaining))
+        except _DeadlineReached:
+            # Another console still owns the journal. Leave it untouched.
+            return Report(None, (), "prazo", 0, 0.0, reserve_tokens, reserve_cost)
         journal_hash = record(data_dir, "inicio", {"orcamento": budget.to_record(), "limitacoes": list(LIMITATIONS)})
-        # Accumulate the decimal amounts on receipts. The journal still uses JSON numbers.
-        cycles, tokens, cost, previous = [], 0, Decimal(0), []
+        cycles, tokens, cost, previous = [], 0, Fraction(0), []
+
+        def charge(used, price):
+            # Sum receipt amounts exactly, independently of a caller's decimal context.
+            nonlocal tokens, cost
+            tokens += used
+            cost += Fraction(str(price))
+
         reserve = reserve_tokens
         base = None
         try:
@@ -633,22 +659,14 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     if stop is not None:
                         break
                     # Translate the remaining cycle budget to the clients' monotonic clock for this call only.
-                    generate = partial(generate_patch.send, plan, time.monotonic() + _remaining())
+                    generate = partial(generate_patch.send, plan, time.monotonic() + _remaining(), charge)
                 else:
                     generate = partial(generate_patch, request)
                 with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request)) as patch_id:
                     _remaining()
-                    try:
-                        proposal = generate()
-                    except (ProviderError, KeyboardInterrupt) as failure:
-                        if isinstance(generate_patch, _ImplementationGenerator):
-                            used, price, _ = spending(failure, generate_patch.provider, generate_patch.usd_per_mtok)
-                            tokens += used
-                            cost += Decimal(str(price))
-                        raise
-                    # The reply has already been paid for, even if review or evaluation is interrupted.
-                    tokens += proposal.tokens
-                    cost += Decimal(str(proposal.cost_usd))
+                    proposal = generate()
+                    if not isinstance(generate_patch, _ImplementationGenerator):
+                        charge(proposal.tokens, proposal.cost_usd)
                     # External generators can return Proposal directly, bypassing the parser.
                     private_source = not isinstance(proposal.source, str) or prompt_privacy.sensitive(proposal.source)
                     if private_source or proposal.withheld or sensitive_diff(proposal.diff):
@@ -671,9 +689,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         except _DeadlineReached:
             stop = "prazo"
         except BaseException as exc:
-            # Only integrity failures have safe journal messages. Other errors can contain candidate output.
-            error = (f"{type(exc).__name__}: {str(exc)[:500]}" if isinstance(exc, IntegrityViolation)
-                    else type(exc).__name__)
+            # Even IntegrityViolation can come from an external callback. Never render its message in the journal.
+            error = type(exc).__name__
             try:
                 record(data_dir, "abortado", {"erro": error, "ciclos": len(cycles), "tokens": tokens,
                                                  "custo_usd": float(cost)})
@@ -690,13 +707,13 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
 class _ImplementationGenerator:
     """Allow a cycle to check the exact preparation without building the prompt twice."""
     prepare: Callable[[str], implementation.Preparation]
-    send: Callable[[implementation.Preparation, float | None], Proposal]
+    send: Callable[[implementation.Preparation, float | None, Callable[[int, float], None] | None], Proposal]
     max_output: int
     usd_per_mtok: float
     provider: str
 
     def __call__(self, request: str) -> Proposal:
-        return self.send(self.prepare(request), None)
+        return self.send(self.prepare(request), None, None)
 
 
 def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider: str, model: str,
@@ -721,18 +738,25 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
             raise ValueError("Os alvos mudaram desde a estimativa. Repita o pedido.")
         return preparation
 
-    def send(preparation: implementation.Preparation, cycle_deadline: float | None) -> Proposal:
+    def send(preparation: implementation.Preparation, cycle_deadline: float | None, charge=None) -> Proposal:
         limit = deadline
         if cycle_deadline is not None:
             limit = cycle_deadline if deadline is None else min(deadline, cycle_deadline)
-        if limit is not None:
-            if time.monotonic() >= limit:
-                raise ValueError("O prazo do ciclo esgotou antes do envio.")
-            reply = implementation.send(preparation.prompt, provider, model, blue, effort=effort, deadline=limit)
-        else:
-            reply = implementation.send(preparation.prompt, provider, model, blue)
+        if limit is not None and time.monotonic() >= limit:
+            raise ValueError("O prazo do ciclo esgotou antes do envio.")
+        options = {"effort": effort, "deadline": limit} if limit is not None else {}
+        try:
+            reply = implementation.send(preparation.prompt, provider, model, blue, **options)
+        except (ProviderError, KeyboardInterrupt) as failure:
+            if charge is not None:
+                used, price, _ = spending(failure, provider, usd_per_mtok)
+                charge(used, price)
+            raise
         tokens, cost, source = spending(reply, provider, usd_per_mtok,
                                         estimated_input=preparation.estimated_tokens, max_output=max_output)
+        if charge is not None:
+            # The reply has already been paid for, even if parsing or review is interrupted.
+            charge(tokens, cost)
         try:
             diff = extract_response(reply.text).patch
         except SensitivePatch:
@@ -874,7 +898,7 @@ def _cycle(args) -> int:
                   "A single response can still exceed the estimate.")
     say(f"Estimate per cycle: ~{reserve} tokens (~{estimated} input, up to {args.max_output} output), "
         f"~USD {_budget_number(reserve_cost)}. Provider: {args.provider}.")
-    limit = _reservation_limit(budget, reserve, Decimal(str(reserve_cost)))
+    limit = _reservation_limit(budget, reserve, Fraction(str(reserve_cost)))
     if limit == "max_tokens_previsto":
         say("No proposal fits this budget. The first cycle would exceed --max-tokens.")
     elif limit == "max_custo_previsto":

@@ -1,4 +1,5 @@
 """Cross-process exclusion for operations using a review profile."""
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 import os
@@ -64,7 +65,7 @@ def _take(handle) -> None:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-def _taken_later(handle) -> bool:
+def _taken_later(handle, *, remaining: Callable[[], float] | None = None) -> bool:
     """Wait for the other program, and say so. Ctrl+C gives up."""
     from . import motion
     from .display import activity
@@ -72,8 +73,13 @@ def _taken_later(handle) -> bool:
     if not motion.notice(notice):
         activity(notice)
     try:
-        while time.monotonic() < deadline:
-            time.sleep(0.2)
+        while (left := deadline - time.monotonic()) > 0:
+            delay = 0.2 if remaining is None else min(0.2, left, remaining())
+            if delay <= 0:
+                return False
+            time.sleep(delay)
+            if remaining is not None and (remaining() <= 0 or time.monotonic() >= deadline):
+                return False
             with suppress(OSError):
                 _take(handle)
                 return True
@@ -93,7 +99,7 @@ def patient():
 
 
 @contextmanager
-def audit_lock(data_dir: Path):
+def audit_lock(data_dir: Path, *, remaining: Callable[[], float] | None = None):
     """One live provider invocation per ledger directory; the OS releases on exit."""
     if data_dir.is_symlink() or data_dir.is_junction():
         raise ValueError("O diretório do Ledger não pode ser um link simbólico ou uma junção.")
@@ -108,7 +114,8 @@ def audit_lock(data_dir: Path):
             _take(handle)
         except OSError as exc:
             # The same program would wait for itself for ever.
-            if not _PATIENT.get() or path in _HELD or not _taken_later(handle):
+            options = {"remaining": remaining} if remaining is not None else {}
+            if not _PATIENT.get() or path in _HELD or not _taken_later(handle, **options):
                 raise ValueError(_BUSY) from exc
         _HELD.add(path)
         try:

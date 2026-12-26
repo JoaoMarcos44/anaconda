@@ -1,9 +1,9 @@
 """Validate RSI limits and account for individual provider attempts."""
 from dataclasses import dataclass, field
-from decimal import Decimal
+from fractions import Fraction
 import math
 
-from .provider_usage import CACHE_CREATION, CACHE_READ, ESTIMATED_COST, INPUT, OUTPUT, TOTAL, token_counts
+from .provider_usage import CACHE_CREATION, CACHE_READ, ESTIMATED_COST, INPUT, OUTPUT, TOTAL, TOTAL_INPUT, token_counts
 
 
 def _amount(value) -> bool:
@@ -60,7 +60,7 @@ class Proposal:
 
 def estimated_cost(tokens: int, usd_per_mtok: float) -> float:
     """Round once, so that a reservation equal to the configured ceiling fits."""
-    return float(Decimal(tokens) * Decimal(str(usd_per_mtok)) / 1_000_000)
+    return float(tokens * Fraction(str(usd_per_mtok)) / 1_000_000)
 
 
 def spending(reply, provider: str, usd_per_mtok: float, *,
@@ -69,15 +69,16 @@ def spending(reply, provider: str, usd_per_mtok: float, *,
     usage = getattr(reply, "usage", None)
     valid = {k: v for k, v in usage.items() if _count(v)} if isinstance(usage, dict) else {}
     total = token_counts(valid, provider)[TOTAL]
-    if total is not None:
-        tokens = total
+    # Included counters set lower bounds even when the provider omits or understates the enclosing total.
+    if provider in ("claude-code", "claude-code-cli"):
+        inputs = sum(valid.get(field, 0) for field in (INPUT, CACHE_READ, CACHE_CREATION))
     else:
-        # Claude bills cache reads and writes separately. Codex includes cached tokens in its input.
-        if provider in ("claude-code", "claude-code-cli"):
-            inputs = sum(valid.get(field, 0) for field in (INPUT, CACHE_READ, CACHE_CREATION))
-        else:
-            inputs = max(valid.get(INPUT, 0), valid.get(CACHE_READ, 0))
-        tokens = max(estimated_input, inputs) + max(max_output, valid.get(OUTPUT, 0))
+        inputs = max(valid.get(field, 0) for field in (INPUT, CACHE_READ, "cache_write_input_tokens"))
+    inputs = max(inputs, valid.get(TOTAL_INPUT, 0))
+    outputs = max(valid.get(OUTPUT, 0), valid.get("reasoning_output_tokens", 0))
+    if total is None:
+        inputs, outputs = max(estimated_input, inputs), max(max_output, outputs)
+    tokens = max(inputs + outputs, valid.get(TOTAL, 0))
     execution = getattr(reply, "execution", None)
     receipt = execution.get(ESTIMATED_COST) if isinstance(execution, dict) else None
     if _amount(receipt):

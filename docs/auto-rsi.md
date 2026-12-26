@@ -86,13 +86,17 @@ anaconda rsi status --ledger-dir .anaconda
 anaconda rsi status --ledger-dir .anaconda --format json
 ```
 
-Cada execução registra entradas encadeadas por hash em `.anaconda/rsi/diario.jsonl`, dentro do diretório informado em `--ledger-dir`. O comando confere a cadeia inteira. Se ela estiver íntegra, mostra o total de entradas e as dez últimas, com número de sequência, tipo (`inicio`, `base`, `ciclo`, `fim` ou `abortado`), ID do patch e estado, motivo de parada ou erro.
+O prazo inclui a espera pelo perfil em uso por outro terminal. Se o prazo vencer durante essa espera, o resultado é `prazo` com zero ciclos. O diário do outro processo permanece intacto. Se o limite de espera do perfil vencer antes, a CLI informa que o perfil está ocupado.
+
+Depois de obter acesso exclusivo, cada execução registra entradas encadeadas por hash em `.anaconda/rsi/diario.jsonl`, dentro do diretório informado em `--ledger-dir`. O comando confere a cadeia inteira. Se ela estiver íntegra, mostra o total de entradas e as dez últimas, com número de sequência, tipo (`inicio`, `base`, `ciclo`, `fim` ou `abortado`), ID do patch e estado, motivo de parada ou erro.
 
 Se a sequência ou os hashes divergirem, a saída começa com `Diário RSI: ADULTERADO` e o comando termina com código 1. Em JSON, `status` vale `invalid` quando a cadeia diverge e `unreadable` quando o arquivo não pode ser lido. Em caso de sucesso, inclui `total`, as últimas entradas em `recent` e o hash da última entrada em `last_sha256`, nulo quando não há entradas. Guarde uma cópia desse hash fora do diário para comparar com uma leitura posterior da mesma execução. A cadeia por si só não detecta a perda de entradas no fim do arquivo.
 
 Uma última entrada válida pode terminar sem quebra de linha. Ao acrescentar a próxima entrada, o ANACONDA inclui o separador necessário. Se a última entrada estiver incompleta, a gravação para e preserva o arquivo.
 
-Em uma entrada `abortado`, `ciclos` conta os ciclos concluídos. Os totais de tokens e de custo incluem também a proposta já recebida se a interrupção ocorreu durante a revisão do diff, os testes ou a avaliação.
+Em uma entrada `abortado`, `ciclos` conta os ciclos concluídos. Os totais de tokens e de custo incluem os recibos já recebidos, mesmo se houver interrupção ao interpretar a resposta, durante a revisão do diff, nos testes ou na avaliação. Se a resposta vier vazia ou pertencer a outro modelo, os contadores e custos válidos ainda entram na conta. O RSI usa os subtotais informados de cache ou raciocínio quando faltam os totais correspondentes e evita somá-los duas vezes.
+
+Quem usa `execute_cycle` em Python deve passar o comando de testes sem dados sensíveis. O RSI verifica os argumentos antes de abrir o perfil, inclusive quando um valor está separado da opção. Por exemplo, mantenha credenciais fora dos argumentos de linha de comando. O diário pode conter o comando aprovado. Em caso de exceção, registra o tipo do erro sem copiar a mensagem do integrador.
 
 ## Estados do patch
 

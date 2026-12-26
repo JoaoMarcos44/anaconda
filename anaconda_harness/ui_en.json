@@ -940,6 +940,7 @@
  "O recibo não corresponde ao destino da auditoria.": "The receipt does not match the destination of the review.",
  "O recibo pertence a uma solicitação de modelo diferente.": "The receipt belongs to a request for a different model.",
  "O registro do patch mudou. Revise a proposta antes de testar de novo.": "The patch record changed. Review the proposal before testing it again.",
+ "O relógio do ciclo deve fornecer leituras finitas e não decrescentes.": "The cycle clock must return finite values that never decrease.",
  "O repositório ainda não tem commits. Rode git add . e git commit -m inicial.": "The repository has no commits yet. Run git add . and git commit -m initial.",
  "O repositório ainda não tem commits; faça um commit antes de escolher a pasta.": "The repository has no commits yet. Make a commit before choosing the folder.",
  "O repositório não corresponde à auditoria registrada.": "The repository does not match the recorded review.",

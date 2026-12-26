@@ -109,19 +109,27 @@ def adapter_metrics(values) -> dict:
     return clean
 
 
+def _rejection(reply, kind, message):
+    # An unusable response may already have been billed. Never endorse its identity or retain diagnostics.
+    error = ProviderError(kind, message, usage=measured_usage(reply.usage))
+    if isinstance(reply.execution, dict):
+        error.execution = adapter_metrics({k: reply.execution.get(k) for k in ("provider_calls", "estimated_cost_usd")})
+    return error
+
+
 def finish(reply, requested):
     try:
         raw = reply.text.encode("utf-8") if isinstance(reply.text, str) and len(reply.text) <= MAX_REPLY_BYTES else b""
     except UnicodeError:
         raw = b""
     if len(raw) > MAX_REPLY_BYTES or not raw.strip():
-        raise ProviderError("invalid_response", "O cliente oficial devolveu uma resposta vazia, inválida ou grande demais.")
+        raise _rejection(reply, "invalid_response", "O cliente oficial devolveu uma resposta vazia, inválida ou grande demais.")
     actual = hashlib.sha256(raw).hexdigest()
     previous = reply.execution.get("response_sha256")
     if previous is not None and (not isinstance(previous, str) or not previous.isascii() or not hmac.compare_digest(previous, actual)):
-        raise ProviderError("integrity_mismatch", "O texto recebido diverge do digest do recibo da execução.")
+        raise _rejection(reply, "integrity_mismatch", "O texto recebido diverge do digest do recibo da execução.")
     if reply.execution.get("requested_model", requested) != requested:
-        raise ProviderError("model_mismatch", "O recibo pertence a uma solicitação de modelo diferente.")
+        raise _rejection(reply, "model_mismatch", "O recibo pertence a uma solicitação de modelo diferente.")
     observed = reply.execution.get("reported_model")
     reply.usage = measured_usage(reply.usage)
     reply.execution = adapter_metrics(reply.execution)
