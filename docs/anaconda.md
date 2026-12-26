@@ -175,6 +175,7 @@ Em um computador novo, `/doctor` mostra o que falta e o comando para instalar. N
 | `/relatorio AUDIT_ID` | Consultar o relatório salvo. |
 | `/copiar [N] [ARQUIVO]` | Copiar a última resposta, ou só o código de número N dela, para a área de transferência. Com um nome de arquivo, gravar em um arquivo novo. O número aparece acima de cada código. |
 | `/copiar patch [PATCH_ID] [ARQUIVO]` | Copiar ou gravar o diff de um patch. Sem ID, usa o mais recente. |
+| `/copiar conversa [ARQUIVO]` | Copiar ou gravar as perguntas e respostas desta janela em Markdown. Sem esse comando, a conversa fica só na memória e some quando a janela fecha. |
 | `/exportar [AUDIT_ID [ARQUIVO]]` | Salvar o Markdown como `anaconda-AUDIT_ID.md` ou no caminho escolhido. Para exportar de novo após novas decisões, informe outro nome. |
 | `/comparar [AUDIT_ID]` | Conferir as citações e os hashes das fontes examinadas em relação ao `HEAD` atual. |
 | `/checkpoint` e `/retomar` | Salvar e restaurar o contexto da sessão para o repositório atual no perfil da sessão. |
@@ -461,6 +462,17 @@ Confira [como ler as linhas selecionadas](context-search.md#linhas-do-prompt) e 
 `/cache` mostra o limite em bytes UTF-8 e o tamanho do último prompt com resposta aceita, incluindo sua serialização após o ajuste ao orçamento. Também mostra os bytes do texto do contexto Git e do histórico em memória, as reutilizações locais e os tokens de entrada, saída e cache informados pelo provedor na última resposta. Os bytes de contexto e histórico medem cada texto em memória. Se uma pergunta falhar na mesma conversa, a medida anterior continua disponível até que você use `/limpar` ou mude o contexto. A troca de provedor descarta imediatamente os turnos e a aprovação das fontes, mesmo que você volte ao provedor anterior. As métricas da última resposta continuam disponíveis. O Codex decide o reaproveitamento do prefixo. O Claude Code controla o cache na CLI nativa. A elegibilidade depende do modelo e do tamanho do prefixo. Um zero é um valor informado pelo provedor. A indicação “não informado” significa que a medida ainda não existe ou que o contador está ausente ou inválido.
 
 `/tokens` e o Markdown exportado mostram o uso informado pelo provedor. As contagens de leitura, criação e gravação do cache aparecem separadamente. Quando o provedor informa `reasoning_output_tokens`, a contagem de raciocínio aparece junto à de saída. O valor zero é preservado. No Markdown, um campo ausente ou inválido aparece como “não informado”.
+
+### Pedidos que não vão ao modelo
+
+O modelo só lê e escreve texto. Uma linha que pede apenas uma destas coisas recebe a resposta na hora, sem envio:
+
+- `rode os testes`, `faça um commit`, `git status`, `apague src/velho.py` ou `renomeie a.py para b.py`: o ANACONDA não executa isso e mostra o comando para outro terminal.
+- `mostre src/loja.py`, `procure por desconto`, `quais arquivos existem?`, `use a pasta src`, `mostre o patch`, `copie a resposta` ou `nova conversa`: o console faz o mesmo que `/ler`, `/buscar`, `/escopo`, `/patches`, `/copiar` e `/limpar`.
+- `desfaça a última mudança`: mostra os arquivos do último patch aplicado e o comando do Git que os devolve ao commit.
+- `troque o modelo`, `use o claude`, `mude o idioma para inglês`, `quantos tokens usei?` ou `onde fica o histórico?`: indica o comando ou responde.
+
+`crie o arquivo loja/datas.py com uma função hoje` prepara um patch com o módulo novo. Para outro tipo de arquivo, como `web/util.ts`, o pedido vai como pergunta, e `/copiar 1 web/util.ts` grava o código da resposta. Uma frase com mais do que isso, como `por que os testes falham?`, continua indo ao modelo. Use `/perguntar TEXTO` para enviar qualquer texto.
 
 ### Incluir o código em uma pergunta
 

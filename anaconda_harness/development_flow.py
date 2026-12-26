@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import changes_context, cited_files, console_ui, engineering_context, error_request, finding_request, implementation, patch_follow_up, patch_kind, patch_ui, repository_discovery, snapshot
+from . import asked_actions, changes_context, cited_files, console_ui, engineering_context, error_request, finding_request, implementation, patch_follow_up, patch_kind, patch_ui, repository_discovery, snapshot
 from .commands import numbered_choice
 from .development_intent import Intent
 from .conversation import GitScope
@@ -162,15 +162,15 @@ def _spans(lines) -> str:
     return ", ".join(str(first) if first == last else f"{first}-{last}" for first, last in parts)
 
 
-def _offer(session: Session, location: Path, scope: str, index, text: str, targets, tests, kind: str, *, preview: bool) -> None:
+def _offer(session: Session, location: Path, scope: str, index, text: str, targets, tests, kind: str | None, *, preview: bool, new_files=()) -> None:
     """Prepare the patch request for these files, show it and ask."""
     policy = policy_for(session.data_dir, index.repo)
     validate_settings(session.provider, session.model, session.blue, None)
-    emit(Field("Reading", ", ".join(map(_path_label, targets)), data=True),
+    emit(Field("New file", ", ".join(map(_path_label, new_files)), data=True) if new_files else Field("Reading", ", ".join(map(_path_label, targets)), data=True),
          Line("Checking related files and privacy before preparing the patch request…", "muted"))
     with _working("Reading selected files and checking privacy"):
         prepared = implementation.prepare(location, scope, session.data_dir, text, tests,
-                                          include_config=session.include_config, target_paths=targets,
+                                          include_config=session.include_config, target_paths=targets, new_files=new_files,
                                           preview=preview or session.one_shot or not policy.allow_send, kind=kind)
     if (prepared.root, prepared.commit, prepared.policy) != (index.repo, index.commit, policy):
         raise ValueError("The checkout or policy changed during discovery. Please retry. Nothing was sent.")
@@ -213,6 +213,33 @@ def continue_request(session: Session, text: str) -> bool:
     targets = found.targets or (_choose(found.choices, "file", interactive=not session.one_shot),)
     _offer(session, location, session.scope, index, found.text, targets,
            engineering_context.suggested_tests(targets, list(index.entries)), found.kind, preview=False)
+    return True
+
+
+def _from_here(target: Path) -> str:
+    """A path of the project as `/copiar` takes it, which starts at the folder of the terminal."""
+    try:
+        shown = target.relative_to(Path.cwd()).as_posix()
+    except (ValueError, OSError):
+        shown = str(target)
+    return f'"{shown}"' if " " in shown else shown
+
+
+def _creates(session: Session, location: Path, scope: str, index, text: str, *, preview: bool) -> bool:
+    """Prepare `crie um arquivo loja/datas.py com ...`. The tests of a patch only run Python, so any other file comes as an answer."""
+    path = asked_actions.new_file(text)
+    if not path and asked_actions.nameless_file(text):
+        raise ValueError("Say where the new file goes, with a path such as src/dates.py. Nothing was sent.")
+    if not path or any(known == path or known.endswith(f"/{path}") for known in index.resolution_paths) or (index.repo / path).exists():
+        return False
+    if path.casefold().endswith(".py"):
+        _offer(session, location, scope, index, text, (), (), None, preview=preview, new_files=(path if scope == "." or path.startswith(f"{scope}/") else f"{scope}/{path}",))
+        return True
+    if session.one_shot or preview:
+        raise ValueError("A patch only creates Python files, which pytest can test. Use /ask TEXT to get the code of any other file. Nothing was sent.")
+    saved = _from_here(index.repo / path)
+    emit(Note(f"A patch only creates Python files, which pytest can test. The request goes as a question. Then /copy 1 {_path_label(saved)} saves the code of the answer.", "info"))
+    session.ask(text)
     return True
 
 
@@ -267,6 +294,8 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
     if intent.action == "implement" and not session.one_shot and not _has_python(session, location) and not _about_documents(text):
         emit(Note("A patch is tested with pytest, and this project has no Python files. The request goes as a question, and the answer brings the code for you to apply.", "info"))
         session.ask(text)
+        return
+    if intent.action in {"implement", "preview"} and _creates(session, location, scope, index, text, preview=intent.action == "preview"):
         return
     explore = intent.action == "explore"
     if not explore and error_request.about_the_computer(text, index):

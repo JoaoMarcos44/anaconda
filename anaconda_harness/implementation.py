@@ -174,7 +174,7 @@ def _new_modules(root: Path, location: Path, index: snapshot.Inventory, policy: 
             raise ValueError(f"Módulo novo fora do escopo autorizado: {path!r}.")
         parent = path.rpartition("/")[0]
         if not policy.includes(path) or not any(item.startswith(parent + "/") for item in index.entries):
-            raise ValueError(f"Diretório do módulo novo não está autorizado: {path!r}.")
+            raise ValueError(f"Diretório do módulo novo não está autorizado: {path!r}. Use uma pasta que já tem arquivos no último commit.")
         candidate = root / path
         try:
             resolved = candidate.resolve()

@@ -14,7 +14,7 @@ from pathlib import Path
 from review_ledger.models import LedgerError
 
 from . import (
-    git_cache, motion, moved_profile, nearby, path_completion, providers, repository_actions, retry_line, shell_hints, source_offer, stray_input, terminal_chat,
+    asked_actions, git_cache, motion, moved_profile, nearby, path_completion, providers, repository_actions, retry_line, shell_hints, source_offer, stray_input, terminal_chat,
     terminal_dispatch, terminal_history, terminal_slice, theme,
 )
 from .commands import first_steps, parse_command
@@ -121,6 +121,7 @@ class Session:
     one_shot: bool = False  # one command from the shell: hints name ``anaconda ...``, not session commands
     commands_run: int = 0
     last_answer: str = field(default="", repr=False)  # for /copiar
+    transcript: list = field(default_factory=list, init=False, repr=False, compare=False)  # for /copiar conversa, in memory only
     started: float = field(default_factory=time.monotonic)
     identity_warned: bool = False  # the inconclusive-identity warning was shown in full once
     effort: str | None = None
@@ -194,6 +195,7 @@ class Session:
                 exc.during_conversation = True  # shown as a conversation failure; the exception stays as raised
                 raise
         self.last_answer = result["answer"]
+        terminal_chat.remember(self, question, result)
         if chat is not self.chat:
             source_offer.accepted(self, chat, source)
         inconclusive = (result.get("provider_execution") or {}).get("evaluation_status") == "inconclusive"
@@ -610,7 +612,8 @@ class Session:
             parsed = ("/modelo", line)
         else:
             self.choosing_model = False
-            parsed = parse_command(line)
+            # `limpar tela` and `sair da conta` start as a command does and ask for something else.
+            parsed = None if " " in line and asked_actions.find(line) else parse_command(line)
         line = terminal_chat.without_repetition(self, line) if parsed is None else line
         line = from_root(line, self.repo, question=True) if parsed is None else line
         if line and (parsed is None or parsed[0] != "/sair"):
@@ -619,6 +622,8 @@ class Session:
         try:
             if parsed is None and line:
                 from . import finding_request, patch_follow_up
+                if (done := asked_actions.answered(self, line)) is not None:
+                    return None if done else False
                 if patch_follow_up.asks(line) or finding_request.mentions(line):
                     from .development_flow import continue_request
                     action = "/implementar"
@@ -703,7 +708,7 @@ def _initial_command(state: Session, command: tuple[str, str], console, *, autho
     try:
         with reader:
             with shell_hints.active(state.one_shot and command[0] not in {"/ajuda", "/skill"}):  # these two teach the console
-                if command[0] == "_development":
+                if command[0] in {"_development", "_action"}:
                     return state.execute(command[1]) is False
                 with git_cache.during(state.git_cache):
                     return state.execute_command(*command, authorized=authorized) is False

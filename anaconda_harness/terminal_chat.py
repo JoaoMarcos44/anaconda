@@ -11,6 +11,7 @@ from .conversation import MAX_PAIRS, SourceContext
 from .display import safe_text as _safe
 from .i18n import language, tr, word
 from .inspection import write_markdown
+from .privacy import privacy_flags
 from .provider_usage import TOTAL_INPUT, token_counts
 from .snapshot import repository_root
 from .review import DESTINATIONS
@@ -91,8 +92,53 @@ def _save(text: str, destination: str) -> None:
 _NO_CLIPBOARD = "The system did not accept the text in the clipboard. Save it to a file: /copy N FILE, or /copy FILE for the whole answer."
 
 
+_MOST_TRANSCRIPT = 4 * 1024 * 1024  # characters of one window
+
+
+def remember(session: Session, question: str, result: dict) -> None:
+    """Keep a turn for `/copiar conversa`. It stays in the memory of this window, and a possible secret stays out as in the chat."""
+    if privacy_flags({"question": question, "answer": result["answer"]}):
+        return
+    provider = result.get("provider") or session.provider
+    about = [DESTINATIONS.get(provider, provider), str(result.get("model") or session.model)]
+    if result.get("commit") and result.get("selected"):
+        about.append(f"commit {result['commit'][:12]}")
+    session.transcript.append((question, result["answer"], " · ".join(about)))
+    while len(session.transcript) > 1 and sum(len(part) for turn in session.transcript for part in turn) > _MOST_TRANSCRIPT:
+        del session.transcript[0]
+
+
+def _chat_text(session: Session) -> str:
+    """The questions and answers of this window in Markdown."""
+    turns = [f"## {number}. {_heading(question)}\n\n{answer.strip()}\n\n*{about}*\n" for number, (question, answer, about) in enumerate(session.transcript, 1)]
+    return clipboard.clean("\n".join([f"# {tr('Conversa do ANACONDA')} · {_path_label(session.repo.name)}\n", *turns]))
+
+
+def _heading(question: str) -> str:
+    """A question on one line stays in the title. A longer one, such as a pasted error, goes under it as it was typed."""
+    if "\n" not in question.strip() and len(question) <= 200:
+        return question.strip()
+    fence = "```" if "```" not in question else "~~~~"
+    return f"{tr('Pergunta')}\n\n{fence}\n{question.strip()}\n{fence}"
+
+
+def _copy_chat(session: Session, path: str) -> None:
+    if not session.transcript:
+        raise ValueError("There is no answer to copy in this session. Ask a question first.")
+    text = _chat_text(session)
+    if destination := _argument(path):
+        _save(text, destination)
+    elif not clipboard.copy(text):
+        raise ValueError("The system did not accept the text in the clipboard. Save it to a file: /copy chat FILE.md.")
+    else:
+        emit(Note(f"Chat copied to the clipboard: {_count(len(session.transcript), 'question', 'questions')}.", "ok"))
+
+
 def copy_answer(session: Session, value: str) -> None:
-    """Put the last answer, one code block of it or the diff of a patch in the clipboard or in a new file."""
+    """Put the last answer, one code block of it, the whole chat or the diff of a patch in the clipboard or in a new file."""
+    what, _, rest = value.strip().partition(" ")
+    if what.casefold() in {"conversa", "chat", "conversation"}:
+        return _copy_chat(session, rest)
     if patch := _patch_to_copy(session, value):
         short, diff, path = patch
         if destination := _argument(path):

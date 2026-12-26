@@ -357,12 +357,15 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     if command == "/limpar" and value:
         if session.one_shot:
             raise ValueError("Use /clear keep N in the interactive console.")
+        if value.strip().casefold() in {"tela", "a tela", "screen", "the screen"}:
+            raise ValueError("Ctrl+L limpa a tela. Para recomeçar a conversa, use /limpar.")
         match = re.fullmatch(r"manter\s+(0|[1-9][0-9]*)", value.strip(), re.I)
         if not match or len(match[1]) > len(str(MAX_PAIRS)) or int(match[1]) > MAX_PAIRS:
             raise ValueError(f"Use /clear keep N with N from 0 to {MAX_PAIRS}.")
         history = session.chat.history
         before = len(history)
         del history[:max(0, before - int(match[1]))]
+        del session.transcript[:max(0, len(session.transcript) - int(match[1]))]
         session.chat.excerpts = ()
         emit(Note(f"Kept {len(history)} of {before} full turn{'s' if before != 1 else ''}. Git context preserved.", "ok"))
         return
@@ -454,6 +457,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     elif command == "/limpar":
         session.chat = Conversation()
         session.last_answer = ""
+        session.transcript.clear()
         session.sources_declined = False
         if session.local_checkout is not None:
             session.clear_index()

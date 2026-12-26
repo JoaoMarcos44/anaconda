@@ -95,6 +95,7 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Tell which sources were edited after the commit | `worktree.py` |
 | Recognize a question about a commit, a branch or pending edits | `question_changes.py` |
 | Offer the code when a question is about it and the sources are off | `source_offer.py` |
+| Answer a line that asks for something the model cannot do, such as running the tests | `asked_actions.py`, and `stray_input.py` for a lone word or ID |
 | Select the lines that a commit or a branch changed | `changes_context.py` |
 | Add who uses the changed or removed names | `changes_impact.py` |
 
