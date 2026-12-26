@@ -13,8 +13,14 @@ def _section(data, key):
     return data.get(key) if isinstance(data, dict) else None
 
 
-def check_payload(value, *, counters=()) -> None:
+def check_payload(value, *, counters=(), checked=None) -> None:
     """Inspect actual fields. JSON delimiters after a question can look like an assigned value."""
+    def check(text):
+        if checked is None or text not in checked:
+            prompt_privacy.check(text)
+            if checked is not None:
+                checked.add(text)
+
     pending = [value]
     while pending:
         item = pending.pop()
@@ -30,14 +36,19 @@ def check_payload(value, *, counters=()) -> None:
                     operand = ("{" if isinstance(part, dict) else "[") if part else ""
                 else:
                     operand = "" if part is None else str(part)
-                prompt_privacy.check(f"{field}: {operand}")
+                check(f"{field}: {operand}")
                 pending.append(part)
         elif isinstance(item, list):
             # A nested argv may separate a flag from a string or a numeric PIN.
-            prompt_privacy.check(" ".join(str(arg) for arg in item if isinstance(arg, (str, int, float))))
+            check(" ".join(str(arg) for arg in item if isinstance(arg, (str, int, float))))
             pending.extend(item)
         elif isinstance(item, str):
-            prompt_privacy.check(item)
+            check(item)
+
+
+def check_receipt(receipt: dict, *, checked=None) -> None:
+    execution = receipt.get("provider_execution")
+    check_payload(receipt, counters=((_section(execution, "usage"), _USAGE),), checked=checked)
 
 
 def _citation(item) -> None:
