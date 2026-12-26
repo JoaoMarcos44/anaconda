@@ -373,8 +373,11 @@ def test_preview_uses_real_local_effort_validator(planning, monkeypatch, provide
     codex_models.catalog.assert_not_called()
 
 
-@pytest.mark.parametrize("effort", [None, "persistent"])
-def test_real_cycle_passes_effort_and_one_deadline_only_after_acceptance(planning, monkeypatch, effort):
+@pytest.mark.parametrize("provider, model, effort", [
+    ("codex", "gpt-6.3-astra", None), ("codex", "gpt-6.3-astra", "persistent"),
+    ("claude-code", "claude-sonnet-4-6", None),
+])
+def test_real_cycle_passes_effort_and_one_deadline_only_after_acceptance(planning, monkeypatch, provider, model, effort):
     repo, profile, _, plan = planning
     plan.policy = ScopePolicy()
     dev = repo.parent / "dev"
@@ -392,35 +395,44 @@ def test_real_cycle_passes_effort_and_one_deadline_only_after_acceptance(plannin
     report = rsi.Report(rsi.Metrics(1, 1.0, 1.0, 1), (), "max_ciclos", 0, 0.0)
     monkeypatch.setattr(rsi, "execute_cycle", Mock(return_value=report))
     args = ["cycle", "--repo", str(repo), "--scope", "pkg", "--dev-set", str(dev), "--authorized",
-            "--ledger-dir", str(profile), "--provider", "codex", "--model", "gpt-6.3-astra", "--deadline", "45"]
+            "--ledger-dir", str(profile), "--provider", provider, "--model", model, "--deadline", "45"]
     if effort:
         args += ["--effort", effort]
     assert rsi.main_cli(args) == 0
     kwargs = generator.call_args.kwargs
+    assert kwargs["deadline"] == 145.0
+    clock.assert_called_once_with()
+    assert events == ["aceite", "relógio"]
     if effort:
-        validate.assert_called_once_with("codex", "gpt-6.3-astra", effort)
-        assert kwargs["effort"] == effort and kwargs["deadline"] == 145.0
-        clock.assert_called_once_with()
-        assert events == ["aceite", "relógio"]
+        validate.assert_called_once_with(provider, model, effort)
+        assert kwargs["effort"] == effort
     else:
         validate.assert_not_called()
-        clock.assert_not_called()
-        assert "effort" not in kwargs and "deadline" not in kwargs
+        assert kwargs.get("effort") is None
 
 
-def test_generator_passes_effort_and_deadline_to_send(monkeypatch, tmp_path):
+@pytest.mark.parametrize("effort", [None, "persistent"])
+def test_generator_shares_the_same_deadline_across_requests(monkeypatch, tmp_path, effort):
     plan = SimpleNamespace(prompt="pedido", estimated_tokens=123)
     monkeypatch.setattr(rsi.implementation, "prepare", Mock(return_value=plan))
-    monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: 50.0))
+    now = 50.0
+    monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: now))
     send = Mock(return_value=Reply("sem patch", {}, {}))
     monkeypatch.setattr(rsi.implementation, "send", send)
     generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="gpt-6.3-astra",
-                                            effort="persistent", deadline=60.0)
-    generate("pedido")
-    send.assert_called_once_with("pedido", "codex", "gpt-6.3-astra", False, effort="persistent", deadline=60.0)
+                                            effort=effort, deadline=60.0)
+    for now in (50.0, 59.0):
+        generate("pedido")
+        send.assert_called_once_with("pedido", "codex", "gpt-6.3-astra", False, effort=effort, deadline=60.0)
+        send.reset_mock()
+    now = 60.0
+    with pytest.raises(ValueError, match="prazo"):
+        generate("pedido")
+    send.assert_not_called()
 
 
-def test_generator_does_not_send_if_preparation_consumes_deadline(monkeypatch, tmp_path):
+@pytest.mark.parametrize("effort", [None, "persistent"])
+def test_generator_does_not_send_if_preparation_consumes_deadline(monkeypatch, tmp_path, effort):
     now = [50.0]
     monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: now[0]))
 
@@ -432,18 +444,19 @@ def test_generator_does_not_send_if_preparation_consumes_deadline(monkeypatch, t
     send = Mock(side_effect=AssertionError("envio fora do prazo"))
     monkeypatch.setattr(rsi.implementation, "send", send)
     generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="gpt-6.3-astra",
-                                            effort="persistent", deadline=60.0)
+                                            effort=effort, deadline=60.0)
     with pytest.raises(ValueError, match="prazo"):
         generate("pedido")
     send.assert_not_called()
 
 
-def test_generator_does_not_prepare_if_deadline_already_expired(monkeypatch, tmp_path):
+@pytest.mark.parametrize("effort", [None, "persistent"])
+def test_generator_does_not_prepare_if_deadline_already_expired(monkeypatch, tmp_path, effort):
     monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: 60.0))
     prepare = Mock(side_effect=AssertionError("preparação fora do prazo"))
     monkeypatch.setattr(rsi.implementation, "prepare", prepare)
     generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="gpt-6.3-astra",
-                                            effort="persistent", deadline=60.0)
+                                            effort=effort, deadline=60.0)
     with pytest.raises(ValueError, match="prazo"):
         generate("pedido")
     prepare.assert_not_called()

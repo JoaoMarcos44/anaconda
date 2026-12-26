@@ -633,19 +633,21 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
                               effort: str | None = None, deadline: float | None = None):
     target_paths = tuple(target_paths)
     expected_targets = tuple(expected_targets) if expected_targets is not None else target_paths
-    if effort is not None and (not isinstance(deadline, (int, float)) or isinstance(deadline, bool)
-                               or not math.isfinite(deadline)):
+    if effort is not None and deadline is None:
         raise ValueError("Um esforço explícito exige prazo absoluto finito.")
+    if deadline is not None and (not isinstance(deadline, (int, float)) or isinstance(deadline, bool)
+                                 or not -float("inf") < deadline < float("inf")):
+        raise ValueError("O prazo absoluto do ciclo deve ser finito.")
 
     def generate(request: str) -> Proposal:
-        if effort is not None and deadline is not None and time.monotonic() >= deadline:
+        if deadline is not None and time.monotonic() >= deadline:
             raise ValueError("O prazo do ciclo esgotou antes do envio.")
         preparation = implementation.prepare(repo, scope, data_dir, request, target_paths=target_paths, kind=patch_kind.CHANGE)
         if expected_commit is not None and preparation.commit != expected_commit:
             raise ValueError("O commit mudou desde a estimativa. Repita o pedido.")
         if expected_targets and set(preparation.targets) != set(expected_targets):
             raise ValueError("Os alvos mudaram desde a estimativa. Repita o pedido.")
-        if effort is not None and deadline is not None:
+        if deadline is not None:
             if time.monotonic() >= deadline:
                 raise ValueError("O prazo do ciclo esgotou antes do envio.")
             reply = implementation.send(preparation.prompt, provider, model, blue, effort=effort, deadline=deadline)
@@ -815,18 +817,15 @@ def _cycle(args) -> int:
     if response.strip() != CONFIRMATION:
         say("Cancelled. Nothing was sent.")
         return 1
-    effort_options = {}
-    if args.effort is not None:
-        deadline = time.monotonic() + budget.timeout_s
-        if not math.isfinite(deadline):
-            raise ValueError("O prazo absoluto do ciclo deve ser finito.")
-        effort_options = {"effort": args.effort, "deadline": deadline}
+    deadline = time.monotonic() + budget.timeout_s
+    if not math.isfinite(deadline):
+        raise ValueError("O prazo absoluto do ciclo deve ser finito.")
     generate = implementation_generator(args.repo, scope, args.ledger_dir, provider=args.provider,
                                       model=model, blue=args.blue, usd_per_mtok=args.usd_per_mtok,
                                       max_output=args.max_output,
                                       target_paths=preparation.targets if target_paths else (),
                                       expected_commit=preparation.commit, expected_targets=preparation.targets,
-                                      **effort_options)
+                                      effort=args.effort, deadline=deadline)
     report = execute_cycle(args.repo, args.dev_set, generate_patch=generate, evaluate=evaluate_with_ab,
                                approve_patch=_approve_patch_cli, budget=budget,
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,

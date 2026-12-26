@@ -16,7 +16,8 @@ from .executables import select as select_executable, verified
 from .i18n import say
 from .processes import capture, interactive_process, temporary_workdir
 from .provenance import Reply, begin, finish, session
-from .review import MAX_REPLY_BYTES, TIMEOUT_SECONDS, ProviderError, input_bytes, submission_prompt, unique_object, validate_settings
+from .review import (MAX_REPLY_BYTES, TIMEOUT_SECONDS, ProviderError, input_bytes, request_limits,
+                     submission_prompt, unique_object, validate_settings)
 from .review import INSTRUCTIONS as INSTRUCTIONS, SCHEMA as SCHEMA
 
 
@@ -222,15 +223,9 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
     if effort is not None:
         from .codex_models import _catalog, validate_effort
         validate_effort("codex", model, effort)
-    if deadline is not None and (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
-                                 or not -float("inf") < deadline < float("inf")):
-        raise ValueError("O prazo deve ser um instante monotônico finito.")
-    data = input_bytes(prompt)
     timeout: float = 24 * 60 * 60 if effort == "persistent" else TIMEOUT_SECONDS
-    if deadline is None or deadline >= started + timeout:
-        deadline = started + timeout
-    else:
-        timeout = max(0, deadline - started)
+    deadline, timeout = request_limits(started, timeout, deadline)
+    data = input_bytes(prompt)
     options = ["--ask-for-approval", "never", "exec", *_CHATGPT_CONFIG,
                "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
                "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent_v2",

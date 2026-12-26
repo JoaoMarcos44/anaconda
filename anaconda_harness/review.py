@@ -92,6 +92,16 @@ def validate_settings(provider: str, model: str, blue: bool, skill: str | None) 
         raise ValueError("Unknown review focus. Use /skill to see available names and examples.")
 
 
+def request_limits(started: float, timeout: float, deadline: float | None) -> tuple[float, float]:
+    """Return a monotonic deadline and the effective timeout recorded for one client call."""
+    if deadline is not None and (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
+                                 or not -float("inf") < deadline < float("inf")):
+        raise ValueError("O prazo deve ser um instante monotônico finito.")
+    if deadline is None or deadline >= started + timeout:
+        return started + timeout, timeout
+    return deadline, max(0, deadline - started)
+
+
 def input_bytes(prompt: str) -> bytes:
     """Apply the same UTF-8 stdin ceiling before either native client can start."""
     if not isinstance(prompt, str) or not prompt or len(prompt) > MAX_INPUT_BYTES:

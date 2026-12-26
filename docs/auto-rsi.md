@@ -60,7 +60,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
 | `--max-tokens N` | `200000` | Teto de tokens somados de todos os ciclos. |
 | `--max-cost USD` ou `--max-custo USD` | `5.0` | Teto de custo estimado em dólares. |
-| `--deadline S` ou `--prazo S` | `7200` | Prazo total em segundos. |
+| `--deadline S` ou `--prazo S` | `7200` | Prazo total em segundos a partir da confirmação. Os pedidos ao Codex e ao Claude Code usam o menor entre o tempo restante e o limite do cliente, inclusive sem `--effort`. |
 | `--usd-per-mtok USD` ou `--usd-por-mtok USD` | estimativa conservadora de `rsi.py` | Preço por milhão de tokens usado na estimativa de custo. |
 | `--max-output N` ou `--max-saida N` | `32000` (`MAX_OUTPUT_TOKENS`) | Saída máxima prevista por ciclo, usada só na reserva de orçamento. Valor menor que 1 termina com código 2 e nada é enviado. |
 | `--provider` | `claude-code` | Provedor do patch: `claude-code` ou `codex`. |

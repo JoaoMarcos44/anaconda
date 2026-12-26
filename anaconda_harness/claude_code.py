@@ -15,7 +15,8 @@ from .circuit_breaker import CircuitBreaker
 from .provenance import Reply, begin, finish, session
 from .privacy import display_path
 from .processes import capture as _capture, temporary_workdir
-from .review import MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, input_bytes, render_prompt, submission_prompt, unique_object, validate_settings
+from .review import (MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, input_bytes, render_prompt,
+                     request_limits, submission_prompt, unique_object, validate_settings)
 
 
 MAX_STREAM_BYTES = 2 * 1024 * 1024
@@ -405,20 +406,23 @@ def _exit_error(code: int, output: str) -> ProviderError:
     return crashed("Claude Code", code) or ProviderError("provider_error", f"Claude Code terminou com código {code} ou com entrada interrompida.")
 
 
-def complete(prompt: str, model: str, *, authorized: bool = False, retries: int = 0) -> Reply:
+def complete(prompt: str, model: str, *, authorized: bool = False, retries: int = 0,
+             deadline: float | None = None) -> Reply:
     if authorized is not True:
         raise ValueError("Autorize explicitamente o envio ao Claude Code.")
     validate_settings("claude-code", model, False, None)
-    data = input_bytes(prompt)
     started = time.monotonic()
-    deadline = started + TIMEOUT_SECONDS
+    deadline, timeout = request_limits(started, TIMEOUT_SECONDS, deadline)
+    data = input_bytes(prompt)
     settings = _settings(retries)
     reply = Reply(execution=begin("claude-code-cli", model, {"protocol": "claude-print-text-v1", "model": model,
-                                 "settings": json.loads(settings), "auth_preference": auth_preference(), "observe_hook_events": True, "tools": [], "max_turns": 1, "timeout": TIMEOUT_SECONDS}))
+                                 "settings": json.loads(settings), "auth_preference": auth_preference(), "observe_hook_events": True, "tools": [], "max_turns": 1, "timeout": timeout}))
     reply.execution["prompt_sha256"] = hashlib.sha256(data).hexdigest()
     reply.execution["isolation_env"] = sorted(_ISOLATION_ENV)
     reply.execution["provider_calls"] = 0
     try:
+        if time.monotonic() >= deadline:
+            raise ProviderError("timeout", "Claude Code excedeu o limite de execução.")
         argv, digest = verified_binary()
         reply.execution["binary_sha256"] = digest
         with temporary_workdir(prefix="anaconda-claude-") as cwd:

@@ -95,7 +95,7 @@ class Codex(Provider):
 
 
 class ClaudeCode(Provider):
-    """This client has no reply schema and no caller deadline. The caller checks the text, and its own limit applies."""
+    """The caller checks the text because this client has no reply schema."""
     name, label, needs_consent, reports_model = "claude-code", "Claude Code", True, True
 
     def installed_path(self):
@@ -117,7 +117,8 @@ class ClaudeCode(Provider):
 
     def _complete(self, prompt, model, *, authorized, blue, effort, deadline, schema):
         self._refuse(blue, effort)
-        return claude_code.complete(prompt, model, authorized=authorized, retries=claude_code.CHAT_RETRIES)
+        options = {} if deadline is None else {"deadline": deadline}
+        return claude_code.complete(prompt, model, authorized=authorized, retries=claude_code.CHAT_RETRIES, **options)
 
     def _audit(self, files, model, *, authorized, blue, **focus):
         self._refuse(blue)

@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -217,6 +218,45 @@ def test_expired_deadline_never_starts_a_process(monkeypatch, tmp_path):
         cc._capture(["unused"], tmp_path, b"", lambda stream: None, 0)
     assert ex.value.kind == "timeout"
     forbidden.assert_not_called()
+
+
+@pytest.mark.parametrize("duration", [45, 86400])
+def test_request_deadline_also_bounds_the_local_client(native, monkeypatch, duration):
+    native("chat")
+    deadlines = []
+    capture = cc._capture
+
+    def observe(args, cwd, data, reader, deadline, **kwargs):
+        deadlines.append(deadline)
+        return capture(args, cwd, data, reader, deadline, **kwargs)
+
+    monkeypatch.setattr(cc, "_capture", observe)
+    start = time.monotonic()
+    limit = start + duration
+    providers.get("claude-code").complete("question", MODEL, authorized=True, deadline=limit)
+    version, login, request = deadlines
+    assert login <= version == request <= limit
+    if duration < cc.TIMEOUT_SECONDS:
+        assert request == limit
+    else:
+        assert start + cc.TIMEOUT_SECONDS <= request <= time.monotonic() + cc.TIMEOUT_SECONDS
+
+
+def test_expired_request_is_refused_before_checking_the_client(monkeypatch):
+    monkeypatch.setattr(cc, "verified_binary", Mock(side_effect=AssertionError("unexpected client")))
+    with pytest.raises(ProviderError) as caught:
+        providers.get("claude-code").complete("question", MODEL, authorized=True, deadline=0)
+    assert caught.value.kind == "timeout"
+    assert caught.value.execution["provider_calls"] == 0
+    cc.verified_binary.assert_not_called()
+
+
+@pytest.mark.parametrize("deadline", [True, float("nan"), float("inf"), -float("inf"), "60"])
+def test_an_invalid_deadline_never_starts_a_client(monkeypatch, deadline):
+    monkeypatch.setattr(cc, "verified_binary", Mock(side_effect=AssertionError("unexpected client")))
+    with pytest.raises(ValueError, match="prazo"):
+        providers.get("claude-code").complete("question", MODEL, authorized=True, deadline=deadline)
+    cc.verified_binary.assert_not_called()
 
 
 def test_prompt_and_tui_require_consent_even_for_pasted_text(native, capsys, monkeypatch, tmp_path):
