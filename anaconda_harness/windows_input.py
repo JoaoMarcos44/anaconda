@@ -14,6 +14,7 @@ from .display import whole_characters
 
 _GAP_MS = 25
 _LONGEST_SECONDS = 10.0
+_BATCH_KEYS = 32  # Keep short bursts of typing as keystrokes, even on a busy console.
 _BREAKS = (Keys.ControlM, Keys.ControlJ)
 
 
@@ -59,6 +60,14 @@ class PasteReader:
             elif self._clock() - last > _GAP_MS / 1000:
                 break  # only the release of the keys, or the mouse
         breaks, text = any(key.key in _BREAKS for key in keys), any(map(_is_text, keys))
+        if not breaks and len(keys) >= _BATCH_KEYS and all(map(_is_text, keys)):
+            # Scanning every prefix of a long one-line paste makes the privacy check quadratic.
+            # Do not arm the multiline grace period: a separate Enter still submits the line.
+            try:
+                line = whole_characters("".join(key.data for key in keys), strict=True)
+            except UnicodeDecodeError:
+                return keys  # A split pair can still be completed by the next read.
+            return [KeyPress(Keys.BracketedPaste, line)]
         if not breaks or not text and not after_paste:
             return keys
         self._last_paste = self._clock()

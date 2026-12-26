@@ -89,6 +89,30 @@ def test_random_parts_never_send_half_of_the_text():
         assert "\r" not in [key for key in found if isinstance(key, str)], text
 
 
+@pytest.mark.parametrize("size", [128, 1024, 4096, 16_384])
+def test_single_line_paste_reaches_the_privacy_check_as_one_edit(size):
+    text = "A" * (size - 1) + ' senha="illustration"'
+    chunks = [(1, text[i:i + 1024]) for i in range(0, len(text), 1024)]
+    assert Console(*chunks, (120, "\n")).run() == [paste(text), "\r"]
+
+
+def test_a_text_batch_does_not_consume_control_keys_or_shortcuts():
+    assert Console((0, "hi"), (160, "\n")).run() == ["h", "i", "\r"]
+    text = "x" * 96
+    for key in (KeyPress(Keys.ControlI, "\t"), KeyPress(Keys.ControlC, "\x03"),
+                KeyPress(Keys.ControlX, "\x18"), KeyPress(Keys.Up, "\x1b[A")):
+        assert Console((0, [*keys_of(text), key, *keys_of("abc")])).run() == [*text, key.data, "a", "b", "c"]
+
+
+def test_a_long_line_can_end_between_the_two_halves_of_a_character():
+    text = "z" * 100
+    first, last = KeyPress("\ud835", "\ud835"), KeyPress("\udde6", "\udde6")
+    assert Console((0, [*keys_of(text), first]), (1, [last, *keys_of("enha")])).run() == [paste(text + "𝗦enha")]
+    # After a gap the other half may arrive on its own. Keep both until the editor can join them.
+    actual = Console((0, [*keys_of(text), first]), (120, [last, *keys_of("enha")])).run()
+    assert "".join(actual) == text + "\ud835\udde6enha"
+
+
 def test_the_keys_that_are_not_text_keep_their_place():
     control_c = KeyPress(Keys.ControlC, "\x03")
     assert Console((0, [*keys_of("a\nb"), control_c, *keys_of("c")])).run() == [paste("a\nb"), "\x03", paste("c")]
