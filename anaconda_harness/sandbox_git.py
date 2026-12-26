@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import math
 import os
 import subprocess
 import sys
+import time
 
 if __name__ != "__main__":  # Keep the supervisor independent of the checkout and site-packages.
     from contextlib import contextmanager
     from contextvars import ContextVar
     from dataclasses import dataclass, replace
-    import json
     import locale
     from pathlib import Path
     import re
@@ -19,7 +20,6 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
     import shutil
     import tempfile
     from threading import Thread
-    import time
     from typing import Iterator, Mapping
     import warnings
 
@@ -73,9 +73,77 @@ def _limit_tasks_and_files() -> None:
     import resource
     for kind, value in ((resource.RLIMIT_NPROC, _user_tasks() + SANDBOX_EXTRA_TASKS),
                         (resource.RLIMIT_FSIZE, SANDBOX_FILE_LIMIT)):
-        hard = resource.getrlimit(kind)[1]
-        cap = value if hard == resource.RLIM_INFINITY else min(value, hard)
+        cap = min(n for n in (value, *resource.getrlimit(kind)) if n != resource.RLIM_INFINITY)
         resource.setrlimit(kind, (cap, cap))
+
+
+def _limit_guest(process, info, deadline: float) -> None:
+    """Lower the limit inside the new user namespace, before Bubblewrap starts the workload."""
+    import resource
+    from select import POLLIN, poll
+
+    ready = poll()
+    ready.register(info, POLLIN)
+    data = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not ready.poll(math.ceil(remaining * 1000)):
+            raise subprocess.TimeoutExpired(process.args, 0)
+        block = info.read(4096)
+        if not block:
+            break
+        data.extend(block)
+        if len(data) > 8192:
+            raise ValueError("invalid Bubblewrap setup status")
+        if data.rstrip().endswith(b"}"):
+            break
+    pid = json.loads(data)["child-pid"]
+    if type(pid) is not int or pid <= 1:
+        raise ValueError("invalid Bubblewrap child")
+    with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as details:
+        parent = next((row.split()[1] for row in details if row.startswith("PPid:")), None)
+    if parent != str(process.pid) or process.poll() is not None:
+        raise ValueError("unconfirmed Bubblewrap child")
+    # PID 1 reaps children. Its own slot does not belong to the reviewed command.
+    limits = resource.prlimit(pid, resource.RLIMIT_NPROC)
+    cap = min(n for n in (*limits, SANDBOX_EXTRA_TASKS + 1) if n != resource.RLIM_INFINITY)
+    resource.prlimit(pid, resource.RLIMIT_NPROC, (cap, cap))
+
+
+def _run_bubblewrap(timeout_s: float, argv: list[str]) -> int:
+    from contextlib import ExitStack
+
+    def pipe(stack):
+        read, write = os.pipe()
+        return (stack.enter_context(os.fdopen(read, "rb", buffering=0)),
+                stack.enter_context(os.fdopen(write, "wb", buffering=0)))
+
+    with open("status.jsonl", "xb") as status, ExitStack() as stack:
+        info, report = pipe(stack)
+        gate, release = pipe(stack)
+        keep = status.fileno(), report.fileno(), gate.fileno()
+        command = [argv[0], "--json-status-fd", str(keep[0]), "--info-fd", str(keep[1]),
+                   "--block-fd", str(keep[2]), *argv[1:]]
+        with subprocess.Popen(command, pass_fds=keep) as process:
+            deadline = time.monotonic() + timeout_s
+            try:
+                report.close()
+                gate.close()
+                _limit_guest(process, info, deadline)
+                if time.monotonic() >= deadline:
+                    return 124
+                if release.write(b"1") != 1:
+                    return 1
+                _wait(process, max(0, deadline - time.monotonic()))
+                return 0
+            except subprocess.TimeoutExpired:
+                return 124
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                return 1
+            finally:
+                # On setup failure stop the launcher before closing the gate.
+                if process.poll() is None:
+                    process.kill()
 
 
 def _supervise_linux(timeout_s: float, argv: list[str]) -> int:
@@ -89,21 +157,13 @@ def _supervise_linux(timeout_s: float, argv: list[str]) -> int:
     resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     _limit_tasks_and_files()
-    with open("status.jsonl", "xb") as status:
-        fd = status.fileno()
-        with subprocess.Popen([argv[0], "--json-status-fd", str(fd), *argv[1:]], pass_fds=(fd,)) as process:
-            try:
-                _wait(process, timeout_s)
-                timed_out = False
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                process.kill()
+    result = _run_bubblewrap(timeout_s, argv)
     # Bubblewrap may leave its namespace reaper to us after the payload exits.
     while True:
         try:
             os.waitpid(-1, 0)
         except ChildProcessError:
-            return 124 if timed_out else 0
+            return result
 
 
 if __name__ == "__main__":

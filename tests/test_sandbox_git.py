@@ -665,8 +665,62 @@ def test_reviewed_run_has_task_file_and_shared_memory_limits(tmp_path):
         "print(json.dumps([r.getrlimit(r.RLIMIT_NPROC), r.getrlimit(r.RLIMIT_FSIZE), shm.f_blocks * shm.f_frsize]))\n"))
     tasks, files, shared = json.loads(output)
     assert tasks[0] == tasks[1] and 0 < tasks[0] - sandbox_git.SANDBOX_EXTRA_TASKS < 100_000
+    # The guest has its own PID 1. Work on the host cannot enlarge its quota.
+    assert tasks[1] <= sandbox_git.SANDBOX_EXTRA_TASKS + 1
     assert files == [sandbox_git.SANDBOX_FILE_LIMIT] * 2
     assert shared <= 512 * 2**20
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux resource limits")
+def test_supervisor_cannot_expand_a_preexisting_soft_limit(monkeypatch):
+    import resource
+
+    caps = {}
+    monkeypatch.setattr(sandbox_git, "_user_tasks", lambda: 150)
+    monkeypatch.setattr(resource, "getrlimit", lambda kind: (64, 128))
+    monkeypatch.setattr(resource, "setrlimit", lambda kind, pair: caps.update({kind: pair}))
+    sandbox_git._limit_tasks_and_files()
+    assert caps == {resource.RLIMIT_NPROC: (64, 64), resource.RLIMIT_FSIZE: (64, 64)}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process accounting")
+@pytest.mark.parametrize("limits", [(12, 16), (64, 64), (-1, -1)])
+def test_guest_gate_preserves_stricter_limits(monkeypatch, limits):
+    import resource
+    from types import SimpleNamespace
+
+    applied = []
+
+    def change(pid, name, new=None):
+        assert name == resource.RLIMIT_NPROC and pid == os.getpid()
+        if new is not None:
+            applied.append(new)
+        return limits
+
+    monkeypatch.setattr(resource, "prlimit", change)
+    read, write = os.pipe()
+    with os.fdopen(read, "rb", buffering=0) as info, os.fdopen(write, "wb", buffering=0) as sender:
+        sender.write(json.dumps({"child-pid": os.getpid()}).encode())
+        process = SimpleNamespace(pid=os.getppid(), poll=lambda: None)
+        sandbox_git._limit_guest(process, info, time.monotonic() + 3)
+    cap = limits[0] if limits[0] > 0 else 1 + sandbox_git.SANDBOX_EXTRA_TASKS
+    assert applied == [(cap, cap)]
+
+
+@_LINUX
+def test_unconfirmed_guest_cannot_start_the_command(tmp_path, monkeypatch):
+    work = tmp_path / "candidate"
+    work.mkdir()
+    command = [sys.executable, "-c", "from pathlib import Path; Path('started').touch()"]
+    monkeypatch.chdir(tmp_path)
+
+    def unavailable(process, info, deadline):
+        assert info.read(4096)
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(sandbox_git, "_limit_guest", unavailable)
+    assert sandbox_git._run_bubblewrap(15, sandbox_git._linux_command(command, work, None)) == 1
+    assert not (work / "started").exists()
 
 
 @_LINUX
