@@ -475,6 +475,23 @@ print(json.dumps({
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
+def test_reviewed_runtime_follows_a_version_alias_without_mounting_its_parent(tmp_path, monkeypatch):
+    # uv's venv points at cpython-3.14/bin/python while base_prefix names cpython-3.14.10.
+    work, runtimes = tmp_path / "work", tmp_path / "installed versions"
+    work.mkdir()
+    runtimes.mkdir()
+    alias = runtimes / "current"
+    alias.symlink_to(sys.base_prefix, target_is_directory=True)
+    executable = alias / "bin" / Path(sys._base_executable).name
+    private = runtimes / "other"
+    private.write_text("kept outside")
+    monkeypatch.setattr(sys, "_base_executable", str(executable))
+    script = "import pathlib, sys; print('ready', pathlib.Path(sys.argv[1]).exists())"
+    result = sandbox_git.execute_reviewed([str(executable), "-c", script, str(private)], work, 15)
+    assert result.code == 0 and result.output.strip() == "ready False"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
 @pytest.mark.parametrize("program", ["/usr/bin/false", "/usr/bin/true", "/missing/bwrap"])
 def test_reviewed_setup_failure_cannot_run_or_count_as_red(tmp_path, monkeypatch, program):
     from anaconda_harness import implementation

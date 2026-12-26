@@ -378,6 +378,12 @@ def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path
     for source in sorted(runtime):
         if Path(source).exists():
             args.extend(("--ro-bind", source, source))
+    # Some virtual environments point through an alias of the base installation (e.g. uv's minor version).
+    # Recreate only that link inside the new root. Its parent and other installations stay outside.
+    alias = Path(getattr(sys, "_base_executable", None) or sys.executable).parent.parent
+    base = Path(sys.base_prefix)
+    if alias.is_absolute() and alias != base and alias.is_symlink() and alias.resolve() == base:
+        args.extend(("--symlink", sys.base_prefix, str(alias)))
     args.extend(("--bind", str(cwd.resolve(strict=True)), "/work", "--chdir", "/work"))
     if evaluation is not None:
         evaluator, dataset, output = evaluation
