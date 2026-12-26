@@ -2,6 +2,7 @@
 
 import ctypes
 from ctypes import wintypes
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -216,7 +217,8 @@ def test_claude_response_survives_transient_cwd_holder(tmp_path, monkeypatch):
     monkeypatch.setattr(claude_code, "_capture", capture)
     try:
         reply = claude_code.complete("synthetic request", "test-model", authorized=True)
-        assert reply.text == "synthetic response" and len(reply.execution["response_sha256"]) == 64
+        assert reply.text == "synthetic response" and reply.execution["provider_calls"] == 1
+        assert reply.execution["response_sha256"] == hashlib.sha256(b"synthetic response").hexdigest()
         assert reply.execution["hook_events"] == {"hook_started": 1, "hook_response": 1}
         assert not Path(directory).exists()
     finally:
@@ -252,7 +254,7 @@ def test_claude_persistent_holder_preserves_the_reply_and_defers_only_cleanup(tm
     try:
         reply = claude_code.complete("synthetic request", "test-model", authorized=True)
         assert reply.text == "synthetic response" and reply.execution["provider_calls"] == 1
-        assert len(reply.execution["response_sha256"]) == 64
+        assert reply.execution["response_sha256"] == hashlib.sha256(b"synthetic response").hexdigest()
         assert holder.poll() is None and Path(directory).exists()
         ((cleanup, path), options), = deferred_cleanup
         assert path == directory

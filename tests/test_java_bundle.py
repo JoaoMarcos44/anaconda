@@ -151,25 +151,35 @@ def test_java_runtime_without_historical_symbols_falls_back_to_the_packaged_pars
     calls = []
 
     def capture(argv, work, payload, read, _deadline, **options):
-        assert argv[0] == str(java)
+        assert argv[:START] == [str(java), *java_context._JVM]
+        if not calls:
+            classes = str(Path(work) / "classes")
+            parser = Path(work) / "JavaScope.java"
+            assert parser.read_bytes() == java_context._PARSER.read_bytes() and payload == b""
+            assert argv[START:] == [
+                "--module", "jdk.compiler/com.sun.tools.javac.Main", "-source", "17", "-target", "17",
+                "-Xlint:-options", "-encoding", "UTF-8", "-proc:none", "-implicit:none",
+                "-classpath", classes, "-d", classes, str(parser),
+            ]
         calls.append(argv[START:])
         return read(BytesIO(b""))
 
     monkeypatch.setattr(java_context, "capture", capture)
     sources = {"Sample.java": "class Sample { int sum() { return 1; } }"}
     repo = tmp_path / "repo"
-    java_context.find_methods(sources, {"sum"}, repo, require_bundle=True)
-    java_context.find_closures([(sources["Sample.java"], "sum")], repo, require_bundle=True)
+    assert java_context.find_methods(sources, {"sum"}, repo, require_bundle=True) is None
+    closures = java_context.find_closures([(sources["Sample.java"], "sum")], repo, require_bundle=True)
+    assert closures == [java_context.ClosureResult()]
     assert calls == []
 
     java_context.find_methods(sources, {"sum"}, repo)
     java_context.find_closures([(sources["Sample.java"], "sum")], repo)
-    assert calls[0][:2] == ["--module", "jdk.compiler/com.sun.tools.javac.Main"]
-    assert calls[1][0] == str(java_context._PARSER)
-    assert calls[2] == [str(java_context._PARSER), "--closure-deps"]
+    assert len(calls) == 3
+    method = [str(java_context._PARSER), "+", "c3Vt"]
+    assert calls[1:] == [method, [str(java_context._PARSER), "--closure-deps"]]
     (library / "ct.sym").touch()
     java_context.find_methods(sources, {"sum"}, repo)
-    assert calls[3][:3] == ["--source", "17", str(java_context._PARSER)]
+    assert calls[3:] == [["--source", "17", *method]]
 
 
 SOURCE = "package demo;\nclass Exemplo {\n    int a() { return b(); }\n    int b() { return 1; }\n}\n"

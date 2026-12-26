@@ -464,16 +464,19 @@ def test_real_cycle_passes_effort_and_one_deadline_only_after_acceptance(plannin
     if effort:
         args += ["--effort", effort]
     assert rsi.main_cli(args) == 0
+    generator.assert_called_once()
+    rsi.execute_cycle.assert_called_once()
     kwargs = generator.call_args.kwargs
-    assert kwargs["deadline"] == 145.0
+    cycle = rsi.execute_cycle.call_args.kwargs
+    assert cycle["generate_patch"] is generator.return_value
+    assert kwargs["deadline"] == cycle["deadline"] == 145.0
+    assert kwargs["effort"] == effort
     clock.assert_called_once_with()
     assert events == ["aceite", "relógio"]
     if effort:
         validate.assert_called_once_with(provider, model, effort)
-        assert kwargs["effort"] == effort
     else:
         validate.assert_not_called()
-        assert kwargs.get("effort") is None
 
 
 @pytest.mark.parametrize("effort", [None, "persistent"])
