@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import time
+import unicodedata
 from collections import Counter
 from itertools import groupby
 from operator import itemgetter
@@ -72,7 +73,7 @@ def find(index, terms, tokens, *, skip=frozenset(), usable=lambda path: True) ->
 
 def _scores(lines, terms, tokens, pattern):
     """{line index: how many of the terms it has}, looking only at the lines that write one."""
-    folded = "\n".join(lines).casefold()
+    folded = unicodedata.normalize("NFC", "\n".join(lines)).casefold()
     scores, line, counted, position = {}, 0, 0, 0
     previous, score = None, 0
     while match := pattern.search(folded, position):

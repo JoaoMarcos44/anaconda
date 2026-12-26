@@ -33,16 +33,30 @@ MAX_RELATIONS = 2_048
 MAX_RELATIONS_PER_RESULT = 16
 
 _WORDS = re.compile(r"[^\W_]+(?:_[^\W_]+)*", re.UNICODE)
-_PART_BOUNDARY = re.compile(r"_|(?<=[a-z0-9])(?=[A-Z])")
 _IDENTIFIER = re.compile(r"\w+")
+
+
+def _components(word: str):
+    """Parts of a compound name, including case transitions next to accented letters."""
+    start = 0
+    for i, char in enumerate(word):
+        if char == "_":
+            yield start, i
+            start = i + 1
+        elif i and char.isupper() and (word[i - 1].islower() or word[i - 1].isdecimal()):
+            yield start, i
+            start = i
+    if start:
+        yield start, len(word)
 
 
 def _tokens(text: str) -> set[str]:
     result = set()
-    for match in _WORDS.finditer(text):
+    for match in _WORDS.finditer(unicodedata.normalize("NFC", text)):
         word = match.group()
         result.add(word.casefold())
-        result.update(part.casefold() for part in _PART_BOUNDARY.split(word) if part)
+        for start, end in _components(word):
+            result.add(word[start:end].casefold())
     return result
 
 
@@ -52,20 +66,33 @@ def _first_span(line: str, terms: set[str]) -> tuple[int, int] | None:
         word = match.group()
         if word.casefold() in terms:
             return match.span()
-        start = 0
-        for boundary in _PART_BOUNDARY.finditer(word):
-            if word[start:boundary.start()].casefold() in terms:
-                return match.start() + start, match.start() + boundary.start()
-            start = boundary.end()
-        if word[start:].casefold() in terms:
-            return match.start() + start, match.end()
+        for start, end in _components(word):
+            if word[start:end].casefold() in terms:
+                return match.start() + start, match.start() + end
     return None
 
 
-def _snippet_offset(line: str, terms: set[str], exact: tuple[int, int] | None) -> int:
+def _source_span(line: str, normalized: str, span: tuple[int, int]) -> tuple[int, int]:
+    """Map NFC columns back to the source, which can mix composed and decomposed letters."""
+    start, end = (len(unicodedata.normalize("NFD", normalized[:n])) for n in span)
+    units = left = right = 0
+    while units < end:
+        if units <= start:
+            left = right
+        units += len(unicodedata.normalize("NFD", line[right]))
+        right += 1
+    return left, right
+
+
+def _snippet_offset(line: str, terms: set[str], exact: tuple[int, int] | None, call: tuple[int, int] | None) -> int:
     if len(line) <= MAX_SNIPPET_CHARS:
         return 0
-    span = exact or _first_span(line, terms)
+    span = call  # AST columns already refer to the original source.
+    if span is None:
+        normalized = unicodedata.normalize("NFC", line)
+        span = exact or _first_span(normalized, terms)
+        if span and normalized != line:
+            span = _source_span(line, normalized, span)
     if span is None:
         return 0  # A path or relation alone matched.
     start, end = span
@@ -481,6 +508,7 @@ def _name_match(text, word, typed, compound):
     """Exact span, declaration and compound hit depend on the spelling alone."""
     if not text:
         return None, False, False
+    text = unicodedata.normalize("NFC", text)
     matches = _IDENTIFIER.finditer(text)
     if word:
         for match in matches:
@@ -542,6 +570,12 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
     if method := _METHOD_CALLERS.fullmatch(query):
         return _method_callers(index, *method.groups(), path_limit, privacy_path)
     direction, query, prefix, requested_path = search_selector(query.strip())
+    if not direction:
+        query = unicodedata.normalize("NFC", query)
+        words = query.split()
+        # Repeating one name still asks for that name and its direct callees.
+        if len(words) > 1 and len({word.casefold() for word in words}) == 1:
+            query = words[0]
     if requested_path is not None:
         if direction == "imports":
             valid_type = supports_imports(requested_path)
@@ -710,7 +744,7 @@ def search_index(index: snapshot.Inventory, query: str, *, cache: LookupCache | 
         relations = _ordered(value["relations"], value.get("named"))[:MAX_RELATIONS_PER_RESULT]
         omitted_relations -= len(relations)
         source_line = lines_by_path[path][line - 1]
-        offset = _snippet_offset(source_line, terms, exact or _call_span(source_line, value.get("span")))
+        offset = _snippet_offset(source_line, terms, exact, _call_span(source_line, value.get("span")))
         returned.append({
             "path": path, "oid": _entry(index, path).oid, "start_line": line, "end_line": line,
             **({"declaration_kinds": sorted(set(locations[path, line]))} if direction == "defs" else {}),

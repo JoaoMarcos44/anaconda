@@ -626,7 +626,7 @@ def _by_path(hits) -> list:
 def _search_location(hit: dict) -> str:
     location = f"{_path_label(hit['path'])}:{hit['start_line']}"
     if hit.get("snippet_truncated"):
-        location += f"  (excerpt, col. {hit['snippet_start_column']})"
+        location += tr(f"  (excerpt, col. {hit['snippet_start_column']})")
     return location
 
 
