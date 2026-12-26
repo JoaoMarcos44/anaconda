@@ -562,8 +562,8 @@ def display_path(path: str) -> str:
     if path_token(path):
         return "[caminho oculto]"
     if not _PLAIN_NAME.fullmatch(path):
-        from .prompt_privacy import sensitive
-        if sensitive(path):
+        from .prompt_privacy import sensitive_path
+        if sensitive_path(path):
             return "[caminho oculto]"
     return path
 
