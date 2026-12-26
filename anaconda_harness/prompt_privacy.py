@@ -170,6 +170,9 @@ def _private_arguments(text: str, entry: bool) -> bool:
     return False
 
 
+# Skip an introduction only when it would break a quoted cell. Keep shell commands
+# like echo "$TOKEN" | ... intact for _command_cell.
+_TABLE_INTRO = re.compile(r'^[^"\r\n,;|\t]++(?<=[ :=])(?="[^"\r\n,;|\t]*+(?:[\r\n,;|\t]|""))')
 _COLUMN = re.compile(r"[\w$][\w$ .-]{0,127}(?:\([^()\r\n]{1,64}\))?")
 _COLUMN_INDEX = re.compile(r"\[\d{0,8}\]\Z")
 _NAMED_COLUMN = re.compile(fields.NAMED_FIELD, re.I)
@@ -194,8 +197,8 @@ def _column_name(cell: str) -> str:
     if cell.startswith("/") and cell.partition(" ")[0][1:].isalpha():
         cell = cell.partition(" ")[2].lstrip()
     name = cell.strip("\"'\x60").removesuffix("*").rstrip()
-    name = _COLUMN_INDEX.sub("", name)
-    return " ".join(name.split()) if _COLUMN.fullmatch(name) else ""
+    name = " ".join(_COLUMN_INDEX.sub("", name).split())
+    return name if _COLUMN.fullmatch(name) else ""
 
 
 def _sensitive_column(name: str) -> bool:
@@ -227,15 +230,22 @@ def _caption(name: str) -> bool:
 def _mask_headings(lines, sep, header, row) -> bool:
     # A second caption beside "password" looks like a value. Only relax that check
     # when every sensitive column has a complete mask underneath it.
-    number, width, labels = header
+    start, stop, width, labels = header
     if len(row) != width or not all(commands.HIDDEN.fullmatch(row[i].strip()) for i in labels):
         return False
-    parts = lines[number].split(sep)
+    parts = "".join(lines[start:stop]).split(sep)
     if len(parts) != width:
         return False
     for i in labels:
         parts[i] = MASK
-    lines[number] = sep.join(parts).rstrip("\r\n") + "\n"
+    if 0 in labels and (intro := _TABLE_INTRO.match(lines[start])):
+        parts[0] = intro[0] + MASK
+    # csv.reader still uses this list. Preserve each physical line and its ending
+    # even when a caption collapses to a single mask in the inspection copy.
+    masked = iter(sep.join(parts).splitlines())
+    for number in range(start, stop):
+        line = lines[number]
+        lines[number] = next(masked, "") + line[len(line.rstrip("\r\n")):]
     return True
 
 
@@ -254,11 +264,25 @@ def _command_cell(row, sep: str) -> bool:
     return False
 
 
-def _table_exposed(lines, sep, rows) -> bool:
+def _table_exposed(lines, sep, inspect_cells: bool) -> bool:
+    import csv
+
+    next_line = 0
+
+    def records():
+        # csv.reader can consume several physical lines for one record. A prefix
+        # belongs to the introduction only on its first line, never inside a cell.
+        for number, line in enumerate(lines):
+            if number == next_line and (intro := _TABLE_INTRO.match(line)):
+                line = line[intro.end():]
+            yield line
+
+    rows = csv.reader(records(), delimiter=sep, skipinitialspace=True)
     columns, pipe_columns = set(), set()
     header = None
     pair = divider = markdown = False
     for row in rows:
+        start, next_line = next_line, rows.line_num
         if len(row) < 2:
             markdown = False
         if not row:
@@ -274,6 +298,12 @@ def _table_exposed(lines, sep, rows) -> bool:
         # before the header should not move a password column out of the data rows.
         end = len(row) - int(not row[-1].strip())
         for i, cell in enumerate(row):
+            # A quoted cell may contain a log with doubled quotes, or another table.
+            # Inspect the decoded contents once, without recursively expanding nested records.
+            if inspect_cells and len(row) >= 2 and ('"' in cell or "\n" in cell or "\r" in cell):
+                if (_private_arguments(cell, False) or _identifiable(cell, operator=True)
+                        or _contains_value(cell, inspect_cells=False)):
+                    return True
             labelled = i in columns or end >= 2 and i - end in pipe_columns
             if labelled and cell.strip() and not commands.HIDDEN.fullmatch(cell.strip()):
                 return True
@@ -282,7 +312,7 @@ def _table_exposed(lines, sep, rows) -> bool:
         if pair:
             return True
         header, divider = None, False
-        if len(row) < 2 or sep != "\t" and _STATEMENT.match(lines[rows.line_num - 1]):
+        if len(row) < 2 or sep != "\t" and _STATEMENT.match(lines[start]):
             continue
         names = [_column_name(cell) for cell in row]
         labels = {i for i, name in enumerate(names) if _sensitive_column(name)}
@@ -302,12 +332,16 @@ def _table_exposed(lines, sep, rows) -> bool:
         if sep == "\t":
             pair = any(i + 1 < len(row) and row[i + 1].strip() and not commands.HIDDEN.fullmatch(row[i + 1].strip())
                        for i in labels)
+            # A public first heading can follow an introduction ("Compare host").
+            # Keep its text intact, and still require exact captions after any sensitive field.
+            if pair and 0 not in labels and not _caption(names[0]):
+                names[0] = _column_name(row[0].strip().rpartition(" ")[2])
         # Markdown's optional outer pipes are not captions. Preserve their indices
         # for matching the data row, but require actual labels between them.
         first = int(sep == "|" and not row[0].strip())
         last = end if sep == "|" else len(row)
         if last - first >= 2 and all(map(_caption, names[first:last])):
-            header = rows.line_num - 1, len(row), labels
+            header = start, next_line, len(row), labels
     return pair
 
 
@@ -325,7 +359,7 @@ def _mask_option_keys(text: str) -> str:
     return "".join(parts)
 
 
-def _checked_table(text: str) -> str | None:
+def _checked_table(text: str, *, inspect_cells: bool = True) -> str | None:
     """Reject exposed values. Disambiguate verified headings only in the local inspection copy."""
     multiline = "\n" in text or "\r" in text
     if "\t" not in text and not (multiline and any(sep in text for sep in ",;|")):
@@ -339,7 +373,7 @@ def _checked_table(text: str) -> str | None:
         if sep not in text or sep != "\t" and not multiline:
             continue
         try:
-            if _table_exposed(lines, sep, csv.reader(lines, delimiter=sep, skipinitialspace=True)):
+            if _table_exposed(lines, sep, inspect_cells):
                 return None
         except csv.Error:
             # An oversized cell must not hide its contents or any of the following rows.
@@ -381,8 +415,8 @@ def _fenced_value(text: str) -> bool:
     return False
 
 
-def _contains_value(text: str) -> bool:
-    text = _checked_table(text)
+def _contains_value(text: str, *, inspect_cells: bool = True) -> bool:
+    text = _checked_table(text, inspect_cells=inspect_cells)
     if text is None or _fenced_value(text) or _command_password(text):
         return True
     if "|" in text:
