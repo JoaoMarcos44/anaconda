@@ -624,7 +624,7 @@ def test_cycle_respects_ledger_lock(environment):
     profile = environment[2]
     fakes = Fakes(diff_level(complete=6))
     with audit_lock(profile):
-        with pytest.raises(ValueError, match="bloqueio"):
+        with pytest.raises(ValueError, match="Outro ANACONDA"):
             run_fixture(environment, fakes)
     assert fakes.requests == []
     assert not rsi.journal_path(profile).exists()

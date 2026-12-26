@@ -279,7 +279,7 @@ def test_new_policy_filters_previously_approved_files_and_history(git_scope, cod
 
 def test_flagged_source_and_busy_profile_block_provider(git_scope, codex):
     with repository_actions.audit_lock(git_scope.profile):
-        with pytest.raises(ValueError, match="bloqueio"):
+        with pytest.raises(ValueError, match="Outro ANACONDA"):
             Conversation().ask("pergunta", ChatSettings(), git_scope, confirm=lambda _: True)
     (git_scope.location / "src" / "contador.py").write_text('api_key = "fixture-sensitive-1234"\n', encoding="utf-8")
     commit(git_scope.location)

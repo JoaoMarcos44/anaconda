@@ -186,4 +186,4 @@ def test_send_holds_same_lock_used_by_policy_updates(scoped_repo, monkeypatch, c
     implementation.implement(preparation, provider="claude-code", model="claude-sonnet-4-6",
                               blue=False, data_dir=profile)
     assert len(sends) == 1
-    assert "bloqueio exclusivo" in capsys.readouterr().err
+    assert "Outro ANACONDA está usando este projeto" in capsys.readouterr().err

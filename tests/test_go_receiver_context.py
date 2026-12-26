@@ -208,8 +208,9 @@ def test_go_existing_method_without_isolated_closure_falls_back_to_the_whole_fil
         f"Explique Reader.Read() em `{PATH}`."))
     # Full-file fallback retains comments when no lines can be removed.
     assert context.lines == () and json.loads(context.text.splitlines()[-1]) == {PATH: source}
-    with pytest.raises(ValueError, match="excede o orçamento"):
-        conversation._build_context(revision, 300, conversation._question_target(f"Explique Reader.Read() em `{PATH}`."))
+    # Below the size of the file, the method goes alone, and its label says that the dependencies were not proven.
+    alone = conversation._build_context(revision, 300, conversation._question_target(f"Explique Reader.Read() em `{PATH}`."))
+    assert alone.size_bytes <= 300 and "func (r Reader) Read() int" in alone.text and "sem análise de dependências" in alone.text and "omitted" not in alone.text
 
 
 @pytest.mark.parametrize("signature,expected", [

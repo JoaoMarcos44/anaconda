@@ -221,8 +221,8 @@ def test_missing_provider_is_reported_before_asking_for_consent(tmp_path: Path) 
         output = _console(tmp_path, tmp_path / "profile", env, [
             f"/provedor {provider}", "/perguntar Como começar?", "", "/sair",
         ])
-        assert f"{label} is not installed" in output
-        assert "/doctor" in output and "Type yes to send" not in output
+        assert f"{label} não está instalado, e falta o Node.js" in " ".join(output.split())  # this PATH has no npm either
+        assert "npm install -g" in output and "Type yes to send" not in output
 
 
 def test_search_reads_every_file_of_a_scope_larger_than_a_capture(tmp_path: Path) -> None:
