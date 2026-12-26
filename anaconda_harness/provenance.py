@@ -2,11 +2,14 @@
 from dataclasses import dataclass, field
 import hashlib
 import hmac
+import re
 from uuid import UUID, uuid4
 
 from .integrity import digest
 from .privacy import display_path
-from .review import MAX_REPLY_BYTES, ProviderError
+from .prompt_privacy import sensitive
+from .provider_usage import TOKEN_FIELDS
+from .review import MAX_REPLY_BYTES, ProviderError, valid_model_id
 
 
 @dataclass
@@ -40,6 +43,72 @@ def identity(requested, reported):
     return "matched" if requested == reported else "mismatch"
 
 
+# Client output is untrusted even when a transport or offline fixture wraps it in
+# Reply or ProviderError. Receipts contain measurements and IDs, never arbitrary
+# provider fields such as prompts, account details or diagnostics.
+_COUNTS = (
+    "provider_calls", "elapsed_ms", "duration_ms", "duration_api_ms",
+    "observed_plugins_count", "observed_skills_count", "observed_mcp_servers_count",
+)
+_LABELS = (
+    "client", "configuration_scope", "requested_reasoning_effort", "cli_version",
+    "auth_method", "auth_provider", "auth_preference", "observed_plan", "observed_permission_mode",
+    "identity_status", "evaluation_status", "phase",
+)
+
+
+def _counters(values, names):
+    if not isinstance(values, dict):
+        return {}
+    return {key: values[key] for key in names if type(values.get(key)) is int and values[key] >= 0}
+
+
+def measured_usage(usage):
+    return _counters(usage, (*TOKEN_FIELDS, "cache_write_input_tokens", "reasoning_output_tokens")) or None
+
+
+def adapter_metrics(values) -> dict:
+    if not isinstance(values, dict):
+        return {}
+    clean = _counters(values, _COUNTS)
+    for key in _LABELS:
+        value = values.get(key)
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", value) and not sensitive(value):
+            clean[key] = value
+    if valid_model_id(values.get("requested_model")):
+        clean["requested_model"] = values["requested_model"]
+    if "reported_model" in values:
+        observed = values["reported_model"]
+        clean["reported_model"] = observed if valid_model_id(observed) else None
+    if values.get("usage_source") in ("assistant_message", "result"):
+        clean["usage_source"] = values["usage_source"]
+    for key in ("invocation_id", "provider_session_id"):
+        value = values.get(key)
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
+            clean[key] = value
+        elif key in values:
+            clean[key] = None
+    for key in ("binary_sha256", "configuration_sha256", "prompt_sha256", "response_sha256"):
+        value = values.get(key)
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
+            clean[key] = value
+    for key in ("logged_in", "auth_route_compatible"):
+        if type(values.get(key)) is bool:
+            clean[key] = values[key]
+    cost = values.get("estimated_cost_usd")
+    if type(cost) in (int, float) and 0 <= cost < 1e15:
+        clean["estimated_cost_usd"] = cost
+    if "usage" in values:
+        clean["usage"] = measured_usage(values["usage"])
+    if "hook_events" in values:
+        clean["hook_events"] = _counters(values["hook_events"], ("hook_started", "hook_progress", "hook_response"))
+    names = values.get("isolation_env")
+    if isinstance(names, list):
+        clean["isolation_env"] = [name for name in names if isinstance(name, str)
+                                  and re.fullmatch(r"CLAUDE_CODE_DISABLE_[A-Z_]{1,60}", name)]
+    return clean
+
+
 def finish(reply, requested):
     try:
         raw = reply.text.encode("utf-8") if isinstance(reply.text, str) and len(reply.text) <= MAX_REPLY_BYTES else b""
@@ -53,9 +122,16 @@ def finish(reply, requested):
         raise ProviderError("integrity_mismatch", "O texto recebido diverge do digest do recibo da execução.")
     if reply.execution.get("requested_model", requested) != requested:
         raise ProviderError("model_mismatch", "O recibo pertence a uma solicitação de modelo diferente.")
+    observed = reply.execution.get("reported_model")
+    reply.usage = measured_usage(reply.usage)
+    reply.execution = adapter_metrics(reply.execution)
     state = identity(requested, reply.execution.get("reported_model"))
     reply.execution.update(identity_status=state, response_sha256=actual,
                            evaluation_status="verified" if state == "matched" else "inconclusive")
+    if observed is not None and reply.execution["reported_model"] is None:
+        error = ProviderError("model_unverified", "Identificador de modelo inválido.", usage=reply.usage)
+        error.execution = reply.execution
+        raise error
     return reply
 
 

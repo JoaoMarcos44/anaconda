@@ -12,7 +12,7 @@ from review_ledger.models import LedgerError
 from .integrity import merkle
 from .ledger_store import _create_tables, _has_table, _json, _missing, _object, _store, patiently
 from .privacy import display_path
-from .provenance import failure_category, identity
+from .provenance import adapter_metrics, failure_category, identity, measured_usage
 from .review import ProviderError
 
 
@@ -32,9 +32,9 @@ def _failure_state(exc):
 def _failure_metrics(execution, exc, started, state):
     # Only typed adapter measurements may enter the journal. Do not persist raw diagnostics.
     if isinstance(exc, (ProviderError, KeyboardInterrupt)):
-        execution.update(getattr(exc, "execution", {}))
+        execution.update(adapter_metrics(getattr(exc, "execution", {})))
         if (usage := getattr(exc, "usage", None)) is not None:
-            execution["usage"] = usage
+            execution["usage"] = measured_usage(usage)
     execution.setdefault("elapsed_ms", round((time.monotonic() - started) * 1000))
     execution.setdefault("reported_model", None)
     execution.setdefault("usage", None)

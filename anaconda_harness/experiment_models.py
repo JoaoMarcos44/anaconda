@@ -12,6 +12,7 @@ from . import codex, providers
 from .experiment_data import SCHEMA, digest
 from .local_tools import MAX_BENCHMARK_BYTES, _read_json
 from .processes import capture
+from .prompt_privacy import sensitive
 from .review import ProviderError, unique_object, validate_settings
 
 
@@ -27,7 +28,8 @@ def _local_codex_metadata(args, limit, timeout):
 
 def codex_version():
     try:
-        return _local_codex_metadata(["--version"], 256, 10).decode("utf-8").strip()[:120]
+        version = _local_codex_metadata(["--version"], 256, 10).decode("utf-8").strip()
+        return None if sensitive(version) else version[:120]
     except (OSError, ValueError):
         return None
 

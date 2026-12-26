@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-from .i18n import reply_language
+from .i18n import reply_language, tr
 from .integrity import unique_object as unique_object
 from .privacy import display_path, privacy_flags
 from .prompt_privacy import sensitive
@@ -22,9 +22,12 @@ AUDIT_PROVIDERS = {"codex": "codex-exec", "claude-code": "claude-code-cli"}
 class ProviderError(ValueError):
     """A sanitized provider failure suitable for the console and experiment journal."""
     def __init__(self, kind: str, message: str, *, usage: dict | None = None, reported_model: str | None = None):
+        if isinstance(message, str) and sensitive(message):
+            message = tr("Possible sensitive data. The provider diagnostic was withheld.")
         super().__init__(message)
         self.execution: dict = {}
-        self.kind = kind
+        self.kind = (kind if isinstance(kind, str) and re.fullmatch(r"[a-z][a-z0-9_-]*", kind) and not sensitive(kind)
+                     else "provider_error")
         self.usage = usage
         self.reported_model = reported_model
 

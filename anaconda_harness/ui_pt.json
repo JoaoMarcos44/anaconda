@@ -525,6 +525,7 @@
  "Possible sensitive data in a message. Edit the question or use /clear.": "Possíveis dados sensíveis em uma mensagem. Edite a pergunta ou use /limpar.",
  "Possible sensitive data in a message. Edit the question.": "Possíveis dados sensíveis em uma mensagem. Edite a pergunta.",
  "Possible sensitive data. Press Ctrl+C to clear this line.": "Possíveis dados sensíveis. Pressione Ctrl+C para limpar a linha.",
+ "Possible sensitive data. The provider diagnostic was withheld.": "O diagnóstico do provedor foi omitido porque pode conter dados sensíveis.",
  "Possible sensitive data. This answer was left out of chat history.": "Possíveis dados sensíveis. Esta resposta ficou fora do histórico da conversa.",
  "Potential savings": "Economia possível",
  "Prepare a patch request. Review it before sending.": "Preparar um pedido de patch. Revise-o antes de enviar.",

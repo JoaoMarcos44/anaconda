@@ -27,11 +27,11 @@ from .experiment_score import LEGACY_TOKEN_FIELDS, adjudicate, summarize
 from .integrity import merkle
 from .bounded_io import regular_input
 from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version
-from .provenance import Reply, begin, failure_category, finish, identity, require_identity
+from .provenance import Reply, adapter_metrics, begin, failure_category, finish, identity, measured_usage, require_identity
 from .provider_usage import ESTIMATED_COST, TOKEN_FIELDS
 from . import purple_cli
 from .purple_scenarios import SUITE_NAMES as PURPLE_SUITES
-from .review import AUDIT_PROVIDERS, ProviderError, unique_object
+from .review import AUDIT_PROVIDERS, ProviderError, unique_object, valid_model_id
 
 
 CONTEXT_VERSION = "whole-function-v1"
@@ -359,10 +359,10 @@ def run(design, folder, journal, limit, *, transport=submit):
                 row["reason"] = exc.kind
                 row["status"] = "inconclusive" if row["category"] == "identity" else exc.kind
                 if exc.execution:
-                    row["provider_execution"] = exc.execution
+                    row["provider_execution"] = adapter_metrics(exc.execution)
                 if exc.usage is not None:
-                    row["usage"] = exc.usage
-                if exc.reported_model is not None:
+                    row["usage"] = measured_usage(exc.usage)
+                if valid_model_id(exc.reported_model):
                     row["reported_model"] = exc.reported_model
                 if exc.kind in {"model_mismatch", "session_mismatch"}:
                     state = "stopped_" + exc.kind

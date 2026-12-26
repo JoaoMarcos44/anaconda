@@ -305,6 +305,43 @@ def test_parse_errors_cannot_echo_a_value_separated_from_its_label(args, marker,
     client.assert_not_called()
 
 
+@pytest.mark.parametrize("outcome", ["reply", "model", "failure", "interrupt"])
+def test_receipts_only_keep_typed_measurements_from_the_adapter(tmp_path, marker, monkeypatch, outcome):
+    secret = "senha=" + marker
+    usage = {"input_tokens": 11, "output_tokens": secret, "cached_input_tokens": False, "comment": marker}
+
+    def client(*args, execution, **kwargs):
+        execution.update(provider_calls=1, diagnostic=marker, elapsed_ms=22, usage_source=secret,
+                         hook_events={"hook_started": 1, "other": marker}, reported_model=None)
+        if outcome != "reply":
+            execution["reported_model"] = secret
+        if outcome in ("failure", "interrupt"):
+            error = KeyboardInterrupt() if outcome == "interrupt" else review.ProviderError("network_error", "offline")
+            error.execution, error.usage = execution, usage
+            raise error
+        return "Resumo.", usage
+
+    monkeypatch.setattr(providers.codex, "complete", client)
+    chat = Conversation()
+
+    def submit():
+        return chat.ask("Como funciona?", ChatSettings(), confirm=lambda _: True, data_dir=tmp_path)
+
+    if outcome == "reply":
+        result = submit()
+        assert marker not in json.dumps(result) and result["provider_usage"] == {"input_tokens": 11}
+    else:
+        with pytest.raises(KeyboardInterrupt if outcome == "interrupt" else review.ProviderError):
+            submit()
+        assert not chat.history
+    absent(tmp_path, marker)
+    attempt, = cli.recent_attempts(tmp_path)
+    execution = attempt["provider_execution"]
+    assert execution["provider_calls"] == 1 and execution["elapsed_ms"] == 22
+    assert execution["usage"] == {"input_tokens": 11}
+    assert execution["hook_events"] == {"hook_started": 1} and execution["reported_model"] is None
+
+
 def test_preview_chat_and_direct_wire_stop_before_binding_or_receipt(tmp_path, marker, client):
     settings = ChatSettings()
     source, consent, counter = Mock(), Mock(), Mock()
@@ -420,6 +457,23 @@ def test_late_rejection_also_discards_the_original_line(tmp_path, monkeypatch):
     with pytest.raises(prompt_privacy.SensitivePrompt):
         state.execute("plain input")
     assert not state.failed_line
+
+
+@pytest.mark.parametrize("lang, hint", [("pt", "dados sensíveis"), ("en", "sensitive data")])
+@pytest.mark.parametrize("structured", [True, False])
+def test_sensitive_provider_diagnostics_do_not_reach_cli_logs(lang, hint, structured, tmp_path, marker, client, capsys):
+    from anaconda_harness import i18n
+
+    payload = Mock() if structured else None
+    with i18n.using(lang):
+        client.side_effect = review.ProviderError("network_error", "Request failed: senha=" + marker)
+        code = cli.main(["--prompt", "What changed?", "--authorized", "--ledger-dir", str(tmp_path)], on_json=payload)
+    captured = capsys.readouterr()
+    assert client.called and code == 1 and hint in captured.err.lower()
+    assert marker not in captured.out + captured.err + str(client.side_effect)
+    if structured:
+        payload.assert_not_called()
+    absent(tmp_path, marker)
 
 
 def test_sensitive_reply_is_not_displayed_copied_reused_or_exposed_as_json(tmp_path, marker, client, capsys):
