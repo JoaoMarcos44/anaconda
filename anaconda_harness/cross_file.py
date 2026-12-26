@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -458,7 +459,7 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
 
 _FAMILIES = {".py": (".py",), ".rs": (".rs",), ".go": (".go",), ".java": (".java",),
              **dict.fromkeys(SCRIPT_SUFFIXES, SCRIPT_SUFFIXES)}
-_CACHE: ContextVar[dict | None] = ContextVar("cross_file_cache", default=None)
+_CACHE: ContextVar[Callable[[], dict | None]] = ContextVar("cross_file_cache", default=lambda: None)
 
 
 def has_candidates(path, entries):
@@ -470,10 +471,12 @@ def has_candidates(path, entries):
 @contextmanager
 def question_cache():
     """Within one question, the same (source, name) is analyzed once."""
-    token = _CACHE.set({})
+    cache: dict | None = {}
+    token = _CACHE.set(lambda: cache)
     try:
         yield
     finally:
+        cache = None  # Release the rows in copied contexts too.
         _CACHE.reset(token)
 
 
@@ -482,7 +485,7 @@ def _cache_key(kind, path, source, name):
 
 
 def _cached(kind, path, source, name, compute):
-    cache = _CACHE.get()
+    cache = _CACHE.get()()
     if cache is None:
         return compute()
     key = _cache_key(kind, path, source, name)
@@ -596,7 +599,7 @@ def _unresolved(rows, unresolved):
 
 def prepare_targets(path, source, names, root, deadline, *, have_imports=False):
     """Resolve a file in one process. Split a failed batch once before isolating individual names."""
-    cache = _CACHE.get()
+    cache = _CACHE.get()()
     if cache is None or _LANGUAGES.get(PurePosixPath(path).suffix.casefold()) != "script":
         return
     keys = {name: _cache_key("target", path, source, name) for name in dict.fromkeys(names)}

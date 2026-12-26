@@ -2,6 +2,7 @@
 import os
 import subprocess
 import time
+from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -225,6 +226,22 @@ def test_a_question_forgets_the_contents_before_the_confirmation(repo, tmp_path)
     with git_cache.during(git_cache.GitCache()), pytest.raises(ValueError, match="Cancelado"):
         Conversation().ask("o que faz loja/caixa.py?", ChatSettings(), GitScope(repo, ".", Path(tmp_path / "p")), confirm=confirm)
     assert seen == [(True, {})]
+
+
+def test_a_copied_context_cannot_reactivate_a_previous_command():
+    cache = git_cache.GitCache()
+    with git_cache.during(cache):
+        saved = copy_context()
+        assert saved.run(git_cache.current) is cache
+        with git_cache.during(git_cache.GitCache()) as inner:
+            nested = copy_context()
+            assert nested.run(git_cache.current) is inner
+        assert nested.run(git_cache.current) is None and git_cache.current() is cache
+    with git_cache.during(cache):
+        cache.keep_text(b"new", b"next turn")
+        assert saved.run(git_cache.current) is None
+        saved.run(git_cache.forget_texts)
+        assert cache.texts == {b"new": b"next turn"}
 
 
 @pytest.mark.parametrize("windows", [False, True])

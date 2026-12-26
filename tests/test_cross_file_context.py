@@ -1,6 +1,7 @@
 """Assemble cited target plus dependencies defined in other committed files, with a fallback chain."""
 import json
 import shutil
+from contextvars import copy_context
 
 import pytest
 
@@ -71,6 +72,27 @@ def _consistent(context):
         assert _shown_lines(context) == dict(context.lines_by_path)
         assert tuple(path for path, _ in context.lines_by_path) == context.paths
         context = context.base_context
+
+
+def test_copied_context_stops_reusing_dependency_rows_after_the_question(monkeypatch):
+    from anaconda_harness import slicing
+
+    calls = []
+
+    def dependencies(source, name):
+        calls.append(name)
+        return {1: "target"}
+
+    monkeypatch.setattr(slicing, "dependency_rows", dependencies)
+    with pytest.raises(KeyboardInterrupt), cross_file.question_cache():
+        saved = copy_context()
+        for _ in range(2):
+            assert cross_file._python_rows(CITED_SOURCE, "total") == {1: "target"}
+        raise KeyboardInterrupt
+    assert calls == ["total"]
+    for _ in range(2):
+        saved.run(cross_file._python_rows, CITED_SOURCE, "total")
+    assert calls == ["total"] * 3
 
 
 def test_target_brings_dependency_blocks_types_and_constants_first(tmp_path, doubles):
