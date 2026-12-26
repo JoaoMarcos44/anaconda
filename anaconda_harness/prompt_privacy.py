@@ -71,6 +71,11 @@ _NUMBERS = re.compile(
     r"\(\d{2,3}\)\s?\d{3,5}[ .-]?\d{4}|(?:\+55[ .-]?)?\d{2} \d{4,5}-\d{4}|\d{3}-\d{3}-\d{4})(?!\w)")
 _LOCATION = re.compile(r"\.([a-zA-Z0-9]{1,16}):$")
 _FORMAT = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+# Unicode Default_Ignorable_Code_Point, plus NUL for UTF-16 bytes misread as UTF-8.
+# Inspect a copy only. Emoji sequences and other visible text must round-trip unchanged.
+_INVISIBLE = re.compile(
+    r"[\x00\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+    r"\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
 _PRIVATE = re.compile(r"\[\s*(?:/\s*)?(?:privado|private)\b", re.I)
 _COMMAND_ARGS = re.compile(r"^\s*(?P<slash>/?)(?P<name>[^\s/:=]++)(?:\s++|[:=]\s*+)\S")
 # A pasted private command can be the first argument of a public command or start
@@ -491,7 +496,7 @@ def _normalized(text: str) -> str:
 # Neither decoding nor normalization changes what an accepted prompt says.
 _ESCAPED = re.compile(
     r"""\\(?:["'\\/nrt]|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2})"""
-    r"|&(?:quot|apos|colon|equals|commat|lt|gt|amp|#(?:[xX][0-9a-fA-F]{1,6}|[0-9]{1,7}));"
+    r"|&(?:quot|apos|colon|equals|commat|lt|gt|amp|lbrack|rbrack|lsqb|rsqb|sol|#(?:[xX][0-9a-fA-F]{1,6}|[0-9]{1,7}));"
 )
 
 
@@ -599,11 +604,20 @@ def _inspection_forms(text: str, *, structured: bool = False):
         text = _normalized(decoded)
 
 
+def _private_marker(text: str) -> bool:
+    if "[" not in text:
+        return False
+    plain = privacy.unaccented(text)
+    if _PRIVATE.search(plain):
+        return True
+    return bool(_INVISIBLE.search(plain) and _PRIVATE.search(_INVISIBLE.sub("", plain)))
+
+
 def _identifiable(text: str, *, operator: bool = False) -> bool:
     if next(privacy.configured_positions(text, operator=operator), None) is not None:
         return True
     # Only exact tags may omit a span. A near match must stop the turn instead.
-    return bool("[" in text and _PRIVATE.search(privacy.unaccented(text)) or privacy.credential_format(text)
+    return bool(_private_marker(text) or privacy.credential_format(text)
                 or "@" in text and _contact(text) or _personal_number(text))
 
 
@@ -748,6 +762,8 @@ def check_messages(messages) -> None:
 
 def without_private(text: str) -> str:
     """Omit marked spans before any check or action. A malformed pair cancels the whole question."""
+    if not isinstance(text, str):
+        raise SensitivePrompt()
     visible = []
     start, tag = 0, ""
     for match in _PRIVATE.finditer(text):
@@ -770,7 +786,7 @@ def without_private(text: str) -> str:
         question = whole_characters(question, strict=True)
     except UnicodeDecodeError:
         raise ValueError("O prompt contém texto UTF-8 inválido.") from None
-    if not question.replace(MASK, "").strip():
+    if not _INVISIBLE.sub("", question.replace(MASK, "")).strip():
         raise ValueError("Digite uma pergunta.")
     check(question)
     return question
