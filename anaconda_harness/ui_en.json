@@ -894,6 +894,7 @@
  "O histórico local não pode ser gravado: {}. Confira as permissões da pasta e se o disco está só para leitura.": "The local history cannot be saved: {0}. Check the permissions of the folder and whether the disk is read-only.",
  "O histórico local não respondeu: {}. Tente de novo. Se continuar, confira o disco.": "The local history did not respond: {0}. Try again. If it continues, check the disk.",
  "O interpretador pode remover esta asserção com otimização.": "The interpreter can remove this assertion when it optimizes.",
+ "O inventário está fora do diretório autorizado do repositório.": "The inventory is outside the authorized folder of the repository.",
  "O inventário está fora do repositório solicitado.": "The inventory is outside the requested repository.",
  "O inventário inclui somente fontes elegíveis; filtros e omissões constam em Omitidos.": "The inventory only includes eligible sources. Filters and omissions are under Skipped.",
  "O inventário inclui somente fontes elegíveis; filtros e omissões constam em skipped.": "The inventory only includes eligible sources. Filters and omissions are in skipped.",

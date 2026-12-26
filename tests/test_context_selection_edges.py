@@ -8,6 +8,7 @@ import pytest
 
 from anaconda_harness import hypothesis, implementation, providers, reader, retrieval, session_state, snapshot, terminal
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
+from anaconda_harness.display import human_error
 from anaconda_harness.experiment_data import fixture_repository
 
 from .git_tree_support import fixture_with_git_path
@@ -305,16 +306,23 @@ def test_patch_validation_rejects_new_tests_in_a_sibling_directory(case_insensit
     assert implementation._scope_reasons(outside, plan) == ["arquivo fora do diretório autorizado: SRC/test_unit.py"]
 
 
-def test_reused_composite_inventory_cannot_carry_a_root_config_into_a_narrower_directory(tmp_path, blobs_read):
+def test_reused_composite_inventory_cannot_carry_a_root_config_into_a_narrower_directory(tmp_path, blobs_read, monkeypatch):
     repo, profile = tmp_path / "repo", tmp_path / "profile"
     files = {"src/shop.py": "price = 42\n", "pricing.json": '{"other_price": 57}\n'}
     fixture_repository(repo, files, "A config beside the selected directory")
     base = snapshot.inventory(repo, "src")
     combined, _ = hypothesis.composite_inventory(repo, base, ["pricing.json"], profile)
     assert combined.scope == "src" and set(combined.entries) == set(files)
-    with pytest.raises(ValueError, match="inventário está fora"):
+    with pytest.raises(ValueError, match="inventário está fora") as error:
         hypothesis.selection_context(repo / "src", combined, ["pricing.json"], [], profile, 32000, json.dumps)
     assert not blobs_read
+    for language, expected in (
+        ("pt", "O inventário está fora do diretório autorizado do repositório."),
+        ("en", "The inventory is outside the authorized folder of the repository."),
+    ):
+        monkeypatch.setenv("ANACONDA_LANG", language)
+        for console in (False, True):
+            assert human_error(str(error.value), console=console) == expected
     selected, _ = hypothesis.selection_context(repo, base, ["src/shop.py"], ["pricing.json"], profile, 32000, json.dumps)
     assert selected == files
     assert blobs_read == {entry.oid for entry in combined.entries.values()}
