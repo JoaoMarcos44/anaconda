@@ -18,6 +18,7 @@ _TRIES = 5  # on Windows an antivirus or an editor can hold a file for a moment
 class _File(NamedTuple):
     contents: bytes
     mode: int
+    observed: tuple[tuple | None, bytes | None] | None = None
 
 
 class Kept:
@@ -34,39 +35,45 @@ class Kept:
 
     def put_back(self, expected: dict[Path, bytes | None] | None = None, partial=None) -> list[str]:
         """Leave each file as it was and return the paths where it was not possible. A second Ctrl+C does not stop it."""
+        conflicts = set()
         for _ in range(_TRIES):
             with suppress(KeyboardInterrupt):
-                failed = self._put_back(expected, partial)
+                failed = self._put_back(expected, partial, conflicts)
                 if os.name == "nt":  # git.exe starts another program there, which can write for a moment after git.exe ended
                     time.sleep(_LATE_WRITE)
-                    failed = self._put_back(expected, partial)
+                    failed = self._put_back(expected, partial, conflicts)
                 return failed
-        return self._put_back(expected, partial)
+        return self._put_back(expected, partial, conflicts)
 
-    def _put_back(self, expected, partial) -> list[str]:
+    def _put_back(self, expected, partial, conflicts) -> list[str]:
         def restore(path):
             before = self.files.get(path)
             if expected is not None:
                 if path not in expected:
                     return  # Git never attempted this file.
                 target = expected[path]
+                stamp = _stamp(path)
                 try:
                     with regular_file(path, single_link=True) as stream:
                         current = stream.read(max(len(target or b""), len(before.contents) if before else 0) + 1)
                 except FileNotFoundError:
                     current = None
+                if (stamp is None) != (current is None) or stamp != _stamp(path):
+                    raise _Conflict
                 if current == (before.contents if before else None):
                     return
-                if partial and path in partial and partial[path] != _stamp(path):
+                if partial and path in partial and partial[path] != stamp:
                     raise _Conflict
                 if current != target and not (partial and path in partial and target and current and target.startswith(current)):
                     raise _Conflict
+                if before is not None:
+                    before = before._replace(observed=(stamp, current))
             if before is None:
                 path.unlink(missing_ok=True)
             else:
                 _write(path, before)
 
-        failed = [path for path in (*self.files, *self.new) if not _tried(path, lambda path=path: restore(path))]
+        failed = [path for path in (*self.files, *self.new) if not _tried(path, conflicts, lambda path=path: restore(path))]
         for folder in self.folders:
             with suppress(OSError):
                 folder.rmdir()  # only an empty one, which the patch created
@@ -82,6 +89,28 @@ def _stamp(path: Path):
 
 
 def _write(path: Path, before: _File) -> None:
+    if before.observed is not None:
+        # Restore a deletion only if the path is still absent. For an edit, check
+        # the file that will actually be written before changing any of its bytes.
+        stamp, current = before.observed
+        try:
+            with regular_file(path, single_link=True, create=current is None,
+                              exclusive=current is None, update=current is not None) as stream:
+                if current is not None:
+                    if stream.read(len(current) + 1) != current or _stamp(path) != stamp:
+                        raise _Conflict
+                    stream.seek(0)
+                if stream.write(before.contents) != len(before.contents):
+                    raise OSError("Incomplete rollback write.")
+                if current is not None:
+                    stream.truncate()
+                stream.flush()
+                if os.fstat(stream.fileno()).st_mode != before.mode:
+                    # Windows keeps the path locked against replacement while this handle is open.
+                    chmod(stream.fileno() if chmod in os.supports_fd else path, before.mode)
+        except (FileExistsError, FileNotFoundError) as exc:
+            raise _Conflict from exc
+        return
     with suppress(FileNotFoundError):
         mode = path.lstat().st_mode
         if not stat.S_ISREG(mode):
@@ -103,12 +132,15 @@ class _Conflict(Exception):
     """Another writer changed the file after the patch."""
 
 
-def _tried(path: Path, action) -> bool:
+def _tried(path: Path, conflicts, action) -> bool:
+    if path in conflicts:
+        return False
     for attempt in range(_TRIES):
         try:
             action()
             return True
         except _Conflict:
+            conflicts.add(path)
             return False
         except OSError:
             time.sleep(0.05 * (attempt + 1))

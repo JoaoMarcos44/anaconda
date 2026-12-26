@@ -11,7 +11,7 @@ def _refused() -> OSError:
 
 
 @contextmanager
-def _posix_descriptor(path: Path, create: bool, update: bool):
+def _posix_descriptor(path: Path, create: bool, update: bool, exclusive: bool):
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     directory = os.open(path.anchor, flags)
     descriptor = None
@@ -26,6 +26,8 @@ def _posix_descriptor(path: Path, create: bool, update: bool):
             os.close(directory)
             directory = child
         mode = os.O_RDWR | os.O_APPEND | os.O_CREAT if create else os.O_RDWR if update else os.O_RDONLY
+        if exclusive:
+            mode |= os.O_EXCL
         descriptor = os.open(path.name, mode | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
         yield descriptor
     finally:
@@ -35,7 +37,7 @@ def _posix_descriptor(path: Path, create: bool, update: bool):
 
 
 @contextmanager
-def _windows_descriptor(path: Path, create: bool, update: bool):
+def _windows_descriptor(path: Path, create: bool, update: bool, exclusive: bool):
     import ctypes
     from ctypes import wintypes
     import msvcrt
@@ -58,7 +60,9 @@ def _windows_descriptor(path: Path, create: bool, update: bool):
 
     def opened(name: Path, directory: bool):
         access = 0x80000000 | (0x40000000 if (create or update) and not directory else 0)  # GENERIC_READ/WRITE
-        disposition = 4 if create and not directory else 3  # OPEN_ALWAYS / OPEN_EXISTING
+        disposition = 3  # OPEN_EXISTING
+        if create and not directory:
+            disposition = 1 if exclusive else 4  # CREATE_NEW / OPEN_ALWAYS
         # Without FILE_SHARE_DELETE, held directory handles prevent path-component replacement.
         handle = open_file(str(name), access, 3, None, disposition, 0x02200000, None)
         if handle == ctypes.c_void_p(-1).value:
@@ -103,13 +107,16 @@ def _windows_descriptor(path: Path, create: bool, update: bool):
 
 
 @contextmanager
-def regular_file(path: Path, *, create: bool = False, single_link: bool = False, update: bool = False):
-    """Yield one checked descriptor. Creation always appends. Update only opens existing files, without truncating."""
+def regular_file(path: Path, *, create: bool = False, single_link: bool = False, update: bool = False,
+                 exclusive: bool = False):
+    """Create in append mode, optionally requiring a new file. Update never creates or truncates."""
+    if exclusive and not create:
+        raise TypeError("exclusive requires create")
     if create and update:
         raise TypeError("create and update are mutually exclusive")
     path = Path(os.path.abspath(path))
     opener = _windows_descriptor if os.name == "nt" else _posix_descriptor
-    with opener(path, create, update) as descriptor:
+    with opener(path, create, update, exclusive) as descriptor:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or (single_link and info.st_nlink != 1):
             raise _refused()
