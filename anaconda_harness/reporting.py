@@ -277,6 +277,8 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
     if english and local and (counts := re.fullmatch(r"(\d+) observações de regras em (\d+) arquivos Python\.", str(summary))):
         found, checked = counts.groups()
         summary = f"{found} rule finding{'' if found == '1' else 's'} in {checked} Python file{'' if checked == '1' else 's'}."
+    elif screen and report.get("method") == "static_source" and isinstance(summary, str):
+        summary = i18n.tr(summary)
     lines.extend(["", say("## Resumo"), _item(summary)])
     if batch := coverage.get("source_batch"):
         lines.append(say(f"Lote {int(batch['number'])} de {int(batch['count'])} · {int(batch['files'])} de "
@@ -457,7 +459,7 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
     lines.extend(["", say("## Limitações"), say("- Inspeção estática e parcial; registros importados não comprovam por si só comportamento ou risco.")])
     limitations = report.get("limitations")
     if isinstance(limitations, list):
-        lines.extend(f"- {_item(say(limit) if local and english else limit)}" for limit in limitations)
+        lines.extend(f"- {_item(i18n.tr(limit) if local and screen else limit)}" for limit in limitations)
         if not limitations:
             lines.append(say("- Nenhuma limitação adicional registrada."))
     else:

@@ -25,6 +25,11 @@ def _path_label(path) -> str:
     return _safe(display_path(str(path)))
 
 
+def _scope_field(path) -> Field:
+    """Only the display name for the root is a message. A directory can itself be named 'root'."""
+    return Field("Scope", "root" if path == "." else _path_label(path), data=path != ".")
+
+
 _LINES = re.compile(r"([0-9]+)(?:-([0-9]+))?")
 _FUNCTION = re.compile(r"[^\W\d][\w$]*(?:(?:\.|::)[^\W\d][\w$]*)*")  # `/ler "src/a b.py":total`
 
@@ -270,7 +275,7 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
     emit(*blocks)
 
 
-_OWN_TEXT = {"notice", "hypothesis", "text", "observation", "recommendation", "contract", "reason"}  # often a message of ours
+_OWN_TEXT = {"notice", "hypothesis", "observation", "recommendation", "contract", "reason"}  # often a message of ours
 
 
 def _field(label: str, item, indent: str, rich: bool, key: object = "") -> Field:

@@ -15,6 +15,7 @@ from .conversation import Conversation, MAX_PAIRS
 from .display import repository_hint, safe_text as _safe
 from .i18n import ENVIRONMENT, choose, language, say, tr, usage, word
 from .inspection import repository_report
+from .integrity import LOCAL_METHODS
 from .languages import filter_argument
 from .ledger import recent_attempts
 from .ledger_patches import patches
@@ -35,7 +36,7 @@ from .terminal_reports import (
     _unresolved_label,
 )
 from .terminal_views import (
-    _CONFIG_NOTE, _EMPTY, _argument, _count, _fields, _help, _path_label, _rich,
+    _CONFIG_NOTE, _EMPTY, _argument, _count, _fields, _help, _path_label, _rich, _scope_field,
     _working, restart_chat,
 )
 
@@ -131,7 +132,7 @@ def _show_place(session: Session, command: str) -> None:
         hint = ("Use /repo PATH to change it, or type “List local repositories”." if command == "/repo" else
                 "Use /scope PATH to choose a folder or a file, or /scope . for the whole repository.")
     emit(Field("Repository", _path_label(root)), Field("Commit", repository_revision(root)[1][:12]),
-         Field("Scope", "root" if session.scope == "." else _path_label(session.scope)),
+         _scope_field(session.scope),
          Field("Git sources in chat", "on" if session.use_sources else "off", tone="ok" if session.use_sources else "muted"),
          Line(hint, "muted"))
 
@@ -545,10 +546,15 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         if not audit_id:
             raise ValueError("Selecione primeiro a análise com /vinculos ID_DA_ANÁLISE.")
         root = repository_root(session.repo)
-        repository_report(session.data_dir, root, audit_id, directory=session.repo)
+        report = repository_report(session.data_dir, root, audit_id, directory=session.repo)
         graph = claim_graph(session.data_dir, audit_id, Path(arg) if command == "/vincular" else None,
-                            repository=root)
+                            repository=root, _expected_report=report)
         session.audit_id = audit_id
+        if command != "/integridade" and report.get("method") in LOCAL_METHODS:
+            # Only local rule hypotheses are ours. Quotes and notes can have exactly the same words.
+            rules = {item["finding_id"] for item in report["findings"] if item.get("rule_id")}
+            graph = {**graph, "nodes": [{**node, "text": tr(node["text"])} if node["id"] in rules else node
+                                         for node in graph["nodes"]]}
         if command != "/integridade" and _rich():
             from .evidence_views import links
             emit(*links(graph))

@@ -17,7 +17,7 @@ from .snapshot import SECRET_NAME_SKIP
 from .static_rules import RULES
 from .theme import Field, Item, Line, Meter, Note, Spans, Title, emit
 
-from .terminal_views import _amount, _blocked_excerpt, _cli, _count, _fields, _heading, _next_excerpt, _none, _path_label, _rich, _yes
+from .terminal_views import _amount, _blocked_excerpt, _cli, _count, _fields, _heading, _next_excerpt, _none, _path_label, _rich, _scope_field, _yes
 
 # Omission reasons recorded by the snapshot and the analysis (keys stay in the JSON; people read these).
 _SKIP_REASONS = {
@@ -215,7 +215,8 @@ def _excerpt_notes(result, one_shot=False):
 
 
 def _show_plan(result: dict, one_shot: bool = False) -> None:
-    header = [Field(label, _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key]))
+    header = [Field(label, _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key]),
+                    data=key == "repository" or key == "scope" and result[key] != ".")
               for key, label in (("repository", "Repositório"), ("commit", "Commit"),
                                  ("scope", "Escopo"), ("model", "Modelo"))]
     header.append(Field("Serviço do modelo", _MODEL_SERVICES.get(result["provider"], _safe(result["provider"]))))
@@ -410,7 +411,7 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
         rows.append(("Arquivos", (("", tr(f"{len(sent)} enviados de {eligible} do escopo")),)))
     rows += [("Repositório", (("", _path_label(result.get("repository"))),)),
              ("Commit", (("", _safe(str(result.get("commit"))[:12])),)),
-             ("Escopo", (("", tr_field("Escopo", _path_label(result.get("scope")))[1]),)),
+             ("Escopo", (("", tr_field("Escopo", ".")[1] if result.get("scope") == "." else _path_label(result.get("scope"))),)),
              ("Método", (("", tr(_method(result))),))]
     blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows, fit=("Repositório",))]
     blocks += _excerpt_notes(result, one_shot)
@@ -476,7 +477,7 @@ def _show_index(result: dict) -> None:
     mode = theme.mode()
     label = "Eligible" if mode.rich and mode.width < 45 else "Eligible files"
     blocks = [Title("Local index"), Field("Commit", _safe(result["commit"][:12])),
-              Field("Scope", "root" if result["scope"] == "." else _path_label(result["scope"])),
+              _scope_field(result["scope"]),
               Field(label, _safe(result["eligible_count"]))]
     if result.get("languages"):
         blocks.append(Field("Languages by filename", _language_summary(result["languages"])))
@@ -518,7 +519,7 @@ def _privacy_reason(rule) -> str:
 def _show_privacy(result: dict, one_shot: bool = False) -> None:
     rich = _rich()
     blocks = [Title("Privacidade local"), Field("Commit", _safe(result["commit"])),
-              Field("Escopo", _path_label(result["scope"])), _heading("Arquivos selecionados")]
+              Field("Escopo", _path_label(result["scope"]), data=result["scope"] != "."), _heading("Arquivos selecionados")]
     blocks += [Item(_path_label(path)) for path in result["selected"]]
     if rich and not result["selected"]:
         blocks.append(_none())

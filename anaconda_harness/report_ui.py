@@ -119,7 +119,7 @@ def headline(finding) -> str:
     """The rule name, else the observation cut to a short title."""
     rule = BY_ID.get(finding.get("rule_id"))
     if rule is not None:
-        return rule.name
+        return tr(rule.name)
     text = _safe(finding.get("observation", ""))
     if theme.cells(text) <= _TITLE_CELLS:
         return text
@@ -146,7 +146,7 @@ def row(finding, sev_width: int, rule_width: int, *, with_id: bool = True, with_
         parts.append(("warn", rule + " " * (rule_width - theme.cells(rule)) + "  "))
     parts.append(("accent", where(finding)))
     if with_title:
-        parts.append(("", "  " + tr(headline(finding))))
+        parts.append(("", "  " + headline(finding)))
     current = (states or {}).get(finding.get("finding_id"))
     if current and current != "HYPOTHESIS":
         parts.append(("muted", f" {theme.glyph('dot', theme.mode())} {state(current)}"))
@@ -169,6 +169,15 @@ def finding_list(findings, *, states: dict | None = None, limit: int | None = LI
     return blocks + _more(findings, limit, where)
 
 
+def finding_text(finding, key: str) -> str:
+    """Only a built-in rule's own text comes from the UI catalogue."""
+    value = finding[key]
+    rule = BY_ID.get(finding.get("rule_id"))
+    if rule and value == getattr(rule, key):
+        return tr(_safe(value))
+    return _safe(value)
+
+
 def reasons(finding) -> list:
     """What the review says about a finding besides the observation: the line, the cause, the impact and what to do."""
     blocks = []
@@ -176,7 +185,8 @@ def reasons(finding) -> list:
         value = finding.get(key)
         text = "; ".join(map(str, value)) if isinstance(value, list) else value if isinstance(value, str) else ""
         if text.strip():
-            blocks.append(Field(label, tr(_safe(text.strip())) if key == "recommendation" else _safe(text.strip()), data=key != "recommendation"))
+            shown = finding_text(finding, key).strip() if key == "recommendation" else _safe(text.strip())
+            blocks.append(Field(label, shown, data=True))
     return blocks
 
 
@@ -204,7 +214,7 @@ def detailed_list(findings, *, limit: int = REPORTED, where: str | None = None) 
             if isinstance(value := finding.get(key), str) and value.strip():
                 blocks.append(Spans((("", "      "), ("muted", tr(label) + ": "), ("", _safe(value.strip()))), hang=6, data=True))
         if finding.get("recommendation"):
-            blocks.append(Spans((("", "      "), ("", tr(_safe(finding["recommendation"])))), hang=6))
+            blocks.append(Spans((("", "      "), ("", finding_text(finding, "recommendation"))), hang=6))
     more = _more(findings, limit, where)
     return blocks + ([Line("")] + more if more else [])
 

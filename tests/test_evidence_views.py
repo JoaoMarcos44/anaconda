@@ -90,6 +90,14 @@ def test_the_critic_shows_what_was_recorded_and_asks_once(rich_tty):
     assert "Só o commit foi lido." in text and "Arquivos omitidos" in text and "2" in text
 
 
+@pytest.mark.parametrize(("lang", "expected"), [("pt", "arquivo grande demais: 1"), ("en", "file too large: 1")])
+def test_comparison_translates_each_reason_before_combining_them(rich_tty, lang, expected):
+    result = {**COMPARED, "coverage": {**COMPARED["coverage"], "skipped": {"extension": 2, "file_size": 1}}}
+    with i18n.using(lang):
+        text = shown(rich_tty, lambda: evidence_views.comparison(result))
+    assert expected in text
+
+
 def test_the_changed_quotes_come_first(rich_tty):
     text = shown(rich_tty, SCREENS[2])
     assert text.index("99ff88ee") < text.index("11aa22bb")

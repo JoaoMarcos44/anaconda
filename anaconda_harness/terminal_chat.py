@@ -17,7 +17,7 @@ from .snapshot import repository_root
 from .review import DESTINATIONS
 from .theme import Block, Field, Item, Line, Note, Spans, Title, emit
 
-from .terminal_views import _argument, _count, _path_label, _working
+from .terminal_views import _argument, _count, _path_label, _scope_field, _working
 from .worktree import uncommitted
 
 if TYPE_CHECKING:
@@ -307,7 +307,7 @@ def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ..
         *lead,
         Field("Access program", "Daybreak Blue" if session.blue else "standard"),
         Field("Repository", _path_label(revision.root)), Field("Commit", _safe(revision.commit)),
-        Field("Scope", "root" if revision.scope == "." else _path_label(revision.scope)),
+        _scope_field(revision.scope),
         Field("Source size", f"{context.size_bytes:,} of {session.budget:,} UTF-8 bytes"),
         Title("Sources", note=str(len(context.paths)), level=2),
     ]
