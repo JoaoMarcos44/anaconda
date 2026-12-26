@@ -150,6 +150,18 @@ def test_the_entire_file_is_checked_locally_even_when_only_the_start_would_go(tm
     assert not seen
 
 
+def test_privacy_preview_keeps_physical_line_numbers_outside_an_excerpt(tmp_path, monkeypatch):
+    _, _, run = repository(tmp_path, "# heading\fcontinued\n" + TEXT + 'password = "synthetic-example-value"\n---')
+    seen = []
+    simulated(monkeypatch, seen)
+    preview = run("privacy", from_line=100)
+    assert not preview["allowed_to_send"] and preview["flags"][0]["line"] == 4002
+    assert "synthetic-example-value" not in json.dumps(preview)
+    with pytest.raises(ValueError, match="privacidade"):
+        run("audit", from_line=100)
+    assert not seen
+
+
 @pytest.mark.parametrize("start", [0, -1, True, 4001, 10**20])
 def test_an_invalid_line_never_changes_the_selection(tmp_path, start):
     _, _, run = repository(tmp_path)

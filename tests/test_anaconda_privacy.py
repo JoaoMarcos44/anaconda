@@ -15,6 +15,19 @@ def flag(path: str, line: int, rule: str) -> dict:
 
 
 class PrivacyTests(unittest.TestCase):
+    def test_normalizing_the_last_line_cannot_remove_a_row_or_join_cr_and_lf(self):
+        self.assertEqual(privacy_flags({"a.py": "# contact @example\n_"}), [])
+        marker = 'password = "synthetic-example-value"'
+        for source, line in ((marker + "\r\n---", 1), ("# before\r_\n" + marker, 3)):
+            with self.subTest(line=line):
+                self.assertEqual(privacy_flags({"a.py": source}), [flag("a.py", line, "sensitive_assignment")])
+
+    def test_warnings_count_git_lines_without_losing_segments_after_unicode_separators(self):
+        for separator in ("\v", "\f", "\x1c", "\x85", "\u2028", "\u2029"):
+            with self.subTest(separator=separator):
+                source = '# heading' + separator + 'part\r\n# info' + separator + 'password = "synthetic-example-value"\n'
+                self.assertEqual(privacy_flags({"a.py": source}), [flag("a.py", 2, "sensitive_assignment")])
+
     def test_private_key_header_variants_are_detected_without_key_material(self):
         kinds = ("", "RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED ", "PGP ")
         source = "\n".join(

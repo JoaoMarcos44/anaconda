@@ -339,6 +339,14 @@ def display_path(path: str) -> str:
     return path
 
 
+def _source_segments(text: str):
+    """Inspect every splitlines segment but only CR, LF and CRLF advance a Git source line."""
+    if not any(mark in text for mark in "\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
+        return enumerate(text.splitlines(), 1)
+    from .python_bindings import physical_lines
+    return ((number, segment) for number, row in enumerate(physical_lines(text), 1) for segment in row.splitlines())
+
+
 def privacy_flags(files: dict[str, str]) -> list[dict]:
     """Return deterministic path/line/rule warnings for possible sensitive content.
 
@@ -357,13 +365,14 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
         normalized = _normalize_name(source)
         keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
         names, urls = _NAME_HINTS.search(normalized), "@" in source
-        lines = zip(source.splitlines(), normalized.splitlines(), strict=True) if keys or tokens or names or urls else ()
-        for number, (line, plain) in enumerate(lines, 1):
+        # Normalizing before splitting can erase a final line made of dashes or join CR and LF.
+        lines = _source_segments(source) if keys or tokens or names or urls else ()
+        for number, line in lines:
             if keys and _PRIVATE_KEY.search(line):
                 flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
             if tokens and _TOKEN_HINTS.search(line) and _has_token(line):
                 flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
-            if names and _NAME_HINTS.search(plain) and _has_assignment(line, path):
+            if names and _NAME_HINTS.search(_normalize_name(line)) and _has_assignment(line, path):
                 flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
             if urls and _has_credential_url(line):
                 flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})
