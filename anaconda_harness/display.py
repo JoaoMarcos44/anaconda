@@ -9,6 +9,13 @@ from . import lazy_re as re
 from .i18n import language, tr
 
 
+def whole_characters(line: str, *, strict: bool = False) -> str:
+    """Join UTF-16 pairs split across Windows input events. Private input rejects lone halves."""
+    if line.isascii() or not re.search(r"[\ud800-\udfff]", line):
+        return line
+    return line.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "strict" if strict else "replace")
+
+
 def safe_text(value: object, *, keep_newlines: bool = False) -> str:
     result = []
     for char in str(value):

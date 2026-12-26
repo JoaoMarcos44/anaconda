@@ -5,6 +5,7 @@ import sys
 import unicodedata
 
 from . import lazy_re as re, privacy
+from .display import whole_characters
 from .languages import language_for
 
 
@@ -240,6 +241,8 @@ def _personal_number(text: str) -> bool:
 
 def _normalized(text: str) -> str:
     if not text.isascii():
+        # History and masking see input before the terminal joins split key records.
+        text = whole_characters(text)
         # Preserve the ordinal in "CPF nº". NFKC alone turns it into the preposition in "CPF no cadastro".
         if "º" in text:
             text = re.sub(r"\b([nN]\.?)º", r"\1°", text)
@@ -388,11 +391,10 @@ def without_private(text: str) -> str:
     visible.append(text[start:])
     question = "".join(visible).strip()
     # Windows getpass reads UTF-16 code units. Combine only the visible text before checking its labels.
-    if not question.isascii() and re.search(r"[\ud800-\udfff]", question):
-        try:
-            question = question.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
-        except UnicodeDecodeError:
-            raise ValueError("O prompt contém texto UTF-8 inválido.") from None
+    try:
+        question = whole_characters(question, strict=True)
+    except UnicodeDecodeError:
+        raise ValueError("O prompt contém texto UTF-8 inválido.") from None
     if not question.replace(MASK, "").strip():
         raise ValueError("Digite uma pergunta.")
     check(question)

@@ -130,6 +130,39 @@ def test_nonstandard_private_tags_cannot_be_sent_literally(tag):
         prompt_privacy.without_private(f"Confira [{tag}]{uuid4().hex}[/{tag}].")
 
 
+@pytest.mark.parametrize("label", [
+    "/read \ud835\udde6enha=", "/read " + r"\ud835\udde6enha=", "/read \ud835\udde6enha%3D",
+    "/read \ud835\udde3assword=", "/read \ud835\udde7oken=", "/read \ud835\udde6enha: ",
+])
+def test_split_windows_characters_cannot_hide_a_credential_from_the_editor(label):
+    from anaconda_harness.console_history import CommandHistory
+
+    marker = uuid4().hex
+    line = label + marker
+    history = CommandHistory()
+    history.append_string(line)
+    assert not history.get_strings()
+    assert not history.bring_back(line)
+    assert prompt_privacy.sensitive_entry(line)
+    assert prompt_privacy.reply(line).get("answer_withheld")
+
+
+def test_windows_read_boundary_does_not_expose_the_end_of_a_long_paste():
+    from prompt_toolkit.key_binding import KeyPress
+    from anaconda_harness.windows_input import PasteReader
+
+    marker = uuid4().hex
+    chunks = iter(["Z " * 511 + " \ud835", "\udde6enha=" + marker])
+    available = iter([True, False])
+
+    def keys():
+        return [KeyPress(c, c) for c in next(chunks)]
+
+    reader = PasteReader(keys, lambda _: next(available))
+    text = "".join(key.data for key in reader.keys())
+    assert prompt_privacy.sensitive_entry(text)
+
+
 def test_private_keywords_and_file_paths_survive_outside_a_private_command():
     source = "private static int tamanho() { return 4; }"
     assert not prompt_privacy.sensitive(source)

@@ -10,6 +10,8 @@ import time
 from prompt_toolkit.key_binding import KeyPress
 from prompt_toolkit.keys import Keys
 
+from .display import whole_characters
+
 _GAP_MS = 25
 _LONGEST_SECONDS = 10.0
 _BREAKS = (Keys.ControlM, Keys.ControlJ)
@@ -29,7 +31,7 @@ def _pasted(keys: list[KeyPress]) -> list[KeyPress]:
             continue
         if data:
             # The two halves of an emoji can come in different readings.
-            text = "".join(data).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+            text = whole_characters("".join(data))
             found.append(KeyPress(Keys.BracketedPaste, text))
             data = []
         if key is not None:

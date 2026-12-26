@@ -10,6 +10,7 @@ import sqlite3
 from review_ledger.models import LedgerError
 
 from .commands import SUGGESTION_NAMES, command_name, english_name, meant_command, portuguese_name
+from .display import whole_characters as whole_characters
 from .i18n import language
 from .implementation import short_id
 from .ledger_patches import matching_patch_ids
@@ -35,13 +36,6 @@ def _one_slip(typed: str, name: str) -> bool:
     start = next((at for at, pair in enumerate(zip(typed, name)) if pair[0] != pair[1]), min(len(typed), len(name)))
     left, right = typed[start:], name[start:]
     return left[1:] == right or left == right[1:] or left[1:] == right[1:] or left[:2] == right[:2][::-1] and left[2:] == right[2:]
-
-
-def whole_characters(line: str) -> str:
-    """The console of Windows can deliver an emoji as two halves. A half without the other becomes `\ufffd`, as in any other program."""
-    if line.isascii() or not re.search("[\ud800-\udfff]", line):
-        return line
-    return line.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
 def _patch(session, digits: str) -> Note | None:
