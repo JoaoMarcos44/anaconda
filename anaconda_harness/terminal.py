@@ -53,10 +53,6 @@ from .terminal_views import (
 )
 
 
-# Their paths are places of the computer, and not files of the commit.
-_OWN_PATHS = frozenset({"/repo", "/copiar", "/exportar", "/caso-exportar", "/caso-criar", "/benchmark", "/criar", "/update"})
-
-
 def interactive_console(commands):
     """The prompt_toolkit console, imported only when a session opens (help and one-shot commands stay light)."""
     from .console_ui import interactive_console as start
@@ -468,6 +464,10 @@ class Session:
         if command == "/fatiar":
             return terminal_slice.show(self, arg)
         values, arg = filter_argument(arg)
+        if values and arg is not None:
+            arg = _argument(arg, preserve_spaces=True)
+            if arg is None:
+                raise terminal_dispatch._usage_error(command, one_shot=self.one_shot, extra=False)
         scope = self.scope
         if arg is not None and arg.isascii() and arg.isdecimal():
             if len(arg) > 18:
@@ -682,8 +682,6 @@ class Session:
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
         prompt_privacy.check(value)
-        if command not in _OWN_PATHS:
-            value = from_root(value, self.repo)
         return terminal_dispatch.execute_command(self, command, value, authorized=authorized)
 
     def _unlink_case(self, why: str, back: str) -> None:

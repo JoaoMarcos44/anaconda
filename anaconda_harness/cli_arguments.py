@@ -266,9 +266,10 @@ def _undo_msys_words(words: list[str]) -> list[str]:
 def _cli_alias(words: list[str] | None) -> list[str] | None:
     """Recognize an explicit shell verb. Leave quoted sentences and option values intact."""
     # Joining positional words for the console parser would strip significant path whitespace.
-    if (words and len(words) == 2 and words[1] != words[1].strip()
-            and command_name(words[0]) in SOURCE_PATH_COMMANDS):
-        words = [words[0], f'"{words[1]}"']
+    if words and len(words) == 2 and command_name(words[0]) in SOURCE_PATH_COMMANDS:
+        value = words[1]
+        if value != value.strip() or value.startswith("'") and not value.endswith("'") and "':" not in value:
+            words = [words[0], f'"{value}"']
     if words and len(words) > 1 and not words[0].startswith(("/", "-")):
         # Let the console parser distinguish "skills off" from "skills available for testing?".
         if english_alias(words[0]) == "/skills" and not _argument_like(words[1]):

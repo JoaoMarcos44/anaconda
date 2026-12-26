@@ -58,13 +58,17 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
 def of_a_file(paths: Iterable[str], argument: str, names) -> Iterator[tuple[str, int]]:
     """(name, how far back it starts) for `src/a.py:tot` in /ler and /fatiar. `names(path)` reads the functions of a file."""
     written, colon, typed = argument.rpartition(":")
-    path = written.strip("\"'").replace("\\", "/").removeprefix("./").casefold()
+    if len(written) > 1 and written[0] in "\"'" and written[-1] == written[0]:
+        written = written[1:-1]
+    path = written.replace("\\", "/").removeprefix("./")
     if not colon or not path or names is None or typed[:1].isdecimal():
         return
-    if (real := next((known for known in paths if known.casefold() == path), None)) is None:
+    folded = path.casefold()
+    matches = [known for known in paths if known.casefold() == folded]
+    if path not in matches and len(matches) != 1:
         return
     typed = typed.replace("::", ".").casefold()
-    for name in names(real):
+    for name in names(path):
         if name.casefold().startswith(typed) or name.rpartition(".")[2].casefold().startswith(typed):
             yield name, -len(argument.rpartition(":")[2])
 
@@ -112,11 +116,20 @@ _MOST_NAMES = 200
 def function_names(session, path: str) -> tuple[str, ...]:
     """The functions and types that a file of the commit declares, for `/ler src/a.py:`. A file with a possible secret gives none."""
     from . import snapshot
+    from .path_spelling import spelled, within_directory
     from .policy import policy_for
     from .privacy import privacy_flags
     from .question_focus import definitions
     try:
         location = session.lookup_repository(announce=False)
+        known = session.tab_filter[0] or session.tab_paths or session.paths
+        if known and path not in known:
+            # A sibling differing only in case might be absent from a filtered menu.
+            path = spelled(snapshot.repository_root(location), path)
+            if path not in known:
+                return ()
+        if not within_directory(path, session.lookup_scope(location)):
+            return ()
         index = snapshot.inventory(location, path, permits=policy_for(session.data_dir, location).includes, include_config=session.include_config)
         text = snapshot.read_inventory(index, [path]).files.get(path) if path in index.entries else snapshot.oversized_text(
             index, path, snapshot.MAX_EXCERPT_FILE_BYTES)[0]

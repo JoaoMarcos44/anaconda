@@ -16,7 +16,7 @@ from . import snapshot
 
 
 @lru_cache(maxsize=16)
-def _written_root(root: PurePath, ignore_case: bool):
+def _written_root(root: PurePath, ignore_case: bool, path_only: bool = False):
     """The ways to write a folder in front of a path: `C:\\Users\\ana\\loja\\`, `C:/Users/…`, `/c/Users/…` of Git Bash, `/mnt/c/…` of WSL and `file:`."""
     drive, folders = root.drive, [part for part in root.parts if part.strip("\\/") and part != root.anchor]
     if not folders:
@@ -27,11 +27,13 @@ def _written_root(root: PurePath, ignore_case: bool):
         start = "".join(re.escape(part) + r"[\\/]+" for part in re.split(r"[\\/]+", drive.strip("\\/")) if part) if drive else ""
         start = (r"[\\/]{2}" if drive else "/+") + start
     path = start + r"[\\/]+".join(map(re.escape, folders))
-    return re.compile(rf"(?<![\w.:/\\-])(?:file:/{{0,2}}(?=/)|file:/{{2,3}}(?=[A-Za-z]:))?{path}(?:[\\/]+(?=[^\s\\/])|(?=[\\/]*(?:[\"'`]|$)))",
+    before = "^" if path_only else r"(?<![\w.:/\\-])"
+    after = r"(?:[\\/]+(?=[^\\/])|(?=[\\/]*$))" if path_only else r"(?:[\\/]+(?=[^\s\\/])|(?=[\\/]*(?:[\"'`]|$)))"
+    return re.compile(rf"{before}(?:file:/{{0,2}}(?=/)|file:/{{2,3}}(?=[A-Za-z]:))?{path}{after}",
                       re.IGNORECASE if ignore_case else 0)
 
 
-def from_root(text: str, location: Path, *, question: bool = False) -> str:
+def from_root(text: str, location: Path, *, question: bool = False, path_only: bool = False) -> str:
     """The text with the absolute paths of this repository written from its root.
 
     A file dragged to the terminal, or copied in an editor, comes as `C:\\Users\\ana\\loja\\src\\a.py`. The commit knows it as
@@ -42,7 +44,7 @@ def from_root(text: str, location: Path, *, question: bool = False) -> str:
     folders = dict.fromkeys(top for start in (location.absolute(), location.resolve()) if (top := _top(start)) is not None)
     ignore_case = os.name == "nt" or sys.platform == "darwin"
     for folder in folders:
-        if pattern := _written_root(folder, ignore_case or isinstance(folder, PureWindowsPath)):
+        if pattern := _written_root(folder, ignore_case or isinstance(folder, PureWindowsPath), path_only):
             # In a question, the folder of the project alone is only a way to name it.
             text = pattern.sub(lambda match: "" if match[0][-1] in "\\/" else match[0] if question else ".", text)
     return text
@@ -82,7 +84,7 @@ def typed_scope(repo: Path, text: str) -> str:
 
     In a folder of the project, `.` is this folder, and a name that the root does not have is looked for here, as the shell does.
     """
-    scope = snapshot._scope(from_root(text, repo).replace("\\", "/"))
+    scope = snapshot._scope(from_root(text, repo, path_only=True).replace("\\", "/"))
     try:
         root = snapshot.repository_root(repo)
         inside = directory_scope(root, Path(repo).resolve())

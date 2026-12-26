@@ -21,6 +21,7 @@ from .ledger import recent_attempts
 from .ledger_patches import patches
 from .local_tools import _read_json, benchmark, benchmark_cases
 from .locking import audit_lock
+from .path_spelling import from_root
 from .review import DESTINATIONS, validate_settings
 from .session_state import checkpoint, resume
 from .snapshot import repository_context, repository_revision, repository_root
@@ -344,7 +345,13 @@ def _usage_error(command: str, *, one_shot: bool, extra: bool) -> ValueError:
     return ValueError(f"Use {name} {ENGLISH_HELP[alias][0]}.{extra_hint}")
 
 
+# Their paths are places of the computer, and not files of the commit.
+_OWN_PATHS = frozenset({"/repo", "/copiar", "/exportar", "/caso-exportar", "/caso-criar", "/benchmark", "/criar", "/update"})
+
+
 def execute_command(session: Session, command: str, value: str, *, authorized: bool = False):
+    if command not in _OWN_PATHS and command not in SOURCE_PATH_COMMANDS:
+        value = from_root(value, session.repo)
     param, _ = COMMANDS[command]
     if command == "/compact":
         from .terminal_chat import compact_chat
@@ -397,6 +404,10 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     # A patch request is free text. Its opening quote may be part of a code example.
     arg = value if command in {"/implementar", "/criar"} else _argument(
         value, with_line=command in {"/ler", "/fatiar"}, preserve_spaces=command in SOURCE_PATH_COMMANDS)
+    # Parse quotes before removing an absolute root. The Git name can itself start with a space or apostrophe.
+    if arg and command in {"/ler", "/escopo", "/fatiar", "/arquitetura"}:
+        location = session.local_checkout if command in {"/ler", "/escopo"} else None
+        arg = from_root(arg, location or session.repo, path_only=True)
     if command in {"/repo", "/escopo"} and not value and not session.one_shot:
         _show_place(session, command)
         return

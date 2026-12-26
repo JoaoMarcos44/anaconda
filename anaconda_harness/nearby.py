@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from . import cited_files, name_definitions, snapshot
 from .languages import language_for
 from .path_completion import load
-from .path_spelling import directory_scope, typed_scope
+from .path_spelling import directory_scope, spelled, typed_scope, within_directory
 from .policy import policy_for
 from .privacy import display_path
 from .snapshot import inventory, repository_root
@@ -93,25 +93,29 @@ def _index(session, location: Path, scope: str):
     return inventory(location, scope, permits=policy_for(session.data_dir, location).includes, include_config=session.include_config)
 
 
-def not_found(session, scope: str) -> ValueError:
+def not_found(session, scope: str, *, current_scope: bool = False) -> ValueError:
     """The error of a command that selects `scope`, with the paths that look like it."""
-    if not (similar := look_alike(_whole(session), scope)):
+    paths = load(session) if current_scope else _whole(session)
+    if not (similar := look_alike(paths, scope)):
         return ValueError(f"Path {display_path(scope)} was not found in the latest commit. Use /index to list files.")
     return ValueError(f"Path {display_path(scope)} was not found in the latest commit. Did you mean {similar}?")
 
 
-def definition(session, text: str) -> tuple[str, int] | None:
+def definition(session, text: str, *, select_scope: bool = False) -> tuple[str, int] | None:
     """(path, line) of the declaration that `NAME`, `Type.NAME` or `PATH:NAME` names, or None when the text is not one."""
-    if (match := _NAMED.fullmatch(text.strip())) is None:
+    if (match := _NAMED.fullmatch(text)) is None:
         return None
     location = session.lookup_repository(announce=False)
     name, scope = match["name"], session.lookup_scope(location)
     if match["path"]:
-        scope = typed_scope(location, match["path"])
+        target = typed_scope(location, match["path"])
+        if not select_scope and not within_directory(target, scope):
+            raise ValueError(_UNAVAILABLE)
+        scope = target
     try:
         index = _index(session, location, scope)
     except ValueError as error:
-        raise (not_found(session, scope) if absent(error) else error) from None
+        raise (not_found(session, scope, current_scope=not select_scope) if absent(error) else error) from None
     *owner, leaf = re.split(r"\.|::", name)
     found = name_definitions.find(index, f"{owner[-1]}::{leaf}" if owner else leaf)
     places = dict(found.locations)
@@ -140,8 +144,21 @@ def to_read(session, location: Path, text: str, line: int | None, last: int | No
         if inside := [path for path in paths if path.startswith(folder)]:
             raise ValueError(f"{display_path(folder or '.')} é uma pasta. Arquivos dela: {some_of(inside)}. Abra um com /ler CAMINHO.")
         similar = _similar(paths, text)
-        if len(similar) == 1 and similar[0].casefold().endswith("/" + typed.casefold()):  # only the first folders are missing
-            return similar[0] + (f":{line}" if line else "") + (f"-{last}" if last else "")
+        if len(similar) == 1:
+            candidate = similar[0]
+            if candidate.casefold() == typed.casefold():
+                # A filtered inventory cannot prove that another case is unambiguous in Git.
+                if spelled(repository_root(location), snapshot._scope(typed)) != candidate:
+                    raise ValueError(_UNAVAILABLE)
+            elif candidate.casefold().endswith("/" + typed.casefold()):
+                # A committed path outside the scope is not shorthand for a different file inside it.
+                root, path = repository_root(location), snapshot._scope(typed)
+                if snapshot.head_kind(root, path) is not None or spelled(root, path) != path:
+                    raise ValueError(_UNAVAILABLE)
+            else:
+                candidate = None
+            if candidate is not None:
+                return candidate + (f":{line}" if line else "") + (f"-{last}" if last else "")
         if line is None and (place := definition(session, text)) is not None:
             return f"{place[0]}:{place[1]}"
         if similar:  # an extension that is missing or wrong also comes here
@@ -157,7 +174,7 @@ def to_read(session, location: Path, text: str, line: int | None, last: int | No
 
 def with_line(session, text: str) -> str:
     """`PATH:LINE` for `/fatiar` when the text names a function. Any other text returns as it is."""
-    if text.rpartition(":")[2].isdecimal() or language_for(text) or (place := definition(session, text)) is None:
+    if text.rpartition(":")[2].isdecimal() or language_for(text) or (place := definition(session, text, select_scope=True)) is None:
         return text
     path, line = place
     if path.casefold().endswith((".py", ".pyw", ".pyi")):
