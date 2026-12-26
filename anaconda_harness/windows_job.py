@@ -1,11 +1,28 @@
 """Own a Windows provider process tree until the last job handle closes."""
+import os
+import sys
+
+_WORKER_NAME = "typescript_context.py"
+
+# The isolated syntax worker needs no job API or subprocess helpers. The parent still owns
+# the job, and no worker code or parser input is read before the assignment handshake.
+if __name__ == "__main__" and sys.argv[1:2] != ["--ready-handle"]:
+    if os.read(0, 1) != b"\0":
+        sys.exit(1)
+    if sys.argv[1:2] == ["--own-worker"]:
+        sys.dont_write_bytecode = True
+        del sys.argv[1]
+        import runpy
+        worker = os.path.join(os.path.dirname(os.path.realpath(__file__)), _WORKER_NAME)
+        runpy.run_path(worker, run_name="__main__")
+        sys.exit(0)
+
+
 from contextlib import ExitStack, contextmanager
 import ctypes
 from ctypes import wintypes
-import os
 from pathlib import Path
 import subprocess
-import sys
 import time
 
 
@@ -174,7 +191,7 @@ def _job_for(pid, resource_limits=None):
 
 
 # The only program that the launcher runs itself instead of starting another Python for it.
-_OWN_WORKER = Path(__file__).resolve().with_name("typescript_context.py")
+_OWN_WORKER = Path(__file__).resolve().with_name(_WORKER_NAME)
 
 
 def _own_worker(argv) -> bool:
@@ -254,12 +271,4 @@ if __name__ == "__main__":
         finally:
             os.close(ready)
         sys.exit(_client_status(sys.argv[3:]))
-    if os.read(0, 1) != b"\0":
-        sys.exit(1)
-    if sys.argv[1:2] == ["--own-worker"]:
-        import runpy
-        sys.dont_write_bytecode = True
-        del sys.argv[1]
-        runpy.run_path(str(_OWN_WORKER), run_name="__main__")
-        sys.exit(0)
     sys.exit(_client_status(sys.argv[1:], creationflags=subprocess.CREATE_NO_WINDOW))
