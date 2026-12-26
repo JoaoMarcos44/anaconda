@@ -7,7 +7,7 @@ import pytest
 from anaconda_harness import apply_answer, i18n, question_focus, terminal
 from anaconda_harness.display import Cancelled
 from anaconda_harness.experiment_data import fixture_repository
-from tests.test_apply_answer import FILES, TS, console
+from tests.test_apply_answer import FILES, FIX, TS, console
 
 
 ADD = "export function dobro(n: number): number {\n  return n * 2;\n}\n"
@@ -53,6 +53,52 @@ def test_ambiguous_destination_needs_the_file(tmp_path, monkeypatch, capsys):
     made.session.execute("aplique o código 1 em web/taxa.ts")
     assert (tmp_path / "repo/web/taxa.ts").read_text().endswith("\n\n" + ADD)
     assert (tmp_path / "repo/web/preco.ts").read_text() == TS
+
+
+@pytest.mark.parametrize("quote, spelling", [
+    ("`", "./projeto com espaço/web/preço.ts:4:7"),
+    ("`", "projeto com espaço/web/preço.ts#L4-L7"),
+    ('"', r".\projeto com espaço\web\preço.ts"),
+    ("'", "projeto com espaço/web/preço.ts:4"),
+])
+@pytest.mark.parametrize("answer", [FIX, ANSWER], ids=["replace", "insert"])
+def test_a_quoted_path_is_not_shortened_to_another_file(tmp_path, monkeypatch, quote, spelling, answer):
+    path, other = "projeto com espaço/web/preço.ts", "espaço/web/preço.ts"
+    block = answer[answer.index("```"):]
+    made = console(tmp_path, monkeypatch, answer=f"Em {quote}{spelling}{quote}:\n\n{block}",
+                   files={path: TS, other: TS}, question=f'compare "{path}" e "{other}"')
+    assert {path, other} <= set(made.session.chat.context.paths)
+    assert set(apply_answer.plan(made.session).files) == {path}
+    target, untouched = (tmp_path / "repo" / name for name in (path, other))
+    made.session.execute("aplique isso")
+    assert target.read_bytes() != TS.encode() and untouched.read_bytes() == TS.encode()
+    made.session.execute("desfaça")
+    assert target.read_bytes() == untouched.read_bytes() == TS.encode()
+
+
+@pytest.mark.parametrize("reference", [
+    "`outro projeto/web/preco.ts`", r'"X:\Meu Projeto\web\preco.ts"', "../web/preco.ts", "/web/preco.ts",
+])
+def test_a_missing_reference_does_not_redirect_a_replacement(tmp_path, monkeypatch, capsys, reference):
+    made = console(tmp_path, monkeypatch, answer=FIX.replace("web/preco.ts:5", reference), files={"web/preco.ts": TS})
+    capsys.readouterr()
+    with i18n.using("en"):
+        made.session.execute("apply this")
+    assert (tmp_path / "repo/web/preco.ts").read_bytes() == TS.encode() and len(made.sent) == 1
+    assert "apply code 1 to" in " ".join(capsys.readouterr().out.split())
+    made.session.execute("aplique o código 1 em web/preco.ts")
+    assert (tmp_path / "repo/web/preco.ts").read_bytes() != TS.encode()
+
+
+def test_a_refused_citation_in_a_mixed_project_stays_local(tmp_path, monkeypatch, capsys):
+    made = console(tmp_path, monkeypatch, answer=FIX.replace("web/preco.ts:5", "`outro/preco.ts`"),
+                   question="compare web/preco.ts e loja/preco.py")
+    assert {"web/preco.ts", "loja/preco.py"} <= set(made.session.chat.context.paths)
+    capsys.readouterr()
+    with i18n.using("pt"):
+        made.session.execute("aplique isso")
+    assert "aplique o código 1 em" in " ".join(capsys.readouterr().out.split())
+    assert made.session.applied_code is None and len(made.sent) == 1
 
 
 @pytest.mark.parametrize("path, before, code, owner", [

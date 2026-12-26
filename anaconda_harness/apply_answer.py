@@ -19,6 +19,7 @@ from .contained_files import regular_file
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, language_for
 from .policy import policy_for
 from .question_mentions import _DEFINITION_SUFFIXES, _TYPE_HEADER, _brace_span
+from .question_target import _QUOTED_REFERENCE, _SOURCE_SUFFIXES
 from .slicing import physical_lines
 from .source_layout import _masked
 from .theme import Line, Note, Title, emit
@@ -35,7 +36,8 @@ _CUT = re.compile(r"(?://|#|/\*|--|<!--)[ \t]*(?:\.{3}|…|\[?\.\.\.\]?|(?:o\s+)
                   r"|^[ \t]*(?:\.{3}|…)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _COMMENT = re.compile(r"[ \t]*(?://|/\*|\*|#(?!\[|include|define|if|else|end)|--)")
 _ONLY_MARKS = re.compile(r"[\s{}()\[\];,]*")
-_CITED = re.compile(r"(?<![\w/\\.-])[\w@+.-]*(?:[/\\][\w@+.-]+)*\.[A-Za-z]\w{0,5}(?![\w/\\])")
+_CITED = re.compile(_QUOTED_REFERENCE.pattern + r"|(?<![\w/\\@+.-])(?:[A-Za-z]:)?[\w/\\@+.-]*\.[A-Za-z]\w{0,5}(?![\w/\\@+-])")
+_LOCATION = re.compile(r"(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$")
 
 
 class Change(NamedTuple):
@@ -71,6 +73,17 @@ def _related(suffix: str) -> frozenset[str]:
     return next((family for family in _FAMILIES if suffix in family), frozenset({suffix}))
 
 
+def _cited_file(prose: str) -> str:
+    """Keep a quoted filename whole, including spaces and any drive or parent prefix."""
+    cited = ""
+    for match in _CITED.finditer(prose):
+        name = _LOCATION.sub("", match[match.lastindex]) if match.lastindex else match[0]
+        name = name.replace("\\", "/").removeprefix("./")
+        if PurePosixPath(name).suffix.casefold() in _SOURCE_SUFFIXES:
+            cited = name
+    return cited
+
+
 def _blocks(answer: str, *, complete: bool = False) -> list[tuple[str, str, str]]:
     """[(suffix of its language, code, the file named just before it)] in the order that the answer numbers them."""
     found, fence, prose = [], "", ""
@@ -80,8 +93,8 @@ def _blocks(answer: str, *, complete: bool = False) -> list[tuple[str, str, str]
         if fence:
             fence = "" if mark and mark[2].startswith(fence) and not mark[3].strip() else fence
         elif mark:
-            fence, cited = mark[2], _CITED.findall(prose)
-            found.append((_suffix_of(mark[3]), next(codes, ""), cited[-1].replace("\\", "/") if cited else ""))
+            fence = mark[2]
+            found.append((_suffix_of(mark[3]), next(codes, ""), _cited_file(prose)))
             prose = ""
         else:
             prose = line if line.strip() else prose
@@ -355,14 +368,17 @@ def _edited_since(session, root: Path, file: _File, names) -> str:
 
 
 def _targets(session, root: Path, suffix: str, code: str, cited: str, number: int) -> list[str]:
-    """Prefer a known declaration. Only infer a new destination from the files of this conversation."""
+    """Respect a citation. Without one, prefer a known declaration to a possible insertion."""
     context = session.chat.context
     paths = context.paths if context else ()
     found, possible = [], []
-    for path in dict.fromkeys(filter(None, (cited, *paths))):
+    candidates = (cited,) if cited else dict.fromkeys(paths)
+    for path in candidates:
         kind = PurePosixPath(path).suffix.casefold()
         if kind not in _SUFFIXES or suffix and kind not in _related(suffix):
             continue
+        if cited and path in paths:
+            return [path]
         if not (wanted := {place.name for place in _places(kind, code)}):
             continue
         try:
@@ -371,15 +387,13 @@ def _targets(session, root: Path, suffix: str, code: str, cited: str, number: in
             continue
         if wanted & {item.leaf for item in question_focus.definitions(path, _lf(text))}:
             found.append(path)
-            if path == cited:
-                return found
-        if path in paths:
+        if not cited:
             possible.append(path)
-    if cited in possible:
-        return [cited]
     if found:
         return found
-    if len(possible) > 1 or cited and possible:
+    if cited:
+        raise ValueError(f"Não consegui usar o arquivo citado. Indique o destino com aplique o código {number} em ARQUIVO.")
+    if len(possible) > 1:
         raise ValueError(f"Para inserir a função, indique o arquivo com aplique o código {number} em ARQUIVO.")
     return possible
 
@@ -450,7 +464,8 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
             del planned.files[target]
         planned.changes[:] = [change for change in planned.changes if change.path not in conflicts]
     context = session.chat.context
-    if not planned.files and not path and (context is None or any(known.casefold().endswith(".py") for known in context.paths)):
+    explicit = bool(path) or any(cited and suffix in _SUFFIXES for _, (suffix, _, cited) in chosen)
+    if not planned.files and not explicit and (context is None or any(known.casefold().endswith(".py") for known in context.paths)):
         return None  # the conversation is about Python, or about no file
     return planned
 

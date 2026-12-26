@@ -221,6 +221,7 @@ def test_hostile_code_is_fast():
         with pytest.raises(ValueError):
             apply_answer.replaced("web/preco.ts", TS, code + "\n")
         apply_answer._blocks((piece + "\n```ts\n") * 300)
+    assert apply_answer._blocks("@user+" * 20_000 + " web/preco.ts:\n```ts\nx\n```") == [(".ts", "x\n", "web/preco.ts")]
     assert time.perf_counter() - started < 8
 
 
