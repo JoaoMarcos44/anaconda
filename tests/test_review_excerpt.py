@@ -253,6 +253,26 @@ def test_line_options_with_no_review_fail_before_starting_a_session(capsys):
             assert "only supported for a plan" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("lang, check, audit, option", [
+    ("en", "/privacy", "/audit", "--from-line=241"),
+    ("pt", "/privacidade", "/auditar", "--da-linha=241"),
+])
+@pytest.mark.parametrize("provider, blocked", [(PROVIDER, False), (PROVIDER, True), ("codex", False)])
+def test_rich_plan_next_steps_reuse_the_line_and_respect_the_block(tmp_path, capsys, rich_tty,
+                                                                    lang, check, audit, option, provider, blocked):
+    rich_tty(width=180)
+    repo, profile, _ = repository(tmp_path, TEXT + ('password = "synthetic-example-value"\n' if blocked else ""))
+    session = terminal.Session(repo=repo, data_dir=profile, provider=provider,
+                               model=DEFAULT_MODELS[provider], scope=PATH)
+    with i18n.using(lang):
+        session.execute("/plan --from-line 241")
+        presentation = " ".join(capsys.readouterr().out.split())
+    assert f"{check} {option}" in presentation
+    assert (f"{audit} {option}" in presentation) == (not blocked and provider == PROVIDER)
+    if blocked:
+        assert audit not in presentation
+
+
 def test_a_continuation_does_not_put_shell_metacharacters_into_a_command():
     from anaconda_harness import terminal_reports, theme
     part = {"first_line": 1, "last_line": 20, "total_lines": 80}

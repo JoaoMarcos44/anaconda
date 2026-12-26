@@ -130,6 +130,20 @@ def _cli(text: str, one_shot: bool) -> str:
     return _SESSION_HINT.sub(r"anaconda \1", tr(text)) if one_shot else text
 
 
+def _plan_hint(provider: str, first: int | None, allowed: bool) -> str:
+    """Keep the same range when the next command checks or submits this plan."""
+    if not first:
+        if provider == "codex":
+            return "Próximo: /privacidade para conferir o lote; /auditar exige o Claude Code (/provedor claude-code)."
+        return ("Próximo: /privacidade para conferir o lote e /auditar para enviar." if allowed else
+                "Use /privacy to check why this selection is blocked.")
+    if provider == "codex":
+        return f"Check this excerpt with /privacy --from-line={first}. A review requires Claude Code (/provider claude-code)."
+    if not allowed:
+        return f"Use /privacy --from-line={first} to check why this selection is blocked."
+    return f"Check this excerpt with /privacy --from-line={first} and request a review with /audit --from-line={first}."
+
+
 def _next_excerpt(result: dict, start: int, one_shot: bool) -> str:
     """Shell invocations have no memory of the selected scope. Only quote ordinary path characters."""
     if not one_shot:
@@ -444,10 +458,8 @@ _NEXT = {  # rich only: the likely next step after an important command
     "/repo": "Use /analyze to inspect the code or /scope PATH to select a folder.",
     "/auditar": "Use /status ID to see the details of a finding, type “fix ID” to request the patch, or /export to save the report.",
     "/indexar": "Use /read PATH to open a file. Press Tab to complete its path.",
-    "/plano": "Próximo: /privacidade para conferir o lote e /auditar para enviar.",
 }
 _NOTHING_FOUND = "Use /export to save the report."  # after a review without findings
-_NEXT_CODEX = {"/plano": "Próximo: /privacidade para conferir o lote; /auditar exige o Claude Code (/provedor claude-code)."}
 _HUNT = "nada por aqui ainda — /analisar começa a caçada"  # rich only: the last line of an empty state
 _EMPTY = {  # rich only: what to do when a list is empty
     "/historico": "  Use /analyze to inspect the current commit locally.",

@@ -46,7 +46,7 @@ from .terminal_reports import (
     _batch_hint, _show_policy, _show_privacy, _show_report, _skipped_notes, code_fragments as code_fragments,
 )
 from .terminal_views import (
-    _CANCELLED, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NEXT_CODEX, _NOTHING_FOUND, _NOTHING_SENT,
+    _CANCELLED, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NOTHING_FOUND, _NOTHING_SENT, _plan_hint,
     _NOT_KEPT, _SEND_PROMPT, _argument, _count, _doctor_screen, _doctor_verdict, _error_blocks, _fields,
     _help as _help, _numbered, _path_label, _read_reference,
     _rich, _size, _usage as _usage, _when as _when, _working, client_missing, completion_commands, restart_chat,
@@ -416,8 +416,11 @@ class Session:
         if argument:
             settings["from_line"] = int(argument)
         if command == "/plano":
-            _show_plan(self.repository_action("plan", **settings), self.one_shot)
-            self._plan_secrets(settings)
+            plan = self.repository_action("plan", **settings)
+            _show_plan(plan, self.one_shot)
+            allowed = self._plan_secrets(settings)
+            if plan["selected"] and _rich() and not self.one_shot:
+                emit(Line(_plan_hint(self.provider, settings.get("from_line"), allowed), "muted"))
         else:
             providers.get(self.provider).require_audit()
             preview = self.repository_action("privacy", **settings)
@@ -440,18 +443,19 @@ class Session:
             _show_report(result, self.data_dir, self.one_shot)
             return None if result.get("findings") else "clean"
 
-    def _plan_secrets(self, settings: dict) -> None:
+    def _plan_secrets(self, settings: dict) -> bool:
         """After /plano: name the planned files a possible secret would block (the local /privacidade check)."""
         try:
             preview = self.repository_action("privacy", **settings)
         except (LedgerError, ValueError, OSError, RuntimeError):
-            return  # the plan is already on screen; /privacidade reports the reason
+            return False  # the plan is already on screen; /privacidade reports the reason
         selected = set(preview.get("selected", ()))  # not the synthetic focus text the preview also checks
         paths = list(dict.fromkeys(_safe(flag["path"]) for flag in preview.get("flags", [])
                                    if flag["path"] in selected))
         if paths:
             emit(Note(f"{_count(len(paths), 'arquivo', 'arquivos')} com possível segredo "
                       f"{'bloqueia' if len(paths) == 1 else 'bloqueiam'} o envio: {', '.join(paths)}.", "warn"))
+        return bool(preview.get("allowed_to_send"))
 
     def configure_review(self, command, arg):
         from .review_options import configure
@@ -653,7 +657,7 @@ class Session:
                     self.ask(finding_request.question(self, line))
                 return None
             result = self.execute_command(*parsed)
-            following = (_NEXT_CODEX if self.provider == "codex" else {}).get(parsed[0], _NEXT.get(parsed[0]))
+            following = _NEXT.get(parsed[0])
             if parsed[0] in {"/repo", "/escopo"} and not parsed[1]:
                 following = None  # It only showed the current place, with its own next step.
             if parsed[0] == "/auditar" and result == "clean":
