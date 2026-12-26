@@ -127,6 +127,29 @@ def test_a_consent_typed_before_its_question_does_not_count():
     assert "ANSWER 'no'" in output
 
 
+def test_a_line_pasted_with_the_private_command_is_never_replayed(tmp_path):
+    output = _session(f"""
+        from pathlib import Path
+        from anaconda_harness import private_prompt, prompt_privacy, terminal
+        root = Path({str(tmp_path)!r})
+        state = terminal.Session(repo=root, data_dir=root)
+        terminal.client_present = lambda _: True
+        console = console_ui.interactive_console({{"/help": "", "/private": ""}})
+        with console_ui.active(console):
+            assert console.read("repo", ".", "model") == "/private"
+            try:
+                private_prompt.ask(state, authorized=False)
+            except prompt_privacy.SensitivePrompt:
+                print("NEW_PROMPT", flush=True)
+            line = console.read("repo", ".", "model")
+        print("RECOVERED", line == "/help", echo(), flush=True)
+    """, [("\x1b[?2004h", "/private\r/ask queued-marker\r"),
+          ("Hidden question (one line): ", "senha=hidden-marker\r"), ("NEW_PROMPT", "/help\r")])
+    assert "RECOVERED True True" in output
+    assert "queued-marker" not in output and "hidden-marker" not in output
+    assert not list(tmp_path.iterdir())
+
+
 def test_a_wait_without_a_terminal_changes_nothing(monkeypatch):
     from anaconda_harness import motion
 

@@ -805,6 +805,7 @@ class _ConsoleUI:
             # On Windows the first Up key may arrive before the initial render loads history.
             line = self._session.prompt(pre_run=self._session.default_buffer.load_history_if_not_yet_loaded)
             if self._masked:
+                _drop_typed_ahead(self._session.input)
                 del line
                 raise prompt_privacy.SensitivePrompt()
             return line
@@ -850,12 +851,13 @@ class _ConsoleUI:
 
 
 def _drop_typed_ahead(source) -> None:
-    """A consent is given after its question is on screen: discard keys typed before it (real terminals only)."""
+    """Discard keys pending in either the editor or the terminal before changing input modes."""
     if not interactive_terminal():
         return
     from prompt_toolkit.input.typeahead import clear_typeahead
 
-    clear_typeahead(source)
+    if source is not None:
+        clear_typeahead(source)
     try:
         if os.name == "nt":
             import msvcrt
@@ -894,6 +896,11 @@ def active(console: _ConsoleUI | None):
         yield console
     finally:
         _ACTIVE = previous
+
+
+def discard_pending_input() -> None:
+    """Keep queued lines out of a private question and the next ordinary prompt."""
+    _drop_typed_ahead(_ACTIVE._session.input if _ACTIVE is not None else None)
 
 
 def ask(prompt: str) -> str:

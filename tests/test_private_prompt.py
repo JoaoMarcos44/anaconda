@@ -174,6 +174,44 @@ def test_an_interrupt_drops_the_private_turn(tmp_path, fake_terminal):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("outcome", ["cancel", "blocked", "missing", "valid"])
+def test_private_prompt_discards_pending_commands_before_and_after_hidden_input(
+        tmp_path, fake_terminal, monkeypatch, outcome):
+    from prompt_toolkit.input.typeahead import get_typeahead, store_typeahead
+    from prompt_toolkit.key_binding import KeyPress
+
+    hidden, send, confirm = fake_terminal
+    state = terminal.Session(repo=tmp_path, data_dir=tmp_path)
+    monkeypatch.setattr(terminal, "client_present", lambda _: outcome != "missing")
+    with create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source,
+                                   output=Vt100_Output(io.StringIO(), lambda: Size(rows=23, columns=90)))
+        during = []
+
+        def read(*args):
+            during.extend(get_typeahead(source))
+            store_typeahead(source, [KeyPress("b")])
+            if outcome == "cancel":
+                raise KeyboardInterrupt()
+            return "senha=123" if outcome == "blocked" else "Question"
+
+        hidden.side_effect = read
+        store_typeahead(source, [KeyPress("a")])
+        with console_ui.active(ui):
+            if outcome == "valid":
+                private_prompt.ask(state, authorized=False)
+                send.assert_called_once()
+                confirm.assert_called_once()
+            else:
+                error = KeyboardInterrupt if outcome == "cancel" else ValueError
+                with pytest.raises(error):
+                    private_prompt.ask(state, authorized=False)
+                send.assert_not_called()
+                confirm.assert_not_called()
+        assert not get_typeahead(source)
+        assert not during
+
+
 def test_redaction_is_before_encoding_or_a_prompt_budget():
     s = "múltiplo" * 50_000
     assert prompt_privacy.without_private("x[private]" + s + "[/private] e [PRIVADO]ok[/PRIVADO]") == "x<redacted> e <redacted>"

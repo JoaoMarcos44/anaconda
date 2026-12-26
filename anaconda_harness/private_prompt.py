@@ -32,12 +32,16 @@ def ask(session, *, authorized: bool) -> None:
     from .terminal import _confirm_send, client_present
     if not console_ui.interactive_terminal():
         raise ValueError(_NO_TTY)
-    settings = session.chat_settings()
-    if not client_present(settings.provider):
-        raise ValueError(client_missing(settings.provider))
-    emit(Field("Chat destination", DESTINATIONS[settings.provider]), Field("Model", safe_text(settings.model)),
-         Note("Private question. No chat history or Git sources. Only text outside [private]...[/private] goes to the provider.", "info"))
-    question = prompt_privacy.without_private(read_hidden())
+    console_ui.discard_pending_input()
+    try:
+        settings = session.chat_settings()
+        if not client_present(settings.provider):
+            raise ValueError(client_missing(settings.provider))
+        emit(Field("Chat destination", DESTINATIONS[settings.provider]), Field("Model", safe_text(settings.model)),
+             Note("Private question. No chat history or Git sources. Only text outside [private]...[/private] goes to the provider.", "info"))
+        question = prompt_privacy.without_private(read_hidden())
+    finally:
+        console_ui.discard_pending_input()
     if not authorized and not _confirm_send():
         raise Cancelled("Cancelado. Nada foi enviado.")
     chat = Conversation()

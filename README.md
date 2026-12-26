@@ -28,7 +28,7 @@ Use **`/help keys`** for keyboard shortcuts and accessibility settings. In the s
 
 ## Private questions
 
-Start **`anaconda private`** in your shell or type **`/private`** alone in the console. Wait for the hidden input prompt. Enter one line and wrap confidential parts in `[private]…[/private]`. For example, `How do I change the account [private]demo[/private]?` becomes `How do I change the account <redacted>?`. Only the remaining question goes to the selected provider. The command requires an interactive terminal and never includes Git sources, prior messages or the private turn in `/copy`. A local receipt records execution metadata.
+Start **`anaconda private`** in your shell or type **`/private`** alone in the console. Wait for the hidden input prompt. The console clears queued input when this prompt opens and closes, including on cancellation. Enter one line and wrap confidential parts in `[private]…[/private]`. For example, `How do I change the account [private]demo[/private]?` becomes `How do I change the account <redacted>?`. Only the remaining question goes to the selected provider. The command requires an interactive terminal and never includes Git sources, prior messages or the private turn in `/copy`. A local receipt records execution metadata.
 
 All questions are checked locally, including when `--authorized` is set. ANACONDA rejects recognized credentials and common personal data before sending. Detection is heuristic. Keep real values out of shell arguments such as `--prompt`, which can be recorded before ANACONDA starts. Terminal scrollback, external logs and provider retention are outside this control.
 
