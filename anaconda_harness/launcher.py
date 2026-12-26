@@ -28,15 +28,16 @@ def replace_what_the_encoding_lacks(stream) -> None:
         pass
 
 
-def reader_left(*, failed: bool = True) -> bool:
-    """Whether the program that read the output has closed it, as `| head` does. The rest of the output is dropped.
+def _discard_output() -> None:
+    """Keep Python from retrying a failed buffered write at shutdown."""
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), sys.stdout.fileno())
 
-    `failed` says that a write already raised, so an open pipe means that another one was broken.
-    """
+
+def reader_left() -> bool:
+    """Distinguish a broken stdout pipe from a failed write to another program."""
     try:
         sys.stdout.flush()
-        if not failed:
-            return False
         from select import POLLERR, poll  # Windows has none and keeps the usual error
         state = poll()
         state.register(sys.stdout.fileno(), 0)
@@ -46,23 +47,35 @@ def reader_left(*, failed: bool = True) -> bool:
         pass
     except (ImportError, AttributeError, OSError, ValueError):
         return False
-    # Python writes what is left once more when it exits, so the output needs another place to go.
-    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    _discard_output()
     return True
 
 
 def main() -> int:
+    code = 0
     try:
-        code = _run()
+        try:
+            code = _run()
+        except SystemExit as exc:
+            # argparse exits directly after writing help. It can still be buffered.
+            if exc.code not in (None, 0):
+                raise
+        sys.stdout.flush()
     except BrokenPipeError:
         if not reader_left():
             raise
         return PIPE_CLOSED
+    except OSError as exc:
+        from .display import human_error, safe_text
+        _discard_output()
+        if not code:
+            print(f"ANACONDA: {human_error(safe_text(exc), console=False)}", file=sys.stderr)
+        return code or 1
     except KeyboardInterrupt:  # while the program still starts, or in a command that does not report it
         from .i18n import tr
         print(tr("ANACONDA: comando interrompido."), file=sys.stderr)
         return 130
-    return PIPE_CLOSED if reader_left(failed=False) else code
+    return code
 
 
 def _run() -> int:

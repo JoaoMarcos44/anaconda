@@ -597,6 +597,9 @@ def _sizes(repo: Path, oids: list[bytes], env: dict[str, str], deadline: float) 
         if len(lines) != len(missing):
             raise ValueError("Git objects could not be inspected")
         for oid, line in zip(missing, lines):
+            # cat-file returns success even when a partial clone lacks a requested object.
+            if line == oid + b" missing":
+                raise ValueError("Git command failed")
             fields = line.split(b" ")
             if len(fields) != 3 or fields[0] != oid or fields[1] != b"blob" or not fields[2].isdigit() or len(fields[2]) > 20:
                 raise ValueError("invalid Git blob metadata")
@@ -635,6 +638,8 @@ def _read_blobs(repo: Path, rows: list[tuple[str, bytes, int]], env: dict[str, s
     offset = 0
     for path, oid, size in rows:
         end = response.find(b"\n", offset)
+        if end >= 0 and response[offset:end] == oid + b" missing":
+            raise ValueError("Git command failed")
         if end < 0 or response[offset:end] != oid + b" blob " + str(size).encode("ascii"):
             raise ValueError("invalid Git blob response")
         offset = end + 1

@@ -34,7 +34,7 @@ O filtro inclui extensões compartilhadas e mostra essa ambiguidade no relatóri
 | `/integridade`, `/relatorio`, `/exportar` | Conferem o selo, mostram os resultados e exportam Markdown. Os hashes permitem conferir os bytes observados, sem classificar o comportamento do programa. |
 | `/comparar [AUDIT_ID]` | Compara os hashes das fontes examinadas com o commit atual, mesmo quando a análise não gerou achados. Use o mesmo repositório e escopo do relatório original. |
 
-O relatório separa as linguagens disponíveis em `forensics.eligible_languages` das efetivamente examinadas em `forensics.languages`. Confira `forensics.structure` e cada entrada de `forensics.files`. O modo `python_ast` usa o analisador do Python, `tree_sitter` usa a gramática opcional e `java_methods` indica intervalos do JDK quando a gramática Java está ausente. O modo `text` indica leitura textual. O campo `reason` distingue ausência de suporte (`text_only`), dependência indisponível (`parser_unavailable`) e estrutura não confirmada (`parse_error`).
+O relatório separa as linguagens disponíveis em `forensics.eligible_languages` das efetivamente examinadas em `forensics.languages`. Confira `forensics.structure` e cada entrada de `forensics.files`. O modo `python_ast` usa o analisador do Python, `tree_sitter` usa a gramática local e `java_methods` indica intervalos do JDK quando a gramática Java está ausente. O modo `text` indica leitura textual. O campo `reason` distingue ausência de suporte (`text_only`), dependência indisponível (`parser_unavailable`) e estrutura não confirmada (`parse_error`).
 
 Com todas as gramáticas instaladas, há reconhecimento estrutural para 120 dos 125 padrões de caminho. `.coffee`, `.cr`, `.lhs`, `.vala` e `.vbs` têm leitura e busca textual. Uma extensão pode ser ambígua. Por exemplo, `.m` pode representar Objective-C, MATLAB ou Octave. Sintaxe incompleta, dialetos e código gerado podem produzir lacunas.
 
@@ -170,7 +170,7 @@ Para até 12 objetivos, programação dinâmica por máscara calcula uma seleç�
 
 A sessão conserva até 32 ASTs em LRU, por OID Git. A chave da partição inclui raiz, perfil, escopo e política. Inventário, elegibilidade e privacidade são reavaliados em cada análise. A CLI avulsa começa com cache vazio. `/analisar` informa o orçamento usado, quantas ASTs foram preparadas e quantas foram reutilizadas. `/cache` mostra a ocupação do cache local e os tokens de cache informados pelo provedor e a duração local da última consulta, em milissegundos. `/limpar` esvazia o cache. A saída JSON inclui os contadores em `resource_usage`.
 
-Para recortar um método Go, selecione o arquivo com `/escopo` ou cite-o na pergunta. Por exemplo, use `/perguntar Explique Reader.Read()`. O parser opcional Go localiza um tipo e um método declarados diretamente no mesmo arquivo. Inclui as linhas do tipo e do método e acrescenta imports relevantes quando cabem no orçamento. Se o arquivo tiver um vínculo capaz de sombrear o nome do receptor, a consulta é recusada antes da confirmação.
+Para recortar um método Go, selecione o arquivo com `/escopo` ou cite-o na pergunta. Por exemplo, use `/perguntar Explique Reader.Read()`. O parser de Go incluído na instalação padrão localiza um tipo e um método declarados diretamente no mesmo arquivo. Inclui as linhas do tipo e do método e acrescenta imports relevantes quando cabem no orçamento. Se o arquivo tiver um vínculo capaz de sombrear o nome do receptor, a consulta é recusada antes da confirmação.
 
 ## Fatia que pode alimentar uma pergunta
 

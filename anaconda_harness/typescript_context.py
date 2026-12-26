@@ -1,4 +1,4 @@
-"""Select TypeScript, Go and Rust excerpts with optional parsers in an isolated process."""
+"""Select TypeScript, Go and Rust excerpts in an isolated parser process."""
 from __future__ import annotations
 
 import json

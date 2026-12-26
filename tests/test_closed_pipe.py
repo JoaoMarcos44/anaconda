@@ -32,8 +32,10 @@ def test_another_error_still_shows(tmp_path):
 
 
 @pytest.mark.skipif(not os.path.exists("/dev/full"), reason="only Linux has a device that is always full")
-def test_a_full_disk_is_not_a_closed_pipe(tmp_path):
-    env = {**os.environ, "ANACONDA_HOME": str(tmp_path / "perfil"), "ANACONDA_LANG": "source"}
+@pytest.mark.parametrize("argument", ["--rules", "--help", "--version"])
+@pytest.mark.parametrize("unbuffered", ["0", "1"])
+def test_a_full_disk_is_not_a_closed_pipe(tmp_path, argument, unbuffered):
+    env = {**os.environ, "ANACONDA_HOME": str(tmp_path / "perfil"), "ANACONDA_LANG": "source", "PYTHONUNBUFFERED": unbuffered}
     with open("/dev/full", "w") as full:
-        done = subprocess.run([*_RUN, "--rules"], stdout=full, stderr=subprocess.PIPE, text=True, cwd=tmp_path, env=env, timeout=60)
-    assert done.returncode != 141 and "The disk is full." in done.stderr
+        done = subprocess.run([*_RUN, argument], stdout=full, stderr=subprocess.PIPE, text=True, cwd=tmp_path, env=env, timeout=60)
+    assert (done.returncode, done.stderr.strip()) == (1, "ANACONDA: The disk is full.")

@@ -589,19 +589,19 @@ Para investigar um arquivo Python de até 64 KiB, selecione o próprio arquivo c
 
 ### Recortar uma função TypeScript ou JavaScript
 
-No checkout do ANACONDA, execute `python -m pip install ".[typescript]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs` ou `.cjs` e uma função com `nome()`, como em `/perguntar Confira formatar() em src/formatar.ts`. Quando `/escopo` já aponta para o arquivo, basta mencionar a função.
+A instalação padrão inclui o parser. Use um ambiente virtual fora do repositório analisado. Cite um arquivo `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs` ou `.cjs` e uma função com `nome()`, como em `/perguntar Confira formatar() em src/formatar.ts`. Quando `/escopo` já aponta para o arquivo, basta mencionar a função.
 
 Se o arquivo exceder o orçamento, o recorte mantém as sobrecargas e a declaração do commit com as linhas originais. Os imports entram quando há espaço e podem ser reduzidos em perguntas seguintes, conforme o orçamento. A seleção abrange funções de nível superior e funções atribuídas a uma única constante ou a `exports.nome`. Um `require` com texto literal vale como import. Se o parser estiver indisponível, indique um arquivo que caiba inteiro ou aumente o orçamento.
 
 ### Recortar uma função Go
 
-No checkout do ANACONDA, execute `python -m pip install ".[go]"` com um ambiente virtual criado fora do repositório que será analisado. Cite um arquivo `.go` e uma função de nível superior, como em `/perguntar Confira grupos() em src/grupos.go`. Se o arquivo não couber inteiro, o console recorta a função e orienta o provedor a propor código em Go.
+Cite um arquivo `.go` e uma função de nível superior, como em `/perguntar Confira grupos() em src/grupos.go`. Se o arquivo não couber inteiro, o console recorta a função e orienta o provedor a propor código em Go.
 
 O recorte inclui imports vinculados ou um auxiliar direto e inequívoco do mesmo arquivo quando há espaço. Com um orçamento menor, pode enviar só a função alvo. Métodos com receiver, nomes ambíguos e arquivos com sintaxe inválida requerem uma seleção de arquivo que caiba inteira.
 
 ### Recortar uma função Rust
 
-No checkout do ANACONDA, execute `python -m pip install ".[rust]"` com um ambiente virtual criado fora do repositório que será analisado. Cite explicitamente um arquivo `.rs` e uma função livre de nível superior, como em `/perguntar Confira copiar() em src/copiar.rs`. Se o arquivo exceder o orçamento, o recorte mantém a função e seus atributos nas linhas originais. Para métodos, funções em módulos internos, alvos ambíguos, sintaxe inválida ou parser indisponível, selecione um arquivo que caiba inteiro ou aumente o orçamento.
+Cite explicitamente um arquivo `.rs` e uma função livre de nível superior, como em `/perguntar Confira copiar() em src/copiar.rs`. Se o arquivo exceder o orçamento, o recorte mantém a função e seus atributos nas linhas originais. Para métodos, funções em módulos internos, alvos ambíguos, sintaxe inválida ou parser indisponível, selecione um arquivo que caiba inteiro ou aumente o orçamento.
 
 ## Configurações versionadas
 
