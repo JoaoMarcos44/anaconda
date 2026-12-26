@@ -1383,6 +1383,7 @@
  "{} in {}. Checked: {} outside this batch.": "{0} em {1}. Conferidos: {2} fora deste lote.",
  "{} is a finding. Use /status {} to see it.": "{0} é um achado. Use /estado {1} para ver.",
  "{} is a patch. Use /patches {} to see it, /test {} or /apply {}.": "{0} é um patch. Use /patches {1} para ver, /testar {2} ou /aplicar {3}.",
+ "{} is installed here: to use it, type /provider {}.": "{0} está instalado aqui: para usar, digite /provedor {1}.",
  "{} is not installed. Run {} in a terminal and check with /doctor.": "{0} não está instalado. Rode {1} em um terminal e confira com /diagnostico.",
  "{} is not installed. Run {} in a terminal and check with /doctor. {} is installed here: to use it, type /provider {}.": "{0} não está instalado. Rode {1} em um terminal e confira com /diagnostico. {2} está instalado aqui: para usar, digite /provedor {3}.",
  "{} is reconnecting ({} of {})": "O {0} está reconectando ({1} de {2})",

@@ -421,15 +421,19 @@ def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
     """One line after /diagnostico from what ``doctor()`` already knows: it starts no client and checks no login."""
     if provider == "claude":
         return Note("A API deste checkpoint foi retirada. Escolha /provedor claude-code ou /provedor codex.", "warn")
-    destination = DESTINATIONS.get(provider, provider)
+    destination = tr(DESTINATIONS.get(provider, provider))
     if (report.get("executables") or {}).get("git", {}).get("available") is False:
         return Note(human_error("Git executable not found in absolute PATH entries", console=not one_shot), "warn")
     client = (report.get("providers") or {}).get(provider) or {}
     if not client.get("cli_available"):
-        if step := _node_step():
-            return Note(f"Faltam o Node.js, que traz o npm, e o {destination}. {step}, abra outro terminal e rode {_install_command(provider)}.", "warn")
-        return Note(f"Falta instalar o {destination}: rode {_install_command(provider)} em um terminal.", "warn")
-    return Note(f"{destination} instalado. Login: confira com {'anaconda login' if one_shot else '/login'}", "info")
+        from .executables import missing_npm
+        command = _install_command(provider)
+        message = missing_npm(destination, command, diagnosis=True) or f"Falta instalar o {destination}: rode {command} em um terminal."
+        return Note(message, "warn")
+    login = "anaconda login" if one_shot else "/login"
+    if one_shot and provider == "claude-code":
+        login += " claude-code"
+    return Note(f"{destination} instalado. Login: confira com {login}", "info")
 
 
 def _shown_value(key: str, value: str) -> str:
@@ -500,19 +504,14 @@ _DAYBREAK_NOTE = ("O Daybreak Blue exige inscrição aprovada na sua conta; sem 
 def client_missing(provider: str) -> str:
     """What to do when the client of a provider is not on this computer. The other one may be."""
     from . import providers  # lazy: the help does not need the clients
+    from .executables import missing_npm
     label = providers.get(provider).label
     other = next((item for item in providers.PROVIDERS.values() if item.name != provider and item.installed_path() is not None), None)
-    if other is None and (step := _node_step()):
-        return f"{label} não está instalado, e falta o Node.js, que traz o npm. {step}, abra outro terminal e rode {_install_command(provider)}."
-    if other is None:
-        return f"{label} is not installed. Run {_install_command(provider)} in a terminal and check with /doctor."
-    return (f"{label} is not installed. Run {_install_command(provider)} in a terminal and check with /doctor. "
-            f"{other.label} is installed here: to use it, type /provider {other.name}.")
-
-
-def _node_step() -> str:
-    from .executables import node_step
-    return node_step()
+    command = _install_command(provider)
+    message = missing_npm(label, command) or f"{label} is not installed. Run {command} in a terminal and check with /doctor."
+    if other is not None:
+        message += f" {other.label} is installed here: to use it, type /provider {other.name}."
+    return message
 
 
 def _install_command(provider: str) -> str:
