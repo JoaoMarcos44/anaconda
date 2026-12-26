@@ -286,6 +286,25 @@ def test_parse_errors_never_echo_values(option, marker, client, capsys):
     client.assert_not_called()
 
 
+@pytest.mark.parametrize("args", [
+    ["private", "--{}"], ["--authorized", "/privado", "--provider", "{}"], ["--provider={}", "private"],
+    [r"C:\Program Files\Git\private", "--{}"], ["/prívado", "--{}"], ["private", "--auth={}"],
+    ["PRIVADO", "--budget-tokens={}"], ["--format", "json", "private", "--bad={}"],
+    ["ask", "senha=", "--{}"], ["--prompt", "api_key:", "--{}"],
+    ["ask", "[private]", "--{}", "[/private]"], ["--unknown={}", "ask", "Bearer", "{}"],
+])
+def test_parse_errors_cannot_echo_a_value_separated_from_its_label(args, marker, tmp_path, client, capsys, monkeypatch):
+    monkeypatch.setenv("MSYSTEM", "MINGW64")
+    monkeypatch.setenv("EXEPATH", r"C:\Program Files\Git")
+    with pytest.raises(SystemExit) as error:
+        cli.main(["--ledger-dir", str(tmp_path), *(arg.format(marker) for arg in args)])
+    assert error.value.code == 2
+    output = capsys.readouterr()
+    assert marker not in output.out + output.err + str(error.value)
+    assert not output.out and output.err and not list(tmp_path.iterdir())
+    client.assert_not_called()
+
+
 def test_preview_chat_and_direct_wire_stop_before_binding_or_receipt(tmp_path, marker, client):
     settings = ChatSettings()
     source, consent, counter = Mock(), Mock(), Mock()

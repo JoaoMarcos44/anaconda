@@ -11,7 +11,7 @@ from review_ledger.models import LedgerError
 
 from . import asked_actions, cli_views, prompt_privacy, providers, repository_actions, sarif, source_offer, theme
 from .claims import claim_graph
-from .commands import parse_command
+from .commands import command_name, parse_command
 from .conversation import ChatSettings, Conversation, GitScope
 from .development_intent import request_intent
 from .display import ErrorContext, human_error, kilobytes, print_answer, safe_text
@@ -170,6 +170,10 @@ def _run(argv, *, ast_cache, on_json) -> int:
 
     argv = _command_help(list(argv))
     parser = _build_parser()
+    # Argparse can quote a value without the label or the private command next to it.
+    # Keep only the decision. A Git path flagged here still gets its normal local preview.
+    parser.hide_arguments = (any(command_name(_msys_name(word) or word) == "/privado" for word in argv)
+                             or prompt_privacy.sensitive(" ".join(argv)))
     args = parser.parse_intermixed_args(argv)
     command = question = None
     try:

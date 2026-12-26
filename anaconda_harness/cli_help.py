@@ -93,6 +93,7 @@ class Parser(argparse.ArgumentParser):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, add_help=False, **kwargs)
+        self.hide_arguments = False
         self._sections: list[argparse._ArgumentGroup] = []  # display order
         self._positionals.title = TITLE_ARGUMENTS
         self._optionals.title = TITLE_OPTIONS
@@ -140,10 +141,9 @@ class Parser(argparse.ArgumentParser):
     # ------------------------------------------------------------ errors
     def error(self, message):
         # argparse may quote the original value even when it never reaches the command.
-        if prompt_privacy.sensitive(message):
-            self.exit(2, f"{self.prog}: {tr(prompt_privacy.BLOCKED)}\n")
         source = safe_text(message)
-        message = tr(source)
+        # Hints come only from the parser's own option names, never from the supplied value.
+        message = tr(prompt_privacy.BLOCKED if self.hide_arguments or prompt_privacy.sensitive(message) else source)
         options = [s for action in self._actions for s in action.option_strings]
         if source.startswith("argument --skill:"):
             hint = (("", "Use "), ("accent", "anaconda skill"), ("", " to see the available review focuses."))
