@@ -43,6 +43,8 @@ Se o console não abrir por falta de uma dependência, execute `anaconda update`
 
 Quando é preciso instalar e o ambiente virtual não tem `pip`, o atualizador usa o `ensurepip` fornecido pelo próprio Python. Se o lançador estiver ausente, ative o ambiente virtual e use `python -I -m anaconda_harness update`.
 
+Ctrl+C durante o download cancela a atualização. Enquanto os arquivos são trocados, o comando avisa e vai até o fim, porque parar ali deixaria você sem o `anaconda`. Fechar a janela nesse instante também não interrompe a troca. Se a energia cair e o comando sumir, instale de novo com o Python da instalação: `python -m pip install --force-reinstall git+https://github.com/JoaoMarcos44/anaconda.git`.
+
 Em instalações Windows do piloto anteriores à correção do `WinError 32`, use `.\.venv\Scripts\python.exe -I -m anaconda_harness update` para a primeira atualização. Se uma tentativa anterior já avançou o checkout editável e o pip parou ao substituir `anaconda.exe`, execute `.\.venv\Scripts\python.exe -I -m pip install -e .` na raiz desse checkout para restaurar o comando.
 
 ## Console interativo
@@ -87,7 +89,8 @@ a pergunta cancelada ou que falhou: logo depois dela, a seta para cima traz o te
 Para repetir sem editar, digite `tente de novo`, `repita a pergunta` ou `try again`.
 
 Se abrir o console em uma subpasta Git, o escopo inicial é essa subpasta e as fontes
-da conversa continuam desativadas. Escreva os caminhos a partir da raiz Git.
+da conversa continuam desativadas. Escreva os caminhos a partir da raiz Git ou da própria
+subpasta: `.` é a subpasta, e um nome que a raiz não tem é procurado nela. Se os dois existirem, vale o da raiz.
 Tab sugere arquivos e pastas do commit, também em `/escopo`, `/fatiar` e dentro de uma pergunta. O primeiro
 Tab lê os caminhos, sem enviar nada. Basta o começo do nome: `/ler Logg` encontra `src/loja/Logger.py`.
 No Windows, Tab também aceita `src\loja\Log` e completa depois de `--alvo ` com espaço.
@@ -611,6 +614,10 @@ Se o banco do histórico local estiver danificado, os comandos informam o caminh
 A prévia de privacidade e a auditoria verificam o texto e os caminhos selecionados para o prompt. Um formato de credencial reconhecido no nome de arquivo ou de diretório também bloqueia o envio. A prévia oculta esse caminho. Para identificadores específicos da organização, configure exclusões no escopo. Cabeçalhos de chave privada, alguns formatos conhecidos de token e atribuições literais suspeitas bloqueiam o lote inteiro. Também bloqueiam o envio credenciais embutidas em URLs e DSNs (como `postgres://usuario:senha@host` ou `usuario:senha@tcp(host)`), senhas em strings de conexão (`;Password=…`) e chaves cujo último segmento é `pwd`, `pass` ou `passphrase`, inclusive em atribuições sem aspas de arquivos `.properties`, `.env`, `.ini`, `.cfg` e `.conf`. Marcadores, referências como `${DB_PASS}` ou `<senha>` e credenciais padrão em que a senha repete o usuário não bloqueiam. Os alertas mostram caminho, linha e regra. A operação online repete a verificação sobre o próprio lote antes de chamar o Codex. Os detectores são heurísticos e podem omitir formatos desconhecidos ou sinalizar exemplos sintéticos.
 
 A verificação acompanha a sintaxe das linguagens elegíveis, como `ENV` em Dockerfile, `set` em Batch e atribuições em Makefile, Zsh e Fish. Ela reconhece nomes em português, como `senha`, `segredo` e `chave_api`, e formatos publicados de token. Referências como `$DB_PASSWORD`, valores de exemplo e rótulos como `"senha": "Digite sua senha"` são ignorados. A verificação é heurística e pode deixar passar uma credencial em formato desconhecido.
+
+### Mover, renomear ou copiar o projeto
+
+O histórico em `.anaconda` pertence à pasta em que foi criado. Quando o projeto muda de lugar, o console mostra a pasta anterior e pergunta se você quer continuar com o histórico, a política e os patches ali. Só `sim` muda algo. Os relatórios já salvos continuam com o caminho antigo, porque são selados, e aparecem em `/historico` da pasta nova. Aceite apenas se foi você que moveu o projeto: um histórico que veio pronto com o código de outra pessoa não é confiável. Um comando fora do console nunca faz essa mudança e explica o que fazer.
 
 ## Executar uma auditoria
 
