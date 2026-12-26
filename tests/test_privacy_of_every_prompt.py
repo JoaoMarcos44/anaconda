@@ -74,10 +74,11 @@ def test_no_command_sends_the_secret(tmp_path, sent, place):
     assert sent, "nenhum comando chegou ao provedor: o teste não provou nada"
 
 
-def test_login_in_dependency_is_omitted_before_submission(tmp_path, sent, capsys):
+@pytest.mark.parametrize("command", ["docker login -p {}", "env API_TOKEN={} deploy"])
+def test_login_in_dependency_is_omitted_before_submission(tmp_path, sent, capsys, command):
     from uuid import uuid4
     marker = uuid4().hex
-    source = f"def cobrar(v):\n    return v  # docker login -p {marker}\n"
+    source = f"def cobrar(v):\n    return v  # {command.format(marker)}\n"
     fixture_repository(tmp_path / "repo", BASE | {"loja/b.py": source}, "Loja")
     session = terminal.Session(repo=tmp_path / "repo", data_dir=tmp_path / "perfil", use_sources=True)
     session.execute("explique loja/a.py")

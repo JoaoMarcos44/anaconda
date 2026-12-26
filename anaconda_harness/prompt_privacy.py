@@ -530,23 +530,40 @@ def _identifiable(text: str) -> bool:
                 or "<" in text and _marked_up_value(text))
 
 
+_CODE_REFERENCE = re.compile(
+    r'"(?:\*{3,}|!(?P<batch>[A-Z_][A-Z0-9_]{0,127})!|\$\{\{\s*(?:secrets|env)\.[A-Z_][A-Z0-9_]{0,127}\s*\}\})"')
+_BATCH_VARIABLE = re.compile(r'"%([A-Z_][A-Z0-9_]{0,127})%"')
+
+
 def sensitive_literal(text: str) -> bool:
     """Additional checks for proposed code. A reference like token = os.getenv(...) supplies no value."""
+    # A quoted Batch variable like "%DB_PASSWORD%" must survive URL decoding in the inspection copy.
+    if "%" in text:
+        text = _BATCH_VARIABLE.sub(r'"$\1"', text)
     return any(_has_literal(form) for form in _inspection_forms(text))
 
 
 def _environment_reference(text: str, start: int) -> bool:
     """A complete quoted reference to a named credential, only in proposed code."""
-    match = commands.VARIABLE.match(text, start)
-    if not match or text[start] != '"':
+    if text[start] != '"':
         return False
-    end = match.end()
+    if match := commands.VARIABLE.match(text, start):
+        name = match[0][1:-1].strip("$%{}").rpartition(":")[2]
+        if not (name.isupper() and _field_name(name)):
+            return False
+        end = match.end()
+    elif match := _CODE_REFERENCE.match(text, start):
+        if match["batch"] and not _field_name(match["batch"]):
+            return False
+        end = match.end()
+    else:
+        closing = privacy.masked_default_end(text, start + 1)
+        if closing is None or not text.startswith('"', closing):
+            return False
+        end = closing + 1
     if text.startswith("'", end):  # withEnv(['DB_PASSWORD="$TOKEN"'])
         end += 1
-    if end < len(text) and not (text[end].isspace() or text[end] in ",;)]}"):
-        return False
-    name = match[0][1:-1].strip("$%{}").rpartition(":")[2]
-    return name.isupper() and _field_name(name)
+    return end == len(text) or text[end].isspace() or text[end] in ",;)]}"
 
 
 def _has_literal(text: str) -> bool:

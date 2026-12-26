@@ -16,6 +16,68 @@ def rules(source: str, path: str = "app.py") -> set[str]:
     return {flag["rule"] for flag in privacy_flags({path: source + "\n"})}
 
 
+@pytest.mark.parametrize("path, template", [
+    ("run.sh", "# export DB_PASSWORD={}"), ("run.sh", "export KIND=prod DB_PASSWORD={}"),
+    ("message.txt", "cmd = DB_PASSWORD={}"), ("readme.md", "cmd=token={}"),
+    ("run.sh", "start; DB_PASSWORD={} ./deploy"), ("app.py", 'cmd = "DB_PASSWORD={} ./open"'),
+    ("README.md", "DB_PASSWORD={}"), ("README.md", "Use `API_TOKEN={}` aqui"),
+    ("deploy.yaml", "run: env access_token={} ./run"), ("worker.js", "// SENHA_DB={}"),
+    ("container.js", "const cmd = ['docker', 'run', '-e', 'API_TOKEN={}']"),
+    ("events.log", "DEBUG module=x token={} status=ok"), ("app.py", "# set DB_PASSWORD={}"),
+    ("before.sh", "token=$TOKEN-{}"), ("setup.bat", 'set "API_KEY=%PREFIX%-{}"'),
+    ("worker.ps1", "$env:API_KEY=$env:API_KEY-{}"), ("job.py", "# env API_TOKEN=$env:KEY-{}"),
+    ("set.cmd", "set DB_PASSWORD=!FORMAT!-{}"), ("setup.bat", "set API_TOKEN=!{}"),
+    (".env", "SECRET=$ENV-{}"), ("app.py", '# export DB_PASSWORD=${{FALLBACK:-{}}}'),
+    ("cli.sh", ': "${{DB_PASSWORD:={}}}"'), ("settings.sh", "use ${{API_TOKEN:-{}}}"),
+    ("deploy.yml", 'data: ${{MY_PASSWORD:-{}}}'), ("entry.sh", 'SECRET="${{MY_VALUE:-{}}}"'),
+])
+def test_command_fragments_and_environment_defaults_do_not_expose_secrets(path, template):
+    source = template.format(VALUE)
+    assert privacy_flags({path: "# note\r\n" + source}) == [
+        {"path": path, "line": 2, "rule": "sensitive_assignment"}]
+
+
+@pytest.mark.parametrize("path, template", [
+    ("run.sh", "# export MODE=prod DB_PASSWORD={}"), ("deploy.yml", "run: TOKEN={} deploy"),
+    ("tool.ps1", "$env:DB_PASSWORD={}"), ("run.py", 'cmd = "API_KEY={} ./run"'),
+    ("README.md", "Use `API_TOKEN={}` aqui"), ("app.js", "// SENHA_DB={}"),
+    ("test.py", "# docker run -e API_TOKEN={} db"), ("receipt.log", "debug secret={} ok"),
+])
+def test_command_values_need_not_contain_digits(path, template):
+    assert rules(template.format("BrisaPlaneta"), path) == {"sensitive_assignment"}
+    assert not rules(template.format("$TOKEN"), path)
+
+
+@pytest.mark.parametrize("path, template", [
+    ("run.sh", "DB_PASSWORD={}"), ("run.cmd", 'set "DB_PASSWORD={}"'),
+    ("app.py", "# env DB_PASSWORD={} deploy"), ("deploy.yaml", "DB_PASSWORD: {}"),
+    ("deploy.yaml", 'run: DB_PASSWORD="{}" deploy'),
+])
+@pytest.mark.parametrize("reference", [
+    "${CURRENT:-$TOKEN}", "${DB_PASSWORD:-}", "${CURRENT:=${OTHER}}", "${{ secrets.API_KEY }}",
+])
+def test_environment_expansion_does_not_hide_a_literal_suffix(path, template, reference):
+    assert not rules(template.format(reference), path)
+    assert rules(template.format(reference + "-" + VALUE), path) == {"sensitive_assignment"}
+
+
+@pytest.mark.parametrize("line", [
+    "# export DB_PASSWORD=$PASSWORD", "export MODE=prod DB_PASSWORD=${DB_PASSWORD}",
+    "start; DB_PASSWORD=$env:DB_PASSWORD ./deploy", 'cmd = "DB_PASSWORD=${DB_KEY} ./open"',
+    "run: env access_token=${{ secrets.ACCESS_TOKEN }} ./run", "// SENHA_DB=<redacted>",
+    "set DB_PASSWORD=!MY_SECRET!", "set DB_PASSWORD=%DB_KEY%", "set DB_PASSWORD=%1",
+    'token=os.getenv("TOKEN_12345678")', "token = tokenizer.v2.next()", "password = secret_provider()",
+    "if token==USER_TOKEN_12345:", "call(token=token, value=12345678)", "token = user.v2.token",
+    "cmd = ['docker', 'run', '-e', 'API_TOKEN=$TOKEN']", "# env API_TOKEN=$(get_token)",
+    'show "${DB_PASSWORD:-$OTHER}"', "API_KEY=${KEY:-<redacted>}", "token=${TOKEN:-}",
+    'API_KEY="${CURRENT:-${NEXT}}"', 'API_KEY="${CURRENT:-$TOKEN}"',
+    "use ${API_TOKEN:0:12}", "token = os.environ['TOKEN']", "DEBUG token=<redacted> id=12345678",
+    "set DB_PASSWORD=********", "anotação sobre SENHA_DB=... e LOG_ID=14738290",
+])
+def test_commands_in_text_can_reference_variables_and_placeholders(line):
+    assert not rules(line)
+
+
 @pytest.mark.parametrize("path, line", [
     ("Dockerfile", "ENV DB_PASSWORD={v}"), ("Dockerfile", "ENV DB_PASSWORD {v}"),
     ("Dockerfile", 'ENV MODE=prod API_TOKEN="{v}"'), ("infra/Containerfile", "ARG API_TOKEN={v}"),

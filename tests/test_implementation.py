@@ -153,7 +153,10 @@ def test_failing_tests_reject_patch(environment):
     assert "REJECTED" in out
 
 
-@pytest.mark.parametrize("field", ["justificativa", "riscos", "testes_novos", "arquivos_tocados", "diff", "contact", "yaml", "removed_shell", "config_list"])
+@pytest.mark.parametrize("field", [
+    "justificativa", "riscos", "testes_novos", "arquivos_tocados", "diff", "contact", "yaml",
+    "removed_shell", "config_list", "inline_env",
+])
 def test_sensitive_proposal_is_never_displayed_or_saved(environment, field):
     from uuid import uuid4
 
@@ -169,6 +172,8 @@ def test_sensitive_proposal_is_never_displayed_or_saved(environment, field):
         patch = patch.replace("calc.py", "ci.yml").replace("+    return a + b", f"+password: {marker}")
     elif field == "config_list":
         patch = patch.replace("calc.py", "cfg.json").replace("+    return a + b", f'+  "api_key": ["{marker}"],')
+    elif field == "inline_env":
+        patch = patch.replace("+    return a + b", f"+    return a + b  # env API_TOKEN={marker} deploy")
     elif field == "removed_shell":
         patch = patch.replace("calc.py", "run.sh").replace("-    return a - b", f"-API_KEY={marker}")
     elif field == "justificativa":

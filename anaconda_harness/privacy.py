@@ -115,9 +115,18 @@ _SHELL_ASSIGNMENT = re.compile(
     r"^\s*(?:export\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]{0,127})"
     r"\s*=\s*(?P<value>[^\s;'\"#]+)"
 )
+# Commands can appear inside comments, logs and strings passed to a subprocess.
+_EMBEDDED_ENV = re.compile(
+    r"""(?<![\w.-])(?P<command>(?i:export|env|set|-e|--env)\s++"?|(?i:\$env:)|//\s*+|/\*\s*+|["'\x60])?"""
+    + _PAIR + r"(?P<equals>\s*+=\s*+)(?![=>])")
+_ENV_BODY = r"(?:[^{}\r\n$]++|\$\{\w+\}|\$)*+"
+_ENV_EXPANSION = r"(?:\$?\{\{[^{}\r\n]++\}\}|\$\{" + _ENV_BODY + r"\})"
+_ENV_FALLBACK = re.compile(r"\$\{(?P<name>[A-Za-z_]\w{0,127}):?[-=](?P<value>" + _ENV_BODY + r")\}")
+_EMBEDDED_VALUE = re.compile(
+    r"""<[^<>\r\n]++>(?=$|[\s,'"\x60;)\]])|(?:""" + _ENV_EXPANSION + r"""|[^\s,'"=$\x60;\\&|()\[\]]++|\$)++""")
 _YAML_ASSIGNMENT = re.compile(
-    r"(?:^\s*(?:-\s+)?|[,{]\s*)(?P<quote>['\"]?)(?P<name>[A-Za-z_][A-Za-z0-9_-]{0,127})"
-    r"(?P=quote)\s*:\s*(?P<value>\$\{\{[^}\r\n]+\}\}|[^,'\"#{}\[\]\r\n]+)"
+    r"(?:^\s*(?:-\s+)?|(?<!\$)[,{]\s*)(?P<quote>['\"]?)(?P<name>[A-Za-z_][A-Za-z0-9_-]{0,127})"
+    r"(?P=quote)\s*:\s*+(?P<value>(?:" + _ENV_EXPANSION + r"""|[^$,'"#{}\[\]\r\n]++|\$)++)"""
 )
 _CONFIG_ASSIGNMENT = re.compile(
     r"^\s*(?:export\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})"
@@ -170,6 +179,8 @@ _LABEL = re.compile(r"[^\W\d_]+(?:[ '-][^\W\d_]+)*[ .:!?…*]*\Z")
 
 def _placeholder(value: str) -> bool:
     value = value.strip()
+    if fallback := _ENV_FALLBACK.fullmatch(value):
+        value = fallback["value"].strip()
     return (
         not value
         or value.lower() in {"none", "null", "true", "false", "example", "test", "dummy", "exemplo", "teste"}
@@ -178,6 +189,14 @@ def _placeholder(value: str) -> bool:
         or _PLACEHOLDER_PART.search(value) is not None
         or _REPEATED_TOKEN.search(value) is not None
     )
+
+
+def masked_default_end(text: str, start: int) -> int | None:
+    """A complete variable expansion with an empty, masked or indirect fallback value."""
+    match = _ENV_FALLBACK.match(text, start)
+    if match and match["name"].isupper() and _placeholder(match["value"]):
+        return match.end()
+    return None
 
 
 def _normalize_name(text: str) -> str:
@@ -251,7 +270,8 @@ def _assignments(line: str):
     position = 0
     while match := _ASSIGNMENT.search(line, position):
         yield match
-        position = match.end() if credential_name(match.group("name")) else match.start("value")
+        # A YAML command such as run: TOKEN="..." also fits the optional type annotation.
+        position = match.end() if credential_name(match.group("name")) else match.end("name")
 
 
 def _renamed(name: str, value: str) -> bool:
@@ -274,7 +294,7 @@ _COMMAND_NAMES = frozenset({"awsaccesskeyid", "accesskeyid", "authorization", "s
 _OPERAND = re.compile(
     r""""(?:[^"\\\r\n]++|\\.)*+"|'(?:[^'\\\r\n]++|\\.)*+'|[^\s'";&|\x60]+""")
 _QUOTED_END = re.compile(r"""(?:\\{0,3}["'])+(?=\s|$|[,}\])])""")
-_EXPANSION = re.compile(r"(?:\$env:[\w-]+|%[0-9]|\$\d+|\$\{[^{}]+\}|\$\([^\r\n]+\))", re.I)
+_EXPANSION = re.compile(r"(?:%[0-9]|\$\d+|\$\([^\r\n]+\))")
 
 
 def _supplied(text: str, start: int, end: int | None = None) -> bool:
@@ -361,9 +381,48 @@ def _unquoted_assignment(line: str, language: str | None) -> bool:
     return False
 
 
+def _attribute(value: str) -> bool:
+    return "." in value and all(part.isidentifier() for part in value.split("."))
+
+
+def _embedded_environment(line: str, path: str, language: str | None) -> bool:
+    if "${" in line:
+        for match in _ENV_FALLBACK.finditer(line):
+            if credential_name(match["name"]) and not _placeholder(match["value"]):
+                return True
+    if "=" not in line:
+        return False
+    path = path.lower()
+    script = language in _SHELL_LANGUAGES or path.endswith((".yml", ".yaml", ".md", ".log", ".rst"))
+    for field in _EMBEDDED_ENV.finditer(line):
+        if not credential_name(field["name"]):
+            continue
+        # Read operands separately so that cmd=DB_PASSWORD=... still visits the inner assignment.
+        start = field.end()
+        expansion = start + 1 if line.startswith(('"', "'"), start) else start
+        default = _ENV_FALLBACK.match(line, expansion)
+        if default and not _placeholder(default["value"]):
+            return True
+        operand = _EMBEDDED_VALUE.match(line, start)
+        if not operand or line.startswith(("(", "["), operand.end()):
+            continue
+        value = operand[0]
+        if not _supplied(line, start, operand.end()):
+            continue
+        in_text = path.endswith(".txt") and (not field.start() or line[field.start() - 1].isspace())
+        if field["command"] or ((script or in_text) and field["equals"] == "="):
+            return True
+        # Outside a command, a bare identifier often denotes a variable or an attribute in code.
+        if value.isdecimal() and len(value) >= 4:
+            return True
+        if len(value) >= 8 and any(c.isdecimal() for c in value) and not _attribute(value):
+            return True
+    return False
+
+
 def _has_assignment(line: str, path: str) -> bool:
     language = language_for(path)
-    if _command_field(line) or _unquoted_assignment(line, language):
+    if _command_field(line) or _unquoted_assignment(line, language) or _embedded_environment(line, path, language):
         return True
     if "define" in line and (match := _DEFINE.match(line)):
         return credential_name(match.group("name")) and not (_placeholder(match.group("value")) or credential_text.describes(match.group("name"), match.group("value")))

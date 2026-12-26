@@ -98,7 +98,10 @@ def test_privacy_gate(change):
         _request(**change)
 
 
-@pytest.mark.parametrize("command", ["docker login -p {}", "curl -u dev:{}", "redis-cli -a {}"])
+@pytest.mark.parametrize("command", [
+    "docker login -p {}", "curl -u dev:{}", "redis-cli -a {}", "export MODE=prod DB_PASSWORD={}",
+    "env API_TOKEN={} deploy", 'printf "%s" "${{DB_PASSWORD:-{}}}"',
+])
 def test_literal_command_does_not_reach_a_review_or_a_second_proposal(command):
     marker = uuid4().hex
     script = command.format(marker)
@@ -110,7 +113,7 @@ def test_literal_command_does_not_reach_a_review_or_a_second_proposal(command):
             _request(repair_diff=sign + "# " + script)
         assert marker not in str(error.value)
     clean = command.format("$PASS")
-    assert clean in review.submission_prompt({"ci/deploy.sh": clean})
+    assert json.dumps(clean) in review.submission_prompt({"ci/deploy.sh": clean})
     assert clean in _request(repair_diff="+# " + clean)
 
 
@@ -192,14 +195,22 @@ def test_even_a_refused_header_cannot_store_a_literal_in_either_script(header, r
     assert patch_prompt.sensitive_diff(lines)
 
 
-@pytest.mark.parametrize("value", ['$TOKEN', '$DB_PASSWORD', '$env:DB_PASSWORD', '${API_KEY}', '%PASSWORD%'])
+@pytest.mark.parametrize("value", [
+    '$TOKEN', '$DB_PASSWORD', '$env:DB_PASSWORD', '${API_KEY}', '%PASSWORD%',
+    '${CURRENT:-$TOKEN}', '${OLD:=${NEW}}', '${CURRENT:-<redacted>}', '${ACCESS_TOKEN:-}',
+    '%DB_PASSWORD%', '!MY_SECRET!', '${{ secrets.API_KEY }}', '***',
+])
 def test_complete_environment_references_are_allowed_in_proposed_code(value):
     diff = _change("run.sh", 'API_KEY="$TOKEN"', f'API_KEY="{value}"')
     assert not patch_prompt.sensitive_diff(diff)
     assert _request(repair_diff=diff).endswith(diff)
 
 
-@pytest.mark.parametrize("value", ["$Test{}", "$TOKEN-{}", "$TOKEN{}", '$TOKEN"{}', "${PASS}{}", "%PASSWORD%{}"])
+@pytest.mark.parametrize("value", [
+    "$Test{}", "$TOKEN-{}", "$TOKEN{}", '$TOKEN"{}', "${PASS}{}", "%PASSWORD%{}",
+    "${OLD:-{}}", "${OLD:-$TOKEN-{}}", "${OLD:-${NEW}}-{}", "${OLD:-<redacted>{}}",
+    "%DB_PASSWORD%{}", "!MY_SECRET!{}", "${{ secrets.API_KEY }}-{}", "***{}",
+])
 def test_a_dollar_sign_or_reference_must_not_hide_an_attached_value(value):
     literal = value.replace("{}", uuid4().hex)
     diff = _change("run.sh", "# old", f'API_KEY="{literal}"')
