@@ -208,6 +208,13 @@ def job_process(argv, *, interactive=False, **options):
                 process.kill()
 
 
+def _client_status(argv, *, creationflags=0):
+    code = subprocess.call(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, creationflags=creationflags)
+    # GetExitCodeProcess returns a DWORD. Older Python versions use -1 for a sys.exit argument
+    # outside the range of a signed C int. Preserve the bits, including Windows exception codes.
+    return ctypes.c_int32(code).value
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--ready-handle"]:
         import msvcrt
@@ -217,7 +224,7 @@ if __name__ == "__main__":
                 sys.exit(1)
         finally:
             os.close(ready)
-        sys.exit(subprocess.call(sys.argv[3:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr))
+        sys.exit(_client_status(sys.argv[3:]))
     if os.read(0, 1) != b"\0":
         sys.exit(1)
     if sys.argv[1:2] == ["--own-worker"]:
@@ -226,5 +233,4 @@ if __name__ == "__main__":
         del sys.argv[1]
         runpy.run_path(str(_OWN_WORKER), run_name="__main__")
         sys.exit(0)
-    sys.exit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
-                             creationflags=subprocess.CREATE_NO_WINDOW))
+    sys.exit(_client_status(sys.argv[1:], creationflags=subprocess.CREATE_NO_WINDOW))

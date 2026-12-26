@@ -502,7 +502,9 @@ def test_terminal_outcomes_belong_to_the_observed_session(event, outcome):
 
 @pytest.mark.parametrize("ending, kind, words", [
     ("sys.stderr.write(\"error: unknown option '--permission-prompts'\"); sys.exit(1)", "client_outdated", "não aceita uma opção"),
-    ("os.kill(os.getpid(), 9)" if os.name != "nt" else "os._exit(0xC0000005)", "client_crashed", "fechou sozinho"), ("sys.exit(3)", "provider_error", "código 3"),
+    # os._exit takes a signed C int. Windows reports the same bits as an unsigned exit status.
+    ("os.kill(os.getpid(), 9)" if os.name != "nt" else "os._exit(0xC0000005 - (1 << 32))", "client_crashed", "fechou sozinho"),
+    ("sys.exit(3)", "provider_error", "código 3"),
     ("sys.exit(0)", "incomplete_response", "encerrou sem um resultado final")])
 def test_a_client_that_ends_without_a_result_says_why(tmp_path, monkeypatch, ending, kind, words):
     script = tmp_path / "client.py"
@@ -514,3 +516,5 @@ def test_a_client_that_ends_without_a_result_says_why(tmp_path, monkeypatch, end
     with pytest.raises(ProviderError) as error:
         cc.complete("Texto de teste", MODEL, authorized=True)
     assert error.value.kind == kind and words in str(error.value) and error.value.execution["provider_calls"] == 1
+    if os.name == "nt" and kind == "client_crashed":
+        assert "0xc0000005" in str(error.value)
