@@ -166,17 +166,28 @@ def _path(value, state, current_policy, *, code):
     return path
 
 
-def _blob(root, commit, path, env, deadline):
-    try:
-        raw = snapshot._run(root, ["rev-parse", "--verify", f"{commit}:{path}"], env, deadline).strip()
-        if not snapshot._OBJECT_ID.fullmatch(raw):
-            raise ValueError("invalid object ID")
-        oid = raw.decode("ascii")
-        if snapshot._run(root, ["cat-file", "-t", oid], env, deadline).strip() != b"blob":
-            raise ValueError("path is not a blob")
-        return oid
-    except ValueError as exc:
-        raise ValueError("path does not identify a blob in the recorded commit") from exc
+def _check_blobs(root, commit, fields, env, deadline):
+    """Verify all authorized paths without reading their bodies or consulting the working tree."""
+    sources = fields.get("sources", ())
+    paths = dict.fromkeys((*fields.get("targets", ()), *fields.get("configs", ()), *(ref["path"] for ref in sources)))
+    if not paths:
+        return
+
+    # _path rejects line breaks. Without %(rest), spaces are part of the exact path.
+    request = "".join(f"{commit}:{path}\n" for path in paths).encode("utf-8")
+    output = snapshot._run(root, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], env, deadline, request)
+    rows = output.splitlines()
+    if len(rows) != len(paths) or not output.endswith(b"\n"):
+        raise ValueError("incomplete Git blob metadata")
+    ids = {}
+    for path, row in zip(paths, rows):
+        oid, _, kind = row.partition(b" ")
+        # Git can report missing objects in the output and still exit successfully.
+        if kind != b"blob" or not snapshot._OBJECT_ID.fullmatch(oid):
+            raise ValueError("path does not identify a blob in the recorded commit")
+        ids[path] = oid.decode("ascii")
+    if any(ids[ref["path"]] != ref["oid"] for ref in sources):
+        raise ValueError("source reference does not match a blob")
 
 
 def _fields(fields, state, root, current_policy, env, deadline):
@@ -204,7 +215,6 @@ def _fields(fields, state, root, current_policy, env, deadline):
                 path = _path(item, state, current_policy, code=name == "targets")
                 if name == "configs" and not snapshot._config_path(path, path.split("/"), path):
                     raise ValueError("invalid config path")
-                _blob(root, state["commit"], path, env, deadline)
                 if path in checked:
                     raise ValueError("duplicate path")
                 checked.append(path)
@@ -220,11 +230,11 @@ def _fields(fields, state, root, current_policy, env, deadline):
                 path = _path(item["path"], state, current_policy, code=item["path"] not in configs)
                 start, end, oid = item["start_line"], item["end_line"], item["oid"]
                 if (type(start) is not int or type(end) is not int or not 1 <= start <= end < 2**31
-                        or not isinstance(oid, str) or not _OID.fullmatch(oid)
-                        or _blob(root, state["commit"], path, env, deadline) != oid):
+                        or not isinstance(oid, str) or not _OID.fullmatch(oid)):
                     raise ValueError("source reference does not match a blob")
                 checked.append({"path": path, "start_line": start, "end_line": end, "oid": oid})
             result[name] = checked
+    _check_blobs(root, state["commit"], result, env, deadline)
     return result
 
 
