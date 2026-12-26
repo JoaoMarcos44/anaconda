@@ -92,6 +92,7 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Select the places that use a name | `usage_context.py` |
 | Outline a file that does not fit the budget | `file_overview.py` |
 | Send part of an oversized file or say what stayed out | `partial_sources.py` |
+| Find a possible secret, and tell it from a text about one | `privacy.py`, `credential_text.py` |
 | Tell which sources were edited after the commit | `worktree.py` |
 | Recognize a question about a commit, a branch or pending edits | `question_changes.py` |
 | Offer the code when a question is about it and the sources are off | `source_offer.py` |
@@ -109,6 +110,8 @@ When changing selection, compare the final prompt at several budgets. Include a 
 | --- | --- |
 | Tell a patch request from a question | `development_intent.py` |
 | Continue the subject of the conversation, as in `corrija isso` | `patch_follow_up.py` |
+| Ask for the patch of a finding, and show which patches a finding has | `finding_request.py`, `finding_patches.py` |
+| Put a function of the answer in a file that is not Python, as in `aplique isso` | `apply_answer.py` |
 | Choose the files of `corrija esse erro: …` | `error_request.py` |
 | Choose the files of a request | `development_targets.py`, `implementation.py` |
 | Decide what the new tests have to prove | `patch_kind.py` |

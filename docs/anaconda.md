@@ -257,7 +257,7 @@ A leitura respeita a política e o escopo ativos. Arquivos com sinais de privaci
 detectados são retidos da visualização. Os filtros são heurísticos e não identificam
 todos os dados sensíveis. Se o `HEAD` mudar durante a leitura, use `/ler` novamente.
 
-`/ler` abre arquivos de até 1 MiB em páginas, sem enviar nada. `/fatiar` aceita até 256 KiB. A captura usada nas análises e no envio admite até 48 KiB por arquivo. Arquivos Markdown ficam fora do inventário de código, independentemente do tamanho. Na conversa, um arquivo excluído pelo tamanho continua contando para distinguir caminhos de mesmo nome. Quando a referência identifica esse arquivo, a pergunta usa um recorte ou uma visão geral dele. Aumentar o orçamento do prompt não altera o limite. Para análises de dependências em arquivos maiores, veja as condições de Python e Java abaixo.
+`/ler` abre arquivos de até 1 MiB em páginas, sem enviar nada. `/fatiar` aceita até 768 KiB. A captura usada nas análises e no envio admite até 48 KiB por arquivo. Arquivos Markdown ficam fora do inventário de código, independentemente do tamanho. Na conversa, um arquivo excluído pelo tamanho continua contando para distinguir caminhos de mesmo nome. Quando a referência identifica esse arquivo, a pergunta usa um recorte ou uma visão geral dele. Aumentar o orçamento do prompt não altera o limite. Para análises de dependências em arquivos maiores, veja as condições de Python e Java abaixo.
 
 Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura antes os arquivos de que ela trata. A procura lê localmente os arquivos permitidos pela política, até 20.000 arquivos e 64 MiB, e guarda só caminhos e contagens. Os limites do que é enviado não mudam, e a confirmação mostra a seleção como sempre.
 
@@ -281,7 +281,8 @@ Quando o escopo passa de uma captura (32 arquivos ou 96 KiB), a pergunta procura
 
 Um arquivo maior que o limite de leitura ou que o orçamento também pode responder:
 
-- A pergunta sobre uma função envia só o recorte dela, em arquivos de até 256 KiB. O arquivo inteiro é analisado localmente e continua fora do prompt.
+- A pergunta sobre uma função envia só o recorte dela, em arquivos de até 768 KiB. O arquivo inteiro é analisado localmente e continua fora do prompt.
+- `revise o projeto` lê primeiro as funções dos arquivos com mais de 48 KiB quando os outros deixam espaço para eles. Em um projeto com muitos arquivos, a confirmação lista os grandes que ficaram de fora, e cada um pede uma pergunta própria.
 - As funções são reconhecidas em Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, C#, PHP, Kotlin, Swift, Dart e Ruby. Em C, C++, C#, PHP, Kotlin, Swift, Dart e Ruby vão a definição inteira, as sobrecargas e as funções curtas do mesmo arquivo que ela chama, achadas pelo nome. Um nome com mais de seis definições envia as primeiras e a assinatura de outras, e a fonte diz quantas são. Nas demais linguagens, a pergunta usa os arquivos inteiros que couberem.
 - Um método de um arquivo citado também vai sem o resto do arquivo, mesmo quando a pergunta não usa parênteses, como em `o que faz vender em loja.ts?`. Se a pergunta escreve `vender()` e o arquivo não declara esse nome, o console avisa em vez de enviar outra coisa.
 - Quando o nome existe no projeto e nos testes, a definição do projeto vem primeiro.
@@ -396,7 +397,7 @@ O tipo do pedido decide o que os testes novos provam:
 | Refatorar, simplificar, otimizar ou documentar o código | Passam antes e depois do patch |
 | Só documentos, como `atualize o README.md` | Nenhum. O patch vai direto para `/aplicar` |
 
-O patch é testado com pytest. Em um projeto sem arquivos Python, um pedido como `corrija o erro em gin.go` vai como pergunta, e a resposta traz o código para você aplicar. O mesmo vale para um projeto com Python e outra linguagem, quando nenhum teste em Python usa os arquivos do pedido, como em `corrija o desconto em web/preco.ts`. Com `/implementar`, o pedido segue como patch, depois de um aviso.
+O patch é testado com pytest. Em um projeto sem arquivos Python, um pedido como `corrija o erro em gin.go` vai como pergunta, e a resposta traz o código para você aplicar. O mesmo vale para um projeto com Python e outra linguagem, quando nenhum teste em Python usa os arquivos do pedido, como em `corrija o desconto em web/preco.ts`. Depois da resposta, `aplique isso` troca a função no arquivo. Com `/implementar`, o pedido segue como patch, depois de um aviso.
 
 As dependências de leitura são limitadas a oito arquivos e a 8 KiB de assinaturas, sem corpos nem valores de parâmetros. A sugestão de até oito testes usa os nomes dos módulos no inventário do escopo. Ela não seleciona testes automaticamente. Sem `--alvo` ou `--novo`, o ANACONDA escolhe os arquivos de que o pedido trata e, se nada no pedido indicar um arquivo, usa a seleção habitual do escopo. Um arquivo com possível segredo fica fora, e a prévia diz qual. Se o pedido trata de um arquivo com mais de 48 KiB, o console diz o nome dele em vez de enviar outros.
 
@@ -470,9 +471,10 @@ O modelo só lê e escreve texto. Uma linha que pede apenas uma destas coisas re
 - `rode os testes`, `faça um commit`, `git status`, `apague src/velho.py` ou `renomeie a.py para b.py`: o ANACONDA não executa isso e mostra o comando para outro terminal.
 - `mostre src/loja.py`, `procure por desconto`, `quais arquivos existem?`, `use a pasta src`, `mostre o patch`, `copie a resposta` ou `nova conversa`: o console faz o mesmo que `/ler`, `/buscar`, `/escopo`, `/patches`, `/copiar` e `/limpar`.
 - `desfaça a última mudança`: mostra os arquivos do último patch aplicado e o comando do Git que os devolve ao commit.
+- `aplique isso` ou `aplique o código 2 em src/preco.ts`: troca no arquivo a função que veio na última resposta, em qualquer linguagem menos Python. O console acha a função pelo nome, mostra o diff e pede `sim`. Nenhum teste roda, e `desfaça` devolve o arquivo. Ele recusa código abreviado com `...`, uma função que mudou depois do commit e nomes repetidos. Em Python, a mudança continua sendo um patch com teste.
 - `troque o modelo`, `use o claude`, `mude o idioma para inglês`, `quantos tokens usei?` ou `onde fica o histórico?`: indica o comando ou responde.
 
-`crie o arquivo loja/datas.py com uma função hoje` prepara um patch com o módulo novo. Para outro tipo de arquivo, como `web/util.ts`, o pedido vai como pergunta, e `/copiar 1 web/util.ts` grava o código da resposta. Uma frase com mais do que isso, como `por que os testes falham?`, continua indo ao modelo. Use `/perguntar TEXTO` para enviar qualquer texto.
+`crie o arquivo loja/datas.py com uma função hoje` prepara um patch com o módulo novo. Para outro tipo de arquivo, como `web/util.ts`, o pedido vai como pergunta, e `/copiar 1 web/util.ts` grava o código da resposta e cria a pasta quando ela falta. Uma frase com mais do que isso, como `por que os testes falham?`, continua indo ao modelo. Use `/perguntar TEXTO` para enviar qualquer texto.
 
 ### Incluir o código em uma pergunta
 
@@ -633,7 +635,9 @@ Se o banco do histórico local estiver danificado, os comandos informam o caminh
 
 A prévia de privacidade e a auditoria verificam o texto e os caminhos selecionados para o prompt. Um formato de credencial reconhecido no nome de arquivo ou de diretório também bloqueia o envio. A prévia oculta esse caminho. Para identificadores específicos da organização, configure exclusões no escopo. Cabeçalhos de chave privada, alguns formatos conhecidos de token e atribuições literais suspeitas bloqueiam o lote inteiro. Também bloqueiam o envio credenciais embutidas em URLs e DSNs (como `postgres://usuario:senha@host` ou `usuario:senha@tcp(host)`), senhas em strings de conexão (`;Password=…`) e chaves cujo último segmento é `pwd`, `pass` ou `passphrase`, inclusive em atribuições sem aspas de arquivos `.properties`, `.env`, `.ini`, `.cfg` e `.conf`. Marcadores, referências como `${DB_PASS}` ou `<senha>` e credenciais padrão em que a senha repete o usuário não bloqueiam. Os alertas mostram caminho, linha e regra. A operação online repete a verificação sobre o próprio lote antes de chamar o Codex. Os detectores são heurísticos e podem omitir formatos desconhecidos ou sinalizar exemplos sintéticos.
 
-A verificação acompanha a sintaxe das linguagens elegíveis, como `ENV` em Dockerfile, `set` em Batch e atribuições em Makefile, Zsh e Fish. Ela reconhece nomes em português, como `senha`, `segredo` e `chave_api`, e formatos publicados de token. Referências como `$DB_PASSWORD`, valores de exemplo e rótulos como `"senha": "Digite sua senha"` são ignorados. A verificação é heurística e pode deixar passar uma credencial em formato desconhecido.
+A verificação acompanha a sintaxe das linguagens elegíveis, como `ENV` em Dockerfile, `set` em Batch e atribuições em Makefile, Zsh e Fish. Ela reconhece nomes em português, como `senha`, `segredo` e `chave_api`, e formatos publicados de token. Referências como `$DB_PASSWORD`, valores de exemplo e rótulos como `"senha": "Digite sua senha"` são ignorados.
+
+Um texto sobre uma credencial não é uma credencial. Estes também passam, para que um projeto com tela de login não tenha arquivos fora das perguntas: frases de interface em qualquer idioma (`forgotPassword: "Forgot your password?"`), endereços e rotas (`token: "https://api.exemplo.com/oauth/token"`), nomes (`copyToken: "didCopyApiToken"`), versões (`"jsonwebtoken": "^9.0.2"`) e `credentials: "include"`. Em arquivos de teste, uma palavra simples com até três dígitos, como `password="password123"`, também passa. Qualquer valor com símbolos, maiúsculas misturadas ou dígitos no meio continua bloqueado. A verificação é heurística e pode deixar passar uma credencial em formato desconhecido.
 
 ### Mover, renomear ou copiar o projeto
 
@@ -689,7 +693,7 @@ python harness.py --repo C:\lab\meu-projeto --compare AUDIT_ID --authorized
 
 Substitua os IDs pelos impressos na auditoria. Cada achado nasce como `HYPOTHESIS`. O arquivo, a linha e a citação precisam coincidir com a fonte enviada. O operador decide se a interpretação procede, registra a justificativa de cada transição e decide se entrega o Markdown aos mantenedores. Antes de compartilhar, revise as citações e o caminho local presente nos metadados.
 
-Também dá para falar dos achados na conversa. `explique o achado FINDING_ID` envia o que o relatório diz sobre ele com o código do lugar, e `corrija FINDING_ID` prepara o patch. Depois de abrir um relatório, `o primeiro achado` e `corrija os achados` usam os dele. A linha é procurada de novo no commit atual.
+Também dá para falar dos achados na conversa. `explique o achado FINDING_ID` envia o que o relatório diz sobre ele com o código do lugar, e `corrija FINDING_ID` prepara o patch. Depois de abrir um relatório, `o primeiro achado` e `corrija os achados` usam os dele. O patch guarda para qual achado foi pedido: `/estado FINDING_ID` lista os patches do achado, e, depois de aplicar um deles, o console mostra o `/decidir` que registra a correção. A linha é procurada de novo no commit atual.
 
 No console, use `/decidir FINDING_ID UNDER_REVIEW Conferindo o contrato da função` e depois `/estado FINDING_ID`. O Markdown reúne citações, decisões com suas justificativas, controles, recibos e limitações registrados até a exportação. O JSON de `--report` preserva a auditoria original. Para exportar todas as auditorias e tentativas de uma investigação, use `/caso-exportar dossie.md`.
 
