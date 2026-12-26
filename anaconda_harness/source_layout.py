@@ -31,7 +31,7 @@ _GO_IMPORT = re.compile(r'^\s*(?:import\s+)?(?:([\w.]+)\s+)?"([^"]+)"\s*$')
 _RUST_RAW = re.compile(r'b?r(#*)"')
 _CHAR = re.compile(r"'(?:\\[^']*|[^\\'\n])'")
 _IDENTIFIER = re.compile(r"^[A-Za-z_$][\w$]*$")
-_C_LIKE = {".java", ".go", ".rs", ".cs", ".php", ".kt", ".kts", ".swift", *C_SUFFIXES, *SCRIPT_SUFFIXES}
+_C_LIKE = {".java", ".go", ".rs", ".cs", ".php", ".kt", ".kts", ".swift", ".dart", *C_SUFFIXES, *SCRIPT_SUFFIXES}
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,7 @@ def _skip_literal(line, index, state):
     """Advance inside a literal; returns (index, state) with state None once it closes on this line."""
     delimiter, escapes = state
     if isinstance(escapes, tuple):
-        return _template_end(line, index, escapes)
+        return (_dart_end if delimiter == "dart" else _template_end)(line, index, escapes)
     if escapes == _HEREDOC:
         closing = re.match(rf"\s*{re.escape(delimiter)}\b", line) if index == 0 else None
         return (closing.end(), None) if closing else (len(line), state)
@@ -121,6 +121,41 @@ def _template_end(line, index, nesting):
             nesting.append(char)
         index += 1
     return min(index, len(line)), ('"', tuple(nesting)) if nesting and nesting[-1] == "{" else None
+
+
+def _dart_raw(line, index):
+    """Whether the quote here opens `r'raw'`, which has neither escapes nor code."""
+    return line[max(0, index - 1):index] == "r" and not (index > 1 and (line[index - 2].isalnum() or line[index - 2] in "_$"))
+
+
+def _dart_end(line, index, nesting):
+    """(index, state) in a string of Dart: both quotes, three of them over lines, and `'${items.map((i) => '${i.name}')}'`."""
+    nesting = list(nesting)
+    while index < len(line) and nesting:
+        if (inside := nesting[-1]) != "{":
+            if line[index] == "\\":
+                index += 1
+            elif line.startswith(inside, index):
+                index += len(inside) - 1
+                nesting.pop()
+            elif line.startswith("${", index):
+                nesting.append("{")
+                index += 1
+        elif line[index] == "}":
+            nesting.pop()
+        elif line[index] == "{":
+            nesting.append("{")
+        elif line[index] in "'\"":
+            quote = line[index] * 3 if line.startswith(line[index] * 3, index) else line[index]
+            if _dart_raw(line, index) and (closing := line.find(quote, index + len(quote))) > 0:
+                index = closing
+            else:
+                nesting.append(quote)
+            index += len(quote) - 1
+        index += 1
+    while nesting and len(nesting[-1]) == 1 and nesting[-1] != "{":  # a string without its end
+        nesting.pop()
+    return min(index, len(line)), ("dart", tuple(nesting)) if nesting else None
 
 
 _REGEX = re.compile(r"/(?![*/ ])(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.){0,500}+\]){1,1000}+/[a-z]*")
@@ -176,6 +211,13 @@ def _open_literal(line, index, suffix):
         return index + (3 if line.startswith('"""', index) else 1), (('"""' if line.startswith('"""', index) else '"') + "#" * hashes, False)
     if suffix == ".swift" and line[index] == '"' and not line.startswith('"""', index):
         return _swift_string_end(line, index + 1), None
+    if suffix == ".dart" and line[index] in "'\"":
+        quote = line[index] * 3 if line.startswith(line[index] * 3, index) else line[index]
+        if not _dart_raw(line, index):
+            return _dart_end(line, index + len(quote), (quote,))
+        if len(quote) == 3:
+            return index + 3, (quote, False)
+        return (line.find(quote, index + 1) + 1 or len(line)), None
     if suffix in (".kt", ".kts") and line[index] == '"':
         return index + 1, ('"', ('"',))
     if suffix == ".cs" and line[index] == '"':

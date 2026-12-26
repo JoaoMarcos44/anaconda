@@ -14,7 +14,7 @@ from pathlib import Path
 from review_ledger.models import LedgerError
 
 from . import (
-    git_cache, motion, moved_profile, nearby, path_completion, providers, repository_actions, retry_line, source_offer, stray_input, terminal_chat,
+    git_cache, motion, moved_profile, nearby, path_completion, providers, repository_actions, retry_line, shell_hints, source_offer, stray_input, terminal_chat,
     terminal_dispatch, terminal_history, terminal_slice, theme,
 )
 from .commands import first_steps, parse_command
@@ -304,7 +304,7 @@ class Session:
                 raise
             return self.read_page(nearby.to_read(self, location, path, requested_line, last))
         if requested_line is not None and not result["withheld"] and requested_line > result["total_lines"]:
-            raise ValueError("A linha solicitada ultrapassa o fim do arquivo.")
+            raise ValueError(f"A linha {requested_line} passa do fim do arquivo: a última é a {result['total_lines']}." if result["total_lines"] else "O arquivo está vazio.")
         rich = _rich()
         total = tr(_count(result["total_lines"], "line", "lines"))
         if rich:
@@ -702,10 +702,11 @@ def _initial_command(state: Session, command: tuple[str, str], console, *, autho
         reader = console_ui.active(console)
     try:
         with reader:
-            if command[0] == "_development":
-                return state.execute(command[1]) is False
-            with git_cache.during(state.git_cache):
-                return state.execute_command(*command, authorized=authorized) is False
+            with shell_hints.active(state.one_shot and command[0] not in {"/ajuda", "/skill"}):  # these two teach the console
+                if command[0] == "_development":
+                    return state.execute(command[1]) is False
+                with git_cache.during(state.git_cache):
+                    return state.execute_command(*command, authorized=authorized) is False
     except EOFError:
         raise ValueError("Input closed before confirmation. Nothing was sent.") from None
     except (LedgerError, ValueError, OSError, RuntimeError) as exc:

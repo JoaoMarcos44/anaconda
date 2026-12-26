@@ -1,6 +1,7 @@
 """Command-line orchestration, evidence checks and report export."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import re
 import sys
@@ -19,6 +20,7 @@ from .inspection import audit_markdown
 from .integrity import verify_seal
 from .ledger import load, recent_attempts
 from .local_tools import _read_json, benchmark, benchmark_cases, doctor
+from .locking import patient
 from .privacy import display_path
 from .repository_actions import RepositoryRequest, verify as verify
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
@@ -137,6 +139,19 @@ def _patch_command(args, command):
 
 
 def main(argv=None, *, ast_cache=None, on_json=None) -> int:
+    # Somebody who watches the terminal can wait for another window of the same project. A script gets its answer at once.
+    with patient() if _attended() else nullcontext():
+        return _run(argv, ast_cache=ast_cache, on_json=on_json)
+
+
+def _attended() -> bool:
+    try:
+        return sys.stderr.isatty()
+    except (AttributeError, OSError, ValueError):  # closed, or replaced by a program that embeds this one
+        return False
+
+
+def _run(argv, *, ast_cache, on_json) -> int:
     if argv is None:  # Configure Windows and MSYS pipes only at a real CLI entry point.
         from .launcher import replace_what_the_encoding_lacks, utf8_for_msys
         utf8_for_msys()
@@ -288,7 +303,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
             if args.scope is not None and args.repo is None:
                 raise ValueError("Um escopo de fontes exige --repo e --authorized. Na pasta do projeto, acrescente --repo . "
                                  "--authorized.")
-        elif args.repo is None and not other_mode:
+        elif args.repo is None and not other_mode and not repo_action:
             raise ValueError("Informe uma pergunta ou escolha uma operação em --help.")
         human_view = args.format is None and on_json is None and theme.mode().rich
         if args.format is None:
@@ -296,7 +311,7 @@ def main(argv=None, *, ast_cache=None, on_json=None) -> int:
         if args.format == "text" and question is None:
             raise ValueError("O formato text vale para perguntas. Com --search, use --format compact. Nas outras operações, use json.")
         if repo_action and args.repo is None:
-            raise ValueError("A operação solicitada exige --repo.")
+            raise ValueError("A operação solicitada exige --repo. Na pasta do projeto, acrescente --repo . --scope . --authorized.")
         if args.expect_selection is not None and (args.repo is None or repo_action or args.slice is not None or question is not None
                 or not re.fullmatch(r"[0-9a-f]{64}", args.expect_selection)):
             raise ValueError("--expect-selection exige uma auditoria e o SHA-256 da prévia --privacy.")

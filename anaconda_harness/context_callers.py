@@ -260,7 +260,7 @@ def _with_called(context, chosen, source, budget):
     return _with_companions(context, companions, min(budget, context.size_bytes + _CALLED_BYTES)) if companions else context
 
 
-_TYPE_WORDS = "class|struct|union|interface|enum|trait|object|record|module|extension|protocol|actor"
+_TYPE_WORDS = "class|struct|union|interface|enum|trait|object|record|module|extension|protocol|actor|mixin"
 
 
 def _definition_alone(revision, definition, source, budget):

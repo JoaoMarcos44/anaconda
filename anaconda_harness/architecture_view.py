@@ -30,7 +30,7 @@ def blocks(graph: dict, *, full: bool = False) -> list:
     if not others["files"] and not full and not graph["coverage"]["eligible_python"]:
         return [*result, Title("Dependências", level=2),
                 Line("Este escopo não tem arquivos das linguagens que o mapa cobre: Python, JavaScript, TypeScript, Go, Rust, "
-                     "Java, Kotlin, C, C++, C#, PHP, Ruby e Swift.", "muted")]
+                     "Java, Kotlin, C, C++, C#, PHP, Ruby, Swift e Dart.", "muted")]
     return [*result, *_dependencies(graph["edges"] + others["edges"], limit, arrow, {"Python": python, **others["files"]} if others["files"] else {}),
             *_cycles(graph, arrow, full), *_missing(others["missing"], arrow, full), *_order(graph, limit)]
 

@@ -7,7 +7,7 @@ import re
 import tempfile
 
 from . import moved_profile
-from .bounded_io import publish_new
+from .bounded_io import discard, publish_new
 from .claims import claim_graph
 from .integrity import BROKEN_EVIDENCE
 from .ledger import _store, _verified_report, load
@@ -353,7 +353,7 @@ def write_markdown(content: str, out_path) -> str:
             os.fsync(stream.fileno())
         publish_new(Path(temporary), target)
     finally:
-        Path(temporary).unlink(missing_ok=True)
+        discard(temporary)
     return str(target.resolve())
 
 

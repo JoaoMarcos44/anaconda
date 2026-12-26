@@ -7,6 +7,8 @@ import stat
 import tempfile
 import time
 
+from .bounded_io import discard, when_free
+
 
 _BUSY = "Outro ANACONDA está usando este projeto agora. Espere ele terminar e tente de novo."
 _LONGEST_WAIT = 20 * 60  # longer than the longest request and its tests
@@ -25,11 +27,11 @@ def _open_lock(path: Path) -> int:
             with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".anaconda-lock-", delete=False) as stream:
                 temporary = Path(stream.name)
             try:
-                temporary.rename(path)
+                when_free(lambda: temporary.rename(path))
             except FileExistsError:
                 pass
             finally:
-                temporary.unlink(missing_ok=True)
+                discard(temporary)
         else:
             try:
                 return os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)

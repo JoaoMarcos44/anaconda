@@ -33,7 +33,7 @@ from .chat_context import (
     _sized,
 )
 from .context_callers import (
-    _called, _chosen, _crowd_note, _definition_alone, _definitions, _files_naming, _homonyms, _inferred_target, _name_note, _named, _oversized_note, _with_called,
+    _called, _chosen, _definitions, _files_naming, _homonyms, _inferred_target, _name_note, _named, _oversized_note,
     _with_companions, _with_named_callers, _without_secrets,
 )
 from .context_files import (
@@ -42,7 +42,7 @@ from .context_files import (
 )
 from .partial_sources import (
     _attach_citations, _named_in_file, _oversized_context, _overview, _plain_name, _usage_context, _with_compared,
-    _with_notes, _with_oversized,
+    _with_oversized, _with_same_names,
 )
 from .question_changes import asked_changes
 from .question_target import (
@@ -481,24 +481,8 @@ def _homonyms_context(index, revision, budget, names, question, *, lookup=_homon
         return None
     if found is None:
         return None
-    target, source, others, total = found
-    # The first one is a file without a possible secret when there is any. Otherwise every definition is blocked.
-    _refuse_secrets({target.path: source})
-    try:
-        context, _ = _targeted_context(index, revision, budget, ((target.path,), (target.name,)), question=question, declared=False)
-    except Exception:  # noqa: BLE001 - its dependencies are not proven and the whole file does not fit
-        context = _definition_alone(revision, target, source, budget)
-        context = context and _with_called(context, [target], source, budget)
-    if context is None:
-        # Found, but not even its signature fits. Other files would not answer.
-        raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
-    context = _with_companions(context, others, budget)
-    if total:
-        counts = total if isinstance(total, dict) else {target.leaf: total}
-        noted = _attach_citations(context, "\n".join(_crowd_note(count, name) for name, count in counts.items()), "", ())
-        return noted if noted.size_bytes <= budget else context
-    definitions = [(d.path, d.leaf) for d in (target, *(d for d, *_ in others))]
-    return _with_notes(context, index, names, definitions, budget)
+    return _with_same_names(index, revision, budget, names, found, lambda target: _targeted_context(
+        index, revision, budget, ((target.path,), (target.name,)), question=question, declared=False)[0])
 
 
 def _unnamed_context(revision, budget, frames, question, cited_paths=(), names=()):

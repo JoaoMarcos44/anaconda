@@ -204,6 +204,8 @@ def continue_request(session: Session, text: str) -> bool:
     finding = finding_request.order(session, index, text)
     if (found := finding or (patch_follow_up.continued(session, index, text) if follows else None)) is None:
         return False
+    if patch_kind.out_of_reach(index, found.targets or found.choices):
+        return False  # the chat answers with the code, as in a project without Python
     emit(Title("Patch request from the review" if finding else "Patch request from this conversation"), Field("Findings" if finding else "Subject", found.about, data=True))
     if found.answer_bytes:
         emit(Note(f"The last answer goes with the request: {found.answer_bytes:,} bytes.", "info"))
@@ -339,6 +341,10 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
 
     if intent.action not in {"implement", "preview"}:
         raise ValueError("Unknown local action. Nothing was sent.")
+    if intent.action == "implement" and not session.one_shot and patch_kind.out_of_reach(index, targets):
+        emit(Note("A patch is tested with pytest, and no Python test uses the files of this request. The request goes as a question, and the answer brings the code for you to apply.", "info"))
+        session.ask(asked)
+        return
     _offer(session, location, scope, index, text, targets, tests, wanted.kind if wanted else patch_kind.of(asked, tuple(targets)), preview=intent.action == "preview")
     if remember:
         _remember_checkout(session, location)
