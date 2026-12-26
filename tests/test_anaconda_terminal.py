@@ -133,7 +133,7 @@ class TerminalTests(unittest.TestCase):
         self.assertIn("Use /scope PATH.", output)
         # Inside a checkout the temporary folder becomes the scope and the sentence starts by naming it.
         self.assertRegex(output, r"[Uu]se /report AUDIT_ID\. See /history")
-        self.assertIn("/plan takes no arguments. See /help plan.", output)
+        self.assertIn("Use /plan [--from-line=N].", output)
         self.assertIn("Goodbye.", output)
 
     def test_invalid_repo_does_not_replace_the_current_repo(self):

@@ -156,7 +156,7 @@ class TerminalLocalViewsTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("Escopo recusado.", output)
         self.assertEqual(output.count("Use /index without a path."), 1)
-        self.assertIn("/privacy takes no arguments", output)
+        self.assertIn("Use /privacy [--from-line=N].", output)
         self.assertIn("/policy takes no arguments", output)
         self.assertIn("Configurada: não", output)
 

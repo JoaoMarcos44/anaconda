@@ -237,7 +237,7 @@ def tr_field(label: object, value: object) -> tuple[str, str]:
 
 _ARGUMENTS = {
     "--preview": "--previa", "--target": "--alvo", "--new-file": "--novo", "--tests": "--testes", "--repair": "--corrigir",
-    "--language": "--linguagem", "--batch": "--lote",
+    "--language": "--linguagem", "--batch": "--lote", "--from-line": "--da-linha",
     "TEXT": "TEXTO", "PATH": "CAMINHO", "REQUEST": "PEDIDO", "NAME": "NOME", "LINE": "LINHA", "LEVEL": "NÍVEL", "STATE": "ESTADO",
     "NOTE": "NOTA", "CLASS": "CLASSE", "FILE": "ARQUIVO", "JSON_FILE": "ARQUIVO_JSON", "COMMAND": "COMANDO", "ARGS": "ARGUMENTOS", "QUERY": "CONSULTA",
     "OPTIONS": "OPÇÕES", "AUDIT_ID": "ID_DA_ANÁLISE", "FINDING_ID": "ID_DO_ACHADO", "keys": "teclas",

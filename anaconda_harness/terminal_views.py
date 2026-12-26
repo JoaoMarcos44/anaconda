@@ -130,6 +130,16 @@ def _cli(text: str, one_shot: bool) -> str:
     return _SESSION_HINT.sub(r"anaconda \1", tr(text)) if one_shot else text
 
 
+def _next_excerpt(result: dict, start: int, one_shot: bool) -> str:
+    """Shell invocations have no memory of the selected scope. Only quote ordinary path characters."""
+    if not one_shot:
+        return f"Preview the next excerpt with /plan --from-line={start}."
+    path = result.get("scope") or ""
+    if (re.fullmatch(r"[\w./ -]{1,300}", path) and " /" not in path and path != "." and _path_label(path) == path):
+        return f'With the same repository and options, run anaconda plan --from-line={start} --scope="{path}".'
+    return f"Keep --scope and the other options when running anaconda plan --from-line={start}."
+
+
 _HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe, /ajuda investigação para comandos de casos e "
                 "/ajuda teclas para atalhos e acessibilidade. Caminhos são relativos à raiz Git.")
 

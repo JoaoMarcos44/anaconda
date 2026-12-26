@@ -207,7 +207,7 @@ def _run(argv, *, ast_cache, on_json) -> int:
             if command and command[0] in {"/plano", "/privacidade", "/auditar"} and not command[1]:
                 command = (command[0], f"--from-line={args.from_line}")
             elif (command or args.console or other_mode or args.prompt is not None or positional or args.slice is not None
-                  or repo_action and not (args.plan or args.privacy)):
+                  or not (args.plan or args.privacy) and (repo_action or args.repo is None)):
                 raise ValueError("A linha inicial só se aplica a um plano, uma prévia ou uma auditoria.")
         if args.batch is not None:
             if args.batch < 1:

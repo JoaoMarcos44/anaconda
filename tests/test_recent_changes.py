@@ -509,7 +509,7 @@ def test_the_console_shows_the_lines_beside_each_file_and_names_commands_in_port
     shown = capsys.readouterr().out
     assert "src/frete.py (linhas 1–2)" in shown and "src/preco.py (linhas 3–6)" in shown
     assert "Mensagem do commit: Desconto em porcentagem." in shown
-    for command, expected in (("/auditar o último commit", "pergunte: revise o último commit"),
+    for command, expected in (("/auditar o último commit", "peça “revise o último commit”"),
                               ("/sair agora", "/sair não recebe argumentos. Veja /ajuda sair.")):
         with pytest.raises(ValueError) as refused:
             session.execute(command)

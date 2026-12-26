@@ -17,7 +17,7 @@ from .snapshot import SECRET_NAME_SKIP
 from .static_rules import RULES
 from .theme import Field, Item, Line, Meter, Note, Spans, Title, emit
 
-from .terminal_views import _amount, _cli, _count, _fields, _heading, _none, _path_label, _rich, _yes
+from .terminal_views import _amount, _cli, _count, _fields, _heading, _next_excerpt, _none, _path_label, _rich, _yes
 
 # Omission reasons recorded by the snapshot and the analysis (keys stay in the JSON; people read these).
 _SKIP_REASONS = {
@@ -203,7 +203,7 @@ def _excerpt_notes(result, one_shot=False):
         first, last, total = (part[key] for key in ("first_line", "last_line", "total_lines"))
         notes = [Note(f"Partial review of lines {first}–{last} of {total}.", "warn")]
         if last < total:
-            notes.append(Line(_cli(f"Preview the next excerpt with /plan --from-line={last + 1}.", one_shot), "muted"))
+            notes.append(Line(_next_excerpt(result, last + 1, one_shot), "muted"))
         return notes
     if result.get("skipped", {}).get("file_size"):
         return [Line(_cli("Use /scope FILE and /plan to preview an excerpt of a file up to 768 KiB.", one_shot), "muted")]
@@ -212,7 +212,7 @@ def _excerpt_notes(result, one_shot=False):
     return []
 
 
-def _show_plan(result: dict) -> None:
+def _show_plan(result: dict, one_shot: bool = False) -> None:
     header = [Field(label, _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key]))
               for key, label in (("repository", "Repositório"), ("commit", "Commit"),
                                  ("scope", "Escopo"), ("model", "Modelo"))]
@@ -234,7 +234,7 @@ def _show_plan(result: dict) -> None:
     reserve, budget = planning["prompt_reserve_bytes"], planning["budget_tokens"]
     reserve_field = Field("Reserva do prompt", f"{reserve} de {budget} bytes UTF-8")
     meter = [Meter(reserve, budget)] if isinstance(reserve, int) and isinstance(budget, int) else []
-    partial = _excerpt_notes(result)
+    partial = _excerpt_notes(result, one_shot)
     if result.get("selection_status") == "partial" and not partial:
         partial.append(Note("Seleção parcial. Consulte as omissões antes de avaliar a hipótese.", "warn"))
     context = result.get("context_selection")
@@ -513,7 +513,7 @@ def _privacy_reason(rule) -> str:
     return _PRIVACY_REASONS.get(rule, _safe(rule))
 
 
-def _show_privacy(result: dict) -> None:
+def _show_privacy(result: dict, one_shot: bool = False) -> None:
     rich = _rich()
     blocks = [Title("Privacidade local"), Field("Commit", _safe(result["commit"])),
               Field("Escopo", _path_label(result["scope"])), _heading("Arquivos selecionados")]
@@ -537,7 +537,7 @@ def _show_privacy(result: dict) -> None:
     else:
         blocks.append(Note(f"Permitido enviar: {_yes(allowed)} (política, privacidade e limites)",
                            "ok" if allowed else "error"))
-    if notes := _excerpt_notes(result):
+    if notes := _excerpt_notes(result, one_shot):
         blocks.extend(notes)
     elif result.get("selection_status") == "partial":
         blocks.append(Note("Seleção parcial. O plano mostra as dependências e os arquivos omitidos.", "warn"))

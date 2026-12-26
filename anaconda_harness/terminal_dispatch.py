@@ -10,10 +10,10 @@ from typing import TYPE_CHECKING
 from . import claude_code, cli_views, codex, motion, retry_line, terminal_history, theme
 from .project_graph import module_graph
 from .claims import claim_graph
-from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_param
+from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_english_help, shown_param
 from .conversation import Conversation, MAX_PAIRS
 from .display import repository_hint, safe_text as _safe
-from .i18n import ENVIRONMENT, choose, language, say, usage, word
+from .i18n import ENVIRONMENT, choose, language, say, tr, usage, word
 from .inspection import repository_report
 from .languages import filter_argument
 from .ledger import recent_attempts
@@ -333,8 +333,10 @@ def _usage_error(command: str, *, one_shot: bool, extra: bool) -> ValueError:
     alias = _english_name(command)
     prefix = "anaconda " if one_shot else "/"
     name = prefix + alias[1:]
-    if extra and alias == "/audit":
-        return ValueError("The review has no arguments: it covers the whole scope. To review one commit, ask: review the last commit.")
+    if extra and alias in {"/plan", "/privacy", "/audit"}:
+        syntax = usage(f"{name} {shown_english_help(alias)[0]}")
+        hint = tr("To review one commit, ask “review the last commit”.") if alias == "/audit" else ""
+        return ValueError(f"Use {syntax}. {hint}".rstrip())
     if extra:
         return ValueError(f"{name} takes no arguments. See {prefix}help {alias[1:]}.")
     extra_hint = f" See {prefix}findings." if alias == "/status" else ""

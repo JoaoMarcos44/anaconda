@@ -383,9 +383,10 @@ class Session:
             else:
                 say(f"Elegíveis: {len(self.paths)}   Mesmo conteúdo: {same}   Alterados: {changed}")
                 say(f"Sem envio registrado: {len(self.paths) - len(old)}   Sem versão do arquivo: {legacy}")
+        elif command == "/privacidade":
+            _show_privacy(result, self.one_shot)
         else:
-            {"/indexar": _show_index, "/politica": _show_policy,
-             "/privacidade": _show_privacy}[command](result)
+            {"/indexar": _show_index, "/politica": _show_policy}[command](result)
 
     def audit(self, command, argument, *, authorized: bool = False):
         if command == "/comparar":
@@ -415,7 +416,7 @@ class Session:
         if argument:
             settings["from_line"] = int(argument)
         if command == "/plano":
-            _show_plan(self.repository_action("plan", **settings))
+            _show_plan(self.repository_action("plan", **settings), self.one_shot)
             self._plan_secrets(settings)
         else:
             providers.get(self.provider).require_audit()
@@ -428,7 +429,7 @@ class Session:
             if self.lenses:
                 blocks.append(Field("Lentes", ", ".join(self.lenses)))
             emit(*blocks)
-            _show_privacy(preview)
+            _show_privacy(preview, self.one_shot)
             if not preview["allowed_to_send"]:
                 raise ValueError("Lote bloqueado. Confira a seleção, /politica e /privacidade.")
             if not authorized and not _confirm_send():

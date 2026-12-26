@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shlex
 
 import pytest
 
@@ -195,3 +196,55 @@ def test_console_and_cli_show_the_same_range_before_consent(tmp_path, monkeypatc
         args = ["--repo", str(repo), "--scope", PATH, "--provider", PROVIDER, "--ledger-dir", str(profile), "--authorized"]
         assert cli.main([*args, "--privacy", flag, "3950"]) == 0
         assert json.loads(capsys.readouterr().out)["source_excerpt"]["last_line"] == 4000
+
+
+@pytest.mark.parametrize("lang, names, flag", [
+    ("en", ("plan", "privacy", "audit"), "--from-line"),
+    ("pt", ("plano", "privacidade", "auditar"), "--da-linha"),
+])
+def test_invalid_review_arguments_teach_the_same_range_syntax_as_help(tmp_path, capsys, lang, names, flag):
+    repo, profile, _ = repository(tmp_path)
+    session = terminal.Session(repo=repo, data_dir=profile, provider=PROVIDER, model=MODEL, scope=PATH)
+    with i18n.using(lang):
+        for name in names:
+            with pytest.raises(ValueError) as refused:
+                session.execute(f"/{name} extra")
+            assert f"/{name} [{flag}=N]" in i18n.tr(refused.value)
+            assert cli.main([name, "extra", "--repo", str(repo), "--scope", PATH, "--ledger-dir", str(profile)]) != 0
+            assert f"anaconda {name} [{flag}=N]" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("lang, plan, privacy, flag", [
+    ("en", "plan", "privacy", "--from-line"),
+    ("pt", "plano", "privacidade", "--da-linha"),
+])
+def test_next_excerpt_command_retains_the_scope_when_run_from_the_shell(tmp_path, capsys, lang, plan, privacy, flag):
+    repo, profile = tmp_path / "repo", tmp_path / "history"
+    path = "src/café com leite.py"
+    fixture_repository(repo, {path: TEXT}, "preview")
+    common = ["--repo", str(repo), "--ledger-dir", str(profile), "--provider", PROVIDER]
+    with i18n.using(lang):
+        for command in (plan, privacy):
+            assert cli.main([command, "--scope", path, *common]) == 0
+            output = capsys.readouterr().out
+            continuation = next(line for line in output.splitlines() if f"anaconda {plan} {flag}=" in line)
+            parts = shlex.split(continuation[continuation.index("anaconda "):].rstrip("."))
+            assert f"--scope={path}" in parts
+            assert cli.main([*parts[1:], *common]) == 0
+            assert parts[2].split("=")[1] + "–" in capsys.readouterr().out
+
+
+def test_line_options_with_no_review_fail_before_starting_a_session(capsys):
+    with i18n.using("en"):
+        for args in ([], ["--console"], ["--doctor"], ["--analyze"], ["other question"]):
+            assert cli.main([*args, "--from-line=2"]) != 0
+            assert "only supported for a plan" in capsys.readouterr().err
+
+
+def test_a_continuation_does_not_put_shell_metacharacters_into_a_command():
+    from anaconda_harness import terminal_reports, theme
+    part = {"first_line": 1, "last_line": 20, "total_lines": 80}
+    for scope in ("src/$var.py", 'src/a"b.py', "src/%var%.py", "src/secret&name.py"):
+        blocks = terminal_reports._excerpt_notes({"source_excerpt": part, "scope": scope}, one_shot=True)
+        out = theme.render_text(blocks, theme.Mode(rich=False, width=180))
+        assert "--scope" in out and "--from-line=21" in out and scope not in out
