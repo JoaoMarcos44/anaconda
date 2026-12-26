@@ -190,3 +190,28 @@ def test_a_clipboard_that_stays_busy(monkeypatch):
 
 def test_a_text_that_is_too_large():
     assert not clipboard.copy("a" * (clipboard.MAX_TEXT + 1))
+
+
+@pytest.mark.parametrize("action", ["copy", "save", "show", "apply"])
+@pytest.mark.parametrize("side", ["+", "-"])
+def test_a_preexisting_diff_is_checked_again_before_reuse(session, tmp_path, capsys, copied, action, side):
+    from hashlib import sha256
+    from uuid import uuid4
+    from anaconda_harness import implementation, ledger, patch_prompt
+
+    marker = uuid4().hex
+    lines = [prefix + ('senha = "' + marker + '"' if prefix == side else 'senha = os.getenv("PIN")') for prefix in "-+"]
+    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n" + "\n".join(lines) + "\n"
+    pid = ledger.record_patch(session.data_dir, commit_base="a" * 40, request_sha256="b" * 64,
+                              diff_sha256=sha256(diff.encode()).hexdigest(), files=["a.py"])
+    ledger.transition_patch(session.data_dir, pid, "VALIDADO", outcomes={"diff": diff})
+    with pytest.raises(patch_prompt.SensitivePatch) as error:
+        if action == "apply":
+            implementation.validated_diff(session.data_dir, pid)
+        else:
+            session.execute({"copy": "/copy patch", "save": "/copiar patch secret.diff", "show": "/patches " + pid}[action])
+    captured = capsys.readouterr()
+    assert marker not in str(error.value) + captured.out + captured.err
+    assert not copied
+    assert not (tmp_path / "secret.diff").exists()
+    assert ledger.patch_record(session.data_dir, pid)["estado"] == "VALIDADO"

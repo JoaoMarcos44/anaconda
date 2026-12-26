@@ -450,6 +450,7 @@ def _inspect(session, arg: str) -> None:
     """Display the sealed local record without requiring a checkout or starting tests."""
     patch_id = implementation.resolve_id(session.data_dir, arg)
     record = patch_record(session.data_dir, patch_id)
+    diff = implementation.recorded_diff(record)
     outcomes = record["desfechos"] or {}
     receipt = record["recibo_provedor"] or {}
     blocks = [*_patch_title(patch_id, record["estado"]), Field("Base commit", record["commit_base"])]
@@ -464,7 +465,7 @@ def _inspect(session, arg: str) -> None:
     if check := outcomes.get("ultima_verificacao"):
         blocks.append(_last_check(check))
     emit(*blocks)  # together, so that the values share one column
-    if diff := outcomes.get("diff"):
+    if diff:
         emit(Title("Recorded diff", note=_diff_summary(_lines(diff)), level=2))
         _show_diff(diff)
     else:

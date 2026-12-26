@@ -91,7 +91,7 @@ def _patch_to_copy(session: Session, value: str) -> tuple[str, str, str] | None:
     elif not re.fullmatch(r"patch_[0-9a-f]{32}|[0-9a-f]{8}", first) or session.last_answer and first.isdecimal():
         return None
     record = patch_record(session.data_dir, implementation.resolve_id(session.data_dir, first))
-    if not (diff := (record["desfechos"] or {}).get("diff")):
+    if not (diff := implementation.recorded_diff(record)):
         raise ValueError("This record does not contain a diff.")
     return implementation.short_id(record["id"]), diff, rest
 

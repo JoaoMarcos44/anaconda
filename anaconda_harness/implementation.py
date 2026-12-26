@@ -19,7 +19,7 @@ from .ledger import patch_attempt, patch_record, transition_patch, verify_patch
 from .ledger_patches import latest_patch, matching_patch_ids, record_verification
 from .ledger_store import patiently
 from .locking import audit_lock
-from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_request
+from .patch_prompt import PATCH_SCHEMA, PatchResponse, SensitivePatch, build_request, extract_response, sensitive_diff
 from .patching import Limits, Validation, _git_path, _invalid_path, _protected, applied_reasons, validate_patch
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, require_identity
@@ -218,7 +218,7 @@ def _repair_plan(data_dir: Path, reference: str, index: snapshot.Inventory, over
         raise ValueError("Use --corrigir com um patch REJEITADO após falha do teste novo na base e no candidato.")
     if previous["commit_base"] != index.commit:
         raise ValueError("O HEAD mudou desde o teste da proposta. Prepare uma implementação nova.")
-    diff = outcomes.get("diff")
+    diff = recorded_diff(previous)
     if not isinstance(diff, str) or _sha(diff) != previous["diff_sha256"]:
         raise ValueError("Falha de integridade no diff a corrigir.")
     try:
@@ -644,14 +644,24 @@ def _closed(patch_id: str, state: str) -> str:
         "Este patch não recebeu uma resposta do modelo. Peça outro com /implementar.")
 
 
+def recorded_diff(record: dict) -> str | None:
+    """Apply today's privacy checks to older records without changing their contents or seals."""
+    diff = (record["desfechos"] or {}).get("diff")
+    if not isinstance(diff, str):
+        return None
+    if sensitive_diff(diff):
+        raise SensitivePatch()
+    return diff
+
+
 def validated_diff(data_dir: Path, patch_id: str) -> tuple[dict, str]:
     """Recheck the record seal and diff SHA-256 for a validated patch."""
     record = patch_record(data_dir, patch_id)
     verify_patch(record)
     if record["estado"] != "VALIDADO":
         raise ValueError(_closed(patch_id, record["estado"]))
-    diff = (record["desfechos"] or {}).get("diff")
-    if not isinstance(diff, str) or not diff or _sha(diff) != record["diff_sha256"]:
+    diff = recorded_diff(record)
+    if not diff or _sha(diff) != record["diff_sha256"]:
         raise ValueError("Falha de integridade: o diff registrado diverge do sha256 validado.")
     return record, diff
 
