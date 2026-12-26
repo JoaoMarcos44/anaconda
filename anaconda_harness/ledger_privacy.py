@@ -62,6 +62,10 @@ def check_receipt(receipt: dict, *, checked=None) -> None:
     check_payload(_for_inspection(receipt), counters=((_section(execution, "usage"), _USAGE),), checked=checked)
 
 
+def check_patch_outcomes(outcomes) -> None:
+    check_payload(outcomes, counters=((_section(outcomes, "uso"), _USAGE),))
+
+
 def _citation(item) -> None:
     if isinstance(item, dict) and isinstance(item.get("quote"), str) and isinstance(item.get("path"), str):
         item = item.copy()

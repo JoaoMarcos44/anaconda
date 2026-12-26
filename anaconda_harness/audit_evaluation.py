@@ -158,7 +158,7 @@ def _summary(rows):
                                               count_key="reported", partial=partial)
                       for key in TOKEN_FIELDS},
             ESTIMATED_COST: measurement_totals([row[ESTIMATED_COST] for row in rows], len(rows),
-                                              count_key="reported")}
+                                              count_key="reported", decimal_cost=True)}
 
 
 def evaluate(profile: Path, input_path: Path):

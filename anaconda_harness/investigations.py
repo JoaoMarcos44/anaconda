@@ -437,6 +437,11 @@ def _case_reports(data_dir, state, pending_ids):
         yield link, report, True
 
 
+def _partial_usage(record):
+    execution = record.get("provider_execution")
+    return isinstance(execution, dict) and execution.get("usage_source") == "assistant_message"
+
+
 def _enrich(data_dir, state, revisions, pending_ids):
     audited_attempts = set()
     audits, attempts, measurements, pending = [], [], [], []
@@ -444,7 +449,7 @@ def _enrich(data_dir, state, revisions, pending_ids):
         if isinstance(report.get("attempt_id"), str) and report["attempt_id"]:
             audited_attempts.add((report["attempt_id"], report["audit_id"]))
         metrics = _metrics(report, audit=True)
-        measurements.append(metrics)
+        measurements.append((metrics, _partial_usage(report)))
         if unlinked:
             pending.append(report["audit_id"])
             continue
@@ -462,7 +467,7 @@ def _enrich(data_dir, state, revisions, pending_ids):
         trusted = row if row.get("receipt_seal") else {"attempt_id": link["attempt_id"]}
         metrics = _metrics(trusted, audit=False)
         if (link["attempt_id"], row.get("audit_id")) not in audited_attempts:
-            measurements.append(metrics)
+            measurements.append((metrics, _partial_usage(trusted)))
         execution = trusted.get("provider_execution")
         execution = execution if isinstance(execution, dict) else {}
         labels = {key: value if isinstance(value := execution.get(key), str) and re.fullmatch(r"[a-z0-9_]{1,64}", value) else None
@@ -470,8 +475,9 @@ def _enrich(data_dir, state, revisions, pending_ids):
         attempts.append({**link, "state": row["state"], "audit_id": row.get("audit_id"), **labels, "metrics": metrics})
     budget_status = {}
     for name in METRICS:
-        known = sum(item[name] for item in measurements if item[name] is not None)
-        unknown = sum(item[name] is None for item in measurements)
+        # An assistant snapshot contributes observations but cannot establish the remaining token budget.
+        known = sum(item[name] for item, _ in measurements if item[name] is not None)
+        unknown = sum(item[name] is None or (partial and name.endswith("_tokens")) for item, partial in measurements)
         limit = state["budgets"].get(name)
         budget_status[name] = {"limit": limit, "known": known, "unknown_receipts": unknown,
                                "remaining": max(0, limit - known) if limit is not None and not unknown else None}

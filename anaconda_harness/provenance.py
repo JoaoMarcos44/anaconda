@@ -116,12 +116,17 @@ def adapter_metrics(values) -> dict:
     return clean
 
 
+def billing_metrics(execution):
+    """Keep the source of partial counters even when the reply cannot be used."""
+    if not isinstance(execution, dict):
+        return {}
+    return adapter_metrics({k: execution.get(k) for k in ("provider_calls", "estimated_cost_usd", "usage_source")})
+
+
 def _rejection(reply, kind, message):
     # An unusable response may already have been billed. Never endorse its identity or retain diagnostics.
     error = ProviderError(kind, message, usage=measured_usage(reply.usage))
-    execution = getattr(reply, "execution", None)
-    if isinstance(execution, dict):
-        error.execution = adapter_metrics({k: execution.get(k) for k in ("provider_calls", "estimated_cost_usd")})
+    error.execution = billing_metrics(getattr(reply, "execution", None))
     return error
 
 

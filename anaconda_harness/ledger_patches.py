@@ -14,6 +14,8 @@ from review_ledger.models import LedgerError
 from . import ledger_privacy, prompt_privacy
 from .integrity import merkle
 from .ledger_store import _create_tables, _has_table, _json, _missing, _now, _store
+from .provenance import billing_metrics, measured_usage
+from .review import ProviderError
 
 
 _TRANSITIONS_PATCH = {
@@ -54,10 +56,16 @@ def _check_diff(diff: str) -> None:
 
 def _check_payload(value, name: str) -> None:
     """Inspect the copy that will be stored, even when a caller bypasses the provider adapter."""
-    if name == "desfechos" and isinstance(value, dict) and isinstance(value.get("diff"), str):
+    if name == "recibo_provedor":
+        ledger_privacy.check_receipt({"provider_execution": value})
+        return
+    if name != "desfechos":
+        ledger_privacy.check_payload(value)
+        return
+    if isinstance(value, dict) and isinstance(value.get("diff"), str):
         value = value.copy()
         _check_diff(value.pop("diff"))
-    ledger_privacy.check_payload(value)
+    ledger_privacy.check_patch_outcomes(value)
 
 
 def _optional_json(value, name: str):
@@ -251,16 +259,44 @@ def transition_patch(data_dir: Path, patch_id: str, state: str, *, expected_stat
         return _save_patch(conn, _transition(current, state, **fields), new=False)
 
 
-def _reject_open_patch(data_dir: Path, patch_id: str, reason: str) -> bool:
+def _reject_open_patch(data_dir: Path, patch_id: str, reason: str, **fields) -> bool:
     # An already decided patch needs no writer lock. Recheck under the lock if it still looks open.
     if patch_record(data_dir, patch_id)["estado"] != "PROPOSTO":
         return False
-    return transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO", reason=reason) is not None
+    return transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO", reason=reason, **fields) is not None
+
+
+def _recordable_measurements(values, name):
+    """An unusable measurement must not mask the original failure or leave the patch open."""
+    safe = {}
+    for key, value in values.items():
+        with suppress(ValueError):
+            safe.update(_optional_json({key: value}, name))
+    return safe or None
+
+
+def _failed_measurements(execution, exc):
+    """A failure can occur during transport or after a billed reply, before validating its diff."""
+    if execution is None:
+        return {}
+    receipt = billing_metrics(execution)
+    usage = measured_usage(execution.get("usage"))
+    size = execution.get("prompt_bytes")
+    if type(size) is int and size >= 0:
+        receipt["prompt_bytes"] = size
+    if isinstance(exc, (ProviderError, KeyboardInterrupt)):
+        metadata = getattr(exc, "execution", None)
+        receipt.update(billing_metrics(metadata))
+        usage = measured_usage(getattr(exc, "usage", None)) or usage
+        if usage is None and isinstance(metadata, dict):
+            usage = measured_usage(metadata.get("usage"))
+    return {"provider_receipt": _recordable_measurements(receipt, "recibo_provedor"),
+            "outcomes": _recordable_measurements({"uso": usage}, "desfechos") if usage else None}
 
 
 @contextmanager
 def patch_attempt(data_dir: Path, *, commit_base: str, request_sha256: str, diff_sha256: str | None = None,
-                  files=()):
+                  files=(), execution: dict | None = None):
     """Record intent before entering the block so an abrupt exit leaves a PROPOSTO patch."""
     patch_id = record_patch(data_dir, commit_base=commit_base, request_sha256=request_sha256,
                                diff_sha256=diff_sha256, files=files)
@@ -271,7 +307,7 @@ def patch_attempt(data_dir: Path, *, commit_base: str, request_sha256: str, diff
             kind = type(exc).__name__
             if not kind.isidentifier() or prompt_privacy.sensitive(kind):
                 kind = "Exception"
-            _reject_open_patch(data_dir, patch_id, f"erro: {kind}")
+            _reject_open_patch(data_dir, patch_id, f"erro: {kind}", **_failed_measurements(execution, exc))
         raise
     if _reject_open_patch(data_dir, patch_id, "tentativa encerrada sem desfecho"):
         raise RuntimeError("Tentativa de patch encerrada sem desfecho.")

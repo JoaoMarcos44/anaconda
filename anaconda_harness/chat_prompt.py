@@ -118,6 +118,7 @@ class Prompt:
         selection_id = self.sources.selection_id if self.sources else None
         with conversation_receipt(profile, provider=provider.client, model=settings.model,
                                   commit=revision.commit if revision else None, selection_id=selection_id) as (receipt_id, execution):
+            execution["prompt_bytes"] = len(wire.encode("utf-8"))
             level = f" · {settings.effort}" if settings.effort else ""
             from .motion import HINT
             activity(f"Contacting {provider.destination} · {settings.model}{level} · {HINT}")

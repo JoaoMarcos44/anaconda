@@ -29,14 +29,15 @@ from .bounded_io import regular_input
 from .local_tools import MAX_BENCHMARK_BYTES, _read_json, package_version
 from .provenance import (Reply, adapter_metrics, begin, failure_category, finish, identity, invalid_reply,
                          measured_usage, require_identity)
-from .provider_usage import ESTIMATED_COST, TOKEN_FIELDS
+from .provider_usage import ESTIMATED_COST, TOKEN_FIELDS, cost_sum
 from . import purple_cli
 from .purple_scenarios import SUITE_NAMES as PURPLE_SUITES
 from .review import AUDIT_PROVIDERS, ProviderError, unique_object, valid_model_id
 
 
 CONTEXT_VERSION = "whole-function-v1"
-METRICS_VERSION = "provider-usage-v2"
+METRICS_VERSION = "provider-usage-v3"
+FLOAT_COST_VERSION = "provider-usage-v2"
 ARMS = ("conventional", "anaconda")
 MAX_JOURNAL_BYTES = 64 * 1024 * 1024
 
@@ -88,7 +89,11 @@ def schedule(design):
                 yield {"case": case, "model": model, "arm": arm, "repetition": rep}
 
 
-def _contrast(arms, finished, reference, count, *, legacy):
+def _arm_cost(trials):
+    return cost_sum(row["provider_execution"][ESTIMATED_COST] for row in trials.values())
+
+
+def _contrast(arms, finished, reference, count, *, legacy, decimal_cost):
     keys = finished[reference].keys() & finished["anaconda"].keys()
     mismatches = sum(
         finished[reference][key].get("reported_model") != finished["anaconda"][key].get("reported_model")
@@ -106,7 +111,12 @@ def _contrast(arms, finished, reference, count, *, legacy):
             delta[field] = right - left if left is not None and right is not None else None
         if not legacy:
             left, right = baseline[ESTIMATED_COST]["total"], treatment[ESTIMATED_COST]["total"]
-            delta[ESTIMATED_COST] = right - left if left is not None and right is not None else None
+            if left is None or right is None:
+                delta[ESTIMATED_COST] = None
+            elif decimal_cost:
+                delta[ESTIMATED_COST] = float(_arm_cost(finished["anaconda"]) - _arm_cost(finished[reference]))
+            else:
+                delta[ESTIMATED_COST] = right - left
     return {
         "complete_pairs": len(keys),
         "reported_model_mismatches": mismatches,
@@ -121,8 +131,9 @@ def trial_seal(row):
 def results(design, rows, *, legacy=False):
     if design.get("design_sha256") != digest({key: value for key, value in design.items() if key != "design_sha256"}):
         raise ValueError("O digest do protocolo experimental não corresponde ao seu conteúdo.")
-    if design.get("metrics_version", METRICS_VERSION) != METRICS_VERSION:
+    if design.get("metrics_version", METRICS_VERSION) not in (FLOAT_COST_VERSION, METRICS_VERSION):
         raise ValueError("Versão de métricas experimentais desconhecida.")
+    decimal_cost = design.get("metrics_version") == METRICS_VERSION
     seen, trial_ids, invocations, sessions = set(), set(), set(), set()
     origin = None
     for row in rows:
@@ -161,15 +172,15 @@ def results(design, rows, *, legacy=False):
         finished = {}
         for arm in design["arms"]:
             group = [row for row in rows if row["model"] == model and row["arm"] == arm]
-            arms[arm] = summarize(group, count, legacy=legacy)
+            arms[arm] = summarize(group, count, legacy=legacy, decimal_cost=decimal_cost)
             elapsed = [r["provider_elapsed_ms"] for r in group if r["status"] == "scored"]
             arms[arm]["median_scored_provider_ms"] = statistics.median(elapsed) if elapsed else None
             finished[arm] = {(r["case"], r["repetition"]): r for r in group if r["status"] == "scored"}
         groups[model] = arms
-        paired[model] = _contrast(arms, finished, "conventional", count, legacy=legacy)
+        paired[model] = _contrast(arms, finished, "conventional", count, legacy=legacy, decimal_cost=decimal_cost)
         if "without_slice" in arms:
             paired[model]["ablations"] = {
-                name: _contrast(arms, finished, name, count, legacy=legacy)
+                name: _contrast(arms, finished, name, count, legacy=legacy, decimal_cost=decimal_cost)
                 for name in ("without_slice", "without_planning")
             }
     return {"groups": groups, "paired": paired}
@@ -247,7 +258,7 @@ def verify_journal(path, expected_root=None, *, max_bytes=MAX_JOURNAL_BYTES):
 def run(design, folder, journal, limit, *, transport=submit):
     if design.get("context_version") != CONTEXT_VERSION:
         raise ValueError("Para executar o protocolo atual, gere um novo plano de contexto.")
-    if design.get("metrics_version", METRICS_VERSION) != METRICS_VERSION:
+    if design.get("metrics_version", METRICS_VERSION) not in (FLOAT_COST_VERSION, METRICS_VERSION):
         raise ValueError("Versão de métricas experimentais desconhecida.")
     if limit <= 0 or not design["models"]:
         raise ValueError("O ensaio exige ao menos um modelo elegível e um limite de chamadas positivo.")

@@ -579,10 +579,12 @@ def implement(preparation: Preparation, *, provider: str, model: str, blue: bool
 
 def _implement_locked(preparation: Preparation, provider: str, model: str, blue: bool, data_dir: Path,
                       effort: str | None) -> Result:
+    execution = {"prompt_bytes": preparation.bytes}
     with patch_attempt(data_dir, commit_base=preparation.commit, request_sha256=_sha(preparation.request),
-                       files=[*preparation.targets, *preparation.new_files]) as patch_id:
+                       files=[*preparation.targets, *preparation.new_files], execution=execution) as patch_id:
         options: _SendOptions = {"effort": effort} if effort is not None else {}
         reply = send(preparation.prompt, provider, model, blue, **options)
+        execution.update(reply.execution, usage=reply.usage)
         reasons, diff, response, extras = _evaluate(preparation, reply.text)
         state = "REJEITADO" if reasons else "VALIDADO"
         outcomes = {"diff": diff, "motivos": reasons, "uso": reply.usage, **extras}
@@ -596,7 +598,8 @@ def _implement_locked(preparation: Preparation, provider: str, model: str, blue:
         fields = {"diff_sha256": _sha(diff)} if diff else {}
         if state == "VALIDADO":
             fields["files"] = _diff_files(diff)
-        patiently(lambda: transition_patch(data_dir, patch_id, state, provider_receipt=reply.execution, outcomes=outcomes,
+        receipt = {**reply.execution, "prompt_bytes": execution["prompt_bytes"]}
+        patiently(lambda: transition_patch(data_dir, patch_id, state, provider_receipt=receipt, outcomes=outcomes,
                                            reason="; ".join(reasons)[:2000] or None, **fields))
     return Result(patch_id, state, tuple(reasons), diff, response, extras.get("testes"))
 
