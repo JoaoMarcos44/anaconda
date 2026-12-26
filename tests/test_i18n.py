@@ -261,6 +261,20 @@ def test_errors_quote_the_command_of_the_language(portuguese, monkeypatch):
         "Case ID not found. Use anaconda cases --repo PATH to see the IDs.")
 
 
+@pytest.mark.parametrize("console, findings, switch", [
+    (True, "/findings", "/model"),
+    (False, "anaconda findings AUDIT_ID --repo PATH", "--model"),
+])
+def test_error_hints_match_the_interface_and_where_the_command_runs(english, console, findings, switch):
+    assert human_error("HEAD mudou. Tente novamente.", console=console) == "HEAD changed. Try again."
+    missing = human_error("ID do achado não encontrado: A-42.", console=console)
+    assert missing == f"Finding ID not found: A-42. Use {findings} to see the IDs."
+    mismatch = human_error("O Claude Code respondeu com o modelo claude-other, e não com o que você pediu. "
+                           "A resposta foi descartada. Use /modelo claude-other para aceitar esse modelo.", console=console)
+    assert "The answer was discarded." in mismatch
+    assert f"Use {switch} claude-other to accept that model." in mismatch
+
+
 def test_every_command_spelling_works_in_both_languages(monkeypatch):
     for language in i18n.LANGUAGES:
         monkeypatch.setenv(i18n.ENVIRONMENT, language)
