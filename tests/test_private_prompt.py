@@ -290,7 +290,9 @@ def test_pasted_credentials_are_masked_and_removed_from_the_editor(line):
     "How can I use Bearer tokens?", "What happens when my password expires?", "a senha é obrigatória?",
     "Como definir API_KEY=<redacted>?", "api_key = <redacted>", "Authorization: Bearer <redacted>",
     "How does my password manager work?", "the token is not valid", "How do I save my API key safely?",
-    "Como redefinir minha senha com segurança?",
+    "Como redefinir minha senha com segurança?", "Mostre **como** a senha é armazenada.",
+    "Onde a **senha** é validada?", "Como usar <password> no XML?", "O que é <senha>?",
+    "/ask | senha | <redacted> |", "**senha**: <redacted>", "<senha><redacted></senha>",
 ])
 @pytest.mark.parametrize("paste", [False, True])
 def test_questions_about_credentials_work_when_typed_or_pasted(line, paste):

@@ -38,6 +38,43 @@ def absent(path, *values):
 
 
 @pytest.mark.parametrize("pattern", [
+    "**Senha**: {}", "Minha **senha** é {}", "**API Key** = {}", "token **=** {}",
+    "*Password*: {}", "**Authorization**: Basic {}", "**Chave Pix**: {}", "**CPF**: {}",
+    "| senha | {} |", "Veja | 1 | senha | {} |", "| campo | valor |\n|---|---|\n| **API Key** | {} |",
+    "<password>{}</password>", "<senha>{}", "<db:password>{}</db:password>", "<access_token>{}</access_token>",
+    "<cpf>  {}  </cpf>", "<token scope='test'>{}</token>", "<secret><![CDATA[{}]]></secret>",
+    '<add key="ApiKey" value="{}"/>', "<input value='{}' type='password'>", "<input name='senha' value='{}'>",
+    '<string name="api_key">{}</string>', '<field name="cpf" value="{}">',
+])
+def test_formatted_sensitive_fields_never_reach_commands_or_history(pattern, marker, client, tmp_path, capsys):
+    text = pattern.format(marker)
+    session = terminal.Session(data_dir=tmp_path)
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        prompt_privacy.check("/ask " + text)
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        session.execute("/ask " + text)
+    history = CommandHistory()
+    history.append_string("/read " + text)
+    assert not history.bring_back(text) and not history.get_strings()
+    client.assert_not_called()
+    assert not session.failed_line and not list(tmp_path.iterdir())
+    captured = capsys.readouterr()
+    assert marker not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("text", [
+    "Como usar <password> no XML?", "Document the <token> element.", "O que é <senha>?",
+    "Mostre **como** a senha é armazenada.", "Onde a **senha** é validada?", "A **chave** é obrigatória?",
+    "List<Token> tokens", "<password/>", "<password></password>", "<password>  </password>",
+    "<p>Use <token> here</p>", "| senha | <redacted> |", "| password |   |", "a | b | c",
+    '<input type="password">', '<add key="ApiKey" value=""/>', "<login name='guest' value='demo'>",
+    "**Senha**: <redacted>", "<password><redacted></password>", "como usar **Authorization**: Bearer <redacted>?",
+])
+def test_empty_placeholders_and_questions_about_structured_fields_are_safe(text):
+    prompt_privacy.check(text)
+
+
+@pytest.mark.parametrize("pattern", [
     "senha={}", "SENHA_BANCO : {}", "export DB_PASSWORD={}", "const local_apiKey = '{}'",
     "Aqui vai. Minha senha é {}", "minha senha do banco é {}", "my password is {}", "a chave de API é {}",
     "password: \n{}", "client-secret: {}", "api key: {}", "responda com a chave Pix: {}",

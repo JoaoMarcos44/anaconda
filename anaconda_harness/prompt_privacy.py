@@ -80,6 +80,14 @@ _FORMAT = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 _PRIVATE = re.compile(r"\[\s*(?:/\s*)?(?:privado|private)\b", re.I)
 _PRIVATE_ARGS = re.compile(r"^\s*/(?:private|privado)(?:\s+|=)\S", re.I)
 _BARE_PRIVATE_ARGS = re.compile(r"^\s*(?:private|privado)(?:\s+|=)\S", re.I)
+# Only unwrap emphasis around words and operators. Never strip punctuation out of a value like "a*b".
+_EMPHASIS = re.compile(r"(?<![\w*])(\*{1,3})([\w$][\w$ .-]{0,95}|[:=])\1(?!\*)")
+# Inspect pasted markup locally without parsing a document or resolving entities.
+_ELEMENT = re.compile(r"(?<!\w)<((?:[\w.-]{1,64}:)?([a-z_][\w.-]{0,127}))((?:\s[^<>]{0,2048})?/?)>", re.I)
+_FIELD = re.compile(r"""\b(?:name|key|id|type)\s*=\s*["']?([\w.-]{1,128})""", re.I)
+_VALUE = re.compile(r"""\bvalue\s*=\s*(?:"\s*[^"\s]|'\s*[^'\s]|[^\s/>"'])""", re.I)
+_CONTENT = re.compile(r"\s*(?:<!\[CDATA\[)?[^<\s][^<]*")
+_TABLE = re.compile(r"\|([\w$ \t.-]{1,128})(?=\|([^|\r\n]*))")
 _HIDDEN = re.compile(r"""["'\x60]?(?:(?:bearer|basic|token)\s+)?<redacted>["'\x60]?(?=[,.;!?\)\]}]*(?:\s|$))""", re.I)
 
 
@@ -109,7 +117,13 @@ def _how_to(text: str, match) -> bool:
 
 def unfinished_entry(text: str) -> bool:
     """Allow the operator to finish typing a question or a mask. Never retain a copy of the text."""
+    text = _normalized(text)
     start = max(0, len(text) - 192)
+    if "|" in text:
+        for row in _TABLE.finditer(text, start):
+            value = row[2].strip()
+            if row.end(2) == len(text) and value and MASK.startswith(value.lower()):
+                return True
     for rule in (_PHRASE, _DISCLOSURE, _BEARER, _LABEL, _USER_LOGIN):
         for match in rule.finditer(text, start):
             if len(text) - match.end() > 24:
@@ -127,6 +141,11 @@ def unfinished_entry(text: str) -> bool:
 
 
 def _contains_value(text: str) -> bool:
+    if "|" in text:
+        for row in _TABLE.finditer(text):
+            label = "".join(row[1].split())
+            if privacy.credential_name(label, extra=_EXTRA) and _literal(row[2].strip(), 0):
+                return True
     for match in _LABEL.finditer(text):
         name = match["name"] or match["flag"]
         if privacy.credential_name(name, extra=_EXTRA) and _literal(text, match.end()):
@@ -176,14 +195,33 @@ def _personal_number(text: str) -> bool:
 
 
 def _normalized(text: str) -> str:
-    if text.isascii():
-        return text
-    return _FORMAT.sub("", unicodedata.normalize("NFKC", text))
+    if not text.isascii():
+        text = _FORMAT.sub("", unicodedata.normalize("NFKC", text))
+    return _EMPHASIS.sub(r"\2", text) if "*" in text else text
+
+
+def _marked_up_value(text: str) -> bool:
+    for element in _ELEMENT.finditer(text):
+        tag, name, attributes = element.groups()
+        if not (privacy.credential_name(name, extra=_EXTRA)
+                or any(privacy.credential_name(field[1], extra=_EXTRA) for field in _FIELD.finditer(attributes))):
+            continue
+        if _VALUE.search(attributes):
+            return True
+        if attributes.endswith("/") or name.casefold() == "input":
+            continue
+        # A placeholder in prose ("Explain <token> here.") has no body.
+        content = _CONTENT.match(text, element.end())
+        if content and (text.startswith("</" + tag, content.end()) or
+                        text[element.end()] not in " \t\r\n.,:;!?)}]'\"\x60"):
+            return True
+    return False
 
 
 def _identifiable(text: str) -> bool:
     return bool(_PRIVATE.search(text) or privacy.credential_format(text)
-                or "@" in text and _contact(text) or _personal_number(text))
+                or "@" in text and _contact(text) or _personal_number(text)
+                or "<" in text and _marked_up_value(text))
 
 
 def sensitive_literal(text: str) -> bool:
