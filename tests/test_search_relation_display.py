@@ -1,9 +1,12 @@
 """Offline relation accounting and bounded terminal call provenance."""
 
+from pathlib import Path
+import runpy
+
 import pytest
 
 from anaconda_harness import providers
-from anaconda_harness import cli, conversation, retrieval, snapshot
+from anaconda_harness import cli, conversation, i18n, retrieval, snapshot
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.terminal import Session
 
@@ -14,6 +17,20 @@ def local_only(monkeypatch):
         pytest.fail("unexpected provider call")
     monkeypatch.setattr(providers.codex, "review", unexpected)
     monkeypatch.setattr(conversation.Prompt, "submit", unexpected)
+
+
+@pytest.mark.parametrize("language", ["pt", "en"])
+def test_display_benchmark_counts_visible_calls_in_the_console_language(tmp_path, monkeypatch, language):
+    probe = Path(__file__).resolve().parents[1] / "benchmarks/r4_search_display.py"
+    monkeypatch.chdir(tmp_path)
+    with i18n.using(language):
+        measured = runpy.run_path(str(probe))["run"]()
+    assert measured["provider_calls"] == 0
+    rows = measured["cases"]
+    assert [row["shown_origins"] for row in rows] == [1, 2, 0]
+    assert all(row["unresolved_visible"] for row in rows)
+    assert [row["reported_omitted_relations"] for row in rows] == [0, 0, 24]
+    assert not any(row["outside_scope_visible"] for row in rows)
 
 
 def project(tmp_path, count):

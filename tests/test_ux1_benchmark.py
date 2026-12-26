@@ -20,7 +20,8 @@ ux1_case_resume = importlib.util.module_from_spec(_benchmark_spec)
 _benchmark_spec.loader.exec_module(ux1_case_resume)
 
 
-def test_published_module_runs_from_root_and_preserves_neighbors(tmp_path):
+@pytest.mark.parametrize("language", ["pt", "en"])
+def test_published_module_runs_from_root_and_preserves_neighbors(tmp_path, language):
     source = Path(ux1_case_resume.__file__).resolve().parents[1]
     root = tmp_path / "published-root"
     root.mkdir()
@@ -33,7 +34,8 @@ def test_published_module_runs_from_root_and_preserves_neighbors(tmp_path):
         (root / name / "keep.txt").write_text("preservar", encoding="utf-8")
     before = {path.name for path in root.iterdir()}
     env = _environment()
-    env.update(PYTHONPATH=str(root), PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+    env.update(PYTHONPATH=str(root), PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8",
+               ANACONDA_LANG=language)
     result = subprocess.run([sys.executable, "-B", "-m", "benchmarks.ux1_case_resume"], cwd=root,
                             env=env, capture_output=True, text=True, encoding="utf-8", timeout=45)
     assert result.returncode == 0, result.stderr
@@ -43,6 +45,10 @@ def test_published_module_runs_from_root_and_preserves_neighbors(tmp_path):
     for route in measured["journeys"].values():
         assert route["result"] == "ok" and route["case_status"] == "active"
         assert route["revision_delta"] == 1
+        assert route["details_hint"]
+        assert route["already_active"]["revision_delta"] == 0
+        for summary in (route, route["already_active"]):
+            assert summary["localized_hypothesis"] and summary["localized_next_action"]
     assert {path.name for path in root.iterdir()} == before
     for name in ("seed-profile", ".tmp-ux1-preexisting"):
         assert (root / name / "keep.txt").read_text(encoding="utf-8") == "preservar"

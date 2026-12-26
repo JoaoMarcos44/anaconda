@@ -8,7 +8,17 @@ from tempfile import TemporaryDirectory
 
 from anaconda_harness import cli, investigations
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.i18n import language
 from anaconda_harness.terminal import Session
+
+
+def _summary(text):
+    english = language() == "en"
+    return {
+        "output_chars": len(text),
+        "localized_hypothesis": ("Hypothesis:" if english else "Hipótese:") in text,
+        "localized_next_action": ("Next action:" if english else "Próxima ação:") in text,
+    }
 
 
 def _measure(root):
@@ -52,8 +62,8 @@ def _measure(root):
         records[route] = {
             "commands": len(commands), "result": status, "case_status": after["status"],
             "revision_delta": len(after["revisions"]) - len(before["revisions"]), "selected": selected,
-            "output_chars": len(text), "localized_hypothesis": "Hipótese:" in text,
-            "localized_next_action": "Próxima ação:" in text, "details_hint": "/caso" in text,
+            **_summary(text),
+            "details_hint": ("Case details: /case" if language() == "en" else "Detalhes do caso: /caso") in text,
         }
         if status == "ok":
             outcomes.append({key: after[key] for key in (
@@ -65,10 +75,8 @@ def _measure(root):
                     session.execute("/caso-retomar")
                 else:
                     cli.main(commands[0])
-            active_text = active_output.getvalue()
             records[route]["already_active"] = {
-                "output_chars": len(active_text), "localized_hypothesis": "Hipótese:" in active_text,
-                "localized_next_action": "Próxima ação:" in active_text,
+                **_summary(active_output.getvalue()),
                 "revision_delta": len(investigations.get(seed, case_id)["revisions"]) - len(after["revisions"]),
             }
     return {"journeys": records,

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from anaconda_harness import providers
 from anaconda_harness import cli, conversation
 from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.i18n import language
 from anaconda_harness.terminal import Session
 
 
@@ -16,6 +17,9 @@ def run():
     def unexpected(*args, **kwargs):
         raise AssertionError("unexpected provider call")
 
+    portuguese = language() == "pt"
+    origin = "  chamada " if portuguese else "  call "
+    unresolved = "Chamadas sem alvo" if portuguese else "Unresolved calls"
     measured = []
     with tempfile.TemporaryDirectory(prefix=".tmp-r4-probe-", dir=Path.cwd()) as folder, \
          patch.object(providers.codex, "review", side_effect=unexpected), \
@@ -50,8 +54,8 @@ def run():
                 "confirmed_relations": coverage["relations"],
                 "returned_relations": sum(len(hit["relations"]) for hit in result["results"]),
                 "reported_omitted_relations": coverage["omitted_relations"],
-                "shown_origins": sum(line.startswith("  chamada ") for line in text.splitlines()),
-                "unresolved_visible": "Chamadas sem resolu\u00e7\u00e3o:" in text,
+                "shown_origins": sum(line.startswith(origin) for line in text.splitlines()),
+                "unresolved_visible": f"{unresolved}: {coverage['unresolved_calls']}" in text,
                 "logical_lines": len(text.splitlines()),
                 "target_visible": any(line.startswith("src/wallet.py:1 ") for line in text.splitlines()),
                 "outside_scope_visible": "private/" in text,
