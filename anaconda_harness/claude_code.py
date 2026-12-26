@@ -94,8 +94,8 @@ def _limited(when: str) -> ProviderError:
 _TOO_LONG = "A resposta passou do tamanho máximo do Claude Code. Peça uma resposta menor ou divida a pergunta."
 
 
-def _refusal(event):
-    code = event.get("api_error_status") or event.get("error_status")
+def _refusal(event, *, allow_retry=False):
+    statuses = event.get("api_error_status"), event.get("error_status")
     kind = event.get("error")
     if isinstance(kind, dict):
         kind = kind.get("type")
@@ -103,9 +103,9 @@ def _refusal(event):
             or event.get("subtype") in ("model_refusal_no_fallback", "model_refusal_fallback")
             or event.get("type") in ("model_refusal_no_fallback", "model_refusal_fallback")):
         raise ProviderError("provider_refusal", "O Claude Code informou uma recusa de conteúdo.")
-    if code == 401 or kind in ("authentication_failed", "authentication_error", "cloud_credential_error"):
+    if 401 in statuses or kind in ("authentication_failed", "authentication_error", "cloud_credential_error"):
         raise ProviderError("authentication_rejected", "O Claude recusou a autenticação. Rode claude auth login em um terminal e tente de novo.")
-    if code == 403 or kind in ("oauth_org_not_allowed", "model_not_found", "account_on_hold", "permission_error"):
+    if 403 in statuses or kind in ("oauth_org_not_allowed", "model_not_found", "account_on_hold", "permission_error"):
         raise ProviderError("access_rejected", "A conta do Claude não tem acesso a este modelo ou recurso. Use /modelos para escolher outro.")
     if kind == "billing_error":
         raise ProviderError("usage_limit", "O crédito da conta do Claude acabou. Confira o plano e os créditos da conta.")
@@ -113,20 +113,32 @@ def _refusal(event):
         raise ProviderError("context_incomplete", "O pedido não coube na janela do modelo. Use /limpar para recomeçar a conversa ou diminua /orcamento.")
     if kind == "max_output_tokens":
         raise ProviderError("incomplete_response", _TOO_LONG)
-    if code == 429 or kind in ("rate_limit", "rate_limit_error"):
-        raise ProviderError("rate_limit", "O Claude Code recebeu pedidos demais ou o seu limite de uso acabou. Espere alguns minutos e tente de novo.")
     if event.get("terminal_reason") in ("interrupted", "cancelled", "canceled"):
         raise ProviderError("interrupted", "O Claude Code informou que a execução foi interrompida.")
     if event.get("permission_denials") or event.get("subtype") == "permission_denied":
         raise ProviderError("permission_denied", "O Claude Code informou uma permissão negada.")
+    retry = event.get("subtype") == "api_retry"
+    if retry and allow_retry:
+        return  # Only transient failures can wait for the client's next attempt.
+    code = statuses[0] or statuses[1]
+    if code == 429 or kind in ("rate_limit", "rate_limit_error"):
+        raise ProviderError("rate_limit", "O Claude Code recebeu pedidos demais ou o seu limite de uso acabou. Espere alguns minutos e tente de novo.")
     if (type(code) is int and 500 <= code <= 599) or (code is None and kind in ("overloaded_error", "server_error", "service_unavailable")):
-        retry = event.get("subtype") == "api_retry"
         error = ProviderError("provider_error" if retry else "service_unavailable", "O serviço do Claude está sobrecarregado ou fora do ar. Espere alguns minutos e tente de novo.")
         if retry:
             error.transient = True
         raise error
     if code is None and kind in ("connection_error", "api_connection_error", "timeout_error"):
         raise ProviderError("network_error", "A conexão com o Claude caiu e não voltou. Confira a internet e tente de novo.")
+
+
+def _check_aborted(*parts):
+    for part in parts:
+        if isinstance(part, dict) and "aborted" in part:
+            if type(part["aborted"]) is not bool:
+                raise ProviderError("invalid_response", "O Claude Code informou um estado de interrupção inválido.")
+            if part["aborted"]:
+                raise ProviderError("interrupted", "O Claude Code informou que a execução foi interrompida.")
 
 
 def _of_text(text: str) -> ProviderError:
@@ -165,6 +177,7 @@ def _result(event, reply, requested):
         if valid_model_id(observed):
             reply.execution["reported_model"] = observed
     _refusal(event)
+    _check_aborted(event)
     if model_usage is not None:
         if not isinstance(model_usage, dict) or len(model_usage) > 1:
             raise ProviderError("model_mismatch", "O Claude Code informou uso incompatível com um único modelo.")
@@ -207,13 +220,9 @@ def _read_events(stream, requested, reply, *, retries=0):
             if info.get("status") == "rejected":
                 raise _limited(_back_at(info))
             continue
-        if retries and kind == "system" and event.get("subtype") == "api_retry" and event.get("error_status") not in (401, 403):
-            attempt, attempts = event.get("attempt"), event.get("max_retries")
-            if type(attempt) is int and type(attempts) is int and 0 < attempt <= attempts < 100:
-                motion.reconnecting("Claude Code", attempt, attempts)
-            continue  # the client waits and asks again by itself. The result tells whether it worked.
         if kind in ("system", "model_refusal_no_fallback", "model_refusal_fallback"):
-            _refusal(event)
+            _refusal(event, allow_retry=bool(retries))
+            _check_aborted(event)
         if kind == "system" and event.get("subtype") in ("hook_started", "hook_progress", "hook_response"):
             counters = reply.execution.setdefault("hook_events", {})
             event_type = event["subtype"]
@@ -238,12 +247,7 @@ def _read_events(stream, requested, reply, *, retries=0):
             _refusal(event)
             if isinstance(message, dict):
                 _refusal(message)
-            for part in (event, message):
-                if isinstance(part, dict) and "aborted" in part:
-                    if type(part["aborted"]) is not bool:
-                        raise ProviderError("invalid_response", "O Claude Code informou um estado de interrupção inválido.")
-                    if part["aborted"]:
-                        raise ProviderError("interrupted", "O Claude Code informou que a execução foi interrompida.")
+            _check_aborted(event, message)
             blocks = message.get("content") if isinstance(message, dict) else None
             if event.get("error"):
                 texts = [block.get("text") for block in blocks if isinstance(block, dict)] if isinstance(blocks, list) else []
@@ -276,8 +280,11 @@ def _read_events(stream, requested, reply, *, retries=0):
             if event.get("tools"):
                 raise ProviderError("unexpected_tool", "O Claude Code iniciou com ferramentas ativas.")
         elif kind == "system" and event.get("subtype") == "api_retry":
-            _refusal(event)
-            raise ProviderError("provider_error", "O Claude Code informou uma nova tentativa de transporte.")
+            if not retries:
+                raise ProviderError("provider_error", "O Claude Code informou uma nova tentativa de transporte.")
+            attempt, attempts = event.get("attempt"), event.get("max_retries")
+            if type(attempt) is int and type(attempts) is int and 0 < attempt <= attempts < 100:
+                motion.reconnecting("Claude Code", attempt, attempts)
         elif kind == "user" and event.get("isSynthetic") is True:
             raise ProviderError("incomplete_response", _TOO_LONG)  # the client asks the model to go on after its longest answer
         elif kind != "system":
