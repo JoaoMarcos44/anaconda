@@ -11,6 +11,46 @@ import pytest
 from anaconda_harness.processes import owned_process
 
 
+@pytest.mark.parametrize("access", ["limited", "query", "denied"])
+def test_job_cleanup_checks_membership_before_waiting(monkeypatch, access):
+    from anaconda_harness import windows_job
+
+    opened, closed, waited, terminated = [], [], [], []
+
+    class Kernel:
+        def OpenProcess(self, rights, inherit, pid):
+            assert not inherit
+            opened.append((pid, rights))
+            return pid, rights
+
+        def IsProcessInJob(self, handle, job, member):
+            pid, rights = handle
+            if access == "denied" or (access == "query" and rights & 0x1000):
+                error = PermissionError("insufficient query rights")
+                error.winerror = 5
+                raise error
+            member._obj.value = pid == 92
+
+        def WaitForSingleObject(self, handle, timeout):
+            waited.append(handle)
+            return 0
+
+        TerminateJobObject = staticmethod(lambda job, code: terminated.append((job, code)))
+        CloseHandle = staticmethod(closed.append)
+
+    monkeypatch.setattr(windows_job, "_process_ids", lambda *args: [] if terminated else [92, 93])
+    if access == "denied":
+        with pytest.raises(PermissionError):
+            windows_job._terminate_and_wait(Kernel(), 1)
+        assert not waited
+    else:
+        windows_job._terminate_and_wait(Kernel(), 1)
+        assert terminated == [(1, 1)]
+        assert waited == [(92, 0x00101000 if access == "limited" else 0x00100400)]
+    assert opened[0] == (92, 0x00101000)
+    assert sorted(opened) == sorted(closed)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows process ownership")
 @pytest.mark.parametrize("interrupt", [False, True])
 @pytest.mark.parametrize("transient_permission_error", [False, True])

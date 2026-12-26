@@ -46,24 +46,34 @@ def _process_ids(kernel, job):
         capacity = max(capacity * 2, listing.assigned)
 
 
+def _member_handle(kernel, job, pid, stack):
+    # Prefer PROCESS_QUERY_LIMITED_INFORMATION. Some implementations of IsProcessInJob
+    # require PROCESS_QUERY_INFORMATION. Keep the first handle alive while checking the same PID.
+    for query in (0x1000, 0x0400):
+        try:
+            handle = kernel.OpenProcess(0x00100000 | query, False, pid)  # SYNCHRONIZE
+        except OSError as exc:
+            if exc.winerror == 87:  # Already exited before OpenProcess.
+                return None
+            raise
+        stack.callback(kernel.CloseHandle, handle)
+        member = wintypes.BOOL()
+        try:
+            kernel.IsProcessInJob(handle, job, ctypes.byref(member))
+        except PermissionError as exc:
+            if query == 0x1000 and exc.winerror == 5:
+                continue
+            raise
+        return handle if member.value else None
+
+
 def _terminate_and_wait(kernel, job):
     # Job accounting can reach zero before the kernel signals individual process handles.
     with ExitStack() as stack:
         handles = {}
         def remember_members():
             for pid in _process_ids(kernel, job):
-                if pid in handles:
-                    continue
-                try:
-                    handle = kernel.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
-                except OSError as exc:
-                    if exc.winerror == 87:  # Already exited before OpenProcess.
-                        continue
-                    raise
-                stack.callback(kernel.CloseHandle, handle)
-                member = wintypes.BOOL()
-                kernel.IsProcessInJob(handle, job, ctypes.byref(member))
-                if member.value:
+                if pid not in handles and (handle := _member_handle(kernel, job, pid, stack)) is not None:
                     handles[pid] = handle
 
         remember_members()

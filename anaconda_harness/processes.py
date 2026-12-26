@@ -79,6 +79,28 @@ def _sweep() -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
+def _remove_when_released(cleanup, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            cleanup()
+            return True
+        except OSError as exc:
+            if os.name != "nt" or getattr(exc, "winerror", None) not in _BUSY_FOLDER:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.05, remaining))
+
+
+def _remove_at_exit(path):
+    # A process can signal its exit before the OS releases its working directory.
+    # Leave anything still held to the next run's sweep.
+    with suppress(OSError):
+        _remove_when_released(lambda: shutil.rmtree(path), 0.25)
+
+
 @contextmanager
 def temporary_workdir(*, prefix):
     """Remove an owned workdir, allowing short Windows sharing delays to clear.
@@ -91,19 +113,8 @@ def temporary_workdir(*, prefix):
     try:
         yield directory.name
     finally:
-        deadline = time.monotonic() + 2.0
-        while True:
-            try:
-                directory.cleanup()
-                break
-            except OSError as exc:
-                remaining = deadline - time.monotonic()
-                if os.name != "nt" or getattr(exc, "winerror", None) not in _BUSY_FOLDER:
-                    raise
-                if remaining <= 0:
-                    atexit.register(shutil.rmtree, directory.name, ignore_errors=True)
-                    break
-                time.sleep(min(0.05, remaining))
+        if not _remove_when_released(directory.cleanup, 2.0):
+            atexit.register(_remove_at_exit, directory.name)
 
 
 @dataclass(frozen=True)

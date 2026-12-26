@@ -335,6 +335,35 @@ def test_a_folder_in_use_for_a_moment_does_not_lose_the_answer(tmp_path, monkeyp
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("blocked", [2, 100])
+def test_deferred_cleanup_allows_for_a_late_cwd_release_without_waiting_forever(tmp_path, monkeypatch, blocked):
+    from anaconda_harness import processes
+    _held_folder(monkeypatch, tmp_path, [32] * 100)
+    clock, later, attempts = [0.0], [], []
+
+    def advance(seconds):
+        clock[0] += seconds
+
+    def remove(path, **kwargs):
+        assert path == str(tmp_path)
+        attempts.append(clock[0])
+        if len(attempts) <= blocked:
+            error = PermissionError("cwd still held")
+            error.winerror = 32
+            raise error
+
+    monkeypatch.setattr(processes, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=advance))
+    monkeypatch.setattr(processes, "atexit", SimpleNamespace(register=lambda *args, **kwargs: later.append((args, kwargs))))
+    monkeypatch.setattr(processes, "shutil", SimpleNamespace(rmtree=remove))
+    with processes.temporary_workdir(prefix="fixture-"):
+        pass
+    ((cleanup, path), options), = later
+    cleanup(path, **options)
+    assert 3 <= len(attempts) < 10 and attempts[-1] - attempts[0] <= 0.5
+    if blocked == 2:
+        assert len(attempts) == 3
+
+
 def test_only_the_shared_function_makes_the_folders_of_the_providers():
     """`TemporaryDirectory` gives up at the first refusal of Windows, after the answer already arrived."""
     root = Path(codex.__file__).parent
