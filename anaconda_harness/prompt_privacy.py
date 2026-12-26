@@ -36,6 +36,11 @@ _BEARER = re.compile(r"\bbearer\s+(?!tokens?\b(?:[?.!](?:\s|$)|$))", re.I)
 _MAIL_CHAR = r"[\w.!#$%&'*+=?^_\x60{|}~-]"
 _EMAIL = re.compile(
     rf"(?<!{_MAIL_CHAR}){_MAIL_CHAR}++@" + r"(?P<domain>[\w-]{1,63}(?:\.[\w-]{1,63}){0,10}\.[a-z]{2,63})(?:\b|(?=_))", re.I)
+# A version marker at the end of a complete source operand can follow a space in the file name.
+_REVISION = re.compile(r"(?:v|rev|r)[0-9]{1,9}\.[a-z0-9]{1,16}", re.I)
+_FILE_PREFIX = re.compile(
+    r"(?:(?:/?(?:ler|read|buscar|search)[ \t]++)(?:(?:defs|callers|calls|imports):[\w.$:#?!*()-]{1,128}@)?)?"
+    r"(?:(?:[a-z]:)?[/\\])?[\w.-]++[/\\][\w.+/\\() -]*+", re.I)
 _SELECTOR = re.compile(r"\b(?:defs|callers|calls|imports):[\w.$:#?!*-]{0,128}$", re.I)
 _URL_LOGIN = re.compile(r"://[^/\s?#@]+@")
 _NUMBERS = re.compile(
@@ -330,6 +335,7 @@ def _contact(text: str) -> bool:
         # A complete address before a source extension, such as a mailbox followed by .py, stays private.
         if match["domain"].count(".") == 1 and language_for(match["domain"]) and (
             start and text[start - 1] in "/\\" or _SELECTOR.search(text, max(0, start - 160), start)
+            or match.end() == len(text) and _REVISION.fullmatch(match["domain"]) and _FILE_PREFIX.fullmatch(text, 0, start)
         ):
             continue
         return True
