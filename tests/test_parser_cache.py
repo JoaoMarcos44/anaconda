@@ -121,7 +121,11 @@ def test_java_methods_and_closure_come_from_one_jvm(tmp_path, started):
         assert ask() == alone and len(machines()) == 1
         assert ask(name="absent") == absent and len(machines()) == 2
         assert java_context.find_closures([(JAVA, "extra"), (JAVA, "total")], tmp_path)[1:] == alone[3] and len(machines()) == 3
-        assert java_context.find_methods({"Order.java": "class {"}, ["total"], tmp_path) == {"Order.java": None} and len(machines()) == 4
+        assert java_context.find_methods({"Order.java": "class {"}, ["total"], tmp_path) == {"Order.java": None}
+        assert len(machines()) == 3  # No closing brace is possible, even before javac runs.
+        broken = "class Order { int tax = ; }"
+        assert java_context.find_methods({"Order.java": broken}, ["total"], tmp_path) == {"Order.java": None}
+        assert len(machines()) == 4  # Balanced delimiters still require the parser.
 
 
 def test_outlines_are_kept_for_the_session(tmp_path, started):
