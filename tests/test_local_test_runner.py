@@ -1,4 +1,4 @@
-"""Exercise the optional Linux runner in private processes, without invoking a nested test suite."""
+"""Exercise the optional Linux runner and synthetic checkouts in private processes."""
 import json
 from pathlib import Path
 import runpy
@@ -119,3 +119,37 @@ time.sleep(9)
     assert event["pid"] == int((tmp_path / "child").read_text())
     assert event["signal"] == (signal.SIGKILL if ignore else signal.SIGTERM)
     assert not Path(f"/proc/{event['pid']}").exists()
+
+
+@pytest.mark.parametrize("cleanup, worker_status, adoptions", [
+    ("pass", 0, 0),
+    ("import os, atexit\natexit.register(os._exit, 42)", 42, 0),
+    ("import os\nif os.fork() == 0: os._exit(0)", 0, 1),
+])
+def test_inherited_ignored_sigchld_preserves_exit_status_and_adoptions(tmp_path, cleanup, worker_status, adoptions):
+    script = tmp_path / "tools" / RUNNER.name
+    script.parent.mkdir()
+    script.write_bytes(RUNNER.read_bytes())
+    (tmp_path / "pyproject.toml").touch()
+    (tmp_path / "anaconda_harness").mkdir()
+    (tmp_path / "anaconda_harness/__init__.py").touch()
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_first.py").write_text(cleanup + "\ndef test_ok(): pass\n", encoding="utf-8")
+    (tests / "test_next.py").write_text("def test_next(): pass\n", encoding="utf-8")
+    launcher = """import os, signal, sys
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+os.execv(sys.executable, [sys.executable, "-B", *sys.argv[1:]])
+"""
+    result = subprocess.run([sys.executable, "-I", "-c", launcher, str(script), "--require-all-passed",
+                             "--batch-size", "1", "test_first.py", "test_next.py"],
+                            cwd=tmp_path, capture_output=True, text=True, timeout=40)
+    report = json.loads(result.stdout)
+    first = report["batches"][0]
+    accepted = not worker_status and not adoptions
+    assert first["pytest"]["passed"] == first["pytest"]["selected"] == 1
+    assert first["exit_code"] == worker_status
+    assert sum(first["adopted"].values()) == adoptions
+    assert first["accepted"] is report["complete"] is accepted
+    assert len(report["batches"]) == (2 if accepted else 1)
+    assert result.returncode == (0 if accepted else 1)

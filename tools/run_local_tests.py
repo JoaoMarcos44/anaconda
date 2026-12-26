@@ -32,6 +32,8 @@ def enable_collection():
         raise RuntimeError("Cannot verify child collection. No tests were started.")
     if not Path("/proc/self/stat").is_file():
         raise RuntimeError("Cannot observe child processes without /proc.")
+    # An inherited SIG_IGN discards worker and adopted child statuses before waitid can see them.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 
 
 def _processes():
@@ -165,12 +167,13 @@ def _pytest_worker():
     receipt = Path(sys.argv.pop(1))
     requested = {Path(name) for name in sys.argv[1:]}
     subtest = getattr(pytest, "SubtestReport", ())  # pytest 9 adds subtests
+    outcomes = ("passed", "skipped", "failed", "xfailed", "xpassed")
 
     class Results:
         def __init__(self):
             self.discovered, self.selected = Counter(), Counter()
             self.modules, self.skipped_modules = set(), set()
-            self.collection_errors = self.internal_errors = 0
+            self.collection_errors = self.collection_warnings = self.internal_errors = 0
             self.reports, self.subtests = {}, Counter()
             self.calls = {}
             self.finished = None
@@ -183,12 +186,20 @@ def _pytest_worker():
             self.selected.update(item.nodeid for item in session.items)
             self.modules.update(item.path for item in session.items)
 
+        def pytest_warning_recorded(self, warning_message, when):
+            if when == "collect" and issubclass(warning_message.category, pytest.PytestCollectionWarning):
+                self.collection_warnings += 1
+
         @pytest.hookimpl(wrapper=True)
         def pytest_make_collect_report(self, collector):
             report = yield
-            if report.failed:
+            # pytest retains the original call until the collection hooks return. A wrapper
+            # can change the outcome of a failed class beneath an otherwise passing module.
+            call = getattr(report, "call", None)
+            error = call.excinfo.value if call is not None and call.excinfo is not None else None
+            if report.failed or (error is not None and not isinstance(error, (pytest.skip.Exception, SkipTest))):
                 self.collection_errors += 1
-            elif report.skipped:
+            elif report.skipped or error is not None:
                 self.skipped_modules.add(collector.path)
             return report
 
@@ -248,7 +259,7 @@ def _pytest_worker():
             elif not raised and report.failed and xfail:
                 outcome = "xpassed"
             if isinstance(report, subtest):
-                self.subtests[outcome] += 1
+                self.subtests[outcome if outcome in outcomes else "unfinished"] += 1
                 return
             phases = self.reports.setdefault(report.nodeid, {})
             if report.when in phases:
@@ -270,7 +281,6 @@ def _pytest_worker():
 
         def summary(self, status):
             counts = Counter(self.outcome(node) for node in self.selected)
-            outcomes = ("passed", "skipped", "failed", "xfailed", "xpassed")
             complete = (
                 self.finished == status == 0 and not self.interrupted and not self.invalid and not self.calls
                 and not self.collection_errors and not self.internal_errors
@@ -278,15 +288,16 @@ def _pytest_worker():
                 and bool(self.selected) and set(self.selected) == set(self.reports)
                 and requested == self.modules | self.skipped_modules
                 and not any(counts[k] for k in ("failed", "xpassed", "errors", "unfinished"))
-                and not (self.subtests["failed"] or self.subtests["xpassed"])
+                and not any(self.subtests[k] for k in ("failed", "xpassed", "unfinished"))
             )
             return {
                 "complete": complete, "selected": self.selected.total(),
                 "deselected": (self.discovered - self.selected).total(),
                 "skipped_modules": len(self.skipped_modules), "collection_errors": self.collection_errors,
+                "collection_warnings": self.collection_warnings,
                 "internal_errors": self.internal_errors, "interrupted": self.interrupted,
                 **{k: counts[k] for k in (*outcomes, "errors", "unfinished")},
-                "subtests": {k: self.subtests[k] for k in outcomes},
+                "subtests": {k: self.subtests[k] for k in (*outcomes, "unfinished")},
             }
 
     results = Results()
@@ -330,6 +341,7 @@ def _accepted(batch, require_all_passed):
     if not require_all_passed:
         return True
     return (0 < counts["selected"] == counts["passed"] and not counts["skipped_modules"]
+            and not counts["collection_warnings"]
             and all(n == 0 for outcome, n in counts["subtests"].items() if outcome != "passed"))
 
 
@@ -370,7 +382,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--installed", action="store_true", help="test an installed wheel outside the checkout")
     parser.add_argument("--require-all-passed", action="store_true",
-                        help="reject skipped modules, skips and expected failures, including in subtests")
+                        help="reject collection warnings, skipped modules, skips and expected failures, "
+                             "including in subtests")
     parser.add_argument("--batch-size", type=int, choices=(1, 2, 3, 4), default=4)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per batch, including descendants")
     parser.add_argument("modules", nargs="*", help="test module basenames, by default every test_*.py")

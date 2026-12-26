@@ -352,3 +352,90 @@ def pytest_runtest_makereport(item, call):
     only, = result["batches"]
     assert only["exit_code"] == 0
     assert only["pytest"]["passed"] == 0 and only["pytest"]["failed"] == 1
+
+
+@pytest.mark.parametrize("skip, outcome, strict", [
+    (False, "passed", True), (False, "skipped", False), (True, "passed", True),
+])
+def test_class_collection_cannot_hide_a_failure_or_skip_behind_a_pass(batch, skip, outcome, strict):
+    source = _PASS + f"""import pytest
+class TestNested:
+    def pytest_generate_tests(self, metafunc):
+        if {skip}:
+            pytest.skip("unsupported")
+        metafunc.parametrize("value", [pytest.param(1, 2)])
+
+    def test_case(self, value): pass
+"""
+    hook = f"""import pytest
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_make_collect_report(collector):
+    report = yield
+    if not report.passed:
+        report.outcome = {outcome!r}
+        report.longrepr = ("test", 1, "Skipped: synthetic")
+    return report
+"""
+    result = batch(source, _PASS, size=1, strict=strict, conftest=hook)
+    assert result["complete"] is False
+    only, = result["batches"]
+    assert only["exit_code"] == 0 and only["accepted"] is False
+    assert only["pytest"]["collection_errors"] == int(not skip)
+    assert only["pytest"]["skipped_modules"] == int(skip)
+    assert only["pytest"]["passed"] == 1
+
+
+def test_a_nonfinal_subtest_outcome_cannot_disappear_from_the_receipt(batch):
+    source = """import unittest
+class TestCases(unittest.TestCase):
+    def test_group(self):
+        with self.subTest(index=1): pass
+"""
+    hook = """import pytest
+def pytest_runtest_logreport(report):
+    target = getattr(pytest, "SubtestReport", pytest.TestReport)
+    if isinstance(report, target) and report.when == "call":
+        report.outcome = "rerun"
+"""
+    result = batch(source, _PASS, size=1, strict=True, conftest=hook)
+    assert result["complete"] is False
+    only, = result["batches"]
+    assert only["exit_code"] == 0 and only["accepted"] is False
+    counts = only["pytest"]
+    assert counts["complete"] is False
+    events = counts["subtests"] if hasattr(pytest, "SubtestReport") else counts
+    assert events["unfinished"] == 1 and events["passed"] == 0
+
+
+def test_a_collection_warning_is_not_a_complete_strict_selection(batch):
+    source = _PASS + """class TestPrices:
+    def __init__(self): self.price = 7
+    def test_total(self): assert self.price == 8
+"""
+    normal = batch(source)
+    assert normal["complete"] is True
+    strict = batch(source, _PASS, size=1, strict=True)
+    assert strict["complete"] is False
+    only, = strict["batches"]
+    assert only["exit_code"] == 0 and only["accepted"] is False
+    assert only["pytest"] == normal["batches"][0]["pytest"]
+    assert only["pytest"]["collection_warnings"] == 1
+    assert only["pytest"]["passed"] == only["pytest"]["selected"] == 1
+
+
+def test_ordinary_warnings_and_non_test_helpers_are_allowed_in_strict_mode(batch):
+    source = """import pytest, warnings
+warnings.warn("ordinary import warning", UserWarning)
+class TestHelper:
+    __test__ = False
+    def __init__(self): self.price = 7
+
+def test_ok():
+    warnings.warn("ordinary test warning", UserWarning)
+    warnings.warn("outside collection", pytest.PytestCollectionWarning)
+"""
+    result = batch(source, strict=True)
+    assert result["complete"] is True
+    only, = result["batches"]
+    assert only["exit_code"] == 0 and only["accepted"] is True
+    assert only["pytest"]["passed"] == only["pytest"]["selected"] == 1
