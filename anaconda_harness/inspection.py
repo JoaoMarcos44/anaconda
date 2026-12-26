@@ -304,7 +304,7 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str, *, directory=
 
 
 def audit_markdown(data_dir: Path, report: dict, *, investigation: dict | None = None,
-                   include_investigation: bool = True) -> str:
+                   include_investigation: bool = True, screen: bool = False) -> str:
     """Render the saved audit and a single Ledger graph snapshot as inert Markdown."""
     if not isinstance(report, dict) or not isinstance(report.get("audit_id"), str):
         raise ValueError("O dossiê exige uma auditoria salva.")
@@ -323,7 +323,7 @@ def audit_markdown(data_dir: Path, report: dict, *, investigation: dict | None =
             event = nodes[edge["from"]]
             if event["kind"] == "human_decision":
                 decisions[edge["to"]]["history"].append({key: event[key] for key in ("from", "to", "note", "timestamp")})
-    return markdown(report, decisions=decisions, graph=graph, investigation=investigation)
+    return markdown(report, decisions=decisions, graph=graph, investigation=investigation, screen=screen)
 
 
 # Windows sends what is written to `nul.md` or `con` to a device, and no file appears.

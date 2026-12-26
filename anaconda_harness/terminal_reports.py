@@ -290,10 +290,10 @@ _SCREEN_LINES = {  # exported wording -> what a beginner reads on screen
 
 
 def _screen_report(text: str) -> str:
-    """The report on screen: readable Markdown, omission reasons and statuses in Portuguese."""
+    """Readable Markdown with localized omission reasons and statuses."""
     lines, omissions = [], False
     for line in _screen_markdown(text).split("\n"):
-        if line == "Omissões registradas:":
+        if line in {"Omissões registradas:", "Recorded omissions:"}:
             omissions = True
         elif omissions and (match := _OMISSION.fullmatch(line)):
             line = f"- {_skip_label(match.group(1))}: {match.group(2)}"
@@ -439,10 +439,10 @@ def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
                    for finding_id, classes in labels.items()))
         return
     emit(Title(f"Relatório da análise {_safe(result['audit_id'])}"))
-    print(_screen_report(audit_markdown(data_dir, result)))
+    print(_screen_report(audit_markdown(data_dir, result, screen=True)))
     labels = classes_by_finding(data_dir, [f["finding_id"] for f in result.get("findings", [])])
     if labels:
-        print(_screen_markdown("\n".join(classes_section(result, labels))))
+        print(_screen_markdown("\n".join(classes_section(result, labels, screen=True))))
 
 
 def _folders(paths: list[str]) -> list[tuple[str, int]]:

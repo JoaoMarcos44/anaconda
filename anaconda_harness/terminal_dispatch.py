@@ -122,15 +122,18 @@ def _configure_language(arg, *, one_shot: bool = False):
 def _show_place(session: Session, command: str) -> None:
     """Where the session is, for /repo and /escopo without a path."""
     root, state = repository_context(session.repo)
+    hint = "Use /repo PATH." if command == "/repo" else "Use /scope PATH."
     if state != "repo":
         emit(Note(repository_hint(session.repo, console=True) or "This folder is not a Git repository.", "warn"),
-             Line("Use /repo PATH, or type “List local repositories”.", "muted"))
+             Line("Use /repo PATH, or type “List local repositories”." if _rich() else hint, "muted"))
         return
+    if _rich():
+        hint = ("Use /repo PATH to change it, or type “List local repositories”." if command == "/repo" else
+                "Use /scope PATH to choose a folder or a file, or /scope . for the whole repository.")
     emit(Field("Repository", _path_label(root)), Field("Commit", repository_revision(root)[1][:12]),
          Field("Scope", "root" if session.scope == "." else _path_label(session.scope)),
          Field("Git sources in chat", "on" if session.use_sources else "off", tone="ok" if session.use_sources else "muted"),
-         Line("Use /repo PATH to change it, or type “List local repositories”." if command == "/repo" else
-              "Use /scope PATH to choose a folder or a file, or /scope . for the whole repository.", "muted"))
+         Line(hint, "muted"))
 
 
 def _configure_sources(session: Session, arg):
@@ -386,7 +389,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     # A patch request is free text. Its opening quote may be part of a code example.
     arg = value if command in {"/implementar", "/criar"} else _argument(
         value, with_line=command in {"/ler", "/fatiar"}, preserve_spaces=command in SOURCE_PATH_COMMANDS)
-    if command in {"/repo", "/escopo"} and not value and not session.one_shot and _rich():
+    if command in {"/repo", "/escopo"} and not value and not session.one_shot:
         _show_place(session, command)
         return
     # Without any patch, the usual line that shows how to write the command.
