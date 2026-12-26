@@ -832,14 +832,21 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
             while True:
                 meter = indicator(state)
                 focus = " | " + tr(f"Focus {state.skill}") if state.skill in SKILLS else ""
-                line = (console.read(state.repo, state.scope, state.model, paths=path_completion.kept(state),
-                                     provider=state.provider, sources=state.use_sources, blue=state.blue,
-                                     scope_root=state.indexed_directory, model_ids=state.model_ids,
-                                     model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
-                                     skill=state.skill, choosing_model=state.choosing_model,
-                                     repository_choices=state.repository_choices, load_paths=lambda: path_completion.load(state),
-                                     load_names=lru_cache(maxsize=8)(partial(path_completion.function_names, state)))
-                        if console else prompt_privacy.read_line(f"\n{tr(meter)}{focus} | {tr_usage('/context-window')} | /skill\nanaconda> "))
+                try:
+                    line = (console.read(state.repo, state.scope, state.model, paths=path_completion.kept(state),
+                                         provider=state.provider, sources=state.use_sources, blue=state.blue,
+                                         scope_root=state.indexed_directory, model_ids=state.model_ids,
+                                         model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
+                                         skill=state.skill, choosing_model=state.choosing_model,
+                                         repository_choices=state.repository_choices, load_paths=lambda: path_completion.load(state),
+                                         load_names=lru_cache(maxsize=8)(partial(path_completion.function_names, state)))
+                            if console else prompt_privacy.read_line(f"\n{tr(meter)}{focus} | {tr_usage('/context-window')} | /skill\nanaconda> "))
+                except prompt_privacy.SensitivePrompt as exc:
+                    state.failed_line = ""
+                    emit(*_error_blocks(exc, state.repo))
+                    if console:
+                        console.mark_error(True)
+                    continue
                 try:
                     if state.execute(line) is False:
                         return 0

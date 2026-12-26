@@ -179,6 +179,52 @@ def test_redaction_is_before_encoding_or_a_prompt_budget():
     assert prompt_privacy.without_private("x[private]" + s + "[/private] e [PRIVADO]ok[/PRIVADO]") == "x<redacted> e <redacted>"
 
 
+@pytest.mark.parametrize("cut", ["\x15", "\x17", "\x01\x0b"])  # Ctrl+U, Ctrl+W, Home then Ctrl+K
+@pytest.mark.parametrize("restore", ["\x19", "\x1f"])  # Ctrl+Y or Undo
+@pytest.mark.parametrize("same_prompt", [True, False])
+def test_a_cut_before_the_first_render_cannot_recall_a_secret(cut, restore, same_prompt):
+    marker = uuid4().hex
+    screen = io.StringIO()
+    output = Vt100_Output(screen, lambda: Size(rows=23, columns=90))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        pasted = "\x1b[200~senha=" + marker + "\x1b[201~"
+        pipe.send_text(pasted + cut + ("" if same_prompt else "first\r") + restore + "next\r")
+        if not same_prompt:
+            assert ui.read("repo", ".", "model") == "first"
+        assert ui.read("repo", ".", "model") == "next"
+        assert not ui._session.app.clipboard.get_data().text
+        assert marker not in screen.getvalue()
+
+
+def test_cut_and_yank_still_work_for_an_ordinary_question():
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe,
+                                   output=Vt100_Output(io.StringIO(), lambda: Size(rows=23, columns=90)))
+        pipe.send_text("hello\x15world \x19\r")
+        assert ui.read("repo", ".", "model") == "world hello"
+
+
+@pytest.mark.parametrize("ending", ["\r", "\t\r", "\x03safe\r"])
+def test_deleting_just_the_label_does_not_unmask_or_store_the_value(ending):
+    marker = uuid4().hex
+    screen = io.StringIO()
+    output = Vt100_Output(screen, lambda: Size(rows=23, columns=90))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        # After deleting the label this would be a command eligible for arrow history.
+        pipe.send_text("\x1b[200~/read senha=" + marker + "\x1b[201~" + "\x01" + "\x06" * 6 + "\x04" * 6 + ending)
+        if ending.startswith("\x03"):
+            assert ui.read("repo", ".", "model") == "safe"
+        else:
+            load = Mock(return_value=())
+            with pytest.raises(prompt_privacy.SensitivePrompt):
+                ui.read("repo", ".", "model", load_paths=load)
+            load.assert_not_called()
+        assert ui._session.history.get_strings() == []
+        assert marker not in screen.getvalue()
+
+
 @pytest.mark.parametrize("line", ["senha={}", "/read token={}", "/ask X\nBearer {}", "/privado {}"])
 def test_pasted_credentials_are_masked_and_removed_from_the_editor(line):
     screen = io.StringIO()
@@ -189,7 +235,9 @@ def test_pasted_credentials_are_masked_and_removed_from_the_editor(line):
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
         ui._session.history.append_string("/help")
         pipe.send_text("\x1b[200~" + text + "\x1b[201~\r")
-        assert ui.read("repo", ".", "model") == text
+        with pytest.raises(prompt_privacy.SensitivePrompt) as caught:
+            ui.read("repo", ".", "model")
+        assert marker not in str(caught.value)
         assert not ui.bring_back(text)
         assert ui._session.history.get_strings() == ["/help"]
         assert not ui._session.default_buffer.text

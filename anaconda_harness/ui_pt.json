@@ -524,7 +524,7 @@
  "Please narrow the selection with {}. Nothing was sent.": "Restrinja a seleção com {0}. Nada foi enviado.",
  "Possible sensitive data in a message. Edit the question or use /clear.": "Possíveis dados sensíveis em uma mensagem. Edite a pergunta ou use /limpar.",
  "Possible sensitive data in a message. Edit the question.": "Possíveis dados sensíveis em uma mensagem. Edite a pergunta.",
- "Possible sensitive data. Remove it or press Ctrl+C.": "Possíveis dados sensíveis. Remova-os ou pressione Ctrl+C.",
+ "Possible sensitive data. Press Ctrl+C to clear this line.": "Possíveis dados sensíveis. Pressione Ctrl+C para limpar a linha.",
  "Possible sensitive data. This answer was left out of chat history.": "Possíveis dados sensíveis. Esta resposta ficou fora do histórico da conversa.",
  "Potential savings": "Economia possível",
  "Prepare a patch request. Review it before sending.": "Preparar um pedido de patch. Revise-o antes de enviar.",

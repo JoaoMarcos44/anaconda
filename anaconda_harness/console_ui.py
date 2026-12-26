@@ -12,7 +12,8 @@ from itertools import islice
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application.current import get_app_session
-from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit.clipboard import DynamicClipboard, InMemoryClipboard
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion, ConditionalCompleter
 from prompt_toolkit.enums import DEFAULT_BUFFER
 from prompt_toolkit.filters import Condition, has_focus, is_done, to_filter
 from prompt_toolkit.formatted_text import FormattedText
@@ -408,6 +409,7 @@ def _console_bindings(ctrl_c: _CtrlC) -> KeyBindings:
         buffer = event.app.current_buffer
         action = ctrl_c.press(has_text=bool(buffer.text))
         if action == "clear":
+            buffer.text = ""  # notify the privacy guard, including when another paste is already queued
             buffer.reset()
         elif action == "exit":
             event.app.exit(exception=KeyboardInterrupt())
@@ -439,9 +441,11 @@ class _ConsoleUI:
 
     def _start_editor(self, source, history) -> None:
         self._masked = self._discard_editor = False
+        clipboard = InMemoryClipboard()
         self._session = PromptSession(
             message=self._message,
-            completer=self._completer,
+            completer=ConditionalCompleter(self._completer, Condition(lambda: not self._masked)),
+            clipboard=DynamicClipboard(lambda: None if self._discard_editor else clipboard),
             complete_while_typing=False,
             history=history,
             is_password=Condition(lambda: self._masked),
@@ -458,13 +462,18 @@ class _ConsoleUI:
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         self._session.app.layout.current_window.dont_extend_height = to_filter(True)
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
-        self._session.app.before_render += self._protect_input
+        self._session.default_buffer.on_text_changed += self._protect_input
         self._session.app.before_render += self._update_snake
 
-    def _protect_input(self, app) -> None:
-        text = self._session.default_buffer.text
-        self._masked = prompt_privacy.sensitive_entry(text)
-        self._discard_editor |= self._masked
+    def _protect_input(self, buffer) -> None:
+        # Paste and cut can both precede the first render. A cut writes to the clipboard
+        # after deletion, so keep it disabled even after the input looks harmless again.
+        if self._masked or prompt_privacy.sensitive_entry(buffer.text):
+            # Deleting just the label must not expose the value. Clear the whole field to start again.
+            self._masked = bool(buffer.text)
+            self._discard_editor = True
+            buffer.history = DummyHistory() if self._masked else self._session.history
+            buffer.reset(document=buffer.document)  # forget undo and redo for the previous text
 
     def _update_snake(self, app) -> None:
         """Check the rendered buffer because Ctrl+C resets it without a text change event."""
@@ -565,7 +574,7 @@ class _ConsoleUI:
     def _toolbar(self):
         width = self._width()
         if self._masked:
-            return bar([(1, [("class:warn", tr("Possible sensitive data. Remove it or press Ctrl+C."))])], width)
+            return bar([(1, [("class:warn", tr("Possible sensitive data. Press Ctrl+C to clear this line."))])], width)
         sep = ("class:bottom-toolbar.muted", " · ")
         text = self._session.default_buffer.text.lstrip()
         if (self._repository_choices or self._choosing_model) and (number := text.rstrip()).isdecimal():
@@ -785,7 +794,11 @@ class _ConsoleUI:
         self._completer.scope_root = scope_root
         self._ctrl_c.disarm()
         try:
-            return self._session.prompt()
+            line = self._session.prompt()
+            if self._masked:
+                del line
+                raise prompt_privacy.SensitivePrompt()
+            return line
         finally:
             self._session.history.again = ""
             # Reset also the editor's undo, clipboard and document caches after a sensitive paste.
