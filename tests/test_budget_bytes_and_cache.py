@@ -590,3 +590,46 @@ def test_cli_resume_displays_saved_byte_limit_with_either_option(project, capsys
         assert f"limite de tamanho {budget} bytes UTF-8" in outputs[-1]
         assert session_state.resume(profile, repo)["budget_tokens"] == budget
     assert outputs[0] == outputs[1]
+
+
+@pytest.mark.parametrize("value", [
+    "12345678901", "20000000001234", "4100012345678901", str(2**63), "+4100012345678901", "-4100012345678901",
+])
+@pytest.mark.parametrize("option, dest", [
+    ("--budget-bytes", "budget_tokens"), ("--budget-tokens", "budget_tokens"),
+    ("--batch", "batch"), ("--lote", "batch"), ("--slice", "slice"),
+    ("--review-bytes", "review_bytes"), ("--from-line", "from_line"), ("--da-linha", "from_line"),
+])
+@pytest.mark.parametrize("inline", [False, True])
+def test_numeric_limits_do_not_exempt_the_same_digits_in_operator_text(value, option, dest, inline):
+    parser = cli._build_parser()
+    limit = [option + "=" + value] if inline else [option, value]
+    for extra in ([], ["--prompt", value, "--prompt", "qual arquivo?"]):
+        args, blocked = parser.parse_checked([*limit, *extra], hide_arguments=True, check_option=cli._sensitive_option)
+        assert getattr(args, dest) == int(value)
+        assert blocked is bool(extra)
+    args, blocked = parser.parse_checked(limit, hide_arguments=True, check_option=cli._sensitive_option)
+    assert not blocked
+
+
+@pytest.mark.parametrize("value", [
+    "12345678901", "20000000001234", "4100012345678901", str(2**63), "+4100012345678901",
+])
+@pytest.mark.parametrize("language, message", [
+    ("pt", "ANACONDA: Possíveis dados sensíveis em uma mensagem. Edite a pergunta."),
+    ("en", "ANACONDA: Possible sensitive data in a message. Edit the question."),
+])
+def test_offline_limits_round_trip_while_the_same_digits_in_a_question_are_blocked(
+        project, capsys, value, language, message, monkeypatch):
+    monkeypatch.setenv("ANACONDA_LANG", language)
+    send = Mock(side_effect=AssertionError("private digits reached the client"))
+    monkeypatch.setattr(providers.codex, "complete", send)
+    for option in ("--budget-tokens", "--budget-bytes"):
+        code, result = invoke([*options(project), option + "=" + value], capsys)
+        assert code == 0
+        assert result["planning"]["budget_tokens"] == int(value)
+    assert cli.main(["--budget-bytes", "32000", "--prompt=" + value, "--prompt", "qual arquivo?"]) == 1
+    captured = capsys.readouterr()
+    assert not captured.out and value not in captured.err
+    assert captured.err.strip() == message
+    send.assert_not_called()

@@ -120,7 +120,10 @@ class Parser(argparse.ArgumentParser):
     def _get_value(self, action, arg_string):
         # The namespace would keep only the final occurrence of a store action.
         # Inspect the original spelling before Path or another converter changes it.
+        # A decimal byte count or line number is a limit, even at the length of a personal ID.
+        # Keep checking malformed limits and every text option, including repeated prompts.
         if (self._check_option is not None and action.option_strings and not self._blocked_option
+                and not (action.type is int and re.fullmatch(r"[+-]?\d+(?:_\d+)*", arg_string.strip()))
                 and self._check_option(action.dest, arg_string)):
             self.hide_arguments = self._blocked_option = True
         return super()._get_value(action, arg_string)
