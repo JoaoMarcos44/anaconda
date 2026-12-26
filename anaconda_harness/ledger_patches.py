@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from review_ledger.models import LedgerError
 
+from . import prompt_privacy
 from .integrity import merkle
 from .ledger_store import _create_tables, _has_table, _json, _missing, _now, _store
 
@@ -21,6 +22,7 @@ _TRANSITIONS_PATCH = {
 }
 _COLUMNS_JSON_PATCH = ("arquivos", "recibo_provedor", "desfechos", "transicoes", "selo")
 _FAILURE_SEAL_PATCH = "Falha de integridade no registro do patch."
+_INVALID_VERIFICATION = "Resultado de verificação incompatível com um patch aprovado nos testes."
 
 
 def _hex(value, name: str, sizes=(64,)) -> str:
@@ -32,21 +34,59 @@ def _hex(value, name: str, sizes=(64,)) -> str:
 def _patch_files(files) -> list[str]:
     if not isinstance(files, (list, tuple)):
         raise ValueError("arquivos deve ser uma lista de caminhos relativos.")
+    files = list(files)
     for path in files:
         if (not isinstance(path, str) or not path.strip() or "\\" in path or "\x00" in path
                 or path.startswith("/") or ntpath.splitdrive(path)[0]
                 or any(part in {"", ".", ".."} for part in path.split("/"))):
             raise ValueError("arquivos deve conter caminhos Git relativos sem travessia.")
-    return list(files)
+        prompt_privacy.check(path)
+    return files
+
+
+def _check_diff(diff: str) -> None:
+    # Code has different rules for nonliteral references such as senha = os.getenv(...).
+    from .patch_prompt import SensitivePatch, sensitive_diff
+
+    if sensitive_diff(diff) or (not diff.startswith("diff --git ") and prompt_privacy.sensitive(diff)):
+        raise SensitivePatch()
+
+
+def _check_payload(value, name: str) -> None:
+    """Inspect the copy that will be stored, even when a caller bypasses the provider adapter."""
+    if name == "desfechos" and isinstance(value, dict) and isinstance(value.get("diff"), str):
+        value = value.copy()
+        _check_diff(value.pop("diff"))
+    # Inspect actual fields. JSON delimiters after a question mark can turn a safe question into an apparent value.
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            for field, part in item.items():
+                if isinstance(part, (dict, list)):
+                    # Only the opening delimiter belongs to the parent. Inspect each child in its own context.
+                    operand = ("{" if isinstance(part, dict) else "[") if part else ""
+                else:
+                    operand = "" if part is None else str(part)
+                prompt_privacy.check(f"{field}: {operand}")
+                pending.append(part)
+        elif isinstance(item, list):
+            # A nested argv may separate a flag from a string or a numeric PIN.
+            prompt_privacy.check(" ".join(str(arg) for arg in item if isinstance(arg, (str, int, float))))
+            pending.extend(item)
+        elif isinstance(item, str):
+            prompt_privacy.check(item)
 
 
 def _optional_json(value, name: str):
     if value is None:
         return None
     try:
-        return json.loads(_json(value))
+        normalized = json.loads(_json(value))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{name} deve conter valores compatíveis com JSON.") from exc
+    _check_payload(normalized, name)
+    return normalized
 
 
 def _patch_seal(record: dict) -> dict:
@@ -115,6 +155,16 @@ def record_patch(data_dir: Path, *, commit_base: str, request_sha256: str, diff_
     return record["id"]
 
 
+def _bound_receipt(record: dict) -> str | None:
+    outcomes = record["desfechos"]
+    if not isinstance(outcomes, dict) or "ultima_verificacao" not in outcomes:
+        return None
+    fields = ("diff", "pedido", "testes_solicitados", "arquivos_novos", "ultima_verificacao")
+    inputs = {key: outcomes[key] for key in fields if key in outcomes}
+    # Python equality alone equates a boolean with an integer exit status.
+    return json.dumps([record["diff_sha256"], record["arquivos"], inputs], sort_keys=True)
+
+
 def _transition(current: dict, state: str, *, diff_sha256=None, files=None, provider_receipt=None,
                outcomes=None, reason=None) -> dict:
     if state not in _TRANSITIONS_PATCH.get(current["estado"], set()):
@@ -131,7 +181,17 @@ def _transition(current: dict, state: str, *, diff_sha256=None, files=None, prov
     for field, value in (("recibo_provedor", provider_receipt), ("desfechos", outcomes)):
         if value is not None:
             new[field] = _optional_json(value, field)
+    # Reading or discarding a legacy patch remains possible. Applying it still requires today's check.
+    if state == "APLICADO" and isinstance(current["desfechos"], dict):
+        original = current["desfechos"].get("diff")
+        supplied = new["desfechos"] if outcomes is not None else None
+        if isinstance(original, str) and (not isinstance(supplied, dict) or supplied.get("diff") != original):
+            _check_diff(original)
+    # Only record_verification can issue or replace a receipt for an exact reviewed revision.
+    if _bound_receipt(current) != _bound_receipt(new):
+        raise ValueError(_INVALID_VERIFICATION)
     if reason is not None:
+        prompt_privacy.check(reason)
         new["motivo"] = reason
     new["estado"] = state
     new["transicoes"] = [*current["transicoes"], {"estado": state, "em": _now()}]
@@ -145,22 +205,52 @@ def _current_patch(conn, patch_id: str) -> dict:
     return _patch_record(row)
 
 
+def _check_base(outcomes: dict, files: list[str], base: int | None) -> None:
+    from . import patch_kind
+
+    kind = outcomes.get("pedido")
+    tests = outcomes["testes_solicitados"]
+    added = outcomes.get("arquivos_novos", [])
+    diff = outcomes.get("diff", "")
+    if (not isinstance(diff, str) or kind is not None and not isinstance(kind, str)
+            or not all(isinstance(items, list) and all(isinstance(path, str) and path for path in items)
+                       for items in (tests, added))):
+        raise ValueError("Falha de integridade: metadados de testes inválidos.")
+    _check_diff(diff)
+    # Older records without a new-file list do not say whether the base had to run.
+    if "arquivos_novos" in outcomes:
+        from .implementation import _diff_files, _verification_targets
+
+        targets, new_tests = _verification_targets(tests, added)
+        only_tests = False
+        if kind == patch_kind.TESTS:
+            try:
+                touched = _diff_files(diff) or files
+            except ValueError:
+                raise ValueError("Falha de integridade: metadados de testes inválidos.") from None
+            only_tests = set(touched) <= set(new_tests)
+        needs_base = bool(new_tests) and not only_tests
+        if not targets or needs_base != (base is not None):
+            raise ValueError(_INVALID_VERIFICATION)
+    if base is not None and (base == 0) != (kind == patch_kind.SAME):
+        raise ValueError(_INVALID_VERIFICATION)
+
+
 def record_verification(data_dir: Path, patch_id: str, expected_root: str, *,
                         base: int | None, candidate: int) -> None:
     """Reseal a successful test-only run without changing state or granting approval."""
     if (type(candidate) is not int or candidate != 0
             or base is not None and (type(base) is not int or base not in (0, 1, 2))):
-        raise ValueError("Resultado de verificação incompatível com um patch aprovado nos testes.")
+        raise ValueError(_INVALID_VERIFICATION)
     store = _store(data_dir)
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
         current = _current_patch(conn, patch_id)
         outcomes = current["desfechos"] or {}
         if (current["estado"] != "VALIDADO" or current["selo"]["root"] != expected_root
-                or "testes_solicitados" not in outcomes):
+                or not isinstance(outcomes, dict) or "testes_solicitados" not in outcomes):
             raise ValueError("O registro do patch mudou. Revise a proposta antes de testar de novo.")
-        if base == 0 and not outcomes.get("pedido"):  # only a request that keeps the behavior has new tests that pass on the base
-            raise ValueError("Resultado de verificação incompatível com um patch aprovado nos testes.")
+        _check_base(outcomes, current["arquivos"], base)
         result = {"em": _now(), "base": base, "candidato": candidate}
         current["desfechos"] = {**outcomes, "ultima_verificacao": result}
         _save_patch(conn, current, new=False)
@@ -189,8 +279,10 @@ def patch_attempt(data_dir: Path, *, commit_base: str, request_sha256: str, diff
         yield patch_id
     except BaseException as exc:
         with suppress(LedgerError, OSError):  # the first failure tells the person more
-            transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO",
-                             reason=f"erro: {type(exc).__name__}")
+            kind = type(exc).__name__
+            if not kind.isidentifier() or prompt_privacy.sensitive(kind):
+                kind = "Exception"
+            transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO", reason=f"erro: {kind}")
         raise
     if transition_patch(data_dir, patch_id, "REJEITADO", expected_state="PROPOSTO",
                           reason="tentativa encerrada sem desfecho") is not None:

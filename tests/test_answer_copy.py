@@ -197,14 +197,22 @@ def test_a_text_that_is_too_large():
 def test_a_preexisting_diff_is_checked_again_before_reuse(session, tmp_path, capsys, copied, action, side):
     from hashlib import sha256
     from uuid import uuid4
-    from anaconda_harness import implementation, ledger, patch_prompt
+    from anaconda_harness import implementation, ledger, ledger_patches, patch_prompt
 
     marker = uuid4().hex
     lines = [prefix + ('senha = "' + marker + '"' if prefix == side else 'senha = os.getenv("PIN")') for prefix in "-+"]
     diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n" + "\n".join(lines) + "\n"
     pid = ledger.record_patch(session.data_dir, commit_base="a" * 40, request_sha256="b" * 64,
                               diff_sha256=sha256(diff.encode()).hexdigest(), files=["a.py"])
-    ledger.transition_patch(session.data_dir, pid, "VALIDADO", outcomes={"diff": diff})
+    # The public writer now refuses this diff. Build a sealed receipt in the historical
+    # on-disk format so this test still starts with the raw value in the profile.
+    legacy = ledger.transition_patch(session.data_dir, pid, "VALIDADO")
+    store = ledger_patches._store(session.data_dir)
+    with store.connect() as conn, store.transaction(conn):
+        ledger_patches._save_patch(conn, {**legacy, "desfechos": {"diff": diff}}, new=False)
+    stored = ledger.patch_record(session.data_dir, pid)
+    assert ledger.verify_patch(stored)["status"] == "verified"
+    assert stored["desfechos"]["diff"] == diff and marker in stored["desfechos"]["diff"]
     with pytest.raises(patch_prompt.SensitivePatch) as error:
         if action == "apply":
             implementation.validated_diff(session.data_dir, pid)
