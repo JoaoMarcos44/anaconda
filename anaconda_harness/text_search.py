@@ -74,10 +74,14 @@ def _scores(lines, terms, tokens, pattern):
     """{line index: how many of the terms it has}, looking only at the lines that write one."""
     folded = "\n".join(lines).casefold()
     scores, line, counted, position = {}, 0, 0, 0
+    previous, score = None, 0
     while match := pattern.search(folded, position):
         line += folded.count("\n", counted, match.start())
         counted = match.start()
-        if score := len(terms & tokens(lines[line])):
+        if lines[line] != previous:
+            previous = lines[line]
+            score = len(terms & tokens(previous))
+        if score:
             scores[line] = score
         position = folded.find("\n", match.end())
         if position < 0:
@@ -87,17 +91,23 @@ def _scores(lines, terms, tokens, pattern):
 
 def spread(ranked, limit, path_of):
     """The first results of a large scope. One file with many of them leaves room for the others with as good a match."""
+    if limit <= 0:
+        return []
     chosen = []
     for _, group in groupby(ranked, key=itemgetter(0)):  # the kind of match goes first, as in the ranking
-        group = list(group)
         room = limit - len(chosen)
-        if len(group) > room:
-            seen, first, rest = Counter(), [], []
-            for position, item in enumerate(group):
-                seen[path_of(item)] += 1
-                (first if seen[path_of(item)] <= _PER_FILE else rest).append(position)
-            group = [group[position] for position in sorted((first + rest)[:room])]
-        chosen += group
+        seen, first, rest = Counter(), [], []
+        for position, item in enumerate(group):
+            path = path_of(item)
+            seen[path] += 1
+            if seen[path] <= _PER_FILE:
+                first.append((position, item))
+                if len(first) == room:
+                    break
+            elif len(rest) < room:
+                rest.append((position, item))
+        # Fill any unused places from the original ranking, keeping its order.
+        chosen.extend(item for _, item in sorted(first + rest[:room - len(first)]))
         if len(chosen) >= limit:
             break
     return chosen

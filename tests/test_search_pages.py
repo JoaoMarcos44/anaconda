@@ -31,6 +31,30 @@ def test_the_pages_have_every_result_once(tmp_path, files, query):
     assert total == (files * 3 if query == "frete" else files if query.startswith("defs") else 0)
 
 
+def test_repeated_lines_fill_the_page_without_displacing_other_files_or_hiding_the_next_tier(tmp_path):
+    files = {f"src/m{n:02}.go": "var x = 1\n" for n in range(52)}
+    files.update({"a.go": "func Total() {}\n" * 26, "b.go": "// Total\n" * 6,
+                  "c.go": "// Total\n", "d.go": "// TotalFrete\n" * 9})
+    fixture_repository(tmp_path / "repo", files, "Páginas")
+    index = snapshot.inventory(tmp_path / "repo", ".")
+    first, second, last = (retrieval.search_index(index, "Total", page=n) for n in (1, 2, 3))
+
+    def places(page):
+        return [(row["path"], row["start_line"]) for row in page["results"]]
+
+    assert places(first) == [("a.go", n) for n in range(1, 16)] + [("b.go", n) for n in range(1, 5)] + [("c.go", 1)]
+    assert first["more_results"]["files"] == {"a.go": 11, "b.go": 2, "d.go": 9}
+    assert places(second) == [("a.go", n) for n in range(16, 27)] + [("b.go", 5), ("b.go", 6)] + [
+        ("d.go", n) for n in range(1, 8)]
+    assert second["more_results"]["files"] == {"d.go": 2}
+    assert places(last) == [("d.go", 8), ("d.go", 9)] and "more_results" not in last
+    for page in (first, second, last):
+        assert page["coverage"]["candidate_results"] == 42
+        for row in page["results"]:
+            assert row["exact_match"] == (row["path"] != "d.go")
+            assert row.get("declares", False) == (row["path"] == "a.go")
+
+
 def session(tmp_path, capsys, monkeypatch, language="en"):
     monkeypatch.setenv("ANACONDA_LANG", language)
     console = terminal.Session(repo=tmp_path / "repo", scope=".", data_dir=tmp_path / "p")
