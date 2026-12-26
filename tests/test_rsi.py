@@ -671,6 +671,16 @@ def test_stop_before_projected_cost_exceeded(environment):
     assert len(report.cycles) == 1 and report.stop == "max_custo_previsto"
 
 
+@pytest.mark.parametrize("limit, count, stop", [(0.3, 3, "max_custo_usd"),
+                                              (0.29999999999999993, 2, "max_custo_previsto")])
+def test_accumulated_reservations_respect_the_exact_cost_limit(environment, limit, count, stop):
+    fakes = Fakes("", tokens=1, cost=0.1)
+    report = run_fixture(environment, fakes, budget=rsi.Budget(4, 10_000, limit, 600.0))
+    assert len(fakes.requests) == len(report.cycles) == count
+    assert report.stop == stop
+    assert report.cost_usd == journal(environment[2])[-1]["dados"]["custo_usd"] == count / 10
+
+
 def test_initial_token_reserve_blocks_first_cycle(environment):
     repo, dev, profile = environment
     fakes = Fakes(diff_level(complete=6))

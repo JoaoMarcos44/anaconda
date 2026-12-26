@@ -14,6 +14,8 @@ anaconda rsi ciclo --previa --repo . --scope anaconda_harness --alvo anaconda_ha
 
 `--previa` ou `--preview` mostra o commit, o modelo solicitado, os arquivos selecionados, as dependências usadas apenas pelas assinaturas, a política de envio, a estimativa de tokens e o orçamento. A prévia exige `--repo` e `--scope`. Se você informar `--dev-set`, o programa também confere o selo. Ela não chama o provedor, não inicia a suíte ou o avaliador e não grava uma execução no diário, mesmo com `--authorized`.
 
+A prévia avisa se a reserva do primeiro ciclo ultrapassar `--max-tokens` ou `--max-custo`. Uma reserva igual ao limite cabe no orçamento. O console mostra também valores menores que um centavo de dólar ou um segundo.
+
 Para usar um modelo do login do ChatGPT, consulte `anaconda modelos` e acrescente `--provider codex --model ID`, substituindo `ID` pelo nome escolhido. A estimativa usa um pedido curto. As métricas da base e os motivos das rejeições anteriores podem aumentar a entrada no ciclo real. No PowerShell, `--alvo .\anaconda_harness\retrieval.py` também é aceito.
 
 Para planejar com o esforço `persistent` do GPT‑6.3 Astra, use

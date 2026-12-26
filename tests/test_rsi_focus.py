@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import codex_models, rsi
+from anaconda_harness import codex_models, i18n, rsi
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import ScopePolicy
 from anaconda_harness.provenance import Reply
@@ -51,6 +51,62 @@ def test_preview_reports_focused_plan_without_side_effects(planning, capsys, act
     rsi.implementation.send.assert_not_called()
     rsi.execute_cycle.assert_not_called()
     rsi.record.assert_not_called()
+
+
+@pytest.mark.parametrize("language", ["pt", "en"])
+@pytest.mark.parametrize("tokens, cost, reason", [
+    (125, "0.125", ""), (124, "0.125", "tokens"), (125, "0.124", "cost"), (1, "0.001", "tokens"),
+])
+def test_preview_explains_when_the_first_proposal_exceeds_the_budget(planning, capsys, language, tokens, cost, reason):
+    repo, profile, _, plan = planning
+    with i18n.using(language):
+        assert rsi.main_cli(["cycle", "--preview", "--repo", str(repo), "--scope", "pkg",
+                             "--ledger-dir", str(profile), "--max-cycles", "1", "--max-output", "2",
+                             "--usd-per-mtok", "1000", "--max-tokens", str(tokens), "--max-cost", cost,
+                             "--deadline", "0.4"]) == 0
+    output = capsys.readouterr().out
+    pt = language == "pt"
+    assert ("1 ciclo," if pt else "1 cycle,") in output
+    assert ("0,4 s" if pt else "0.4 s") in output
+    assert ("US$ " + cost.replace(".", ",") if pt else "USD " + cost) in output
+    assert ("~US$ 0,125" if pt else "~USD 0.125") in output
+    warning = "Nenhuma proposta" if pt else "No proposal"
+    assert (warning in output) == bool(reason)
+    if reason:
+        assert ("--max-tokens" if reason == "tokens" else "--max-custo" if pt else "--max-cost") in output
+    assert plan.prompt not in output and not profile.exists()
+    rsi.implementation.send.assert_not_called()
+    rsi.execute_cycle.assert_not_called()
+    rsi.record.assert_not_called()
+
+
+@pytest.mark.parametrize("language", ["pt", "en"])
+def test_preview_distinguishes_an_exact_reservation_from_a_lower_limit(planning, capsys, language):
+    repo, profile, _, _ = planning
+    options = ["cycle", "--preview", "--repo", str(repo), "--scope", "pkg", "--ledger-dir", str(profile),
+               "--max-cycles", "3", "--max-output", "2", "--max-tokens", "375", "--deadline", "1e-6"]
+    with i18n.using(language):
+        assert rsi.main_cli([*options, "--max-cost", "0.001875"]) == 0
+        exact = capsys.readouterr().out
+        assert rsi.main_cli([*options, "--max-cost", "0.0018749999999999997"]) == 0
+        lower = capsys.readouterr().out
+    pt = language == "pt"
+    assert ("3 ciclos, 375 tokens, US$ 0,001875, prazo de 0,000001 s." if pt else
+            "3 cycles, 375 tokens, USD 0.001875, deadline 0.000001 s.") in exact
+    assert ("~US$ 0,001875." if pt else "~USD 0.001875.") in exact
+    warning = "Nenhuma proposta" if pt else "No proposal"
+    assert warning not in exact and warning in lower
+    assert not profile.exists()
+    rsi.implementation.send.assert_not_called()
+    rsi.execute_cycle.assert_not_called()
+
+
+@pytest.mark.parametrize("language, expected", [("pt", "1 registro ("), ("en", "1 entry (")])
+def test_status_with_a_single_entry(tmp_path, capsys, language, expected):
+    rsi.record(tmp_path, "inicio", {})
+    with i18n.using(language):
+        assert rsi.main_cli(["status", "--ledger-dir", str(tmp_path)]) == 0
+    assert expected in capsys.readouterr().out
 
 
 def test_local_cycle_help_explains_english_options(capsys):

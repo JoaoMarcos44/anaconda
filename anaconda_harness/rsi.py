@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import io
 import json
@@ -414,7 +415,7 @@ def metrics_request(data: dict, previous: Sequence[str] = ()) -> str:
 
 # --- Cycle ------------------------------------------------------------------
 
-def _stop(budget: Budget, cycles: int, tokens: int, cost: float, start: float, clock,
+def _stop(budget: Budget, cycles: int, tokens: int, cost: Decimal, start: float, clock,
             reserve_tokens: int = 0, reserve_cost: float = 0.0) -> str | None:
     if clock() - start >= budget.timeout_s:
         return "prazo"
@@ -422,11 +423,16 @@ def _stop(budget: Budget, cycles: int, tokens: int, cost: float, start: float, c
         return "max_ciclos"
     if tokens >= budget.max_tokens:
         return "max_tokens"
-    if cost >= budget.max_cost_usd:
+    if cost >= Decimal(str(budget.max_cost_usd)):
         return "max_custo_usd"
-    if tokens + reserve_tokens > budget.max_tokens:
+    return _reservation_limit(budget, tokens + reserve_tokens, cost + Decimal(str(reserve_cost)))
+
+
+def _reservation_limit(budget: Budget, tokens: int, cost: Decimal) -> str | None:
+    """Use the same inclusive limits for a preview and the next request."""
+    if tokens > budget.max_tokens:
         return "max_tokens_previsto"
-    if cost + reserve_cost > budget.max_cost_usd:
+    if cost > Decimal(str(budget.max_cost_usd)):
         return "max_custo_previsto"
     return None
 
@@ -564,7 +570,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
     data_dir = Path(data_dir)
     with audit_lock(data_dir):
         journal_hash = record(data_dir, "inicio", {"orcamento": budget.to_record(), "limitacoes": list(LIMITATIONS)})
-        cycles, tokens, cost, previous = [], 0, 0.0, []
+        # Accumulate the decimal amounts on receipts. The journal still uses JSON numbers.
+        cycles, tokens, cost, previous = [], 0, Decimal(0), []
         reserve = reserve_tokens
         try:
             ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite)
@@ -584,7 +591,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                 proposal, result = _run_cycle(ctx, base, request, generate_patch, approve_patch, data_dir,
                                                 inventory, policy, journal_hash, target_paths)
                 cycles.append(result)
-                tokens, cost = tokens + proposal.tokens, cost + proposal.cost_usd
+                tokens += proposal.tokens
+                cost += Decimal(str(proposal.cost_usd))
                 reserve, reserve_cost = max(reserve, proposal.tokens), max(reserve_cost, proposal.cost_usd)
                 previous += [f"ciclo {len(cycles)}: {m}" for m in result.reasons[:3]]
                 journal_hash = record(data_dir, "ciclo", {
@@ -599,18 +607,23 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     else type(exc).__name__)
             try:
                 record(data_dir, "abortado", {"erro": error, "ciclos": len(cycles), "tokens": tokens,
-                                                 "custo_usd": cost})
+                                                 "custo_usd": float(cost)})
             except Exception as failure:
                 exc.add_note(f"Falha ao registrar 'abortado' no diário RSI: {type(failure).__name__}")
             raise
-        record(data_dir, "fim", {"parada": stop, "ciclos": len(cycles), "tokens": tokens, "custo_usd": cost})
-    return Report(base, tuple(cycles), stop, tokens, cost)
+        record(data_dir, "fim", {"parada": stop, "ciclos": len(cycles), "tokens": tokens, "custo_usd": float(cost)})
+    return Report(base, tuple(cycles), stop, tokens, float(cost))
 
 
 # Patch generation and CLI
 
 def _valid_cost(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
+def _estimated_cost(tokens: int, usd_per_mtok: float) -> float:
+    """Round once, so that a reservation equal to the configured ceiling fits."""
+    return float(Decimal(tokens) * Decimal(str(usd_per_mtok)) / 1_000_000)
 
 
 def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider: str, model: str,
@@ -645,7 +658,7 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
         if _valid_cost(receipt):
             cost, source = float(receipt), "recibo"
         else:
-            cost = tokens * usd_per_mtok / 1_000_000
+            cost = _estimated_cost(tokens, usd_per_mtok)
             source = "estimativa_tarifa" if total is not None else "estimativa_bytes_4"
         try:
             diff = extract_response(reply.text).patch
@@ -669,7 +682,10 @@ def _status(args) -> int:
         print(json.dumps({"status": "verified", "total": total, "last_sha256": last_digest if total else None,
                           "recent": summary}))
         return 0
-    say(f"RSI journal verified: {total} entries ({safe_text(path)}).")
+    if total == 1:
+        say(f"RSI journal verified: 1 entry ({safe_text(path)}).")
+    else:
+        say(f"RSI journal verified: {total} entries ({safe_text(path)}).")
     for entry in summary:
         print(f"  {entry['seq']:>4} {safe_text(entry['tipo']):<9} "
               f"{safe_text(entry['patch_id'])} {safe_text(entry['detalhe'])}")
@@ -713,6 +729,12 @@ def _approve_patch_cli(diff: str, sha256: str) -> bool:
     return response.strip() == expected
 
 
+def _budget_number(value: float, places: int = 2) -> str:
+    """Keep fractional seconds and sub-cent limits visible without scientific notation."""
+    shown = f"{value:.{places}f}"
+    return shown if float(shown) == value else format(Decimal(str(value)), "f")
+
+
 def _cycle(args) -> int:
     if args.repo is None or not args.scope or (not args.preview and (not args.authorized or args.dev_set is None)):
         if args.preview:
@@ -741,7 +763,7 @@ def _cycle(args) -> int:
     estimated = preparation.estimated_tokens
     reserve = estimated + args.max_output  # Estimated input plus configured maximum output.
     try:
-        reserve_cost = reserve * (args.usd_per_mtok / 1_000_000)
+        reserve_cost = _estimated_cost(reserve, args.usd_per_mtok)
     except OverflowError:
         raise ValueError("The estimated budget exceeds the numeric limit.") from None
     if not math.isfinite(reserve_cost):
@@ -764,16 +786,24 @@ def _cycle(args) -> int:
             for path in preparation.neighbors:
                 print(f"  - {safe_text(path)}")
         say("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
-    say(f"Budget: up to {budget.max_cycles} cycles, {budget.max_tokens} tokens, "
-          f"USD {budget.max_cost_usd:.2f}, deadline {budget.timeout_s:.0f} s.")
+    cycles = "1 cycle" if budget.max_cycles == 1 else f"{budget.max_cycles} cycles"
+    tokens = "1 token" if budget.max_tokens == 1 else f"{budget.max_tokens} tokens"
+    say(f"Budget: up to {cycles}, {tokens}, USD {_budget_number(budget.max_cost_usd)}, "
+        f"deadline {_budget_number(budget.timeout_s, 0)} s.")
     if args.effort is not None:
         say(f"Requested effort: {safe_text(args.effort)}.")
         if args.effort == "persistent":
             say("Persistent can use more tokens. The budget applies between cycles. "
                   "A single response can still exceed the estimate.")
-    say(f"Estimate: ~{estimated} input tokens + up to {args.max_output} output tokens per cycle "
-          f"(~USD {reserve_cost:.2f}). Up to ~{reserve * budget.max_cycles} tokens across {budget.max_cycles} "
-          f"cycles. Provider: {args.provider}.")
+    say(f"Estimate per cycle: ~{reserve} tokens (~{estimated} input, up to {args.max_output} output), "
+        f"~USD {_budget_number(reserve_cost)}. Provider: {args.provider}.")
+    limit = _reservation_limit(budget, reserve, Decimal(str(reserve_cost)))
+    if limit == "max_tokens_previsto":
+        say("No proposal fits this budget. The first cycle would exceed --max-tokens.")
+    elif limit == "max_custo_previsto":
+        say("No proposal fits this budget. The first cycle would exceed --max-cost.")
+    elif budget.max_cycles > 1:
+        say(f"At this estimate, {budget.max_cycles} cycles would use ~{reserve * budget.max_cycles} tokens.")
     if args.preview:
         say("Preview complete. Nothing was sent or executed.")
         return 0
@@ -803,7 +833,7 @@ def _cycle(args) -> int:
                                target_paths=preparation.targets if target_paths else (),
                                expected_commit=preparation.commit)
     say(f"Stopped: {report.stop}. Baseline: {report.base.to_record()}. Tokens: {report.tokens}. "
-          f"Estimated cost: USD {report.cost_usd:.2f}.")
+          f"Estimated cost: USD {_budget_number(report.cost_usd)}.")
     for c in report.cycles:
         print(f"  {safe_text(c.patch_id)} {safe_text(c.state)} {safe_text('; '.join(c.reasons)[:200])}")
     say("Accepted patches remain validated. Review each diff before using /apply PATCH_ID.")
