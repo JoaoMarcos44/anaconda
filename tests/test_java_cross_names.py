@@ -114,7 +114,8 @@ def test_many_targets_share_one_java_process(monkeypatch):
     original = java_context.capture
 
     def counted(*args, **kwargs):
-        calls.append(args)
+        if "--closure-deps" in args[0]:
+            calls.append(args)
         return original(*args, **kwargs)
 
     monkeypatch.setattr(java_context, "capture", counted)

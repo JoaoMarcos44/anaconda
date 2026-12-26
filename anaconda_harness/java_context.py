@@ -23,6 +23,7 @@ _PARSER = Path(__file__).resolve().with_name("JavaScope.java")
 _JAVA_BUNDLE_LIMIT = 256 * 1024
 _MOST_OUTPUT = 96 * 1024
 _CLASS_NAME = r"JavaScope(?:\$[A-Za-z0-9_$]+)?\.class"
+_JAVA17_HEADER = b"\xca\xfe\xba\xbe\x00\x00\x00\x3d"
 _JAVA_BUNDLE_MANIFEST = "META-INF/anaconda-java.json"
 _IDENTIFIER_START = {"Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Sc", "Pc"}
 _IDENTIFIER_PART = _IDENTIFIER_START | {"Nd", "Mc", "Mn"}
@@ -69,7 +70,7 @@ def _verified_bundle():
                     if not re.fullmatch(_CLASS_NAME, entry.filename):
                         return None
                     bytecode = archive.read(entry)
-                    if bytecode[:8] != b"\xca\xfe\xba\xbe\x00\x00\x00\x3d":
+                    if not bytecode.startswith(_JAVA17_HEADER):
                         return None
                     classes[entry.filename] = sha256(bytecode).hexdigest()
             expected = {
@@ -240,32 +241,49 @@ def _compiled_bundle(java):
     classes stay in memory: nothing is kept on disk that another program could change.
     """
     executable = Path(java)
-    compiler = executable.with_name("javac" + executable.suffix)
-    if not executable.is_absolute() or not compiler.is_file() or not (executable.parent.parent / "lib" / "ct.sym").is_file():
+    if not executable.is_absolute():
         return None
+    compiler = executable.with_name("javac" + executable.suffix)
+    library = executable.parent.parent / "lib"
+    release = (library / "ct.sym").is_file()
+    if release and compiler.is_file():
+        command = [str(compiler), *("-J" + flag for flag in _JVM)]
+    elif (library / "modules").is_file():
+        # Some modular runtimes ship the compiler without its standalone launcher
+        # or historical API archive. These classes only run on this same runtime.
+        command = [str(executable), *_JVM, "--module", "jdk.compiler/com.sun.tools.javac.Main"]
+    else:
+        return None
+    command.extend(["--release", "17"] if release else ["-source", "17", "-target", "17", "-Xlint:-options"])
     source = _PARSER.read_bytes()
     key = java, sha256(source).hexdigest()
     with _COMPILING:
         if key not in _COMPILED:
-            _COMPILED[key] = _compile(compiler, source)
+            _COMPILED[key] = _compile(command, source)
         return _COMPILED[key]
 
 
-def _compile(compiler, source):
+def _compile(command, source):
     try:
         with temporary_workdir(prefix="anaconda-javac-") as work:
             parser, classes = Path(work) / "JavaScope.java", Path(work) / "classes"
             parser.write_bytes(source)
             classes.mkdir()
-            argv = [str(compiler), *("-J" + flag for flag in _JVM), "--release", "17", "-encoding", "UTF-8", "-proc:none",
+            argv = [*command, "-encoding", "UTF-8", "-proc:none",
                     "-implicit:none", "-classpath", str(classes), "-d", str(classes), str(parser)]
             capture(argv, work, b"", lambda stream: stream.read(4096) and None, time.monotonic() + 15, label="Java", env=_java_env())
+            if not (classes / "JavaScope.class").is_file():
+                return None
             data = BytesIO()
             with ZipFile(data, "w", ZIP_STORED) as archive:
                 for path in sorted(classes.iterdir()):
-                    if not re.fullmatch(_CLASS_NAME, path.name):
+                    if not re.fullmatch(_CLASS_NAME, path.name) or path.is_symlink():
                         return None
-                    archive.writestr(path.name, path.read_bytes())
+                    with path.open("rb") as stream:
+                        bytecode = stream.read(_JAVA_BUNDLE_LIMIT + 1)
+                    if not bytecode.startswith(_JAVA17_HEADER) or data.tell() + len(bytecode) > _JAVA_BUNDLE_LIMIT:
+                        return None
+                    archive.writestr(path.name, bytecode)
         return data.getvalue() if len(data.getvalue()) <= _JAVA_BUNDLE_LIMIT else None
     except (OSError, ProviderError, ValueError):
         return None

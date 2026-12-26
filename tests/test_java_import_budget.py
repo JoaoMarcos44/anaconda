@@ -68,7 +68,7 @@ def test_reduced_java_imports_preserve_references_wildcards_and_consent(tmp_path
     capture = java_context.capture
 
     def observe_capture(argv, *args, **kwargs):
-        if "javac" not in Path(argv[0]).name:  # the parser compiles once per process, in the first test that needs it
+        if "javac" not in Path(argv[0]).name and "--module" not in argv:
             launches.append(1)
         return capture(argv, *args, **kwargs)
 
