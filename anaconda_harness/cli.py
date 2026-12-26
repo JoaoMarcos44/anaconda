@@ -80,7 +80,7 @@ def _request(args) -> RepositoryRequest:
         include_config=args.include_config, languages=tuple(args.language or ()), batch=args.batch,
         provider=args.provider, model=args.model, blue=args.blue, skill=args.skill, budget=args.budget_tokens,
         lenses=tuple(args.lente or ()), auto_lenses=args.lentes_auto, targets=tuple(args.target or ()),
-        configs=tuple(args.config_path or ()), case_id=args.case_id, expected_selection=args.expect_selection,
+        configs=tuple(args.config_path or ()), case_id=args.case_id, expected_selection=args.expect_selection, from_line=args.from_line,
         query=args.search, locations_only=args.format == "compact", review_bytes=args.review_bytes,
         rules=tuple(args.rule or ()), test_results=args.test_results, audit_id=args.compare,
         allow_paths=tuple(args.allow_path or ()), deny_paths=tuple(args.deny_path or ()), send_mode=args.send_mode)
@@ -203,6 +203,12 @@ def _run(argv, *, ast_cache, on_json) -> int:
         command = parse_command(positional) if positional is not None and not (" " in positional and asked_actions.in_shell(positional)) else None
         if positional is not None and request_intent(positional, command):
             command = ("_development", positional)
+        if args.from_line is not None:
+            if command and command[0] in {"/plano", "/privacidade", "/auditar"} and not command[1]:
+                command = (command[0], f"--from-line={args.from_line}")
+            elif (command or args.console or other_mode or args.prompt is not None or positional or args.slice is not None
+                  or repo_action and not (args.plan or args.privacy)):
+                raise ValueError("A linha inicial só se aplica a um plano, uma prévia ou uma auditoria.")
         if args.batch is not None:
             if args.batch < 1:
                 raise ValueError("The first batch number is 1.")

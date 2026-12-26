@@ -412,6 +412,8 @@ class Session:
                     _fields({key: value for key, value in result.items() if key != "source_comparison"})
             return
         settings = self.review_settings()
+        if argument:
+            settings["from_line"] = int(argument)
         if command == "/plano":
             _show_plan(self.repository_action("plan", **settings))
             self._plan_secrets(settings)

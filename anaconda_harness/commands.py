@@ -121,6 +121,9 @@ def search_selector(query: str) -> tuple[str | None, str, bool, str | None]:
 
 # What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
 _SHOWN_PARAMS = {
+    "/plano": "[--da-linha=N]",
+    "/privacidade": "[--da-linha=N]",
+    "/auditar": "[--da-linha=N]",
     "/update": "[main]",  # The conversation guide lists the bare command, so this costs no prompt bytes.
     "/indexar": "[--linguagem=NOME] [--lote=N]",
     "/ler": "CAMINHO[:LINHA]",
@@ -316,11 +319,11 @@ ENGLISH_COMMANDS = {
     "/models": ("/modelos", "", "List Codex models and choose one by number."),
     "/model": ("/modelo", "[ID|N [LEVEL]]", "Select a model by ID or number and an optional effort level."),
     "/effort": ("/esforco", "[LEVEL|auto]", "Show or set the Codex reasoning effort for this model."),
-    "/plan": ("/plano", "", "Plan a review locally."),
+    "/plan": ("/plano", "[--from-line=N]", "Plan a review locally."),
     "/policy": ("/politica", "", "Show the repository policy."),
-    "/privacy": ("/privacidade", "", "Check the selected batch locally for sensitive data."),
+    "/privacy": ("/privacidade", "[--from-line=N]", "Check the selected batch locally for sensitive data."),
     "/attempts": ("/tentativas", "[ID]", "Show review attempts and conversation receipts."),
-    "/audit": ("/auditar", "", "Request a model review of the selected sources."),
+    "/audit": ("/auditar", "[--from-line=N]", "Request a model review of the selected sources."),
     "/resume": ("/retomar", "", "Restore the repository checkpoint."),
     "/history": ("/historico", "", "List saved analyses for this repository."),
     "/status": ("/estado", "FINDING_ID", "Show the state of a finding and possible next steps."),

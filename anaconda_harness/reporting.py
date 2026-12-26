@@ -215,6 +215,9 @@ def markdown(report: dict, *, decisions: dict[str, dict] | None = None,
         lines.append(f"- Raiz Merkle do relatório: {_literal(report.get('evidence_seal', {}).get('root'))}")
     else:
         lines.append(f"- Bytes de fonte enviados: {_literal(coverage.get('source_bytes'))}")
+        part = report.get("source_excerpt")
+        if isinstance(part, dict) and all(type(part.get(key)) is int for key in ("first_line", "last_line", "total_lines")):
+            lines.append(f"- Revisão parcial das linhas {part['first_line']}–{part['last_line']} de {part['total_lines']}.")
     for field, label in (("eligible_count", "Arquivos elegíveis"), ("read_count", "Arquivos lidos no lote")):
         if field in report:
             lines.append(f"- {label}: {_literal(report[field])}")

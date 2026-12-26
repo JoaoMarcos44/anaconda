@@ -371,6 +371,11 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         return
     if command in {"/checkpoint", "/indexar", "/arquitetura"}:
         param = shown_param(command)
+    if command in {"/plano", "/privacidade", "/auditar"} and value.startswith(("--from-line", "--da-linha")):
+        match = re.fullmatch(r"--(?:from-line|da-linha)(?:=|\s+)([0-9]{1,9})", value)
+        if not match or not int(match[1]):
+            raise ValueError("A primeira linha deve ser um número positivo.")
+        param, value = shown_param(command), match[1]
     if value and not param and command != "/update":
         if command == "/context-window":
             raise ValueError("/context-window takes no arguments. Use /budget tokens TEXT to preview a question.")
@@ -511,7 +516,10 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
             raise ValueError("Use /index without a path. Filter with --language=NAME or --batch=N.")
         session.view(command, filters)
     elif command in {"/privacidade", "/politica", "/cobertura"}:
-        session.view(command)
+        if command == "/privacidade" and arg:
+            session.view(command, {"from_line": int(arg)})
+        else:
+            session.view(command)
     elif command == "/buscar":
         _search(session, arg)
     elif command in {"/plano", "/auditar", "/comparar"}:

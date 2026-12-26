@@ -1,7 +1,7 @@
 """Presentation of the CLI: sectioned help, short errors and human views on a rich terminal.
 
 Plain output (pipes, capsys) and ``--format json`` keep the legacy bytes; the parse
-semantics extend origin/main 715b809 with aliases, compact search, model discovery and patch options.
+semantics extend origin/main 715b809 with aliases, compact search, model discovery, review excerpts and patch options.
 Rich mode needs a real TTY (D1): tests
 force it with the ``rich_tty`` fixture of ``conftest.py``; FORCE_COLOR changes nothing.
 """
@@ -54,6 +54,7 @@ FROZEN_ACTIONS = (
     (('--expect-selection',), 'expect_selection', None, None, None, None, None, '_StoreAction', 'SHA256'),
     (('--expected-root',), 'expected_root', None, None, None, None, None, '_StoreAction', 'ROOT'),
     (('--format',), 'format', None, ('json', 'markdown', 'text', 'sarif', 'compact'), None, None, None, '_StoreAction', 'FORMAT'),
+    (('--from-line', '--da-linha'), 'from_line', None, None, None, None, 'int', '_StoreAction', 'N'),
     (('--include-config',), 'include_config', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--index',), 'index', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--language', '--linguagem'), 'language', None, None, None, None, None, '_AppendAction', 'NAME'),

@@ -156,7 +156,7 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
     git_blobs = coverage.get("git_blobs") if isinstance(coverage, dict) else None
     coverage_rows = []
     blob_rows = []
-    if isinstance(digests, dict):
+    if isinstance(digests, dict) and not metadata.get("source_excerpt"):  # never mark an entire file reviewed from one part
         for path, digest in digests.items():
             if (isinstance(path, str) and path and isinstance(digest, str) and len(digest) == 64
                     and all(char in "0123456789abcdefABCDEF" for char in digest)):

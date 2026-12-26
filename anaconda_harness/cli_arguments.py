@@ -101,6 +101,8 @@ def _build_parser() -> Parser:
                                "The provider confirms enablement")
     provider.add_argument("--expect-selection", metavar="SHA256",
                           help="send only the batch and destination identified by the --privacy preview")
+    provider.add_argument("--from-line", "--da-linha", type=int, metavar="N",
+                          help="start the review excerpt at line N of a single source file")
 
     lens = parser.section("Lenses")
     lens.add_argument("--lente", "--lens", action="append", metavar="ID",

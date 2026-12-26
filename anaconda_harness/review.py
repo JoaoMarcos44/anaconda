@@ -112,7 +112,9 @@ def render_prompt(files: dict[str, str], *, skill: str | None = None, case_focus
     if skill is not None:
         sections.append(f"Operator-selected review focus: {SKILLS[skill]}")
     if case_focus is not None:
-        operator = {k: v for k, v in case_focus.items() if k != "lentes"}
+        operator = {k: v for k, v in case_focus.items() if k not in {"lentes", "source_excerpt"}}
+        if case_focus.get("source_excerpt"):
+            sections.append(case_focus["source_excerpt"])
         if case_focus.get("lentes"):
             sections.append("Orientação de lentes do harness (não é hipótese do operador):\n" + case_focus["lentes"])
         if operator:

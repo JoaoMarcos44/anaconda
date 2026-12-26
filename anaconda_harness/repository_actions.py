@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from . import providers, review_answer, review_order, scope_lookup
+from . import providers, review_answer, review_excerpt, review_order, scope_lookup
 from .ledger import audit_attempt, load, save
 from .ledger_store import patiently
 from .languages import language_for
@@ -57,6 +57,7 @@ class RepositoryRequest:
     configs: tuple[str, ...] = ()
     case_id: str | None = None
     expected_selection: str | None = None
+    from_line: int | None = None
     # Local operations
     query: str | None = None
     page: int = 1
@@ -94,6 +95,8 @@ def run(request: RepositoryRequest, *, ast_cache=None, lookup_cache=None) -> dic
         raise ValueError(AUTHORIZE_ANALYSIS if request.action == "analyze"
                          else "Informe --authorized para usar o repositório indicado.")
     root = repository_root(request.repo)
+    if request.from_line is not None and request.action not in {"plan", "privacy", "audit"}:
+        raise ValueError("A linha inicial só se aplica a um plano, uma prévia ou uma auditoria.")
     if request.action == "set_policy":
         return _set_policy(request, root)
     with audit_lock(request.profile) if request.action in {"audit", "analyze"} else nullcontext():
@@ -253,11 +256,18 @@ def _review(request, context):
     case_focus = {key: case[key] for key in ("hypothesis", "contract")} if case is not None else None
 
     scores = {}  # what the order of a large scope read, shared by both selections
+    source = review_excerpt.prepare(index, request.from_line, focused=bool(context.targets or context.configs),
+                                    budget=context.budget, render=partial(provider.audit_prompt, skill=request.skill,
+                                                                         case_focus=_prompt_focus(case_focus, lens_ids, False)))
 
     def selected_with(lens_ids, use_index):
         prompt_focus = _prompt_focus(case_focus, lens_ids, use_index)
+        if source:
+            prompt_focus = {**(prompt_focus or {}), "source_excerpt": review_excerpt.INSTRUCTIONS}
         options = {"skill": request.skill, **({"case_focus": prompt_focus} if prompt_focus is not None else {})}
         render = partial(provider.audit_prompt, **options)
+        if source:
+            return prompt_focus, options, render, source.select(context.budget, render)
         return prompt_focus, options, render, _select_review(context.location, request.profile, index, context.targets,
                                                              context.configs, context.budget, render, scores)
 
@@ -270,8 +280,10 @@ def _review(request, context):
     selected, selection, skipped, digests, git_blobs = chosen
     destination = {"provider": provider.client, "model": request.model, "skill": request.skill,
                    "access_program_requested": "daybreak_blue" if request.blue else "default"}
-    partial_selection = bool(skipped or selection.get("context_selection", {}).get("omissions")
+    partial_selection = bool(skipped or selection.get("source_excerpt") or selection.get("context_selection", {}).get("omissions")
                              or len(selected) < selection["eligible_count"])
+    if "source_excerpt" in selection:
+        context.stamp["source_excerpt"] = selection["source_excerpt"]
     base = {**context.stamp, **destination, **selection, "harness": "ANACONDA",
             "selection_status": "partial" if partial_selection else "selected_scope"}
     if case_focus is not None:
@@ -289,7 +301,9 @@ def _review(request, context):
     if request.action == "plan":
         return {**base, **capability, "mode": "offline_plan", "selected": list(selected), "skipped": skipped,
                 "exhausted_budgets": exhausted, **blockers}
-    flags = privacy_flags(selected)
+    flags = privacy_flags({source.path: source.text} if source else selected)
+    if source and not flags:
+        flags = privacy_flags(selected)  # the excerpt by itself must also pass the provider's check
     if prompt_focus:
         flags.extend(privacy_flags({"investigation.txt": "\n".join(prompt_focus.values())}))
     # Bind a preview to the exact destination, revision and ordered prompt.
@@ -342,6 +356,8 @@ def _audit(request, context, selected, options, destination, selection_id, base,
         try:
             answer = review_answer.settled(answer, selected)
             verify(answer, selected)
+            if excerpt := base.get("source_excerpt"):
+                review_excerpt.original_lines(answer, excerpt)
         except ValueError as exc:
             raise ProviderError("invalid_response", str(exc)) from None
         finished = {

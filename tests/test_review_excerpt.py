@@ -1,0 +1,158 @@
+"""A review of one large source is a sequence of independently approved, bounded excerpts."""
+
+import hashlib
+import json
+
+import pytest
+
+from anaconda_harness import claude_code, cli, i18n, repository_actions, snapshot, terminal, workflow
+from anaconda_harness.display import Cancelled
+from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.ledger import load
+from anaconda_harness.provenance import Reply
+from anaconda_harness.review import DEFAULT_MODELS, ProviderError
+
+
+PATH = "src/café.py"
+PROVIDER = "claude-code"
+MODEL = DEFAULT_MODELS[PROVIDER]
+TEXT = "".join(f'item_{i} = "café {i} \\\\x"\r\n' for i in range(1, 4001))
+
+
+def repository(tmp_path, text=TEXT):
+    repo, profile = tmp_path / "repo", tmp_path / "history"
+    fixture_repository(repo, {PATH: text, "other.py": "item = 0\n"}, "review")
+
+    def run(action, scope=PATH, **options):
+        return repository_actions.run(repository_actions.RepositoryRequest(
+            action=action, repo=repo, profile=profile, scope=scope, authorized=True, provider=PROVIDER, model=MODEL, **options))
+
+    return repo, profile, run
+
+
+def simulated(monkeypatch, seen, outside=False):
+    def review(files, model, **options):
+        seen.append((files.copy(), claude_code.audit_prompt(files, case_focus=options.get("case_focus"), skill=options.get("skill"))))
+        lines = files[PATH].splitlines()
+        finding = {"path": PATH, "line": 2, "quote": "item_4000 =" if outside else lines[1],
+                   "observation": "Check this value.", "recommendation": "Confirm it with the owner.",
+                   "references": [{"role": "context", "path": PATH, "line": 1, "quote": lines[0]}]}
+        return Reply(json.dumps({"summary": "Fixture.", "findings": [finding], "limitations": []}), None,
+                     {"reported_model": model})
+    monkeypatch.setattr(claude_code, "review", review)
+
+
+@pytest.mark.parametrize("budget", [5200, 32000, 200000])
+def test_exact_budget_line_mapping_receipt_and_full_file_history(tmp_path, monkeypatch, budget):
+    repo, profile, run = repository(tmp_path)
+    seen = []
+    simulated(monkeypatch, seen)
+    options = dict(budget=budget, from_line=51)
+    plan = run("plan", **options)
+    preview = run("privacy", **options)
+    assert preview["selection_status"] == plan["selection_status"] == "partial"
+    assert preview["selected"] == plan["selected"] == [PATH] and preview["allowed_to_send"]
+    excerpt = preview["source_excerpt"]
+    assert excerpt == plan["source_excerpt"] and excerpt["first_line"] == 51 and excerpt["total_lines"] == 4000
+    assert 52 <= excerpt["last_line"] < 4000
+    assert not seen and "item_51" not in json.dumps(preview)
+    report = run("audit", expected_selection=preview["selection_id"], **options)
+    (files, prompt), = seen
+    assert "excerpt" in prompt and "item_4000" not in prompt
+    assert plan["planning"]["prompt_reserve_bytes"] == len(prompt.encode()) <= budget
+    actual = "".join(TEXT.splitlines(keepends=True)[50:excerpt["last_line"]])
+    assert files == {PATH: actual} and files[PATH].endswith("\r\n")
+    assert len(actual.encode()) == report["coverage"]["source_bytes"] <= snapshot.MAX_FILE_BYTES
+    assert report["coverage"]["digests"] == {PATH: hashlib.sha256(actual.encode()).hexdigest()}
+    assert report["source_excerpt"] == load(profile, report["audit_id"])["source_excerpt"] == excerpt
+    finding, = report["findings"]
+    assert (finding["line"], finding["references"][0]["line"]) == (52, 51)
+    assert not workflow.prior_coverage(profile, str(repo)) and not workflow.prior_git_blobs(profile, str(repo), [PATH])
+    compared = run("compare", audit_id=report["audit_id"])
+    assert "out_of_coverage" not in json.dumps(compared) and "item_52" in finding["quote"]
+
+
+def test_pages_cover_every_line_including_unterminated_last_line(tmp_path):
+    _, _, run = repository(tmp_path, TEXT.rstrip())
+    first = 1
+    while first <= 4000:
+        preview = run("privacy", **({"from_line": first} if first > 1 else {}))
+        assert preview["allowed_to_send"] and preview["source_excerpt"]["first_line"] == first
+        assert preview["source_excerpt"]["last_line"] >= first
+        first = preview["source_excerpt"]["last_line"] + 1
+    assert first == 4001
+
+
+def test_a_preview_is_bound_to_the_range_even_if_the_text_repeats(tmp_path, monkeypatch):
+    _, _, run = repository(tmp_path, "x = 1\n" * 20_000)
+    seen = []
+    simulated(monkeypatch, seen)
+    preview = run("privacy")
+    assert preview["selection_id"] != run("privacy", from_line=2)["selection_id"]
+    with pytest.raises(ValueError, match="prévia"):
+        run("audit", from_line=2, expected_selection=preview["selection_id"])
+    assert not seen
+
+
+def test_only_submitted_lines_can_be_evidence(tmp_path, monkeypatch):
+    _, _, run = repository(tmp_path)
+    simulated(monkeypatch, [], outside=True)
+    with pytest.raises(ProviderError, match="citou"):
+        run("audit")
+
+
+def test_the_entire_file_is_checked_locally_even_when_only_the_start_would_go(tmp_path, monkeypatch):
+    _, _, run = repository(tmp_path, TEXT + 'password = "synthetic-example-value"\n')
+    seen = []
+    simulated(monkeypatch, seen)
+    checked = run("privacy")
+    assert not checked["allowed_to_send"] and checked["flags"][0]["line"] == 4001
+    assert "synthetic-example-value" not in json.dumps(checked)
+    with pytest.raises(ValueError, match="privacidade"):
+        run("audit")
+    assert not seen
+
+
+@pytest.mark.parametrize("start", [0, -1, True, 4001, 10**20])
+def test_an_invalid_line_never_changes_the_selection(tmp_path, start):
+    _, _, run = repository(tmp_path)
+    with pytest.raises(ValueError, match="linha|line"):
+        run("plan", from_line=start)
+
+
+def test_a_single_complete_line_must_fit_and_folders_are_never_expanded(tmp_path):
+    _, _, run = repository(tmp_path, "#" * snapshot.MAX_FILE_BYTES + "\nnumber = 1\n")
+    assert not run("privacy")["allowed_to_send"]
+    assert run("privacy", from_line=2)["source_excerpt"]["last_line"] == 2
+    assert run("plan", scope=".")["selected"] == ["other.py"]
+    with pytest.raises(ValueError, match="arquivo|file"):
+        run("plan", scope=".", from_line=1)
+
+
+def test_over_ceiling_and_language_filters_keep_the_content_out(tmp_path, monkeypatch):
+    _, _, run = repository(tmp_path, "#" * (snapshot.MAX_EXCERPT_FILE_BYTES + 1))
+    monkeypatch.setattr(snapshot, "scan", lambda *_: pytest.fail("must not read"))
+    assert not run("privacy")["allowed_to_send"] and run("plan")["skipped"] == {"file_size": 1}
+    assert not run("privacy", languages=("Ruby",))["selected"]
+
+
+@pytest.mark.parametrize("lang, names, flag, label", [
+    ("en", ("plan", "privacy", "audit"), "--from-line", "lines 3950"),
+    ("pt", ("plano", "privacidade", "auditar"), "--da-linha", "linhas 3950"),
+])
+def test_console_and_cli_show_the_same_range_before_consent(tmp_path, monkeypatch, capsys, lang, names, flag, label):
+    repo, profile, _ = repository(tmp_path)
+    session = terminal.Session(repo=repo, data_dir=profile, provider=PROVIDER, model=MODEL, scope=PATH)
+    seen = []
+    simulated(monkeypatch, seen)
+    monkeypatch.setattr(terminal, "_confirm_send", lambda: False)
+    with i18n.using(lang):
+        for name in names[:2]:
+            session.execute(f"/{name} {flag}=3950")
+            assert label in capsys.readouterr().out.lower().replace(",", "").replace(".", "")
+        with pytest.raises(Cancelled):
+            session.execute(f"/{names[-1]} {flag}=3950")
+        assert label in capsys.readouterr().out.lower().replace(",", "").replace(".", "") and not seen
+        args = ["--repo", str(repo), "--scope", PATH, "--provider", PROVIDER, "--ledger-dir", str(profile), "--authorized"]
+        assert cli.main([*args, "--privacy", flag, "3950"]) == 0
+        assert json.loads(capsys.readouterr().out)["source_excerpt"]["last_line"] == 4000

@@ -198,6 +198,20 @@ def _omissions(skipped: dict) -> Field:
     return Field("Omissões", "nenhuma registrada", tone="muted")
 
 
+def _excerpt_notes(result, one_shot=False):
+    if part := result.get("source_excerpt"):
+        first, last, total = (part[key] for key in ("first_line", "last_line", "total_lines"))
+        notes = [Note(f"Partial review of lines {first}–{last} of {total}.", "warn")]
+        if last < total:
+            notes.append(Line(_cli(f"Preview the next excerpt with /plan --from-line={last + 1}.", one_shot), "muted"))
+        return notes
+    if result.get("skipped", {}).get("file_size"):
+        return [Line(_cli("Use /scope FILE and /plan to preview an excerpt of a file up to 768 KiB.", one_shot), "muted")]
+    if result.get("skipped", {}).get("prompt_budget") and not result.get("selected"):
+        return [Note("No complete source fits. Check the prompt budget or select a shorter line.", "warn")]
+    return []
+
+
 def _show_plan(result: dict) -> None:
     header = [Field(label, _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key]))
               for key, label in (("repository", "Repositório"), ("commit", "Commit"),
@@ -220,8 +234,8 @@ def _show_plan(result: dict) -> None:
     reserve, budget = planning["prompt_reserve_bytes"], planning["budget_tokens"]
     reserve_field = Field("Reserva do prompt", f"{reserve} de {budget} bytes UTF-8")
     meter = [Meter(reserve, budget)] if isinstance(reserve, int) and isinstance(budget, int) else []
-    partial = []
-    if result.get("selection_status") == "partial":
+    partial = _excerpt_notes(result)
+    if result.get("selection_status") == "partial" and not partial:
         partial.append(Note("Seleção parcial. Consulte as omissões antes de avaliar a hipótese.", "warn"))
     context = result.get("context_selection")
     context_omissions = context["omissions"] if context else ()
@@ -397,6 +411,7 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
              ("Escopo", (("", tr_field("Escopo", _path_label(result.get("scope")))[1]),)),
              ("Método", (("", tr(_method(result))),))]
     blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows, fit=("Repositório",))]
+    blocks += _excerpt_notes(result, one_shot)
     blocks += _batch_lines(coverage)
     if partial:
         blocks.append(Line("A revisão leu só uma parte do escopo. Repita a auditoria para ler o próximo lote: o que já foi enviado fica para o fim.", "muted"))
@@ -522,7 +537,9 @@ def _show_privacy(result: dict) -> None:
     else:
         blocks.append(Note(f"Permitido enviar: {_yes(allowed)} (política, privacidade e limites)",
                            "ok" if allowed else "error"))
-    if result.get("selection_status") == "partial":
+    if notes := _excerpt_notes(result):
+        blocks.extend(notes)
+    elif result.get("selection_status") == "partial":
         blocks.append(Note("Seleção parcial. O plano mostra as dependências e os arquivos omitidos.", "warn"))
     blocks += _limits(result)
     if result.get("serving_model_metadata") == "unavailable":
