@@ -108,9 +108,11 @@ def test_java_methods_and_closure_come_from_one_jvm(tmp_path, started):
         return dict(kept), kept.compact_imports, kept.compact_proven, java_context.find_closures([(source, name)], tmp_path)
 
     def machines():
-        return [argv for argv in started if not Path(argv[0]).stem == "javac"]
+        # A modular runtime may launch javac through java instead of a separate executable.
+        return [argv for argv in started if Path(argv[0]).stem != "javac" and "jdk.compiler/com.sun.tools.javac.Main" not in argv]
     alone, absent = ask(), ask(name="absent")
     assert alone[0]["total"] and alone[3][0].rows and alone[3][0].unresolved and len(machines()) == 4
+    assert len(started) - len(machines()) <= 1
     started.clear()
     with git_cache.during(git_cache.GitCache()):
         assert ask() == alone and len(machines()) == 1
