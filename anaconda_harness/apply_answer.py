@@ -14,7 +14,7 @@ import time
 from typing import NamedTuple
 
 from . import lazy_re as re
-from . import answer_ui, console_ui, patching, question_focus, script_definitions, snapshot
+from . import answer_ui, console_ui, patching, prompt_privacy, question_focus, script_definitions, snapshot
 from .bounded_io import when_free
 from .contained_files import regular_file
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, language_for
@@ -435,7 +435,10 @@ def _check_insertions(root, path, text, changes):
 
 def plan(session, number: int | None = None, path: str = "") -> Planned | None:
     """What the code of the last answer would change, or None when that is a matter for a patch in Python or there is no code."""
-    blocks = _blocks(session.last_answer, complete=True) if session.last_answer else []
+    if not session.last_answer:
+        return None
+    prompt_privacy.check(session.last_answer)
+    blocks = _blocks(session.last_answer, complete=True)
     chosen = [(at, block) for at, block in enumerate(blocks, 1) if number in (None, at)]
     if path.casefold().endswith(".py") or not chosen or all(suffix == ".py" for _, (suffix, *_) in chosen):
         return None

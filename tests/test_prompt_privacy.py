@@ -199,6 +199,60 @@ def test_preview_chat_and_direct_wire_stop_before_binding_or_receipt(tmp_path, m
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("field", ["role", "metadata", "extra_key", "no_content", "malformed"])
+def test_unchecked_message_fields_stop_before_a_receipt_or_the_client(field, marker, client, tmp_path):
+    settings = ChatSettings()
+    message = {"role": "user", "content": "Question"}
+    value = "token=" + marker
+    if field == "no_content":
+        message = {"role": "user", "other": value}
+    elif field == "malformed":
+        message = [value]
+    elif field == "extra_key":
+        message[value] = ""
+    else:
+        message[field] = value
+    prompt = Prompt(settings.instructions, None, [message])
+    with pytest.raises(prompt_privacy.SensitivePrompt) as caught:
+        prompt.submit(settings, authorized=True, data_dir=tmp_path)
+    assert marker not in str(caught.value)
+    client.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+def test_diagnostics_never_include_the_text_of_a_constructed_prompt(marker):
+    assert marker not in repr(Prompt(marker, None, [{"role": "user", "content": "senha=" + marker}]))
+
+
+def test_direct_settings_cannot_record_a_credential_in_the_model_id(marker):
+    with pytest.raises(ValueError) as caught:
+        ChatSettings(model="token:" + marker)
+    assert marker not in str(caught.value)
+
+
+@pytest.mark.parametrize("what", ["", "1", "chat", "chat notes.md", "saving.md", "apply"])
+def test_preloaded_text_cannot_be_exported_or_applied(what, tmp_path, marker, monkeypatch, capsys):
+    from anaconda_harness import apply_answer, clipboard, terminal_chat
+
+    copy, save = Mock(), Mock()
+    monkeypatch.setattr(clipboard, "copy", copy)
+    monkeypatch.setattr(terminal_chat, "_save", save)
+    text = "senha=" + marker
+    state = terminal.Session(repo=tmp_path, data_dir=tmp_path,
+                             last_answer=text + "\n~~~python\nprint(1)\n~~~")
+    state.transcript.append((text, "ok", "local"))
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        if what == "apply":
+            apply_answer.plan(state)
+        else:
+            terminal_chat.copy_answer(state, what)
+    copy.assert_not_called()
+    save.assert_not_called()
+    output = capsys.readouterr()
+    assert marker not in output.out + output.err
+    absent(tmp_path, marker)
+
+
 def test_check_before_compaction_and_before_writing_human_notes(tmp_path, marker):
     text = "Bearer " + marker
     with pytest.raises(ValueError, match="privacy"):

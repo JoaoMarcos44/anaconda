@@ -11,7 +11,7 @@ from .conversation import MAX_PAIRS, SourceContext
 from .display import print_answer, safe_text as _safe
 from .i18n import language, tr, word
 from .inspection import write_markdown
-from .prompt_privacy import sensitive
+from .prompt_privacy import check, sensitive
 from .provider_usage import TOTAL_INPUT, token_counts
 from .snapshot import repository_root
 from .review import DESTINATIONS
@@ -132,7 +132,10 @@ def remember(session: Session, question: str, result: dict) -> None:
     about = [DESTINATIONS.get(provider, provider), str(result.get("model") or session.model)]
     if result.get("commit") and result.get("selected"):
         about.append(f"commit {result['commit'][:12]}")
-    session.transcript.append((question, result["answer"], " · ".join(about)))
+    label = " · ".join(about)
+    if sensitive(label):
+        return
+    session.transcript.append((question, result["answer"], label))
     while len(session.transcript) > 1 and sum(len(part) for turn in session.transcript for part in turn) > _MOST_TRANSCRIPT:
         del session.transcript[0]
 
@@ -154,6 +157,9 @@ def _heading(question: str) -> str:
 def _copy_chat(session: Session, path: str) -> None:
     if not session.transcript:
         raise ValueError("There is no answer to copy in this session. Ask a question first.")
+    for turn in session.transcript:
+        for field in turn:
+            check(field)
     text = _chat_text(session)
     if destination := _argument(path):
         _save(text, destination)
@@ -179,6 +185,7 @@ def copy_answer(session: Session, value: str) -> None:
         return
     if not session.last_answer:
         raise ValueError("There is no answer to copy in this session. Ask a question first.")
+    check(session.last_answer)
     blocks = answer_ui.codes(session.last_answer)
     first, _, path = value.strip().partition(" ")
     number = 0

@@ -34,7 +34,7 @@ def _within_confirmed(base: SourceContext, confirmed: SourceContext) -> bool:
     return True
 
 
-@dataclass
+@dataclass(repr=False)
 class Prompt:
     system: str
     sources: SourceContext | None

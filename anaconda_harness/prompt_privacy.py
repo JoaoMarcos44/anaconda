@@ -212,7 +212,13 @@ def check(text: str) -> None:
 
 
 def check_messages(messages) -> None:
+    """Only forward the fields the chat protocol checks, including in a manually built prompt."""
+    if not isinstance(messages, (list, tuple)):
+        raise SensitivePrompt()
     for message in messages:
+        if (type(message) is not dict or message.keys() != {"role", "content"}
+                or message["role"] not in ("user", "assistant", "history_excerpts")):
+            raise SensitivePrompt()
         check(message["content"])
 
 

@@ -81,7 +81,7 @@ def validate_settings(provider: str, model: str, blue: bool, skill: str | None) 
     if not isinstance(provider, str) or provider not in DEFAULT_MODELS:
         raise ValueError("Choose a provider from " + ", ".join(DEFAULT_MODELS) + ".")
     if (not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", model)
-            or display_path(model) != model):
+            or display_path(model) != model or sensitive(model)):
         raise ValueError("Identificador de modelo inválido.")
     if provider == "claude-code" and model.casefold() in {"default", "best", "opusplan", "opus", "sonnet", "haiku", "fable"}:
         raise ValueError("Para o Claude Code, escolha o ID exato do modelo autorizado.")
