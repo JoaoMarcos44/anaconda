@@ -33,7 +33,7 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
                        SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command, parse_command, portuguese_name,
                        english_name, rsi_shell_action, search_selector, shown_description, shown_english_help, shown_param)
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
-                            idle_toolbar, welcome_actions, welcome_path)
+                            idle_toolbar, question_toolbar, welcome_actions, welcome_path)
 from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage, word
 from .languages import LANGUAGES, language_for
 from .model_ui import model_by_number
@@ -551,7 +551,6 @@ class _ConsoleUI:
     def _toolbar(self):
         width = self._width()
         sep = ("class:bottom-toolbar.muted", " · ")
-        state = "ativas" if self._sources else "desativadas"
         text = self._session.default_buffer.text.lstrip()
         if (self._repository_choices or self._choosing_model) and (number := text.rstrip()).isdecimal():
             if self._repository_choices or number.isascii():
@@ -559,8 +558,8 @@ class _ConsoleUI:
         choose_provider = None
         if self._destination == "claude":
             # A retired checkpoint has no usable destination until the operator picks one.
-            choose_provider = bar([(2, [("", "Escolha "), ("class:bottom-toolbar.key", "/provedor")]),
-                                    (1, [("", "codex ou claude-code")])], width)
+            choose_provider = bar([(2, [("", word("Escolha") + " "), ("class:bottom-toolbar.key", shown_usage("/provedor"))]),
+                                    (1, [("", tr("codex ou claude-code"))])], width)
         if not text:
             return choose_provider or idle_toolbar(width, self._destination, self._sources, self._context_indicator)
         words = text.split(maxsplit=2)
@@ -646,27 +645,8 @@ class _ConsoleUI:
                          ("class:bottom-toolbar.key", shown_usage("/help")), ("", " ")]
         elif choose_provider:
             return choose_provider
-        elif self._context_indicator:
-            provider = ("class:bottom-toolbar.value", self._destination)
-            git = ("", tr("Git on" if self._sources else "Git off"))
-            meter = ("class:bottom-toolbar.value", self._context_indicator)
-            parts = bar([(1, [provider]), (1, [git]), (2, [meter])], width)
         else:
-            parts = [("", " Pergunta para "), ("class:bottom-toolbar.value", self._destination), sep,
-                     ("", "fontes Git " + state + " ")]
-            if get_cwidth("".join(text for _, text in parts)) > width:
-                destination = self._destination
-                sources = "com fontes Git" if self._sources else "sem fontes Git"
-                if get_cwidth(destination + sep[1] + sources) > width:
-                    sources = tr("Git on" if self._sources else "Git off")
-                if get_cwidth(destination + sep[1] + sources) > width:
-                    destination = destination.replace(" · Daybreak Blue", " · Blue")
-                parts = [("class:bottom-toolbar.value", destination), sep, ("", sources)]
-                spare = width - get_cwidth("".join(text for _, text in parts))
-                if spare >= 1:
-                    parts.insert(0, ("", " "))
-                if spare >= 2:
-                    parts.append(("", " "))
+            return question_toolbar(width, self._destination, self._sources, self._context_indicator)
         return fit_fragments(parts, width)
 
     def _print(self, text, end="\n"):

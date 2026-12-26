@@ -1376,6 +1376,8 @@
  "execução do patch recusada na revisão humana do diff": "running the patch was refused in the human review of the diff",
  "falhas do braço aumentaram": "the failures of the arm increased",
  "focar um arquivo; as perguntas passam a usá-lo": "focus on one file, and questions will use it",
+ "fontes Git ativas": "Git sources on",
+ "fontes Git desativadas": "Git sources off",
  "fora da política de escopo: {}": "outside the scope policy: {0}",
  "função interna, declarada dentro de outra: {}": "inner function, declared inside another one: {0}",
  "git apply --check falhou no worktree descartável": "git apply --check failed in the disposable worktree",

@@ -209,6 +209,8 @@ _WORDS = {
     "proteção": {"en": "guard"}, "origem de dados": {"en": "data source"}, "suportada": {"en": "supported"}, "não suportada": {"en": "not supported"}, "conversa": {"en": "chat"},
     "auditoria": {"en": "review"}, "humano": {"en": "set by a person"}, "lente": {"en": "from a lens"},
     "complete": {"pt": "completar"}, "completar": {"en": "complete"},
+    "Pergunta para": {"en": "Question for"}, "Escolha": {"en": "Choose"},
+    "Git on": {"pt": "com Git"}, "Git off": {"pt": "sem Git"},
     "selects": {"pt": "seleciona"}, "Preview": {"pt": "Prévia"}, "Files": {"pt": "Arquivos"},
     "Read": {"pt": "Ler"}, "RSI help": {"pt": "Ajuda RSI"}, "Patch": {}, "Repos": {},
     "indisponível": {"en": "not available"}, "sim": {"en": "yes"}, "não": {"en": "no"}, "nenhum": {"en": "none"},
