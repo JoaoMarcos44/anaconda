@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from . import cited_files, name_definitions, snapshot
 from .languages import language_for
 from .path_completion import load
-from .path_spelling import typed_scope
+from .path_spelling import directory_scope, typed_scope
 from .policy import policy_for
 from .privacy import display_path
 from .snapshot import inventory, repository_root
@@ -81,7 +81,7 @@ def _whole(session) -> tuple[str, ...]:
     """The paths of the whole repository, or of the folder where the session started, whatever the scope is."""
     try:
         location = session.repo.resolve()
-        scope = location.relative_to(repository_root(location)).as_posix()
+        scope = directory_scope(repository_root(location), location)
         if session.scope == scope and session.local_checkout is None:
             return load(session)
         return tuple(name_definitions.readable(_index(session, location, scope)))

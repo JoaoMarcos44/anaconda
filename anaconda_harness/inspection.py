@@ -12,6 +12,7 @@ from .claims import claim_graph
 from .integrity import BROKEN_EVIDENCE
 from .ledger import _store, _verified_report, load
 from .ledger_store import _audit_metadata
+from .path_spelling import directory_scope
 from .reporting import markdown
 from .provenance import evidence_reference
 from .snapshot import _scope
@@ -41,7 +42,7 @@ def _current_key(data_dir: Path, repository) -> str:
 def _directory(repo, directory) -> str:
     root, location = Path(repo).resolve(), Path(directory).resolve()
     try:
-        return location.relative_to(root).as_posix()
+        return directory_scope(root, location)
     except ValueError as exc:
         raise ValueError("O diretório está fora do repositório da auditoria.") from exc
 

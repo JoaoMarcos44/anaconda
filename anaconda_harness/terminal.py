@@ -26,7 +26,7 @@ from .inspection import repository_report
 from .languages import filter_argument, language_for
 from .local_tools import doctor
 from .locking import patient
-from .path_spelling import from_root, typed_scope
+from .path_spelling import directory_scope, from_root, typed_scope
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
 from .reader import LookupCache, RevisionChanged, read_source
@@ -477,7 +477,7 @@ class Session:
                     raise nearby.not_found(self, scope)
                 raise ValueError("O caminho está fora do escopo selecionado. Consulte /escopo.")
         if scope == "." and self.scope == ".":
-            scope = self.repo.resolve().relative_to(repository_root(self.repo)).as_posix()
+            scope = directory_scope(repository_root(self.repo), self.repo.resolve())
         label = "Analyzing the repository" if scope == "." else f"Analyzing {display_path(scope)}"
         with _working(label) as waiting:
             if not getattr(waiting, "active", False):  # the progress line already shows the operation
@@ -691,7 +691,7 @@ class Session:
         except ValueError as exc:
             raise ValueError(repository_hint(candidate, console=True)
                              or "Não foi possível abrir o repositório Git indicado.") from exc
-        subdir = candidate.relative_to(root).as_posix()
+        subdir = directory_scope(root, candidate)
         target = scope if scope is not None else (self.scope if candidate == self.repo else subdir)
         if scope is None and target == ".":
             target = subdir
@@ -772,7 +772,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         except ValueError:
             pass  # Commands that work outside Git remain available.
     if root is not None and repo is None and scope is None:
-        state.scope = state.repo.resolve().relative_to(root).as_posix()
+        state.scope = directory_scope(root, state.repo.resolve())
     if (repo is not None and scope is None and case_id is None and command
             and command[0] == "/caso-retomar" and command[1]):
         case_id = _argument(command[1])

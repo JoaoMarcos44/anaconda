@@ -13,6 +13,7 @@ import unicodedata
 from uuid import uuid4
 
 from . import hypothesis, ledger_schema, policy, session_state, snapshot
+from .path_spelling import directory_scope
 from .inspection import OutsideAuthorizedDirectory, check_report_paths
 from .integrity import BROKEN_EVIDENCE, LOCAL_METHODS
 from .ledger import _has_table, _missing, _store, load, recent_attempts
@@ -130,15 +131,10 @@ def _within(path, directory):
     return directory == "." or path == directory or path.startswith(directory + "/")
 
 
-def _relative(root, location):
-    relative = location.relative_to(root).as_posix()
-    return relative or "."
-
-
 def _access(state, location, root):
     if policy._repository(root) != state["repository"]:
         raise ValueError("repository differs from investigation")
-    directory = _relative(root, location)
+    directory = directory_scope(root, location)
     if not _within(state["authorized_directory"], directory):
         raise OutsideAuthorizedDirectory("investigation exceeds authorized repository directory")
     paths = [state["scope"], *state["targets"], *state["configs"],
@@ -239,7 +235,7 @@ def create(data_dir, repo, scope, *, authorized, hypothesis, contract, budgets=N
     hypothesis, contract = _text(hypothesis, "hypothesis", required=True), _text(contract, "contract", required=True)
     limits = _budgets(budgets)
     location, root, env, deadline = _location(repo)
-    directory = _relative(root, location)
+    directory = directory_scope(root, location)
     if not _within(scope, directory):
         raise ValueError("scope exceeds authorized repository directory")
     current_policy = policy.policy_for(data_dir, root)

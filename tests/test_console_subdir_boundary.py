@@ -161,7 +161,28 @@ def test_directory_checks_git_path_case_and_scanned_blob_map(tmp_path):
         code, output, error = run_cli("--repo", repo, "--scope", "src", "--authorized", "--analyze", "--ledger-dir", profile)
         assert code == 0, error
         report = json.loads(output)
-        assert run_cli("relatorio", report["audit_id"], "--repo", repo / "SRC", "--ledger-dir", profile)[0] == 0
+        alias = ["--repo", repo / "SRC", "--ledger-dir", profile]
+        for wrong in (wrong_scope, wrong_blob):
+            assert run_cli("relatorio", wrong["audit_id"], *alias)[0] != 0
+        assert run_cli("relatorio", report["audit_id"], *alias)[0] == 0
+
+
+def test_current_directory_uses_the_local_spelling_for_analysis_and_saved_reports(tmp_path):
+    repo, profile = tmp_path / "Loja Teste", tmp_path / "profile"
+    fixture_repository(repo, {"src/Módulo/a.py": "value = 1\n", "other/b.py": "value = 2\n"}, "fixture")
+    actual, alias = repo / "src/Módulo", repo / "SRC/módulo"
+    for directory in (actual, alias):
+        local = ["--repo", directory, "--ledger-dir", profile]
+        code, output, error = run_cli("--scope", ".", "--authorized", "--analyze", *local)
+        if not directory.is_dir():
+            assert code != 0
+            continue
+        assert code == 0, error
+        report = json.loads(output)
+        assert report["scope"] == "src/Módulo"
+        assert report["coverage"]["scanned"] == ["src/Módulo/a.py"]
+        assert run_cli("relatorio", report["audit_id"], *local)[0] == 0
+        assert run_cli("relatorio", report["audit_id"], "--repo", repo / "other", "--ledger-dir", profile)[0] != 0
 
 
 def test_console_refuses_to_link_records_to_an_outside_audit(tmp_path):

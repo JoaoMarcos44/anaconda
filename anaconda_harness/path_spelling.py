@@ -53,6 +53,25 @@ def _top(folder: Path) -> Path | None:
     return next((parent for parent in (folder, *folder.parents) if os.path.lexists(parent / ".git")), None)
 
 
+def directory_scope(root: Path, location: Path) -> str:
+    """Spell a resolved local directory as it is stored on disk, before comparing literal Git paths."""
+    relative = location.relative_to(root)
+    if sys.platform == "win32" and relative.parts:
+        # Path.resolve() can preserve the case supplied to --repo even after resolving links.
+        import ctypes
+        from ctypes import wintypes
+        long_path = ctypes.WinDLL("kernel32", use_last_error=True).GetLongPathNameW
+        long_path.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+        long_path.restype = wintypes.DWORD
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = long_path(str(location), buffer, len(buffer))
+        if 0 < length < len(buffer) and buffer.value != str(location):
+            stored = Path(buffer.value)
+            if stored == location and stored.samefile(location):
+                relative = stored.relative_to(root)
+    return relative.as_posix()
+
+
 def typed_scope(repo: Path, text: str) -> str:
     """The folder or file that a command names, from the root of the repository.
 
@@ -61,7 +80,7 @@ def typed_scope(repo: Path, text: str) -> str:
     scope = snapshot._scope(from_root(text, repo).replace("\\", "/"))
     try:
         root = snapshot.repository_root(repo)
-        inside = Path(repo).resolve().relative_to(root).as_posix()
+        inside = directory_scope(root, Path(repo).resolve())
         if scope == ".":
             return inside
         if snapshot.head_kind(root, scope) is not None:
