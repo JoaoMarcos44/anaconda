@@ -299,3 +299,36 @@ def test_questions_about_credentials_work_when_typed_or_pasted(line, paste):
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
         pipe.send_text(("\x1b[200~" + line + "\x1b[201~" if paste else line) + "\r")
         assert ui.read("repo", ".", "model") == line
+
+
+@pytest.mark.parametrize("key", ["\x12", "\x13"])  # Ctrl+R and Ctrl+S
+@pytest.mark.parametrize("paste", [True, False])
+def test_history_search_cannot_retain_or_echo_a_credential(key, paste):
+    marker = uuid4().hex
+    text = "senha=" + marker
+    screen = io.StringIO()
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe,
+                                   output=Vt100_Output(screen, lambda: Size(rows=23, columns=100)))
+        ui._session.history.append_string("/help")
+        pipe.send_text(key + ("\x1b[200~" + text + "\x1b[201~" if paste else text) + "\r\r")
+        with pytest.raises(prompt_privacy.SensitivePrompt):
+            ui.read("repo", ".", "model")
+        assert ui._session.history.get_strings() == ["/help"]
+        assert not ui._session.search_buffer.text
+        assert not ui._session.search_buffer.history.get_strings()
+        assert not ui._session.default_buffer.text
+        assert not ui._session.app.clipboard.get_data().text
+        pipe.send_text("\x1b[A\r")
+        assert ui.read("repo", ".", "model") == "/help"
+    assert marker[:8] not in screen.getvalue()
+
+
+def test_ordinary_command_search_still_finds_the_previous_command():
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe,
+                                   output=Vt100_Output(io.StringIO(), lambda: Size(rows=23, columns=90)))
+        ui._session.history.append_string("/help")
+        ui._session.history.append_string("/status")
+        pipe.send_text("\x12help\r\r")
+        assert ui.read("repo", ".", "model") == "/help"

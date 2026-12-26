@@ -20,6 +20,7 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
+from prompt_toolkit.search import stop_search
 from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.utils import get_cwidth
 
@@ -464,7 +465,16 @@ class _ConsoleUI:
         self._session.app.layout.current_window.dont_extend_height = to_filter(True)
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
         self._session.default_buffer.on_text_changed += self._protect_input
+        self._session.search_buffer.on_text_changed += self._protect_search
         self._session.app.before_render += self._update_snake
+
+    def _protect_search(self, buffer) -> None:
+        # Search has its own unmasked input and history. Leave it before rendering
+        # or accepting a query, and handle further keystrokes in the masked editor.
+        if prompt_privacy.sensitive_entry(buffer.text):
+            query = buffer.document
+            stop_search()
+            self._session.default_buffer.document = query
 
     def _protect_input(self, buffer) -> None:
         # Paste and cut can both precede the first render. A cut writes to the clipboard
@@ -852,12 +862,11 @@ class _ConsoleUI:
 
 def _drop_typed_ahead(source) -> None:
     """Discard keys pending in either the editor or the terminal before changing input modes."""
+    if source is not None:
+        from prompt_toolkit.input.typeahead import clear_typeahead
+        clear_typeahead(source)
     if not interactive_terminal():
         return
-    from prompt_toolkit.input.typeahead import clear_typeahead
-
-    if source is not None:
-        clear_typeahead(source)
     try:
         if os.name == "nt":
             import msvcrt
