@@ -113,7 +113,7 @@ When changing selection, compare the final prompt at several budgets. Include a 
 | Ask for the patch of a finding, and show which patches a finding has | `finding_request.py`, `finding_patches.py` |
 | Put a function of the answer in a file that is not Python, as in `aplique isso` | `apply_answer.py` |
 | Choose the files of `corrija esse erro: …` | `error_request.py` |
-| Choose the files of a request | `development_targets.py`, `implementation.py` |
+| Choose the files of a request, and the part that goes of a large one | `development_targets.py`, `patch_sources.py` |
 | Decide what the new tests have to prove | `patch_kind.py` |
 | Write the prompt and read the reply | `patch_prompt.py` |
 | Validate a diff before it reaches Git | `patching.py` |
