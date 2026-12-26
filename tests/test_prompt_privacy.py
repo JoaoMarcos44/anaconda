@@ -96,6 +96,24 @@ def test_empty_placeholders_and_questions_about_structured_fields_are_safe(text)
     "onde a senha é validada{}", "onde a senha é validada-{}", "como o token é: {}",
     "como a chave é apagada? token={}", "Como a senha é lida? Minha senha é {}",
     "if the token is stored.{}", "Como a senha é usada? {}@example.org",
+    "senha temporária {}", "credencial de acesso: {}", "minha credencial de acesso é {}", "CNPJ nº:{}",
+    "CPF número: {}", "ENV SECRET {}", "telefone residencial: {}", "token pessoal: {}",
+    "PIN de acesso: {}", "meu nome é {}", "my name is {}", "chave pessoal: {}",
+    "nome_da_mãe={}", "data de nascimento: {}", "código_de_autenticação={}", "matrícula: {}",
+    "Como o código de autenticação é gerado? token={}", "How is the authentication code generated {}?",
+    "minha senha é {}!", "my password is generated {}", "Meu token pessoal é {}", "CPF n° {}",
+    "minha senha  é {}", "meu token in-{}", "my token expires.{}", "minha senha de.{}",
+    "minha chave {}", "minha credencial {}", "my passphrase {}", "minha senha temporária é {}",
+    "senha provisória: {}", "Senha temporária: {}", "senha para o banco: {}", "password for db: {}",
+    "my password for the database is {}", "chave de segurança: {}", "segredo da API: {}",
+    "Código de autenticação: {}", "codigo MFA {}", "authentication code is {}", "secret code: {}",
+    "auth code is {}", "token de autenticação: {}", "token de sessão: {}", "token do GitHub: {}",
+    "token de atualização é {}", "MFA_CODE={}", "codigo_de_autenticacao: {}", "authHeader: {}",
+    "Authorization Basic {}", "curl -uuser:{}", "curl -u :{}", "redis-cli -a {}", "redis-cli -h host -a '{}'",
+    "npm config set //registry.npmjs.org/:_authToken {}", "npm config set _auth {}",
+    "Nome completo: {}", "full name: {}", "nome da mãe: {}", "data_de_nascimento: {}", "minha CNH é {}",
+    "fone: {}", "whatsapp: {}", "telefone para contato: {}", "endereço residencial: {}",
+    "minha matrícula é {}", "título de eleitor: {}", "meu documento: {}", "CNPJ nº {}", "CPF n.º {}",
     "minha senha {}", "my password {}", "API_KEY {}", "2fa={}", "https://{}@example.invalid/",
 ])
 def test_unknown_values_are_never_in_diagnostics(pattern, marker):
@@ -105,6 +123,8 @@ def test_unknown_values_are_never_in_diagnostics(pattern, marker):
 
 
 @pytest.mark.parametrize("text", [
+    "AB.C4D.99X/Y01Z-35", "a1.abc.xyz/0123-45", "agência: 0012", "NIT: 000.00000.00-0",
+    "password 184522", "senha 9602", "access token StringDeTeste2026", "auth token FakeDemo2026Token",
     "OTP 135790", "código de acesso 135790", "2FA 135790", "2FA code is 135790", "meu pin é 1234",
     "MFA 135790", "verificação: 123456", "telefone +1 (123) 456-7890", "(123) 456-7890",
     "minha senha é validada", "meu token é válido", "a senha é validada-123", "my password is stored",
@@ -142,6 +162,8 @@ def test_long_pastes_are_fully_checked_without_retrying_every_possible_url_start
     "Como configurar password=<redacted>?", "O que quer dizer CPF?", "/private", "/privado",
     "/read src/shop.py:9223372036854775808", "0.0018749999999999997", "/search callers:soma@a.py", "senha e token são iguais?", "Authorization: Bearer <redacted>",
     "How can I use Bearer tokens?", "minha senha é <redacted>?",
+    "Compare secret codes in the documentation.", "NIT: use uma variável local.", "email: str", "username: str",
+    "token de sessão: <redacted>", "curl -uUser:<redacted>", "npm config set registry https://example.invalid",
     "Quais comandos ficam no histórico?", "/privacy --from-line=777", "Como atualizar de 1.4.0 para 1.5.0?",
 ])
 def test_talking_about_sensitive_data_is_still_allowed(text):

@@ -32,47 +32,70 @@ _EXTRA = frozenset({
     "cpf", "cnpj", "rg", "ssn", "passport", "passaporte", "telefone", "phone", "celular", "cartao", "cardnumber",
     "creditcard", "endereco", "address", "pix", "iban", "birthdate", "dob", "nascimento", "mfa", "cep",
     "recoverycode", "backupcode", "onetimecode", "securitycode", "verificationcode", "chavepix", "accountnumber",
+    "authcode", "authheader", "authenticationcode", "mfacode", "2facode", "secretcode", "codigodeautenticacao",
+    "cnh", "fone", "cel", "whatsapp", "datadenascimento", "nomecompleto", "nomedamae", "titulodeeleitor",
+    "tokenpessoal", "chavepessoal", "credencialdeacesso", "pindeacesso", "telefoneresidencial",
+    "matricula", "enderecoresidencial", "senhatemporaria", "senhaprovisoria", "chavedeseguranca", "tokendesessao",
 })
 _ACCOUNT = (
-    r"api[ -]key|key api|private key|access (?:key|token)|(?:auth|refresh) token|secret key|client secret|"
-    r"chave (?:de |da )?(?:api|acesso|pix|privada|secreta)|segredo do cliente|session id"
+    r"(?:pin|credencial) de acesso|api[ -]key|key api|private key|access (?:key|token)|(?:auth|refresh) token|secret key|client secret|"
+    r"chave (?:de |da )?(?:api|acesso|pix|privada|secreta|seguran[cç]a)|segredo (?:do cliente|da api)|session id"
 )
 _PERSONAL = (
     r"data de nascimento|date of birth|credit card|cart[aã]o de cr[eé]dito|n[uú]mero (?:do cart[aã]o|da conta)|"
-    r"cpf|cnpj|ssn|rg|passaporte|passport|cep|pix|iban|telefone(?: celular)?|celular|phone(?: number)?|"
-    r"endere[cç]o|address|cart[aã]o|(?:card|account) number"
+    r"nome (?:completo|da m[ãa]e)|full name|matr[ií]cula|t[ií]tulo de eleitor|meu documento|meu nome|my name|"
+    r"cpf|cnpj|cnh|ssn|rg|passaporte|passport|cep|pix|iban|telefone(?: celular| para contato| residencial)?|"
+    r"celular|cel|fone|whatsapp|phone(?: number)?|endere[cç]o(?: residencial)?|address|cart[aã]o|(?:card|account) number"
 )
 _CODE = (
-    r"(?:c[oó]digo|token) de (?:acesso|verifica[cç][aã]o|confirma[cç][aã]o|seguran[cç]a|recupera[cç][aã]o)|"
-    r"(?:c[oó]digo|code) 2fa|(?:2fa|mfa|recovery|backup|security|verification) code|"
+    r"(?:c[oó]digo|token) de (?:acesso|verifica[cç][aã]o|autentica[cç][aã]o|confirma[cç][aã]o|seguran[cç]a|recupera[cç][aã]o)|"
+    r"(?:c[oó]digo|code) (?:2fa|mfa)|(?:2fa|mfa|auth|authentication|secret|recovery|backup|security|verification) code|"
     r"one[ -]time (?:code|password|passcode)"
 )
+_ADJECTIVES = ("temporária", "temporaria", "temporário", "temporario",
+               "provisória", "provisoria", "provisório", "provisorio", "pessoal")
+_ADJECTIVE = "(?:" + "|".join(_ADJECTIVES) + ")"
+_QUALIFIED = rf"(?:senha|token|chave|credencial) {_ADJECTIVE}"
 _PHRASE = re.compile(
-    rf"\b(?:{_ACCOUNT}|{_PERSONAL}|{_CODE}|"
-    r"senha(?: (?:d[oa]|de) [\w-]{1,32})?|password|passwd|passphrase|secret|segredo|token|"
+    rf"\b(?:{_ACCOUNT}|{_PERSONAL}|{_CODE}|{_QUALIFIED}|"
+    r"(?:senha|token) (?:d[oea]|para(?: [ao])?) [\w-]{1,32}|"
+    r"password for (?:the )?[\w-]{1,32}|senha|password|passwd|passphrase|secret|segredo|token|"
     r"pin|otp|totp|cvv|cvc|chave|credencia(?:l|is)|credentials?|verifica[cç][aã]o)"
     r"(?:(?P<verb>\s+(?:é|is)\b)\s*(?P<operator>[:=]\s*)?|" + _ASSIGN + r")", re.I)
 _QUESTION = re.compile(r"\b(?:como|onde|quando|por que|se|how|where|when|why|if|whether|which) (?:a |o |the )?$", re.I)
 _ARTICLE = re.compile(r"\b(?:a|o|the) $", re.I)
-_HOW = re.compile(r"\b(?:how|como)(?: [\w-]+){0,5} $", re.I)
-_ADVERB = re.compile(r"(?:com seguran[cç]a|safely|securely|manager (?:works?|stores?|helps?))\??\s*$", re.I)
+_HOW = re.compile(r"\b(?:(?:how|como)(?: [\w-]+){0,5}|is (?:an?|the)) $", re.I)
+_ADVERB = re.compile(r"(?:com seguran[cç]a|safely|securely|correctly|manager (?:works?|stores?|helps?))\??\s*$", re.I)
 _PREDICATE = re.compile(
     r"(?:(?:validad|verificad|apagad|armazenad|salv|gravad|definid|lid|usad|protegid|gerad|exigid|"
     r"obrigat[oó]ri|inv[aá]lid|v[aá]lid)[oa]|(?:not )?(?:stored|saved|read|used|checked|verified|validated|"
-    r"deleted|required|encrypted|invalid|valid))(?=$|\s|[.?!,](?:\s|$))", re.I)
+    r"generated|expired|deleted|required|encrypted|invalid|valid))(?=$|\s|[.?!,](?:\s|$))", re.I)
+_CONNECTORS = ("é", "is", "do", "da", "de", "no", "na", "em", "para", "for", "from", "in",
+               "está", "foi", "was", "has", "expires", "expirou")
 _DISCLOSURE = re.compile(
-    rf"\b(?:(?:minha|meu|my)\s+(?:senha|password|token|secret|segredo|{_ACCOUNT}|{_PERSONAL})\s+(?:e\s+)?"
-    rf"|(?:{_CODE}|senha d[oea] [\w-]{{1,32}}|api[_-]key|access[_-]token|client[_-]secret|db[_-]password|x[_-]api[_-]key)\s+"
+    rf"\b(?:(?:minha|meu|my)\s+(?:{_QUALIFIED}|senha|password|passphrase|token|secret|segredo|chave|credencial|"
+    rf"{_ACCOUNT}|{_PERSONAL})\s++(?:e\s++)?"
+    rf"|(?:{_CODE}|{_QUALIFIED}|senha d[oea] [\w-]{{1,32}}|api[_-]key|access[_-]token|client[_-]secret|"
+    r"db[_-]password|x[_-]api[_-]key)\s++"
     r"|(?:2fa|mfa|otp|totp|pin|cvv|cvc|cpf|cnpj|ssn|cep)\s+(?=\d))"
-    r"(?!é\b|:|is\b|=|(?:do|da|de|for|from|in|está|foi|was|has|expires|expirou)\b)", re.I)
-_USER_LOGIN = re.compile(r"""(?<!\S)(?:-u|--(?:proxy-)?user)(?:\s+|=)["']?[^:/\s]+:""")
+    r"(?!:|=|(?:" + "|".join(_CONNECTORS) + r")(?=\s|$|[.?!,](?:\s|$))|" + _ADJECTIVE + r"(?=\s|$))", re.I)
+_USER_LOGIN = re.compile(r"""(?<!\S)(?:-u(?:\s+|=)?|--(?:proxy-)?user(?:\s+|=))["']?[^:/\s]*:""")
+_COMMAND = re.compile(
+    r"\b(?:redis-cli(?:\.exe)?(?:[ \t]+\S{1,256}){0,12}[ \t]+-a|"
+    r"env\s+(?:secret|password|token|api[_-]key)|npm\s+config\s+set\s+(?:\S{1,256}:)?_auth(?:token)?|"
+    r"authorization\s+(?:basic|token))\s+", re.I)
+# A field without a separator can be ordinary prose. Look for an explicit number or a value with mixed characters.
+_NUMBERED = re.compile(r"\b(?:cpf|cnpj|cnh|rg|passaporte)\s+n(?:\.?°|\.?o\.|[uú]mero)(?:\s*[:=]\s*|\s+)", re.I)
+_NUMERIC = re.compile(r"\b(?:ag[eê]ncia|nit|pis|pasep)" + _ASSIGN + r"(?=\d)", re.I)
+_BARE_VALUE = re.compile(
+    r"\b(?:senha|password|(?:auth|access|refresh) token|basic)\s+(?=\d{4}|(?=\S{12})\S{0,63}\d)", re.I)
 _BEARER = re.compile(r"\bbearer\s+(?!tokens?\b(?:[?.!](?:\s|$)|$))", re.I)
 _EMAIL = re.compile(
     r"(?<![\w.+-])[\w.!#$%&'*+=?^_\x60{|}~-]{1,64}@(?P<domain>[\w-]{1,63}(?:\.[\w-]{1,63}){0,10}\.[a-z]{2,63})\b", re.I)
 _SELECTOR = re.compile(r"\b(?:defs|callers|calls|imports):[\w.$:#?!*-]{0,128}$", re.I)
 _URL_LOGIN = re.compile(r"://[^/\s?#@]+@")
 _NUMBERS = re.compile(
-    r"(?<!\w)(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}|\d{3}-\d{2}-\d{4}|"
+    r"(?<!\w)(?:\d{3}\.\d{3}\.\d{3}-\d{2}|[a-zA-Z\d]{2}\.[a-zA-Z\d]{3}\.[a-zA-Z\d]{3}/[a-zA-Z\d]{4}-\d{2}|\d{3}-\d{2}-\d{4}|"
     r"\d{11}|(?!([0-9])\1{12})(?:\d[ -]?){12,18}\d|\+?\d{1,3}[ .-]?\(\d{2,3}\)[ .-]?\d{3,5}[ .-]?\d{4}|"
     r"\(\d{2,3}\)\s?\d{3,5}[ .-]?\d{4}|(?:\+55[ .-]?)?\d{2} \d{4,5}-\d{4}|\d{3}-\d{3}-\d{4})(?!\w)")
 _LOCATION = re.compile(r"\.([a-zA-Z0-9]{1,16}):$")
@@ -88,6 +111,7 @@ _FIELD = re.compile(r"""\b(?:name|key|id|type)\s*=\s*["']?([\w.-]{1,128})""", re
 _VALUE = re.compile(r"""\bvalue\s*=\s*(?:"\s*[^"\s]|'\s*[^'\s]|[^\s/>"'])""", re.I)
 _CONTENT = re.compile(r"\s*(?:<!\[CDATA\[)?[^<\s][^<]*")
 _TABLE = re.compile(r"\|([\w$ \t.-]{1,128})(?=\|([^|\r\n]*))")
+_VALUES = (_BEARER, _USER_LOGIN, _COMMAND, _NUMBERED, _NUMERIC, _BARE_VALUE)
 _HIDDEN = re.compile(r"""["'\x60]?(?:(?:bearer|basic|token)\s+)?<redacted>["'\x60]?(?=[,.;!?\)\]}]*(?:\s|$))""", re.I)
 
 
@@ -124,7 +148,7 @@ def unfinished_entry(text: str) -> bool:
             value = row[2].strip()
             if row.end(2) == len(text) and value and MASK.startswith(value.lower()):
                 return True
-    for rule in (_PHRASE, _DISCLOSURE, _BEARER, _LABEL, _USER_LOGIN):
+    for rule in (_PHRASE, _DISCLOSURE, _LABEL, *_VALUES):
         for match in rule.finditer(text, start):
             if len(text) - match.end() > 24:
                 continue
@@ -135,20 +159,28 @@ def unfinished_entry(text: str) -> bool:
                 return True
             if rule is _PHRASE and _topic(text, match, typing=True):
                 return True
-            if rule is _DISCLOSURE and (_how_to(text, match) or "expires".startswith(part)):
-                return True
+            if rule is _DISCLOSURE:
+                if _how_to(text, match) or any(word.startswith(part) for word in _CONNECTORS + _ADJECTIVES):
+                    return True
     return False
+
+
+def _field_name(name: str) -> bool:
+    # Normalize accents only in labels. Values and code continue to be checked with their original spelling.
+    if not name.isascii():
+        name = "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
+    return privacy.credential_name(name, extra=_EXTRA)
 
 
 def _contains_value(text: str) -> bool:
     if "|" in text:
         for row in _TABLE.finditer(text):
             label = "".join(row[1].split())
-            if privacy.credential_name(label, extra=_EXTRA) and _literal(row[2].strip(), 0):
+            if _field_name(label) and _literal(row[2].strip(), 0):
                 return True
     for match in _LABEL.finditer(text):
         name = match["name"] or match["flag"]
-        if privacy.credential_name(name, extra=_EXTRA) and _literal(text, match.end()):
+        if _field_name(name) and _literal(text, match.end()):
             return True
     for match in _PHRASE.finditer(text):
         if _topic(text, match) and _PREDICATE.match(text, match.end()):
@@ -156,11 +188,13 @@ def _contains_value(text: str) -> bool:
         if _literal(text, match.end()):
             return True
     for match in _DISCLOSURE.finditer(text):
-        if _how_to(text, match) and _ADVERB.match(text, match.end()):
-            continue
+        if _how_to(text, match):
+            predicate = _PREDICATE.match(text, match.end())
+            if _ADVERB.match(text, match.end()) or predicate and text[predicate.end():] == "?":
+                continue
         if _literal(text, match.end()):
             return True
-    for rule in (_BEARER, _USER_LOGIN):
+    for rule in _VALUES:
         if any(_literal(text, match.end()) for match in rule.finditer(text)):
             return True
     return False
@@ -196,6 +230,9 @@ def _personal_number(text: str) -> bool:
 
 def _normalized(text: str) -> str:
     if not text.isascii():
+        # Preserve the ordinal in "CPF nº". NFKC alone turns it into the preposition in "CPF no cadastro".
+        if "º" in text:
+            text = re.sub(r"\b([nN]\.?)º", r"\1°", text)
         text = _FORMAT.sub("", unicodedata.normalize("NFKC", text))
     return _EMPHASIS.sub(r"\2", text) if "*" in text else text
 
@@ -203,8 +240,8 @@ def _normalized(text: str) -> str:
 def _marked_up_value(text: str) -> bool:
     for element in _ELEMENT.finditer(text):
         tag, name, attributes = element.groups()
-        if not (privacy.credential_name(name, extra=_EXTRA)
-                or any(privacy.credential_name(field[1], extra=_EXTRA) for field in _FIELD.finditer(attributes))):
+        if not (_field_name(name)
+                or any(_field_name(field[1]) for field in _FIELD.finditer(attributes))):
             continue
         if _VALUE.search(attributes):
             return True
@@ -234,7 +271,7 @@ def sensitive_literal(text: str) -> bool:
         if start == len(text) or not (text[start].isdecimal() or text[start] in "\"'\x60"):
             continue
         name = match["name"] or match["flag"]
-        if privacy.credential_name(name, extra=_EXTRA) and _literal(text, start):
+        if _field_name(name) and _literal(text, start):
             return True
     return False
 
