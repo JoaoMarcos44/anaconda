@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -105,6 +106,30 @@ def test_version_matches_parser_without_distribution_or_with_long_version(entry,
         assert actual.stdout.replace(b"\r\n", b"\n") == b"anaconda (checkout\nlocal)\n"
 
 
+@pytest.mark.parametrize("complete", [False, True], ids=["interrupted", "intact"])
+def test_version_and_diagnostics_survive_interrupted_metadata(tmp_path, monkeypatch, capsys, complete):
+    from anaconda_harness import launcher
+
+    info = tmp_path / "anaconda_research_harness-1.2.3+local.dist-info"
+    info.mkdir()
+    # Interrupt a UTF-8 README in METADATA after the version header has been written.
+    data = "Metadata-Version: 2.4\nName: anaconda-research-harness\nVersion: 1.2.3+local\n\nCafé".encode()
+    (info / "METADATA").write_bytes(data if complete else data[:-1])
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setattr(sys, "argv", ["anaconda", "--version"])
+    assert launcher.main() == 0
+    out, err = capsys.readouterr()
+    assert out == ("anaconda 1.2.3+local\n" if complete else "anaconda (checkout local)\n")
+    assert not err
+
+    monkeypatch.setattr(sys, "argv", ["anaconda", "--doctor"])
+    assert launcher.main() == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["package"]["version"] == ("1.2.3+local" if complete else None)
+    assert not err
+
+
 def test_programmatic_cli_keeps_cache_and_json_hooks(monkeypatch, capsys):
     from anaconda_harness import cli, repository_actions
 
@@ -154,3 +179,18 @@ else:
     assert result.stdout.strip() == (b"" if failure else b"updated")
     assert result.stderr.strip() == (b"ANACONDA: offline" if failure else b"")
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("header", [b"Version:", b"Version: ", b"Version:\t\n"])
+def test_doctor_treats_an_empty_version_header_as_unavailable(tmp_path, monkeypatch, capsys, header):
+    from anaconda_harness import launcher
+
+    info = tmp_path / "anaconda_research_harness-1.2.3.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_bytes(b"Metadata-Version: 2.4\nName: anaconda-research-harness\n" + header)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["anaconda", "--doctor"])
+    assert launcher.main() == 0
+    out, err = capsys.readouterr()
+    assert not err
+    assert json.loads(out)["package"]["version"] is None
