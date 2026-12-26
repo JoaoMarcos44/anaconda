@@ -342,6 +342,36 @@ def test_two_versions_require_a_block_number_before_either_can_be_written(tmp_pa
     assert "n * 3" in (tmp_path / "repo/web/preco.ts").read_text()
 
 
+@pytest.mark.parametrize("existing", [True, False])
+def test_two_classes_may_receive_their_own_method_with_the_same_name(tmp_path, existing):
+    original = "  total() { return 0; }\n" if existing else ""
+    text = "".join(f"class {owner} {{\n{original}}}\n" for owner in ("A", "B"))
+    answer = "".join(f"```ts\nclass {owner} {{\n  total() {{ return {number}; }}\n}}\n```\n"
+                     for number, owner in enumerate(("A", "B"), 1))
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"shop.ts": text}, "owners")
+    session = terminal.Session(repo=repo, data_dir=tmp_path / "profile", last_answer=answer)
+    proposed = apply_answer.plan(session, path="shop.ts")
+    assert not proposed.refused and len(proposed.changes) == 2
+    apply_answer.write(session, repo, proposed)
+    assert (repo / "shop.ts").read_text() == (
+        "class A {\n  total() { return 1; }\n}\nclass B {\n  total() { return 2; }\n}\n")
+    assert apply_answer.undo(session) and (repo / "shop.ts").read_text() == text
+
+
+def test_a_later_block_cannot_break_the_file_after_a_checked_insertion(tmp_path):
+    repo = tmp_path / "repo"
+    text = "export function original() { return 1; }\n"
+    fixture_repository(repo, {"shop.ts": text}, "many")
+    answer = (f"```ts\n{ADD}```\n"
+              "```ts\nexport function original() { return 2 + ; }\n```\n")
+    session = terminal.Session(repo=repo, data_dir=tmp_path / "profile", last_answer=answer)
+    proposed = apply_answer.plan(session, path="shop.ts")
+    assert proposed.refused[0][0] == 2 and "sintaxe" in proposed.refused[0][1]
+    assert proposed.files["shop.ts"][1] == text + "\n" + ADD
+    assert (repo / "shop.ts").read_text() == text
+
+
 def test_failing_undo_restores_all_changes_and_can_be_retried(tmp_path, monkeypatch):
     made = console(tmp_path, monkeypatch, answer=ANSWER + "\n" + ANSWER.replace("preco.ts", "taxa.ts"),
                    question="compare web/preco.ts e web/taxa.ts")

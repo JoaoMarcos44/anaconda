@@ -40,9 +40,13 @@ _CITED = re.compile(r"(?<![\w/\\.-])[\w@+.-]*(?:[/\\][\w@+.-]+)*\.[A-Za-z]\w{0,5
 
 class Change(NamedTuple):
     path: str
-    names: tuple[str, ...]  # the functions that change or are new
+    symbols: tuple[tuple[str, str], ...]  # owner and name at the actual destination
     left_out: tuple[str, ...]  # lines of the code that belong to no function
     inserted: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def names(self):
+        return tuple(dict.fromkeys(name for _, name in self.symbols))
 
     @property
     def inserts(self):
@@ -252,8 +256,6 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
         pairs.append((new, same[0] if same else None))
     if not allow_insert and not any(old for _, old in pairs):
         raise ValueError(f"Nenhuma função do código da resposta existe em {shown}.")
-    if len({(new.owner, new.name) for new in wanted}) != len(wanted):
-        raise ValueError("Há funções repetidas no código da resposta. Peça uma versão única de cada função.")
     for new, place in pairs:
         if new.shared:
             raise ValueError(f"Há mais código na última linha de {new.name}. Peça a função em linhas separadas.")
@@ -262,12 +264,13 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
     tabs = sum(row.startswith("\t") for row in rows) > sum(row.startswith("  ") for row in rows)
     edits: list[tuple[int, int, list[str]]] = []  # first line, line after the last, the new lines
     additions: dict[int, list[str]] = {}
-    inserted = []
+    inserted, symbols = [], []
     expected = Counter((old.owner, old.name) for old in here)
     last_old = next((old for _, old in pairs if old), None)
     for new, old in pairs:
         body = lines[new.first - 1:new.last]
         if old:
+            owner = old.owner
             edits.append((old.first, old.last + 1, _fitted(body, _indent(rows[old.first - 1]), tabs)))
             last_old = old
         else:
@@ -278,6 +281,9 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
             extra.extend(_fitted(body, indent, tabs))
             expected[owner, new.name] += 1
             inserted.append((owner, new.name))
+        symbols.append((owner, new.name))
+    if len(set(symbols)) != len(symbols):
+        raise ValueError("Há funções repetidas no código da resposta. Peça uma versão única de cada função.")
     edits.extend((at + 1, at + 1, lines) for at, lines in additions.items())
     changed = _splice(original, rows, edits)
     kept = Counter((item.owner, item.leaf) for item in question_focus.definitions(path, _lf(changed)))
@@ -287,7 +293,7 @@ def replaced(path: str, text: str, code: str, *, allow_insert: bool = False) -> 
     known = {row.strip() for row in rows}
     left_out = tuple(line.strip() for number, line in enumerate(lines, 1) if number not in inside and not _ONLY_MARKS.fullmatch(line) and not _COMMENT.match(line)
                      and line.strip() not in known and line.strip() != "<?php")
-    return changed, Change(path, tuple(dict.fromkeys(new.name for new, _ in pairs)), left_out, tuple(inserted))
+    return changed, Change(path, tuple(symbols), left_out, tuple(inserted))
 
 
 class _File(NamedTuple):
@@ -385,17 +391,19 @@ class Planned(NamedTuple):
     revision: tuple[Path, str]
 
 
-def _check_insertions(root, change, text):
-    suffix = PurePosixPath(change.path).suffix.casefold()
-    if change.inserted and (suffix in SCRIPT_SUFFIXES or suffix in {".go", ".rs", ".java"}):
+def _check_insertions(root, path, text, changes):
+    """Every later block must preserve the insertions already included in this file's preview."""
+    suffix = PurePosixPath(path).suffix.casefold()
+    inserted = tuple(symbol for item in changes for symbol in item.inserted)
+    if inserted and (suffix in SCRIPT_SUFFIXES or suffix in {".go", ".rs", ".java"}):
         from .typescript_context import insertion_status
-        status = insertion_status(root, suffix, _lf(text), change.inserted)
+        status = insertion_status(root, suffix, _lf(text), inserted)
         if status == "syntax":
             raise ValueError("O arquivo ficaria com um erro de sintaxe. Confira o código e peça a função inteira.")
         if status == "conflict":
             raise ValueError("Não foi possível confirmar um nome único para cada função nova. Confira os nomes e as importações.")
         if status != "ok":
-            raise ValueError(f"Não consegui verificar a inserção com o parser de {language_for(change.path)}. Use /copiar para conferir o código.")
+            raise ValueError(f"Não consegui verificar a inserção com o parser de {language_for(path)}. Use /copiar para conferir o código.")
 
 
 def plan(session, number: int | None = None, path: str = "") -> Planned | None:
@@ -422,12 +430,13 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
             changed, change = replaced(found[0], text, code, allow_insert=True)
             if changed == text:
                 continue
-            if any(previous.path == change.path and set(change.names).intersection(previous.names) for previous in planned.changes):
+            prior = [item for item in planned.changes if item.path == change.path]
+            if any(set(change.symbols).intersection(item.symbols) for item in prior):
                 conflicts.add(change.path)
                 raise ValueError(f"A resposta traz mais de uma versão da função. Escolha um bloco com aplique o código {at}.")
             if len(file.contents(changed)) > _MAX_FILE:
                 raise ValueError("O arquivo ficaria maior que 1 MiB. Nada foi gravado.")
-            _check_insertions(root, change, changed)
+            _check_insertions(root, change.path, changed, [*prior, change])
             if edited := _edited_since(session, root, file, change.names):
                 raise ValueError(f"{edited} mudou em {_path_label(found[0])} depois do commit que o modelo leu. Faça o commit e pergunte de novo.")
         except ValueError as reason:
