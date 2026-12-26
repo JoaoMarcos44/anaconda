@@ -20,9 +20,9 @@ def utf8_for_msys(*streams) -> None:
 
 
 def replace_what_the_encoding_lacks(stream) -> None:
-    """A file or a pipe with an old code page chosen by the person gets `\\u2713` instead of an error in the middle of the text."""
+    """Escape unrepresentable text in a file, a pipe or a terminal without changing its code page."""
     try:
-        if not stream.isatty() and hasattr(stream, "reconfigure"):
+        if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
     except (AttributeError, OSError, ValueError):
         pass
@@ -107,6 +107,7 @@ def _run() -> int:
         from .updater import update_package
 
         utf8_for_msys()
+        replace_what_the_encoding_lacks(sys.stdout)
         try:
             return update_package(*words[1:])
         except (ValueError, OSError, RuntimeError) as exc:

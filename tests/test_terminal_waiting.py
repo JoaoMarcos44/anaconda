@@ -65,6 +65,26 @@ def _session(body, steps, *, seconds=20):
         os.close(master)
 
 
+@pytest.mark.parametrize("encoding", ["ascii", "cp1252", "cp850"])
+def test_plain_tty_keeps_its_code_page_and_displays_unrepresentable_paths(tmp_path, encoding):
+    from anaconda_harness.experiment_data import fixture_repository
+    repo = tmp_path / "repo"
+    fixture_repository(repo, {"测试.py": "x = 1\n"}, "terminal")
+    output = _session(f"""
+        import os
+        from anaconda_harness import launcher
+        os.chdir({str(repo)!r})
+        os.environ["TERM"] = "dumb"
+        os.environ["PYTHONIOENCODING"] = {encoding!r}
+        sys.stdout.reconfigure(encoding={encoding!r}, errors="strict")
+        sys.argv = ["anaconda", "--console"]
+        status = launcher.main()
+        print("CLOSED", status, sys.stdout.encoding)
+    """, [("anaconda> ", "/index\r/exit\r")])
+    assert f"CLOSED 0 {encoding}" in output and "codec can't encode" not in output
+    assert r"\u6d4b\u8bd5.py" in output
+
+
 def test_keys_typed_while_waiting_stay_out_of_the_status_line_and_reach_the_next_prompt():
     output = _session("""
         before = echo()
