@@ -88,6 +88,33 @@ def _stamp(path: Path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def _restore_mode(path, stream, mode) -> None:
+    """Finish the permission change here. A later attempt sees the original bytes already."""
+    fd = stream.fileno()
+    info = os.fstat(fd)
+    if info.st_mode == mode:
+        return
+    written = _stamp(path)
+    if written is None or written[:2] != (info.st_dev, info.st_ino):
+        raise _Conflict
+    # Windows keeps the path locked against replacement while this handle is open.
+    target = fd if os.chmod in os.supports_fd else path
+    for attempt in range(_TRIES):
+        if _stamp(path) != written:
+            raise _Conflict
+        try:
+            chmod(target, mode)
+        except (KeyboardInterrupt, OSError):
+            pass  # Even an interrupted call may have already changed the mode.
+        current = _stamp(path)
+        if current is None or current[:4] != written[:4]:
+            raise _Conflict
+        if os.fstat(fd).st_mode == mode:
+            return
+        time.sleep(0.05 * (attempt + 1))
+    raise _Conflict
+
+
 def _write(path: Path, before: _File) -> None:
     if before.observed is not None:
         # Restore a deletion only if the path is still absent. For an edit, check
@@ -105,9 +132,7 @@ def _write(path: Path, before: _File) -> None:
                 if current is not None:
                     stream.truncate()
                 stream.flush()
-                if os.fstat(stream.fileno()).st_mode != before.mode:
-                    # Windows keeps the path locked against replacement while this handle is open.
-                    chmod(stream.fileno() if chmod in os.supports_fd else path, before.mode)
+                _restore_mode(path, stream, before.mode)
         except (FileExistsError, FileNotFoundError) as exc:
             raise _Conflict from exc
         return

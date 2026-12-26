@@ -123,3 +123,72 @@ def test_open_patch_is_restored_without_a_stale_suffix_or_changed_permissions(tm
     assert kept.put_back({target: _PATCHED * 8}) == []
     assert target.read_bytes() == original
     assert stat.S_IMODE(target.stat().st_mode) == mode
+
+@pytest.mark.parametrize("removed", [False, True])
+@pytest.mark.parametrize("failure", ["interrupt", "busy", "denied", "completed", "ignored", "edited"])
+def test_guarded_rollback_requires_the_original_permissions(tmp_path, monkeypatch, removed, failure):
+    import os
+    import stat
+
+    target = tmp_path / "mode.py"
+    target.write_bytes(_BEFORE)
+    writable = target.stat().st_mode
+    os.chmod(target, stat.S_IREAD)
+    original = target.stat().st_mode
+    assert original != writable
+    kept = kept_files.Kept(tmp_path, [target.name], [])
+    os.chmod(target, writable)
+    if removed:
+        target.unlink()
+    else:
+        target.write_bytes(_PATCHED)
+    attempts = []
+
+    def change(file, mode):
+        attempts.append(mode)
+        if failure == "denied":
+            raise PermissionError
+        if failure == "ignored":
+            return
+        if failure == "edited" and len(attempts) == 1:
+            target.write_bytes(_EDITED + b"changed")
+            raise OSError
+        if len(attempts) == 1:
+            if failure == "busy":
+                raise OSError
+            if failure == "completed":
+                os.chmod(file, mode)
+            raise KeyboardInterrupt
+        os.chmod(file, mode)
+
+    monkeypatch.setattr(kept_files, "chmod", change)
+    try:
+        failed = kept.put_back({target: None if removed else _PATCHED})
+        assert attempts and all(value == original for value in attempts)
+        assert target.read_bytes() == (_EDITED + b"changed" if failure == "edited" else _BEFORE)
+        if failure in ("denied", "ignored", "edited"):
+            assert failed == [target.name]
+            assert target.stat().st_mode != original
+        else:
+            assert failed == []
+            assert target.stat().st_mode == original
+    finally:
+        os.chmod(target, writable)
+
+
+def test_a_concurrent_permission_change_without_a_patch_does_not_belong_to_rollback(tmp_path):
+    import os
+    import stat
+
+    target = tmp_path / "untouched.py"
+    target.write_bytes(_BEFORE)
+    writable = target.stat().st_mode
+    kept = kept_files.Kept(tmp_path, [target.name], [])
+    try:
+        os.chmod(target, stat.S_IREAD)
+        changed = target.stat().st_mode
+        assert changed != writable
+        assert kept.put_back({target: _PATCHED}) == []
+        assert target.stat().st_mode == changed and target.read_bytes() == _BEFORE
+    finally:
+        os.chmod(target, writable)
