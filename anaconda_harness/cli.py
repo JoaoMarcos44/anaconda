@@ -21,7 +21,7 @@ from .integrity import verify_seal
 from .ledger import load, recent_attempts
 from .local_tools import _read_json, benchmark, benchmark_cases, doctor
 from .locking import patient
-from .privacy import display_path
+from .privacy import display_path, unaccented
 from .repository_actions import RepositoryRequest, verify as verify
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
 from .slicing import committed_slice
@@ -34,7 +34,7 @@ from .workflow import status, transition
 
 from .cli_arguments import (
     DEFAULT_MODEL as DEFAULT_MODEL, TYPO_CUTOFF as TYPO_CUTOFF, TYPO_MAX_WORDS as TYPO_MAX_WORDS,
-    _CommandTypo, _build_parser, _cli_alias, _command_help, _msys_name as _msys_name,
+    _CommandTypo, _build_parser, _cli_alias, _command_help, _msys_name,
     _reject_typo, _undo_msys_words,
 )
 
@@ -151,6 +151,60 @@ def _attended() -> bool:
         return False
 
 
+_PRIVATE_ALIAS = re.compile(r"(?:^|[=\\/]\s*)(?:private|privado)(?=[:=\s]|$)", re.I)
+_GIT_PATHS = {"repo", "scope", "config_path", "target", "allow_path", "deny_path"}
+
+
+def _private_argument(word: str) -> bool:
+    # A shell can quote the command and its argument as one word, including an MSYS path.
+    return bool(_PRIVATE_ALIAS.search(unaccented(word.strip().removeprefix("--"))))
+
+
+def _explicit_private(text: str) -> bool:
+    # In a question, bare "private" can be code. Preserve that distinction for both ask and --prompt.
+    text = unaccented(text.strip())
+    match = _PRIVATE_ALIAS.search(text)
+    if not match:
+        return False
+    tail = text[match.end():].lstrip()
+    return bool(tail and ((not match.start() and (text.startswith("/") or tail.startswith((":", "="))))
+                          or _msys_name(text[:match.end()])))
+
+
+def _argument_value(word: str) -> str:
+    # Keep a leading field name such as "password=" on standalone arguments.
+    if word.startswith("--") and "=" in word:
+        return word.partition("=")[2]
+    return word
+
+
+def _sensitive_rsi(argv: list[str]) -> bool:
+    # RSI uses an independent parser whose errors can include any of the original words.
+    if prompt_privacy.sensitive_entry(" ".join(argv)):
+        return True
+    for index, word in enumerate(argv):
+        if word.startswith("--") and _private_argument(word.partition("=")[0]):
+            return True
+        value = _argument_value(word)
+        if _explicit_private(value) or prompt_privacy.sensitive_entry(value):
+            return True
+        # Do not confuse --ledger-dir private or --target private with a private command.
+        if (0 < index < len(argv) - 1 and not argv[index - 1].startswith("--")
+                and command_name(_msys_name(word) or word) == "/privado"):
+            return True
+    return False
+
+
+def _sensitive_option(dest: str, value: str) -> bool:
+    if _explicit_private(value):
+        return True
+    # Git paths containing known provider tokens already have a redacted local preview.
+    if dest in _GIT_PATHS and display_path(value) != value:
+        return False
+    # "private" can start a code sample in prose, but a report ID cannot be a private command.
+    return prompt_privacy.sensitive(value, entry=dest not in {"prompt", "note", "search"})
+
+
 def _run(argv, *, ast_cache, on_json) -> int:
     if argv is None:  # Configure Windows and MSYS pipes only at a real CLI entry point.
         from .launcher import replace_what_the_encoding_lacks, utf8_for_msys
@@ -162,7 +216,7 @@ def _run(argv, *, ast_cache, on_json) -> int:
         return session()
 
     if argv[0] == "rsi":
-        if prompt_privacy.sensitive(" ".join(argv)):
+        if _sensitive_rsi(argv[1:]):
             _fail("ANACONDA: " + human_error(prompt_privacy.BLOCKED, console=False))
             return 1
         from .rsi import main_cli
@@ -172,17 +226,19 @@ def _run(argv, *, ast_cache, on_json) -> int:
     parser = _build_parser()
     # Argparse can quote a value without the label or the private command next to it.
     # Keep only the decision. A Git path flagged here still gets its normal local preview.
-    parser.hide_arguments = (any(command_name(_msys_name(word) or word) == "/privado" for word in argv)
-                             or prompt_privacy.sensitive(" ".join(argv)))
-    args = parser.parse_intermixed_args(argv)
+    hide = (prompt_privacy.sensitive(" ".join(argv))
+            or any(_private_argument(word) or prompt_privacy.sensitive_entry(_argument_value(word))
+                   for word in argv))
+    args, blocked = parser.parse_checked(argv, hide_arguments=hide, check_option=_sensitive_option)
+    # argparse treats an unknown --option with embedded spaces as a positional word.
+    if any(word.startswith("--") and _private_argument(word) for word in args.words or ()):
+        parser.error(prompt_privacy.BLOCKED)
     command = question = None
     try:
         # A Git scope has its own redacted local preview. It isn't operator prose.
-        if prompt_privacy.sensitive_entry(" ".join(args.words or ())):
+        if (blocked or (args.words and _explicit_private(args.words[0]))
+                or prompt_privacy.sensitive_entry(" ".join(args.words or ()))):
             raise prompt_privacy.SensitivePrompt()
-        for text in (args.prompt, args.note, args.search, args.model):
-            if text:
-                prompt_privacy.check(text)
         args.words = _cli_alias(_undo_msys_words(args.words))
         if args.format == "compact" and args.search is None:
             raise ValueError("O formato compact exige --search.")
@@ -214,6 +270,8 @@ def _run(argv, *, ast_cache, on_json) -> int:
         if args.prompt is not None and positional is not None:
             raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
         command = parse_command(positional) if positional is not None and not (" " in positional and asked_actions.in_shell(positional)) else None
+        if command and _explicit_private(command[1]):
+            raise prompt_privacy.SensitivePrompt()
         if positional is not None and request_intent(positional, command):
             command = ("_development", positional)
         if args.from_line is not None:

@@ -94,10 +94,36 @@ class Parser(argparse.ArgumentParser):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, add_help=False, **kwargs)
         self.hide_arguments = False
+        self._check_option = None
+        self._blocked_option = False
         self._sections: list[argparse._ArgumentGroup] = []  # display order
         self._positionals.title = TITLE_ARGUMENTS
         self._optionals.title = TITLE_OPTIONS
         self.add_argument("-h", "--help", action="help", help="show this help and exit")
+
+    def parse_checked(self, argv, *, hide_arguments, check_option):
+        """Make one decision for this invocation, including overwritten options."""
+        self.hide_arguments = hide_arguments
+        self._check_option = check_option
+        try:
+            args = self.parse_intermixed_args(argv)
+            return args, self._blocked_option
+        except SystemExit as exc:
+            # argparse may chain an ArgumentError and conversion error containing the raw value.
+            code = exc.code
+        finally:
+            # SystemExit during help or an invalid choice must not affect later calls.
+            self.hide_arguments = self._blocked_option = False
+            self._check_option = None
+        raise SystemExit(code)
+
+    def _get_value(self, action, arg_string):
+        # The namespace would keep only the final occurrence of a store action.
+        # Inspect the original spelling before Path or another converter changes it.
+        if (self._check_option is not None and action.option_strings and not self._blocked_option
+                and self._check_option(action.dest, arg_string)):
+            self.hide_arguments = self._blocked_option = True
+        return super()._get_value(action, arg_string)
 
     def section(self, title: str) -> argparse._ArgumentGroup:
         group = self.add_argument_group(title)
