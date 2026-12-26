@@ -14,7 +14,7 @@ from pathlib import Path
 from review_ledger.models import LedgerError
 
 from . import (
-    git_cache, motion, nearby, path_completion, providers, repository_actions, retry_line, source_offer, stray_input, terminal_chat,
+    git_cache, motion, moved_profile, nearby, path_completion, providers, repository_actions, retry_line, source_offer, stray_input, terminal_chat,
     terminal_dispatch, terminal_history, terminal_slice, theme,
 )
 from .commands import first_steps, parse_command
@@ -460,6 +460,8 @@ class Session:
         elif arg is not None:
             scope = typed_scope(self.repo, arg)
             if self.scope != "." and scope != self.scope and not scope.startswith(self.scope + "/"):
+                if head_kind(repository_root(self.repo), scope) is None:
+                    raise nearby.not_found(self, scope)
                 raise ValueError("O caminho está fora do escopo selecionado. Consulte /escopo.")
         if scope == "." and self.scope == ".":
             scope = self.repo.resolve().relative_to(repository_root(self.repo)).as_posix()
@@ -792,6 +794,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
     from .context_window import indicator
     with console_ui.active(console):  # confirmations read through the console (Ctrl+C cancels them)
         try:
+            if console:
+                moved_profile.offer(state.data_dir)
             while True:
                 meter = indicator(state)
                 focus = " | " + tr(f"Focus {state.skill}") if state.skill in SKILLS else ""

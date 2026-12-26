@@ -9,7 +9,7 @@ import re
 
 from review_ledger.storage import now
 
-from . import ledger_schema
+from . import ledger_schema, moved_profile
 from .ledger import _has_table, _missing, _store
 
 
@@ -125,7 +125,7 @@ def _require_finding(conn, finding_id: str, repository: Path | None = None) -> N
             identity = None
         if not isinstance(identity, list) or not identity:
             raise ValueError("Identidade de achado inválida no Ledger.")
-        if identity[0] != os.path.normcase(str(repository.resolve())):
+        if moved_profile.moves(conn).get(identity[0], identity[0]) != os.path.normcase(str(repository.resolve())):
             raise ValueError("O achado pertence a outro repositório.")
 
 
@@ -163,6 +163,7 @@ def _finding_candidates(data_dir: Path, prefix: str, repository: Path | None) ->
                 return []
             rows = conn.execute("SELECT finding_id, identity_json FROM anaconda_findings WHERE finding_id LIKE ? "
                                 "ORDER BY finding_id", (f"finding_{prefix}%",)).fetchall()
+            moved = moved_profile.moves(conn)
         finally:
             conn.rollback()
     found = []
@@ -171,7 +172,7 @@ def _finding_candidates(data_dir: Path, prefix: str, repository: Path | None) ->
             owner = json.loads(identity)[0]
         except (ValueError, TypeError, IndexError, KeyError, RecursionError):
             continue
-        if key is None or owner == key:
+        if key is None or isinstance(owner, str) and moved.get(owner, owner) == key:
             found.append(finding_id)
     return found
 

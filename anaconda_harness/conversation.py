@@ -32,8 +32,8 @@ from .chat_context import (
     _sized,
 )
 from .context_callers import (
-    _called, _crowd_note, _definition_alone, _files_naming, _homonyms, _inferred_target, _name_note, _oversized_note, _with_called, _with_companions,
-    _with_named_callers, _without_secrets,
+    _called, _chosen, _crowd_note, _definition_alone, _definitions, _files_naming, _homonyms, _inferred_target, _name_note, _named, _oversized_note, _with_called,
+    _with_companions, _with_named_callers, _without_secrets,
 )
 from .context_files import (
     _capture_limit, _cited_data_files, _cited_path, _cited_scope, _data_blocks, _imported_names as _imported_names, _is_data,
@@ -139,11 +139,11 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
                 functions = ()
                 qualified = mixed = False
                 question = ""
-            elif (qualified or scoped_java or not filenames or len(requested) != 1 or len(functions) != 1
+            elif (qualified or scoped_java or not filenames or len(requested) != 1
                   or not next(iter(requested)).casefold().endswith(".py")):
                 raise
             else:
-                # An unproven plain name in one cited Python file keeps the general whole-file answer.
+                # Unproven plain names in one cited Python file keep the general whole-file answer.
                 unresolved = error
     if scoped_java and functions and java_methods is None:
         raise ValueError("O JDK 17 ou superior é necessário para localizar os métodos Java existentes.")
@@ -171,7 +171,14 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
             if unresolved is not None:
                 return full.context, functions
     if unresolved is not None:
-        raise unresolved
+        # A method of a cited file that is larger than the budget: each class of the file that declares it answers.
+        declared = _definitions(files)
+        if (context := _homonyms_context(index, revision, budget, functions, question, lookup=lambda _, names: _chosen(declared, files, names))) is not None:
+            if absent := [name for name in functions if not _named(declared, name)]:
+                noted = _attach_citations(context, f"nome ausente do arquivo citado: {', '.join(absent[:3])}", "", ())
+                context = noted if noted.size_bytes <= budget else context
+            return context, ()
+        raise _UnresolvedName("Função ou método ausente nos arquivos citados. Confira o nome ou cite outro arquivo.")
     if len(files) == len(functions) == 1:
         if context := _named_in_file(revision, files, functions[0], budget, full):
             return context, functions

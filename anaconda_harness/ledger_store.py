@@ -52,6 +52,15 @@ def storage_failure(exc: sqlite3.OperationalError, path: Path) -> LedgerError:
 class _Store(Store):
     """The Ledger store; opening it in the default ``.anaconda/`` folder also keeps that folder out of Git."""
 
+    def _schema_version(self, conn):
+        try:
+            return super()._schema_version(conn)
+        except LedgerError as exc:
+            if exc.code != "profile_mismatch":
+                raise
+            raise LedgerError(exc.code, f"O histórico local em {self.data_dir} foi criado em outra pasta. Se você moveu, renomeou ou copiou o projeto, "
+                              "abra o console do anaconda nele e responda sim para continuar com esse histórico. Para começar outro, mova essa pasta para outro lugar.") from exc
+
     @contextmanager
     def connect(self):
         self._directory()  # The folder must exist before its .gitignore, and that before the database.
@@ -78,10 +87,14 @@ def patiently(action):
     return action()
 
 
+def profile_key(folder: str) -> str:
+    """The name of a history folder inside its own database."""
+    return hashlib.sha256(folder.encode()).hexdigest()
+
+
 def _store(data_dir: Path) -> Store:
     data_dir = Path(data_dir)
-    profile_key = hashlib.sha256(str(data_dir.resolve()).encode()).hexdigest()
-    return _Store(data_dir, profile_key)
+    return _Store(data_dir, profile_key(str(data_dir.resolve())))
 
 
 def _missing(store) -> bool:

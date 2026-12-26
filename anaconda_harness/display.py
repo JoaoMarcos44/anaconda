@@ -54,6 +54,8 @@ _REPO_STATE = {
     ("none", False): "Esta pasta não é um repositório Git. Use --repo CAMINHO ou rode git init.",
     ("empty", True): "O repositório ainda não tem commits. Rode git add . e git commit -m inicial.",
     ("empty", False): "O repositório ainda não tem commits. Rode git add . e git commit -m inicial.",
+    **{("partial", console): "Este clone é parcial e não tem todos os arquivos deste commit ou dos anteriores. Rode git fetch --refetch --no-filter e tente de novo." for console in (True, False)},
+    **{("bare", console): "Este é um repositório bare, só com o histórico. Clone-o em outra pasta com git clone e abra o ANACONDA lá." for console in (True, False)},
 }
 _HISTORY_HINT = {True: " Use /history.", False: " Use anaconda history --repo PATH to see the available IDs."}
 _FINDINGS_HINT = {True: " Use /achados para ver os IDs.",
@@ -195,12 +197,13 @@ class Cancelled(ValueError):
 
 
 def repository_hint(repo, *, console: bool) -> str | None:
-    """Why Git failed in ``repo`` when the folder says it (not Git, no commit yet); None otherwise."""
-    from .snapshot import repository_state  # lazy: snapshot is heavier than this module
-    return _REPO_STATE.get((repository_state(repo), console))
+    """Why Git failed in ``repo`` when the folder says it (not Git, no commit yet, not all the files); None otherwise."""
+    from .snapshot import incomplete_kind, repository_state  # lazy: snapshot is heavier than this module
+    state = repository_state(repo)
+    return _REPO_STATE.get((incomplete_kind(repo, state) or state, console))
 
 
-_FILE_ERROR = re.compile(r"""\[(?:Errno|WinError) (\d+)\] ([^:]+): (?:'|")(.+)(?:'|")""")
+_FILE_ERROR = re.compile(r"""\[(?:Errno|WinError) (\d+)\] ([^:]+)(?:: (?:'|")(.+)(?:'|"))?""")
 _FILE_ERRORS = {errno.ENOENT: "File not found", errno.EACCES: "Permission denied", errno.EISDIR: "This is a folder, not a file",
                 errno.ENOTDIR: "A part of this path is not a folder", errno.ENOSPC: "The disk is full", errno.EROFS: "The disk is read-only"}
 _WINDOWS_ERRORS = {2: "File not found", 3: "File not found", 5: "Permission denied", 19: "The disk is read-only", 32: "Another program is using this file",
@@ -246,7 +249,7 @@ def source_error(text: str, *, console: bool, repo=None, conversation: bool = Fa
         limit = MAX_TREE_ENTRIES if text.endswith("entry limit") else f"{MAX_TREE_BYTES // (1024 * 1024)} MB de nomes"
         return _TOO_MANY.format(limit=limit, scope="/escopo" if console else "--scope")
     if (match := _FILE_ERROR.fullmatch(text)) and (known := (_WINDOWS_ERRORS if text.startswith("[Win") else _FILE_ERRORS).get(int(match[1]))):
-        return f"{known}: {match[3]}"
+        return f"{known}: {match[3]}" if match[3] else f"{known}."
     text = _SCOPE_HINT[console] if text in _SCOPE_ERRORS else _GIT_ERRORS.get(text, text)
     text = _provider_error(text, console=console, context=context)
     if not console and text == "Unknown command. Use /help to see commands.":

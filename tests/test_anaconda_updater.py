@@ -391,16 +391,10 @@ print(json.dumps({"editable": json.loads(x.read_text("direct_url.json")).get("di
         self.pip_install(python, f"git+{self.remote.as_uri()}@{self.first}")
         target = self.advance()
         partial_code = textwrap.dedent('''\
-            import subprocess
             from anaconda_harness import updater
             from anaconda_harness.cli import main
-            original_run = updater._run
             updater._install = lambda *args, **kwargs: None
-            def partial_run(command, **kwargs):
-                if kwargs.get("description") == "instalar a revisão oficial no Python atual":
-                    return subprocess.CompletedProcess(command, 0, "", "")
-                return original_run(command, **kwargs)
-            updater._run = partial_run
+            updater._apart = lambda *args, **kwargs: None  # the second attempt of pip changes nothing either
             raise SystemExit(main())
         ''')
         partial = self.python(python, "-c", partial_code, cwd=self.audited, check=False)

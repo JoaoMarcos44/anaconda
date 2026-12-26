@@ -138,9 +138,18 @@ class AnacondaTests(unittest.TestCase):
         self.git_fixture()
         nested = self.repo / "nested"
         nested.mkdir()
+        command = ["--repo", str(nested), "--scope", ".", "--plan", "--authorized", "--ledger-dir", str(self.data)]
         with patch.object(providers.codex, "review", side_effect=AssertionError):
-            code, _, error = self.run_cli(["--repo", str(nested), "--scope", ".", "--plan",
-                                          "--authorized", "--ledger-dir", str(self.data)])
+            code, _, error = self.run_cli(command)
+            self.assertNotEqual(code, 0)  # the folder has nothing in the commit
+            self.assertIn("escopo", error)
+            (nested / "b.py").write_text("b = 1\n", encoding="utf-8")
+            for step in (["add", "."], ["-c", "user.name=F", "-c", "user.email=f@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", "commit", "-qm", "b"]):
+                subprocess.run(["git", "-C", str(self.repo), *step], check=True)
+            code, result, error = self.run_cli(command)
+            self.assertEqual(code, 0, error)
+            self.assertEqual(json.loads(result)["selected"], ["nested/b.py"])  # "." is the folder of --repo, never its parent
+            code, _, error = self.run_cli(["--repo", str(nested), "--scope", "a.py", *command[4:]])
         self.assertNotEqual(code, 0)
         self.assertIn("--repo", error)
 

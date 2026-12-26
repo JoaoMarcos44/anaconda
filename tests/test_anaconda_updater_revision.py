@@ -56,6 +56,10 @@ def editable(tmp_path, monkeypatch, common):
     monkeypatch.setattr(updater, "_verify_editable", Mock())
     monkeypatch.setattr(updater, "_import_official_commit", Mock())
 
+    def merge(command, *, cwd, whole, **_):
+        assert command[0] == "git" and command[-5:] == ["merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", OFFICIAL] and cwd == checkout and whole
+    monkeypatch.setattr(updater, "_apart", merge)
+
     def git(git_executable, cwd, env, *args, allow_failure=False):
         if args == ("rev-parse", "--show-toplevel"):
             return SimpleNamespace(stdout=str(checkout), returncode=0)
@@ -68,8 +72,6 @@ def editable(tmp_path, monkeypatch, common):
         if args == ("merge-base", "--is-ancestor", OFFICIAL, config.head):
             return SimpleNamespace(stdout="", returncode=0 if config.ahead else 1)
         if args == ("merge-base", "--is-ancestor", config.head, OFFICIAL):
-            return SimpleNamespace(stdout="", returncode=0)
-        if args == ("merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", OFFICIAL):
             return SimpleNamespace(stdout="", returncode=0)
         raise AssertionError(f"Comando Git inesperado: {args!r}")
 

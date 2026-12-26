@@ -714,7 +714,6 @@ def test_a_larger_budget_keeps_the_same_unique_body_when_module_dependencies_are
 @pytest.mark.parametrize("definition", [
     "def other(): return 1",
     "def charge(): return 1\ndef charge(): return 2",
-    "class Store:\n    def charge(self): return 1",
     "def charge():\n    return 1\ncharge = other",
     "def charge(): return 1\nfrom later import *",
 ])

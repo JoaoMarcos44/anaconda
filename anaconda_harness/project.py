@@ -1,10 +1,13 @@
 """Plan and create a small, independent local Python project."""
 
+from contextlib import suppress
 from dataclasses import dataclass, replace
+import errno
 import keyword
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -12,6 +15,8 @@ from .snapshot import _environment, _git_executable
 
 
 _NAME = re.compile(r"[a-z_][a-z0-9_]{0,47}\Z", re.ASCII)
+_OF_GIT = {"HEAD", "config", "description", "index", "COMMIT_EDITMSG", "branches", "hooks", "info", "logs", "objects", "refs"}
+_ROOM = 256 * 1024  # a new repository needs less than this
 _RESERVED = {
     "test", "tests", "anaconda_harness", "__pycache__", "__main__",
     # The generated package is on sys.path when running python -m pytest.
@@ -59,6 +64,21 @@ def initial_source(name: str) -> str:
     return f'def run(args: list[str]) -> str:\n    return "Project {name} is ready!"\n'
 
 
+def _is(path: Path, identity: os.stat_result | None) -> bool:
+    """Whether the path is still the folder that was created here."""
+    try:
+        return identity is not None and os.path.samestat(path.lstat(), identity)
+    except OSError:
+        return False
+
+
+def _writable_first(function, path, _error) -> None:
+    """Git marks its objects as read-only, and Windows does not remove such a file."""
+    with suppress(OSError):
+        os.chmod(path, 0o700)
+        function(path)
+
+
 def create(parent: Path, name: str) -> ProjectPlan:
     """Create a fresh project and commit only its template in a new Git repository."""
     planned = plan(parent, name)
@@ -79,6 +99,8 @@ def create(parent: Path, name: str) -> ProjectPlan:
         except subprocess.TimeoutExpired:
             raise ValueError("Git timed out after 30 seconds.") from None
         except (OSError, subprocess.SubprocessError):
+            if shutil.disk_usage(planned.root).free < _ROOM:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(planned.root)) from None
             raise ValueError("Git could not initialize the project.") from None
         return result.stdout.decode("utf-8").strip()
 
@@ -115,14 +137,15 @@ def create(parent: Path, name: str) -> ProjectPlan:
         git("-c", "commit.gpgsign=false", "commit", "-qm", "Initial project")
         return replace(planned, commit=git("rev-parse", "HEAD"))
     except BaseException:
-        # Only remove empty directories still matching those created here.
-        for path, identity in ((git_dir, git_identity), (planned.root, root_identity)):
-            if identity is None:
-                continue
-            try:
-                current = path.lstat()
-                if (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
-                    path.rmdir()
-            except OSError:
-                pass
+        # A project left halfway would refuse the next attempt with the same name.
+        if _is(planned.root, root_identity):
+            if _is(git_dir, git_identity) and all(entry.name.removesuffix(".lock") in _OF_GIT for entry in git_dir.iterdir()):
+                shutil.rmtree(git_dir, onexc=_writable_first)
+            for relative, source in zip(planned.files, sources, strict=True):
+                with suppress(OSError):
+                    if source.encode("utf-8").startswith((planned.root / relative).read_bytes()):  # anything else is of another program
+                        (planned.root / relative).unlink()
+            for folder in (planned.root / name, planned.root / "tests", planned.root):
+                with suppress(OSError):
+                    folder.rmdir()
         raise

@@ -36,4 +36,4 @@ def test_a_full_disk_is_not_a_closed_pipe(tmp_path):
     env = {**os.environ, "ANACONDA_HOME": str(tmp_path / "perfil"), "ANACONDA_LANG": "source"}
     with open("/dev/full", "w") as full:
         done = subprocess.run([*_RUN, "--rules"], stdout=full, stderr=subprocess.PIPE, text=True, cwd=tmp_path, env=env, timeout=60)
-    assert done.returncode != 141 and "No space left" in done.stderr
+    assert done.returncode != 141 and "The disk is full." in done.stderr

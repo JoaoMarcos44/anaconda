@@ -1,6 +1,7 @@
 ﻿"""Update the installed ANACONDA package from its fixed official repository."""
 from __future__ import annotations
 
+import contextlib
 import gc
 import importlib
 from importlib import metadata
@@ -8,11 +9,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import site
 import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 import tomllib
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -29,6 +33,18 @@ OFFICIAL_REPOSITORY = "https://github.com/JoaoMarcos44/anaconda.git"
 DISTRIBUTION = "anaconda-research-harness"
 # `stable` moves after the manual test matrix passes. Until it exists, every update follows main.
 CHANNELS = {"stable": ("stable", "main"), "main": ("main",)}
+
+
+_PIP_SECONDS, _EXCHANGE_SECONDS = 600, 120
+_GIT_OPTIONS = ("--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false")
+_REASONS = (
+    (r"index\.lock", "Outro Git usa a pasta da instalação, ou foi interrompido nela. Se nenhum estiver aberto, apague o arquivo .git/index.lock e tente de novo."),
+    (r"no space left|winerror 112\b|errno 28\b|not enough space", "O disco está cheio. Libere espaço e tente de novo."),
+    (r"winerror (?:5|32|33)\b|access is denied|acesso negado|used by another process|errno 13\b|permission denied",
+     "Os arquivos da instalação estão em uso ou protegidos. Feche as outras janelas do ANACONDA e tente de novo."),
+    (r"could not resolve|couldn't connect|failed to connect|could not connect|connection (?:timed out|reset|refused|was)|newconnectionerror|max retries exceeded|network is unreachable|unable to access",
+     "Não foi possível chegar à internet ou ao GitHub. Confira a conexão e tente de novo."),
+)
 
 
 class UpdateError(ValueError):
@@ -81,14 +97,80 @@ def _run(command: list[str], *, cwd: Path, env: dict[str, str], description: str
     except OSError:
         raise UpdateError(f"Não foi possível {description}.") from None
     if result.returncode and not allow_failure:
-        raise UpdateError(f"Falha ao {description} (código {result.returncode}).", result.returncode)
+        raise UpdateError(f"Falha ao {description} (código {result.returncode}).{_why(result.stderr or '')}", result.returncode)
     return result
+
+
+def _why(output: str) -> str:
+    """The next step for a failure that is not of ANACONDA, from what pip or Git wrote. The text itself is not shown."""
+    for pattern, step in _REASONS:
+        if re.search(pattern, output, re.IGNORECASE):
+            return " " + step
+    return ""
+
+
+def _stop(process: subprocess.Popen) -> None:
+    """End pip and the programs that it started."""
+    if os.name == "nt":
+        taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run([str(taskkill), "/PID", str(process.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    else:
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        process.kill()
+    process.wait()
+
+
+def _set_aside() -> set[str]:
+    """The folders that pip renamed with a ``~``. While it exchanges the files, the old ones have this name."""
+    found = set()
+    for folder in _site_paths():
+        with contextlib.suppress(OSError):
+            found.update(os.path.join(folder, name) for name in os.listdir(folder) if name.startswith("~"))
+    return found
+
+
+def _apart(command: list[str], *, scratch: Path, env: dict[str, str], description: str, cwd: Path | None = None, whole: bool = False) -> None:
+    """Run a program that changes the installation out of the reach of Ctrl+C and of a window that closes.
+
+    pip does not undo its work when Ctrl+C stops it while it exchanges the files, and the command would be gone. So a Ctrl+C
+    before this step ends pip, and during it the update goes on to the end. With ``whole``, the program is that step.
+    """
+    before, told, deadline = _set_aside(), False, time.monotonic() + _PIP_SECONDS
+    alone: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+    log = scratch / "pip.log"
+    with log.open("wb") as output:
+        try:
+            process = subprocess.Popen(command, cwd=cwd or scratch, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, **alone)
+        except OSError:
+            raise UpdateError(f"Não foi possível {description}.") from None
+        while process.poll() is None:
+            try:
+                time.sleep(0.1)  # Ctrl+C reaches a sleep on Windows, and not a wait for another program
+                if time.monotonic() < deadline:
+                    continue
+                error: BaseException = UpdateError(f"Tempo esgotado ao {description}.")
+            except KeyboardInterrupt as stopped:
+                error = stopped
+            if not told and (whole or _set_aside() - before):
+                say("Trocando os arquivos da instalação. Espere alguns segundos.", flush=True)
+                told, deadline = True, time.monotonic() + _EXCHANGE_SECONDS
+            elif not told or time.monotonic() >= deadline:
+                _stop(process)
+                raise error
+    if process.returncode:
+        with log.open("rb") as output:
+            output.seek(max(0, log.stat().st_size - 65536))
+            reason = _why(output.read().decode("utf-8", "replace"))
+        raise UpdateError(f"Falha ao {description} (código {process.returncode}).{reason}", process.returncode)
 
 
 def _git(git: str, cwd: Path, env: dict[str, str], *args: str,
          allow_failure: bool = False) -> subprocess.CompletedProcess[str]:
-    return _run([git, "--no-pager", "-c", "core.hooksPath=/dev/null",
-                 "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", *args],
+    return _run([git, *_GIT_OPTIONS, *args],
                 cwd=cwd, env=env, description="consultar ou atualizar o Git oficial",
                 allow_failure=allow_failure)
 
@@ -103,12 +185,25 @@ def _site_paths() -> list[str]:
     return search
 
 
+def _abandoned(dist: metadata.Distribution) -> bool:
+    """Whether pip set these metadata aside and stopped before the end."""
+    return Path(getattr(dist, "_path", None) or "x").name.startswith("~")
+
+
 def _distribution() -> metadata.Distribution:
-    for dist in metadata.distributions(path=_site_paths()):
-        name = dist.metadata.get("Name", "")
-        if re.sub(r"[-_.]+", "-", name).casefold() == DISTRIBUTION:
-            return dist
-    raise UpdateError("A distribuição ANACONDA não está instalada neste interpretador Python.")
+    """The installed package. The metadata that an interrupted pip set aside still tell where it came from, so they can repair it."""
+    found = [dist for dist in metadata.distributions(path=_site_paths())
+             if re.sub(r"[-_.]+", "-", dist.metadata.get("Name") or "").casefold() == DISTRIBUTION]
+    if not found:
+        raise UpdateError("A distribuição ANACONDA não está instalada neste interpretador Python.")
+    return min(found, key=_abandoned)  # the first one, unless pip set it aside
+
+
+def _remove_abandoned() -> None:
+    """After a good update, remove what an earlier interrupted one left. pip warns about these folders at each use."""
+    for path in _set_aside():
+        if re.fullmatch(r"~[-~.=%0-9]*n?a?c?onda_(?:harness|research_harness-[\w.]+\.dist-info)", os.path.basename(path)):
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _direct_url(dist: metadata.Distribution) -> dict:
@@ -211,7 +306,7 @@ except ModuleNotFoundError:
 
 def _ready(dist: metadata.Distribution, scratch: Path, env: dict[str, str]) -> bool:
     """A matching revision can still have missing or incompatible runtime dependencies."""
-    if not _scripts_present(dist):
+    if _abandoned(dist) or not _scripts_present(dist):
         return False
     requirements = getattr(dist, "requires", None)
     if not requirements:
@@ -316,7 +411,7 @@ def _install(source: str, scratch: Path, env: dict[str, str], *, editable: bool)
         command.append("--editable")
     command.append(source)
     _release_windows_launcher()
-    _run(command, cwd=scratch, env=env, description="instalar a atualização no Python atual", timeout=600)
+    _apart(command, scratch=scratch, env=env, description="instalar a atualização no Python atual")
 
 
 def _verify_editable(checkout: Path, project: dict, scratch: Path, env: dict[str, str]) -> None:
@@ -387,7 +482,8 @@ def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
     if ancestor.returncode:
         raise UpdateError("Não foi possível verificar a continuidade da branch main.", ancestor.returncode)
     project = _checkout_project(git, checkout, env, commit)
-    _git(git, checkout, env, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", commit)
+    _apart([git, *_GIT_OPTIONS, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", commit], scratch=scratch, env=env, cwd=checkout,
+           description="consultar ou atualizar o Git oficial", whole=True)
     try:
         _install(str(checkout), scratch, env, editable=True)
         _verify_editable(checkout, project, scratch, env)
@@ -408,11 +504,13 @@ def update_package(channel: str = "stable") -> int:
     env = _environment()
     git = _git_executable()
     # On Windows an antivirus can still read the files. The update is what matters, not the copy that it leaves.
-    with tempfile.TemporaryDirectory(prefix="anaconda-update-", ignore_cleanup_errors=True) as temporary:
+    with tempfile.TemporaryDirectory(prefix=f"anaconda-update-p{os.getpid()}-", ignore_cleanup_errors=True) as temporary:
         scratch = Path(temporary)
         commit = _upstream(git, scratch, env, channel)
         if checkout is not None:
-            return _update_editable(dist, checkout, commit, git, scratch, env)
+            done = _update_editable(dist, checkout, commit, git, scratch, env)
+            _remove_abandoned()
+            return done
         if _same_commit(direct, commit) and _ready(dist, scratch, env):
             say("ANACONDA já está atualizado na revisão oficial.")
             _print_revision(commit)
@@ -422,13 +520,14 @@ def update_package(channel: str = "stable") -> int:
         if not _same_commit(_direct_url(installed), commit) or not _ready(installed, scratch, env):
             # pip may keep an installed release with the same version at an older commit.
             _release_windows_launcher()
-            _run([sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+            _apart([sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
                   "--no-input", "--no-cache-dir", "install", "--force-reinstall", "--no-deps",
-                  f"git+{OFFICIAL_REPOSITORY}@{commit}"], cwd=scratch, env=env,
-                 description="instalar a revisão oficial no Python atual", timeout=600)
+                    f"git+{OFFICIAL_REPOSITORY}@{commit}"], scratch=scratch, env=env,
+                 description="instalar a revisão oficial no Python atual")
         installed = _distribution()
         if not _same_commit(_direct_url(installed), commit) or not _ready(installed, scratch, env):
             raise UpdateError("A instalação está incompleta. Confira a revisão, as dependências e os comandos.")
+        _remove_abandoned()
         say("ANACONDA atualizado a partir da revisão oficial.")
         _print_revision(commit)
         return 0
