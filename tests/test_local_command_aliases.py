@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from anaconda_harness import cli, console_history, terminal
+from anaconda_harness.commands import COMMAND_EXAMPLES
 from anaconda_harness.conversation import Conversation, Prompt
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.ledger import load
@@ -165,3 +166,48 @@ def test_discussion_and_explicit_questions_are_unchanged(monkeypatch):
     state.execute("/ask anaconda budget preview What does this do?")
     state.execute("/perguntar index --language=.py")
     assert messages == [*questions, "anaconda budget preview What does this do?", "index --language=.py"]
+
+
+@pytest.mark.parametrize("line", [
+    *(shell for _, shell in COMMAND_EXAMPLES.values()),
+    'anaconda --repo "loja antiga" budget preview Where does total come from?',
+    "ANACONDA --scope=src orçamento tokens Quando fecha?",
+    "anaconda-audit --console --provider codex orcamento prever Qual é o total?",
+    "anaconda --repo . --scope src plan --from-line=11",
+    "anaconda --scope src --privacy --da-linha 42",
+    "anaconda-audit --repo=. audit --from-line=81",
+    "anaconda --plan --repo=.",
+    "anaconda-audit --privacy --scope lib",
+    'anaconda.exe --scope "src V2" budget preview Why?',
+    "ANACONDA-AUDIT.EXE --scope src --plan",
+    "anaconda search --language=.py ready?",
+    "anaconda.exe plan --from-line 13",
+    "anaconda budget --repo . preview What is next?",
+])
+def test_pasting_a_shell_example_never_sends_it_or_executes_against_the_current_repo(line, tmp_path, monkeypatch):
+    state = terminal.Session(repo=tmp_path, scope="keep", data_dir=tmp_path / "profile")
+    action = Mock(side_effect=AssertionError("Unexpected local action"))
+    monkeypatch.setattr(state, "execute_command", action)
+    with pytest.raises(ValueError, match=r"shell.*Nothing was sent\.") as error:
+        state.execute(line)
+    assert line not in str(error.value)
+    action.assert_not_called()
+    assert state.scope == "keep" and state.repo == tmp_path
+    assert not state.chat.history and not state.transcript and not state.data_dir.exists()
+    assert console_history.history_line(line) is None
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("anaconda plan faz sentido aqui?", "anaconda plan faz sentido aqui?"),
+    ("anaconda help accepts more than one language?", "anaconda help accepts more than one language?"),
+    ("O que faz anaconda --scope src?", "O que faz anaconda --scope src?"),
+    ("/ask anaconda --repo . --plan", "anaconda --repo . --plan"),
+    ("/perguntar anaconda.exe --scope src budget preview Como?", "anaconda.exe --scope src budget preview Como?"),
+])
+def test_explicit_shell_discussion_still_reaches_chat_once(line, expected, monkeypatch):
+    state = terminal.Session()
+    ask = Mock()
+    monkeypatch.setattr(state, "ask", ask)
+    state.execute(line)
+    ask.assert_called_once()
+    assert ask.call_args.args == (expected,)

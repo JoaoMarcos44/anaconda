@@ -472,23 +472,6 @@ def _reads_as_sentence(word: str, value: str) -> bool:
     return not COMMANDS[command_name(word)][0] or not _ONE_ARGUMENT.fullmatch(value)
 
 
-_LOCAL_INSPECTIONS = frozenset({"/analisar", "/indexar", "/buscar", "/ler", "/fatiar", "/arquitetura"})
-_PREVIEW_ACTIONS = frozenset({"prever", "preview", "tokens"})
-
-
-def _local_shell_command(value: str) -> bool:
-    """A pasted shell command can refer to another repository or scope."""
-    verb, *args = value.split(maxsplit=1)
-    name = command_name(verb)
-    if name == "/orcamento":
-        return bool(args and args[0].split(maxsplit=1)[0].casefold() in _PREVIEW_ACTIONS)
-    if verb.startswith("--"):
-        # The options of the repository can precede the action.
-        return any(word.partition("=")[0] in {"--analyze", "--forense", "--forensic", "--index", "--search"}
-                   or command_name(word) in _LOCAL_INSPECTIONS for word in value.split())
-    return name in _LOCAL_INSPECTIONS and not value.endswith("?")
-
-
 def explicit_command(word: str) -> str:
     """Keep a suggested or recalled verb local when the user adds an argument."""
     if not word.startswith(("/", "-")) and (_bare(word) in _PORTUGUESE_ALIASES or english_alias(word)
@@ -569,6 +552,23 @@ def _review_range(name: str, value: str) -> bool:
             and bool(re.search(r"(?<!\S)--(?:from-line|da-linha)(?=[=\s]|$)", value)))
 
 
+def _budget_preview(name: str, value: str) -> bool:
+    return bool(name == "/orcamento" and value and value.split(maxsplit=1)[0].casefold() in {"prever", "preview", "tokens"})
+
+
+def _check_shell_command(value: str) -> None:
+    """A pasted invocation may specify another repository. Keep it out of chat and the active scope."""
+    verb, *args = value.split(maxsplit=1)
+    name = command_name(verb.removeprefix("--"))
+    if args and _review_range(name, args[0]):
+        raise ValueError("Run this review command in your shell. Nothing was sent.")
+    # Options can precede the action. A question mark can belong to a search or a budget preview.
+    question = (value.endswith("?") and not re.search(r"(?<!\S)--\w", value)
+                and not (args and _budget_preview(name, args[0])))
+    if verb.startswith("--") or (name in COMMANDS and not question):
+        raise ValueError("Use your shell for this local command. Nothing was sent.")
+
+
 def parse_command(line: str) -> tuple[str, str] | None:
     """Reserve command syntax locally. Free text can still be sent with /perguntar."""
     parts = line.strip().split(maxsplit=1)
@@ -581,10 +581,12 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return name, value
     if name == "/analisar" and value and _ONE_ARGUMENT.fullmatch(value) and language_for(value.strip("\"'")):
         return name, value
-    if name == "/orcamento" and value and value.split(maxsplit=1)[0].casefold() in _PREVIEW_ACTIONS:
+    if _budget_preview(name, value):
         return name, _english_arguments("/budget", value)
-    if name in {"/anaconda", "/anaconda-audit"} and value and _local_shell_command(value):
-        raise ValueError("Use your shell for this local command. Nothing was sent.")
+    if name.removesuffix(".exe") in {"/anaconda", "/anaconda-audit"} and value:
+        if name == "/anaconda" and value.casefold().split() in (["update"], ["update", "main"]):
+            return "/update", " ".join(value.casefold().split()[1:])
+        _check_shell_command(value)
     if key == "/help":
         if language() == "pt":  # /ajuda english still opens the English list
             return "/ajuda", value
@@ -613,14 +615,6 @@ def parse_command(line: str) -> tuple[str, str] | None:
             return None  # "histórico de vendas" and "testar a função soma" are questions.
     if _review_range(name, value):
         return name, value
-    if name == "/anaconda" and value:
-        verb, *args = value.split(maxsplit=1)
-        if args and _review_range(command_name(verb.removeprefix("--")), args[0]):
-            # The shell hint can specify a different file. Never apply it to the active scope.
-            raise ValueError("Run this review command in your shell. Nothing was sent.")
-        if value.casefold().split() in (["update"], ["update", "main"]):
-            # A pasted shell command is local. Questions about the command stay questions.
-            return "/update", " ".join(value.casefold().split()[1:])
     if _bare(parts[0]) == "/modelos" and value and value.split(maxsplit=1)[0].isalpha():
         return None  # "modelos disponíveis" stays a question. An explicit /modelos stays local.
     if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:
