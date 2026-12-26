@@ -97,6 +97,49 @@ def test_declining_sends_and_writes_nothing_even_with_an_approved_chat(tmp_path,
     confirm.assert_called_once()
 
 
+@pytest.mark.parametrize("label", [
+    "/prívado ", "/prívate ", "/pri\u0301vado ", "Prívado ", "prívaTe ",
+    "ｐｒｉｖａｄｏ ", "priv\u200bado ", "／ＰＲＩＶＡＴＥ ", "privado= ", "/private= ",
+    "privado: ", "/private: ", "privado\t", "private%20",
+])
+def test_private_arguments_never_reach_normal_chat_retry_or_arrow_history(label, tmp_path, fake_terminal, capsys):
+    from anaconda_harness.console_history import CommandHistory
+
+    hidden, send, confirm = fake_terminal
+    marker = uuid4().hex
+    line = label + marker
+    state = terminal.Session(data_dir=tmp_path)
+    state.ask = Mock()
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        state.execute(line)
+    history = CommandHistory()
+    history.append_string(line)
+    assert not history.bring_back(line) and not history.get_strings() and not state.failed_line
+    state.ask.assert_not_called()
+    send.assert_not_called()
+    confirm.assert_not_called()
+    hidden.assert_not_called()
+    captured = capsys.readouterr()
+    assert marker not in captured.out + captured.err
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("tag", ["prívado", "priva\u0301te", "ｐｒｉｖａｄｏ", "pri\u200bvate"])
+def test_nonstandard_private_tags_cannot_be_sent_literally(tag):
+    with pytest.raises(prompt_privacy.SensitivePrompt):
+        prompt_privacy.without_private(f"Confira [{tag}]{uuid4().hex}[/{tag}].")
+
+
+def test_private_keywords_and_file_paths_survive_outside_a_private_command():
+    source = "private static int tamanho() { return 4; }"
+    assert not prompt_privacy.sensitive(source)
+    assert prompt_privacy.reply(source) == {"answer": source}
+    assert not prompt_privacy.sensitive_entry("private/store.py contains cache code")
+    assert not prompt_privacy.sensitive_entry("/read privado/caso.py")
+    assert not prompt_privacy.sensitive_entry("Como trocar o acesso privado?")
+    assert not prompt_privacy.sensitive_entry("/privado   ")
+
+
 def test_never_accept_a_question_after_the_command(tmp_path, fake_terminal, capsys):
     hidden, send, confirm = fake_terminal
     marker = uuid4().hex

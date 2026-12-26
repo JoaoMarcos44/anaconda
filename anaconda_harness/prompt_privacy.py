@@ -103,8 +103,7 @@ _NUMBERS = re.compile(
 _LOCATION = re.compile(r"\.([a-zA-Z0-9]{1,16}):$")
 _FORMAT = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 _PRIVATE = re.compile(r"\[\s*(?:/\s*)?(?:privado|private)\b", re.I)
-_PRIVATE_ARGS = re.compile(r"^\s*/(?:private|privado)(?:\s+|=)\S", re.I)
-_BARE_PRIVATE_ARGS = re.compile(r"^\s*(?:private|privado)(?:\s+|=)\S", re.I)
+_COMMAND_ARGS = re.compile(r"^\s*(?P<slash>/?)(?P<name>[^\s/:=]++)(?:\s++|[:=]\s*+)\S")
 # Only unwrap emphasis around words and operators. Never strip punctuation out of a value like "a*b".
 _EMPHASIS = re.compile(r"(?<![\w*])(\*{1,3})([\w$][\w$ .-]{0,95}|[:=])\1(?!\*)")
 # Inspect pasted markup locally without parsing a document or resolving entities.
@@ -167,11 +166,20 @@ def unfinished_entry(text: str) -> bool:
     return False
 
 
+def _unaccented(name: str) -> str:
+    if name.isascii():
+        return name
+    return "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
+
+
 def _field_name(name: str) -> bool:
-    # Normalize accents only in labels. Values and code continue to be checked with their original spelling.
-    if not name.isascii():
-        name = "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
-    return privacy.credential_name(name, extra=_EXTRA)
+    return privacy.credential_name(_unaccented(name), extra=_EXTRA)
+
+
+def _private_arguments(text: str, entry: bool) -> bool:
+    # The console accepts accented commands. A bare "private" in code is a keyword.
+    match = _COMMAND_ARGS.match(text)
+    return bool(match and (entry or match["slash"]) and _unaccented(match["name"]).casefold() in {"private", "privado"})
 
 
 def _contains_value(text: str) -> bool:
@@ -294,7 +302,8 @@ def _marked_up_value(text: str) -> bool:
 
 
 def _identifiable(text: str) -> bool:
-    return bool(_PRIVATE.search(text) or privacy.credential_format(text)
+    # Only exact tags may omit a span. A near match must stop the turn instead.
+    return bool("[" in text and _PRIVATE.search(_unaccented(text)) or privacy.credential_format(text)
                 or "@" in text and _contact(text) or _personal_number(text)
                 or "<" in text and _marked_up_value(text))
 
@@ -317,19 +326,19 @@ def _has_literal(text: str) -> bool:
     return False
 
 
-def sensitive(text: str) -> bool:
+def sensitive(text: str, *, entry: bool = False) -> bool:
     """Check one message, before processing, retaining, or forwarding it. Never cache inputs."""
     if not text:
         return False
     if privacy.privacy_flags({"message": text}):
         return True
-    return any(_PRIVATE_ARGS.match(form) or _identifiable(form) or _contains_value(form)
+    return any(_private_arguments(form, entry) or _identifiable(form) or _contains_value(form)
                for form in _inspection_forms(text))
 
 
 def sensitive_entry(text: str) -> bool:
     """A private command with an argument must not fall back to an ordinary chat or a retry."""
-    return bool(_BARE_PRIVATE_ARGS.match(text)) or sensitive(text)
+    return sensitive(text, entry=True)
 
 
 def read_line(prompt: str) -> str:
