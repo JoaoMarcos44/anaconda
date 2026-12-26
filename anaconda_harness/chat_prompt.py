@@ -10,6 +10,7 @@ from .chat_context import ChatSettings, SourceContext
 from .display import activity
 from .ledger import conversation_receipt
 from .provenance import require_identity
+from .review import _CheckedPrompt
 
 
 def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
@@ -104,6 +105,8 @@ class Prompt:
     def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
         prompt_privacy.check(self.system)
         prompt_privacy.check_messages(self.messages)
+        if self.sources:
+            chat_context._refuse_secrets({"contexto.txt": self.sources.text})
         wire = self._render(chat_context._json(msg) for msg in self.messages)
         if wire != self.text:
             raise prompt_privacy.SensitivePrompt()
@@ -118,7 +121,7 @@ class Prompt:
             level = f" · {settings.effort}" if settings.effort else ""
             from .motion import HINT
             activity(f"Contacting {provider.destination} · {settings.model}{level} · {HINT}")
-            reply = provider.complete(wire, settings.model, authorized=authorized, blue=settings.blue,
+            reply = provider.complete(_CheckedPrompt(wire), settings.model, authorized=authorized, blue=settings.blue,
                                       effort=settings.effort)
             execution.update(reply.execution, usage=reply.usage)
             if execution["identity_status"] == "mismatch":

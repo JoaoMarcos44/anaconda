@@ -661,6 +661,8 @@ Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto re
 
 A verificação local também vale para perguntas comuns, prévias, pedidos de patch, objetivos de checkpoint e notas de investigação. Ela procura formatos conhecidos de tokens, chaves privadas, senhas, cabeçalhos de autenticação, endereços de e-mail e números de documento ou cartão. Reconhece também CNPJ alfanumérico com pontuação e senhas em comandos como `curl -u`, `redis-cli -a`, `docker login -p` e `net use`. Verifica o texto colado e as listas de argumentos em logs sem executar os comandos. O contexto importa. Por exemplo, `-p` em `docker run -p 8000:80` indica uma porta.
 
+As chamadas diretas aos clientes Python verificam o texto antes de abrir o cliente ou criar metadados de execução. O harness verifica separadamente os campos da pergunta e o código selecionado. Assim, uma referência como `os.getenv("API_KEY")` pode ser analisada. Se você acrescentar texto a um prompt já verificado e o enviar pela API, o programa verifica o texto completo de novo.
+
 O programa procura campos como `senha`, `API_KEY` e `nome completo` em texto formatado, XML, HTML e tabelas. Na colagem de uma planilha, verifica as colunas identificadas pelo cabeçalho, inclusive depois de uma linha vazia. A verificação reconhece vírgulas, ponto e vírgula, tabulações e barras verticais de tabelas Markdown. Também verifica tabelas em mensagens JSON que representam tabulações e quebras de linha como `\t` e `\n`. Antes de colar, troque os valores reais por `<redacted>`. Por exemplo, para perguntar sobre a importação de um CSV, use dados fictícios como estes.
 
 ```csv
@@ -683,6 +685,8 @@ O filtro pode deixar passar um valor sem formato conhecido ou sinalizar um exemp
 ### Verificação de fontes
 
 A prévia de privacidade e a auditoria verificam o texto e os caminhos selecionados para o prompt. Um formato de credencial reconhecido no nome de arquivo ou de diretório também bloqueia o envio. A prévia oculta esse caminho. Para identificadores específicos da organização, configure exclusões no escopo. Cabeçalhos de chave privada, alguns formatos conhecidos de token e atribuições literais suspeitas bloqueiam o lote inteiro. Também bloqueiam o envio credenciais embutidas em URLs e DSNs (como `postgres://usuario:senha@host` ou `usuario:senha@tcp(host)`), senhas em strings de conexão (`;Password=…`) e chaves cujo último segmento é `pwd`, `pass` ou `passphrase`, inclusive em atribuições sem aspas de arquivos `.properties`, `.env`, `.ini`, `.cfg` e `.conf`. Marcadores, referências como `${DB_PASS}` ou `<senha>` e credenciais padrão em que a senha repete o usuário não bloqueiam. Os alertas mostram caminho, linha e regra. A operação online repete a verificação sobre o próprio lote antes de chamar o Codex. Os detectores são heurísticos e podem omitir formatos desconhecidos ou sinalizar exemplos sintéticos.
+
+O harness verifica senhas escritas em comandos nos arquivos selecionados e nas propostas de edição. Isso inclui comandos em comentários, scripts de implantação e listas de argumentos. Um alerta evita que o valor seja reaproveitado na próxima solicitação de correção.
 
 A verificação acompanha a sintaxe das linguagens elegíveis, como `ENV` em Dockerfile, `set` em Batch e atribuições em Makefile, Zsh e Fish. Ela reconhece nomes em português, como `senha`, `segredo` e `chave_api`, e formatos publicados de token. Referências como `$DB_PASSWORD`, valores de exemplo e rótulos como `"senha": "Digite sua senha"` são ignorados.
 

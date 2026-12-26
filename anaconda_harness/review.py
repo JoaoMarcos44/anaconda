@@ -7,7 +7,7 @@ import re
 from .i18n import reply_language, tr
 from .integrity import unique_object as unique_object
 from .privacy import display_path, privacy_flags
-from .prompt_privacy import sensitive
+from .prompt_privacy import check, sensitive
 
 
 SCHEMA = Path(__file__).with_name("schema.json").resolve()
@@ -111,10 +111,32 @@ def request_limits(started: float, timeout: float, deadline: float | None) -> tu
     return deadline, max(0, deadline - started)
 
 
-def input_bytes(prompt: str) -> bytes:
-    """Apply the same UTF-8 stdin ceiling before either native client can start."""
+class _CheckedPrompt(str):
+    """The exact serialization of checked fields, including code with references to credentials.
+
+    String edits return ordinary strings, so appending even one field requires a new check.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<checked prompt>"
+
+
+def checked_prompt(prompt: str) -> str:
+    """Treat direct API input as operator text. A familiar prefix never identifies a checked request."""
     if not isinstance(prompt, str) or not prompt or len(prompt) > MAX_INPUT_BYTES:
         raise ValueError("O prompt está vazio ou excede o limite de entrada do cliente.")
+    if type(prompt) is _CheckedPrompt:
+        return prompt
+    text = str.__str__(prompt)
+    check(text)
+    return _CheckedPrompt(text)
+
+
+def input_bytes(prompt: str) -> bytes:
+    """Enforce the same privacy and UTF-8 size limits before either native client can start."""
+    prompt = checked_prompt(prompt)
     try:
         data = prompt.encode("utf-8")
     except UnicodeEncodeError:

@@ -29,6 +29,7 @@ from . import guard_verifier as guards
 from .bounded_io import discard, publish_new, when_free
 from .integrity import unique_object
 from .privacy import display_path, privacy_flags
+from .review import _CheckedPrompt
 
 
 PROMPT_VERSION = "verificador-lentes/4"
@@ -757,7 +758,7 @@ def verify_lenses(texts: dict[str, str], selection, provider, *, case: str | Non
                 decisions.append(replace(base, reason="orcamento_chamadas", prompt_bytes=0))
                 continue
             try:
-                response = provider.respond(Request(prompt, lens, case, _citable(snippet)))
+                response = provider.respond(Request(_CheckedPrompt(prompt), lens, case, _citable(snippet)))
             except LiveCallBlocked:
                 raise
             except Exception as exc:  # noqa: BLE001 - Keep the lens on provider or transport errors.

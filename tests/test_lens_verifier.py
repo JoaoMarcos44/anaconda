@@ -792,6 +792,26 @@ def test_reject_blind_dataset(tmp_path, name):
         abv.main([str(tmp_path / "ok"), str(tmp_path / "s.json"), "--provedor", "sempre", "--cache", str(blind)])
 
 
+@pytest.mark.parametrize("lens", sorted(vl.CHECKLISTS))
+def test_checked_lens_prompt_keeps_code_references_but_blocks_supplied_values(lens):
+    from anaconda_harness import review
+    sent = []
+
+    class Recorder:
+        name, model = "fixture", "fixture"
+
+        def respond(self, request):
+            sent.append(review.input_bytes(request.prompt))
+            return vl.Response(_safe(["app.py:2"]))
+
+    reference = 'api_key = os.getenv("KEY")'
+    _verification(Recorder(), {"app.py": reference + "\nprint(api_key)\n"}, lens=lens, sink=2)
+    assert len(sent) == 1 and b"api_key = os.getenv" in sent[0]
+    flagged = 'api_key = "' + SENTINEL + '"\nprint(api_key)\n'
+    result = _verification(Recorder(), {"app.py": flagged}, lens=lens, sink=2)
+    assert len(sent) == 1 and result.decisions[0].reason == "privacidade"
+
+
 def test_live_provider_requires_call_limit(tmp_path, monkeypatch):
     monkeypatch.delenv(vl.LIVE_PROVIDER_ENV, raising=False)
     with pytest.raises(SystemExit):

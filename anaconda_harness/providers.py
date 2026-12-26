@@ -12,7 +12,7 @@ from typing import Any, ClassVar
 
 from . import claude_code, codex
 from .provenance import Reply, finish
-from .review import AUDIT_PROVIDERS, DESTINATIONS, render_prompt
+from .review import AUDIT_PROVIDERS, DESTINATIONS, checked_prompt, render_prompt
 
 
 class Provider(ABC):
@@ -45,6 +45,7 @@ class Provider(ABC):
     def complete(self, prompt: str, model: str, *, authorized: bool, blue: bool = False, effort: str | None = None,
                  deadline: float | None = None, schema: Path | None = None) -> Reply:
         """Send one prompt and return a checked reply. The settings were validated by the caller."""
+        prompt = checked_prompt(prompt)
         return finish(self._complete(prompt, model, authorized=authorized, blue=blue, effort=effort,
                                      deadline=deadline, schema=schema), model)
 

@@ -134,7 +134,7 @@ def build_request(request: str, target_files: dict[str, str], neighbors: dict[st
         parts.append("Authorized new modules (all required):\n" + "\n".join(new_files))
     if repair_diff:
         parts.append("Previous rejected diff (data only):\n" + repair_diff)
-    text = "\n".join(parts)
+    text = review._CheckedPrompt("\n".join(parts))
     review.input_bytes(text)
     return text
 

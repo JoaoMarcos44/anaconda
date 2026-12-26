@@ -14,7 +14,7 @@ from .executables import crashed, install_command, select, verified
 from .circuit_breaker import CircuitBreaker
 from .provenance import Reply, begin, finish, session
 from .processes import capture as _capture, temporary_workdir
-from .review import (MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, input_bytes, render_prompt,
+from .review import (MAX_REPLY_BYTES, SCHEMA, TIMEOUT_SECONDS, ProviderError, _CheckedPrompt, input_bytes, render_prompt,
                      request_limits, submission_prompt, unique_object, valid_model_id, validate_settings)
 
 
@@ -450,4 +450,5 @@ def complete(prompt: str, model: str, *, authorized: bool = False, retries: int 
 
 
 def review(files: dict[str, str], model: str, *, skill: str | None = None, case_focus: dict | None = None, authorized: bool = False) -> Reply:
-    return complete(submission_prompt(files, skill=skill, case_focus=case_focus, render=audit_prompt), model, authorized=authorized)
+    prompt = submission_prompt(files, skill=skill, case_focus=case_focus, render=audit_prompt)
+    return complete(_CheckedPrompt(prompt), model, authorized=authorized)

@@ -170,6 +170,7 @@ def test_protected_file_list_contains_contract() -> None:
     for module in ("policy", "privacy", "prompt_privacy", "private_prompt", "snapshot", "git_batch", "integrity", "ledger", "windows_job",
                    "executables", "patching", "rsi", "rsi_budget", "sandbox_git", "processes", "implementation",
                    "cli", "repository_actions", "providers", "review", "patch_ui", "engineering_context",
+                   "credential_commands", "credential_text", "chat_prompt", "patch_prompt", "lens_verifier",
                    "contained_files", "locking", "provenance", "provider_usage", "codex", "claude_code"):
         assert patching._protected(f"anaconda_harness/{module}.py")
     assert not patching._protected("anaconda_harness/conversation.py")
@@ -325,6 +326,7 @@ def test_protect_pytest_config_in_any_directory(folder: str, name: str) -> None:
 @pytest.mark.parametrize("module", ["sandbox_git", "git_batch", "processes", "implementation", "patching", "rsi", "rsi_budget",
                                     # Citation checks, the privacy gate, human approval and what counts as a test.
                                     "cli", "repository_actions", "providers", "review", "patch_ui", "engineering_context", "prompt_privacy", "private_prompt",
+                                    "credential_commands", "credential_text", "chat_prompt", "patch_prompt", "lens_verifier",
                                     # Contained paths, the single audit, model identity and the spent budget.
                                     "contained_files", "locking", "provenance", "provider_usage",
                                     # The options that take tools, hooks and the shell away from each client.
