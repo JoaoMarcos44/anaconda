@@ -36,12 +36,12 @@ from .policy import policy_for
 from .processes import temporary_workdir
 from .review import ProviderError, validate_settings
 from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_estimates, validate_spending
+from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .sandbox_git import SandboxError, _git, apply_patch, execute_reviewed as execute, with_worktree
 from .snapshot import repository_root, tree_paths
 
 
 EVALUATOR = "benchmarks/ab_contexto.py"
-MANIFEST = "MANIFESTO.sha256"
 ARM = "anaconda"
 GENESIS = "0" * 64
 SUITE_TIMEOUT_S = 600.0
@@ -93,10 +93,6 @@ _EVALUATOR_CODE = (
     "sys.argv = sys.argv[1:]\n"
     "runpy.run_path(sys.argv[0], run_name='__main__')\n"
 )
-
-
-class IntegrityViolation(ValueError):
-    """Abort RSI on a dataset seal, evaluator hash or journal chain mismatch."""
 
 
 class OutsideWorktree(IntegrityViolation):
@@ -215,44 +211,15 @@ def _sha(text: str) -> str:
 
 # Sealed dataset
 
-def _dataset_files(folder: Path) -> dict[str, str]:
-    return {p.relative_to(folder).as_posix(): _sha_bytes(p.read_bytes())
-            for p in sorted(folder.rglob("*")) if p.is_file() and p.relative_to(folder).as_posix() != MANIFEST}
-
-
 def seal_dataset(folder: Path) -> Path:
-    destination = Path(folder) / MANIFEST
-    lines = [f"{sha}  {name}" for name, sha in _dataset_files(Path(folder)).items()]
-    if any("\r" in line or "\n" in line for line in lines):
-        raise IntegrityViolation("Caminho com CR ou LF no conjunto.")
-    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return destination
+    folder = Path(folder)
+    return publish_manifest(folder, _dataset_files(folder))
 
 
 # Public names used in earlier editions of the RSI runbook.
 selar_conjunto = seal_dataset
 IntegridadeViolada = IntegrityViolation
 REGUA_ALTERADA = SCALE_CHANGED
-
-
-def verify_seal(folder: Path) -> str:
-    """Verify all files against MANIFESTO.sha256 and return its digest."""
-    manifest = Path(folder) / MANIFEST
-    if not manifest.is_file():
-        raise IntegrityViolation("Conjunto sem MANIFESTO.sha256: selo ausente.")
-    try:
-        data = manifest.read_bytes()
-        expected = {}
-        for line in data.splitlines():
-            sha, _, name = line.decode("utf-8").partition("  ")
-            if name in expected:
-                raise IntegrityViolation("Caminhos duplicados não são permitidos.")
-            expected[name] = sha
-        if expected != _dataset_files(Path(folder)) or manifest.read_bytes() != data:
-            raise IntegrityViolation("Selo do conjunto quebrado: arquivos divergem do MANIFESTO.sha256.")
-    except (OSError, UnicodeError):
-        raise IntegrityViolation("Não foi possível conferir o selo do conjunto.") from None
-    return _sha_bytes(data)
 
 
 # Sealed journal

@@ -45,6 +45,10 @@ C:\caminho\do\repo\.venv\Scripts\python.exe -c "from pathlib import Path; from a
 
 O nome anterior `selar_conjunto` continua disponível. O comando grava `PASTA\MANIFESTO.sha256` e imprime o caminho do arquivo. O diário registra o SHA-256 desse manifesto no campo `manifesto_sha256` da entrada `base`. Regravar um manifesto com bytes idênticos preserva o valor. Compare resultados apenas quando o conjunto for o mesmo.
 
+Use arquivos e pastas regulares dentro do conjunto. Remova links simbólicos e junções. O manifesto deve ser um arquivo independente, sem outros vínculos físicos. Uma pasta vazia pode ser inicializada, mas precisa de arquivos para servir de base à avaliação. Se um manifesto anterior já lista arquivos, esvaziar a pasta e selá-la novamente produz um erro e preserva o manifesto existente.
+
+Ao selar o conjunto, a função escreve e sincroniza uma cópia temporária na mesma pasta. Antes de substituir o arquivo anterior, confere os dados novamente e verifica se outra gravação alterou o manifesto. Se houver uma mudança ou erro de leitura, revise a pasta e execute o comando outra vez.
+
 A CLI guarda o SHA-256 da estimativa até medir a base, inclusive enquanto espera sua confirmação ou o acesso ao perfil. Na API Python, passe o valor devolvido por `verify_seal(pasta)` em `execute_cycle(..., expected_manifest=valor)` para exigir a mesma versão. Se os arquivos divergirem do selo ou o manifesto mudar durante a execução, a verificação seguinte levanta `IntegrityViolation` (alias `IntegridadeViolada`). O ciclo para e o diário registra `abortado`, com o consumo já informado. Uma nova execução mede a base de novo.
 
 ## Rodar o ciclo
