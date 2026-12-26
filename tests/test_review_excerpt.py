@@ -178,6 +178,61 @@ def test_a_single_complete_line_must_fit_and_folders_are_never_expanded(tmp_path
         run("plan", scope=".", from_line=1)
 
 
+@pytest.mark.parametrize("source, first, reason, following", [
+    ("á" * (snapshot.MAX_FILE_BYTES // 2) + "\r\n \nvalue = 2", 1, "line_size", 3),
+    ("x = 0\r" + '"\\' * 3000 + "\rvalue = 3\n", 2, "prompt_budget", 3),
+    ("\r\n" * 25000 + "value = 4\n", 1, "blank", 25001),
+    ("x = 0\r\n \n\t\r\n", 2, "blank", None),
+])
+def test_a_blocked_excerpt_explains_what_would_be_skipped_and_never_sends_it(
+        tmp_path, monkeypatch, capsys, source, first, reason, following):
+    repo, profile, run = repository(tmp_path, source)
+    seen = []
+    simulated(monkeypatch, seen)
+    options = dict(from_line=first, budget=5200)
+    preview = run("privacy", **options)
+    plan = run("plan", **options)
+    assert not preview["allowed_to_send"] and not preview["selected"] and not plan["selected"]
+    assert "source_excerpt" not in plan and "source_excerpt" not in preview
+    blocked = plan["excerpt_blocked"]
+    assert preview["excerpt_blocked"] == blocked
+    assert (blocked["first_line"], blocked["reason"], blocked["next_line"]) == (first, reason, following)
+    assert "value =" not in json.dumps(preview)
+    with pytest.raises(ValueError):
+        run("audit", **options)
+    assert not seen
+    if reason == "prompt_budget":
+        required = blocked["required_prompt_bytes"]
+        assert required > options["budget"]
+        assert not run("privacy", from_line=first, budget=required - 1)["allowed_to_send"]
+        assert run("privacy", from_line=first, budget=required)["source_excerpt"]["last_line"] == first
+    if following:
+        assert run("privacy", from_line=following, budget=5200)["source_excerpt"]["first_line"] == following
+    session = terminal.Session(repo=repo, data_dir=profile, provider=PROVIDER, model=MODEL, scope=PATH, budget=5200)
+    for lang, flag, check in (("pt", "--da-linha", "/privacidade"), ("en", "--from-line", "/privacy")):
+        with i18n.using(lang):
+            session.execute(f"{check} {flag}={first}")
+            text = capsys.readouterr().out
+        assert (f"{flag}={following}" in text) == bool(following)
+        if reason == "line_size":
+            assert "48 KiB" in text
+        elif reason == "prompt_budget":
+            with i18n.using(lang):
+                localized = run("privacy", **options)["excerpt_blocked"]["required_prompt_bytes"]
+                assert str(localized) in text
+                assert run("privacy", from_line=first, budget=localized)["allowed_to_send"]
+        else:
+            assert ("em branco" if lang == "pt" else "blank") in text
+
+
+def test_the_minimum_prompt_can_be_the_whole_file_without_excerpt_instructions(tmp_path):
+    _, _, run = repository(tmp_path, 'value = "' + "a" * 4600 + '"\n')
+    blocked = run("privacy", budget=5200)["excerpt_blocked"]
+    needed = blocked["required_prompt_bytes"]
+    assert not run("privacy", budget=needed - 1)["selected"]
+    assert run("privacy", budget=needed)["selection_status"] == "selected_scope"
+
+
 def test_over_ceiling_and_language_filters_keep_the_content_out(tmp_path, monkeypatch):
     _, _, run = repository(tmp_path, "#" * (snapshot.MAX_EXCERPT_FILE_BYTES + 1))
     monkeypatch.setattr(snapshot, "scan", lambda *_: pytest.fail("must not read"))

@@ -145,6 +145,23 @@ def _plan_hints(provider: str, first: int | None, allowed: bool) -> list[Line]:
     return [check, Line(f"Request a review with /audit --from-line={first}.", "muted")]
 
 
+def _blocked_excerpt(result: dict, one_shot: bool) -> list:
+    part = result["excerpt_blocked"]
+    first, following = part["first_line"], part["next_line"]
+    if part["reason"] == "line_size":
+        reason = f"Line {first} exceeds the 48 KiB excerpt limit. It was left out."
+    elif part["reason"] == "prompt_budget":
+        reason = f"Line {first} needs a prompt of at least {part['required_prompt_bytes']} bytes. It was left out."
+    elif following:
+        reason = f"Only blank lines fit starting at line {first}."
+    else:
+        reason = f"All lines from line {first} to the end are blank."
+    notes = [Note(reason, "warn")]
+    if following:
+        notes.append(Line(_next_excerpt(result, following, one_shot), "muted"))
+    return notes
+
+
 def _next_excerpt(result: dict, start: int, one_shot: bool) -> str:
     """Shell invocations have no memory of the selected scope. Only quote ordinary path characters."""
     if not one_shot:

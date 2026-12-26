@@ -262,11 +262,12 @@ def _review(request, context):
         prompt_focus = _prompt_focus(case_focus, lens_ids, use_index)
         options = {"skill": request.skill, **({"case_focus": prompt_focus} if prompt_focus is not None else {})}
         render = partial(provider.audit_prompt, **options)
-        if source and source.needs_excerpt(context.budget, render):
+        whole_bytes = source.whole_prompt_bytes(render) if source else None
+        if source and (whole_bytes is None or whole_bytes > context.budget):
             prompt_focus = {**(prompt_focus or {}), "source_excerpt": review_excerpt.INSTRUCTIONS}
             options["case_focus"] = prompt_focus
             render = partial(provider.audit_prompt, **options)
-            return prompt_focus, options, render, source.select(context.budget, render)
+            return prompt_focus, options, render, source.select(context.budget, render, whole_bytes=whole_bytes)
         return prompt_focus, options, render, _select_review(context.location, request.profile, index, context.targets,
                                                              context.configs, context.budget, render, scores,
                                                              captured=source.captured if source else None)
@@ -282,8 +283,9 @@ def _review(request, context):
                    "access_program_requested": "daybreak_blue" if request.blue else "default"}
     partial_selection = bool(skipped or selection.get("source_excerpt") or selection.get("context_selection", {}).get("omissions")
                              or len(selected) < selection["eligible_count"])
-    if "source_excerpt" in selection:
-        context.stamp["source_excerpt"] = selection["source_excerpt"]
+    for key in ("source_excerpt", "excerpt_blocked"):
+        if key in selection:
+            context.stamp[key] = selection[key]
     base = {**context.stamp, **destination, **selection, "harness": "ANACONDA",
             "selection_status": "partial" if partial_selection else "selected_scope"}
     if case_focus is not None:

@@ -17,7 +17,7 @@ from .snapshot import SECRET_NAME_SKIP
 from .static_rules import RULES
 from .theme import Field, Item, Line, Meter, Note, Spans, Title, emit
 
-from .terminal_views import _amount, _cli, _count, _fields, _heading, _next_excerpt, _none, _path_label, _rich, _yes
+from .terminal_views import _amount, _blocked_excerpt, _cli, _count, _fields, _heading, _next_excerpt, _none, _path_label, _rich, _yes
 
 # Omission reasons recorded by the snapshot and the analysis (keys stay in the JSON; people read these).
 _SKIP_REASONS = {
@@ -199,6 +199,8 @@ def _omissions(skipped: dict) -> Field:
 
 
 def _excerpt_notes(result, one_shot=False):
+    if result.get("excerpt_blocked"):
+        return _blocked_excerpt(result, one_shot)
     if part := result.get("source_excerpt"):
         first, last, total = (part[key] for key in ("first_line", "last_line", "total_lines"))
         notes = [Note(f"Partial review of lines {first}–{last} of {total}.", "warn")]

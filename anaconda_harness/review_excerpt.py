@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from array import array
+from bisect import bisect_right
 from dataclasses import dataclass
 from functools import cached_property
 import re
@@ -37,12 +38,29 @@ class Source:
             ends.append(len(self.text))
         return ends
 
-    def needs_excerpt(self, budget, render):
-        # Escaping, instructions and optional review focuses can push even a small file over budget.
-        return (self.first > 1 or self.entry.size > snapshot.MAX_FILE_BYTES
-                or len(render(self.captured.files).encode()) > budget)
+    def whole_prompt_bytes(self, render):
+        """Cost without excerpt instructions, when sending the complete file is an option."""
+        if self.first > 1 or self.entry.size > snapshot.MAX_FILE_BYTES:
+            return None
+        return len(render(self.captured.files).encode())
 
-    def select(self, budget, render):
+    def _blocked(self, render, whole_bytes):
+        """Explain the first obstacle without moving the requested start or returning any content."""
+        end = self.ends[self.first]
+        line = self.text[self.ends[self.first - 1]:end]
+        match = re.compile(r"\S").search(self.text, end)
+        following = bisect_right(self.ends, match.start()) if match else None
+        details = {"first_line": self.first, "next_line": following}
+        if not line.strip():
+            return {**details, "reason": "blank"}
+        if len(line.encode()) > snapshot.MAX_FILE_BYTES:
+            return {**details, "reason": "line_size"}
+        required = len(render({self.path: line}).encode())
+        if whole_bytes is not None:
+            required = min(required, whole_bytes)
+        return {**details, "reason": "prompt_budget", "required_prompt_bytes": required}
+
+    def select(self, budget, render, *, whole_bytes=None):
         """Largest prefix of whole lines fitting both caps, with JSON escaping and provider instructions included."""
         begin, total = self.ends[self.first - 1], len(self.ends) - 1
         low, high = self.first - 1, min(total, self.first - 1 + snapshot.MAX_FILE_BYTES)
@@ -60,6 +78,7 @@ class Source:
         base = {"eligible_count": 1, "read_count": 1, "planning": planning}
         digests = planning.pop("digests")
         if not selected:
+            base["excerpt_blocked"] = self._blocked(render, whole_bytes)
             return {}, base, {"prompt_budget": 1}, {}, {}
         base["source_excerpt"] = {"first_line": self.first, "last_line": low, "total_lines": total,
                                   "file_bytes": self.entry.size, "selected_bytes": len(part.encode())}
