@@ -23,8 +23,12 @@ def git(repo, *args):
 def settle(repo, seconds=60):
     """The dates of a repository that nobody touched for a while."""
     past = time.time() - seconds
-    for path in (repo / ".git").rglob("*"):
-        os.utime(path, (past, past))
+    git = repo / ".git"
+    # Objects are immutable and may be read-only on Windows. Only metadata
+    # and references decide which commit the cache can reuse.
+    for path in (*git.glob("*"), *(git / "refs").rglob("*")):
+        if path.is_file():
+            os.utime(path, (past, past))
 
 
 @pytest.fixture
