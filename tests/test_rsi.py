@@ -744,6 +744,22 @@ def test_abort_records_spend_so_far(environment):
     assert aborted["dados"]["erro"] == "RuntimeError"
 
 
+def test_interrupted_review_records_the_proposal_already_received(environment):
+    repo, dev, profile = environment
+    fakes = Fakes(diff_level(complete=6), tokens=37, cost=0.002)
+
+    def cancel(diff, digest):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        rsi.execute_cycle(repo, dev, generate_patch=fakes.generate, evaluate=fakes.evaluate,
+                          approve_patch=cancel, budget=GENEROUS_BUDGET, data_dir=profile)
+    last = journal(profile)[-1]
+    assert last["tipo"] == "abortado"
+    assert last["dados"] == {"erro": "KeyboardInterrupt", "ciclos": 0, "tokens": 37, "custo_usd": 0.002}
+    assert [p["estado"] for p in ledger.patches(profile)] == ["REJEITADO"]
+
+
 def test_failure_to_record_abort_preserves_original_exception(environment, monkeypatch):
     original = rsi.record
 
@@ -940,6 +956,29 @@ def test_ab_rejects_preexisting_output(tmp_path):
     (worktree.parent / "ab-saida.json").write_text(json.dumps(ab(9, 1.0, 1.0, 1)), encoding="utf-8")
     with pytest.raises(ValueError):
         rsi.evaluate_with_ab(evaluator, worktree, tmp_path)
+
+
+@pytest.mark.parametrize("ending", [b"", b"\r", b"\n", b"\r\n"])
+def test_append_after_a_complete_journal_entry_preserves_the_chain(tmp_path, ending):
+    path = rsi.journal_path(tmp_path)
+    first = rsi.record(tmp_path, "inicio", {})
+    previous = path.read_bytes().rstrip(b"\n") + ending
+    path.write_bytes(previous)
+    assert rsi.verify_journal(path) == 1
+    rsi.record(tmp_path, "fim", {})
+    assert path.read_bytes().startswith(previous)
+    assert rsi.verify_journal(path) == 2
+    assert journal(tmp_path)[-1]["anterior"] == first
+
+
+def test_incomplete_journal_entry_blocks_append(tmp_path):
+    path = rsi.journal_path(tmp_path)
+    rsi.record(tmp_path, "inicio", {})
+    partial = path.read_bytes()[:-2]
+    path.write_bytes(partial)
+    with pytest.raises(rsi.IntegrityViolation):
+        rsi.record(tmp_path, "fim", {})
+    assert path.read_bytes() == partial
 
 
 def test_journal_preserves_unicode_separators_in_reasons(tmp_path):

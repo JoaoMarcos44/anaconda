@@ -305,8 +305,9 @@ def _journal_lines(path: Path) -> Iterator[str]:
         return
 
 
-def _chain(path: Path, *, recent: deque[dict] | None = None, stream=None) -> tuple[int, str]:
-    previous, total = GENESIS, 0
+def _chain(path: Path, *, recent: deque[dict] | None = None, stream=None) -> tuple[int, str, str]:
+    """Return the length, last digest and separator needed before the next entry."""
+    previous, total, line = GENESIS, 0, ""
     for seq, line in enumerate(stream if stream is not None else _journal_lines(path)):
         try:
             entry = json.loads(line)
@@ -320,7 +321,8 @@ def _chain(path: Path, *, recent: deque[dict] | None = None, stream=None) -> tup
         previous, total = entry["hash"], seq + 1
         if recent is not None:
             recent.append(entry)
-    return total, previous
+    # A complete last JSON object is valid even if the final LF was never written.
+    return total, previous, "\n" if line and not line.endswith("\n") else ""
 
 
 def verify_journal(path: Path) -> int:
@@ -331,12 +333,12 @@ def verify_journal(path: Path) -> int:
 def record(data_dir: Path, kind: str, data: dict) -> str:
     path = journal_path(data_dir)
     with journal_stream(path, create=True) as stream:
-        seq, previous = _chain(path, stream=stream)
+        seq, previous, separator = _chain(path, stream=stream)
         entry = {"seq": seq, "em": datetime.now(timezone.utc).isoformat(), "tipo": kind, "dados": data,
                    "anterior": previous}
         entry["hash"] = _entry_hash(entry)
         stream.seek(0, 2)
-        stream.write(json.dumps(entry, ensure_ascii=True) + "\n")
+        stream.write(separator + json.dumps(entry, ensure_ascii=True) + "\n")
     return entry["hash"]
 
 
@@ -521,27 +523,23 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             return [EVALUATOR_FAILED], None
 
 
-def _run_cycle(ctx, base, request, generate, approve_patch, data_dir, inventory, policy, journal_hash,
-               target_paths=()):
-    with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request)) as patch_id:
-        proposal = generate()
-        reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch,
-                                        target_paths=target_paths)
-        if candidate is not None:
-            accepted, reason = Guard().decide(base, candidate)
-            reasons = [] if accepted else [reason]
-        state = "REJEITADO" if reasons else "VALIDADO"
-        outcomes = {"diff": proposal.diff, "motivos": reasons, "metricas_base": base.to_record(),
-                     "metricas_candidato": candidate.to_record() if candidate else None,
-                     "tokens": proposal.tokens, "custo_usd": proposal.cost_usd, "fonte": proposal.source,
-                     "origem": "rsi",
-                     "diario_anterior": journal_hash}
-        fields = {"diff_sha256": _sha(proposal.diff)} if proposal.diff else {}
-        if state == "VALIDADO":
-            fields["files"] = implementation._diff_files(proposal.diff)
-        transition_patch(data_dir, patch_id, state, outcomes=outcomes,
-                           reason="; ".join(reasons)[:2000] or None, **fields)
-    return proposal, CycleResult(patch_id, state, tuple(reasons), candidate)
+def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inventory, policy, journal_hash,
+                     target_paths) -> CycleResult:
+    reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch, target_paths=target_paths)
+    if candidate is not None:
+        accepted, reason = Guard().decide(base, candidate)
+        reasons = [] if accepted else [reason]
+    state = "REJEITADO" if reasons else "VALIDADO"
+    outcomes = {"diff": proposal.diff, "motivos": reasons, "metricas_base": base.to_record(),
+                "metricas_candidato": candidate.to_record() if candidate else None,
+                "tokens": proposal.tokens, "custo_usd": proposal.cost_usd, "fonte": proposal.source,
+                "origem": "rsi", "diario_anterior": journal_hash}
+    fields = {"diff_sha256": _sha(proposal.diff)} if proposal.diff else {}
+    if state == "VALIDADO":
+        fields["files"] = implementation._diff_files(proposal.diff)
+    transition_patch(data_dir, patch_id, state, outcomes=outcomes,
+                     reason="; ".join(reasons)[:2000] or None, **fields)
+    return CycleResult(patch_id, state, tuple(reasons), candidate)
 
 
 def _verify_dev_set(root: Path, dev_set: Path) -> str:
@@ -604,11 +602,14 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     generate = partial(generate_patch.send, plan)
                 else:
                     generate = partial(generate_patch, request)
-                proposal, result = _run_cycle(ctx, base, request, generate, approve_patch, data_dir,
-                                                inventory, policy, journal_hash, target_paths)
+                with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request)) as patch_id:
+                    proposal = generate()
+                    # The reply has already been paid for, even if review or evaluation is interrupted.
+                    tokens += proposal.tokens
+                    cost += Decimal(str(proposal.cost_usd))
+                    result = _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir,
+                                              inventory, policy, journal_hash, target_paths)
                 cycles.append(result)
-                tokens += proposal.tokens
-                cost += Decimal(str(proposal.cost_usd))
                 reserve, reserve_cost = max(reserve, proposal.tokens), max(reserve_cost, proposal.cost_usd)
                 previous += [f"ciclo {len(cycles)}: {m}" for m in result.reasons[:3]]
                 journal_hash = record(data_dir, "ciclo", {
@@ -705,7 +706,7 @@ def _status(args) -> int:
     path = journal_path(args.ledger_dir)
     recent = deque(maxlen=10)
     try:
-        total, last_digest = _chain(path, recent=recent)
+        total, last_digest, _ = _chain(path, recent=recent)
     except IntegrityViolation as exc:
         return _status_error(args.format, "invalid", f"RSI journal verification failed: {safe_text(exc)}")
     except (OSError, UnicodeError):
