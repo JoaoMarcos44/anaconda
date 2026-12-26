@@ -153,6 +153,36 @@ def test_failing_tests_reject_patch(environment):
     assert "REJECTED" in out
 
 
+@pytest.mark.parametrize("field", ["justificativa", "riscos", "testes_novos", "arquivos_tocados", "diff", "contact"])
+def test_sensitive_proposal_is_never_displayed_or_saved(environment, field):
+    from uuid import uuid4
+
+    repo, profile = environment
+    marker = "synthetic" + uuid4().hex
+    header, patch = GOOD.split("\n<<<PATCH\n")
+    data = json.loads(header)
+    if field == "diff":
+        patch = patch.replace("+    return a + b", f"+    api_key = '{marker}'")
+    elif field == "contact":
+        patch = patch.replace("+    return a + b", f"+    return a + b  # {marker}@example.invalid")
+    elif field == "justificativa":
+        data[field] = "minha senha é " + marker
+    else:
+        data[field] = ["token=" + marker]
+    text = json.dumps(data) + "\n<<<PATCH\n" + patch
+    code, out, err, sends = console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"], text=text)
+    assert code == 0 and len(sends) == 1
+    record = unique_patch(profile)
+    assert record["estado"] == "REJEITADO"
+    assert not record["desfechos"].get("diff") and not record["desfechos"].get("resposta")
+    assert "privacidade" in " ".join(record["desfechos"]["motivos"])
+    assert marker not in out + err + json.dumps(record)
+    for entry in profile.rglob("*"):
+        assert marker not in entry.name
+        if entry.is_file():
+            assert marker.encode() not in entry.read_bytes()
+
+
 def test_malformed_response_rejected(environment):
     repo, profile = environment
     console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"], text="sem patch")

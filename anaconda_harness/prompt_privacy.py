@@ -175,19 +175,40 @@ def _personal_number(text: str) -> bool:
     return False
 
 
+def _normalized(text: str) -> str:
+    if text.isascii():
+        return text
+    return _FORMAT.sub("", unicodedata.normalize("NFKC", text))
+
+
+def _identifiable(text: str) -> bool:
+    return bool(_PRIVATE.search(text) or privacy.credential_format(text)
+                or "@" in text and _contact(text) or _personal_number(text))
+
+
+def sensitive_literal(text: str) -> bool:
+    """Additional checks for proposed code. A reference like token = os.getenv(...) supplies no value."""
+    text = _normalized(text)
+    if _identifiable(text):
+        return True
+    for match in _LABEL.finditer(text):
+        start = match.end()
+        if start == len(text) or not (text[start].isdecimal() or text[start] in "\"'\x60"):
+            continue
+        name = match["name"] or match["flag"]
+        if privacy.credential_name(name, extra=_EXTRA) and _literal(text, start):
+            return True
+    return False
+
+
 def sensitive(text: str) -> bool:
     """Check one message, before processing, retaining, or forwarding it. Never cache inputs."""
     if not text:
         return False
     if privacy.privacy_flags({"message": text}):
         return True
-    if not text.isascii():
-        text = _FORMAT.sub("", unicodedata.normalize("NFKC", text))
-    return bool(
-        _PRIVATE.search(text) or _PRIVATE_ARGS.match(text) or privacy.credential_format(text)
-        or "@" in text and _contact(text)
-        or _personal_number(text) or _contains_value(text)
-    )
+    text = _normalized(text)
+    return bool(_PRIVATE_ARGS.match(text) or _identifiable(text) or _contains_value(text))
 
 
 def sensitive_entry(text: str) -> bool:

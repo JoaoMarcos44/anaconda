@@ -1,5 +1,5 @@
 """Validate RSI limits and account for individual provider attempts."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 import math
 
@@ -48,10 +48,11 @@ class Budget:
 
 @dataclass(frozen=True)
 class Proposal:
-    diff: str
+    diff: str = field(repr=False)
     tokens: int = 0
     cost_usd: float = 0.0
-    source: str = "recibo"  # recibo | estimativa_tarifa | estimativa_bytes_4
+    source: str = field(default="recibo", repr=False)  # recibo | estimativa_tarifa | estimativa_bytes_4
+    withheld: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         validate_spending(self.tokens, self.cost_usd)

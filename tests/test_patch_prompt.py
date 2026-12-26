@@ -103,6 +103,24 @@ def test_request_exceeds_input_limit(monkeypatch):
         _request()
 
 
+@pytest.mark.parametrize("content", [
+    "    password = 'abc'", "    return 'person@example.invalid'", "    pin = 1234",
+    "    # cpf 123.456.789-00", "    # [privado]texto[/privado]", '    return "ghp_' + "x" * 32 + '"',
+])
+def test_sensitive_diff_cannot_be_saved_or_used_for_a_repair(content):
+    diff = DIFF.replace("    return a + b", content)
+    with pytest.raises(ValueError, match="privacidade"):
+        extract_response(json.dumps({**FIELDS, "patch": diff}))
+    with pytest.raises(ValueError, match="privacidade"):
+        _request(repair_diff=diff)
+
+
+def test_a_reference_to_a_parameter_or_environment_variable_can_be_patched():
+    for line in ("    token = os.environ['API_KEY']", "    return parse(token)", "    def login(password: str):"):
+        diff = DIFF.replace("    return a + b", line)
+        assert extract_response(json.dumps({**FIELDS, "patch": diff})).patch == diff
+
+
 def test_extract_schema_json():
     response = extract_response(json.dumps({**FIELDS, "patch": DIFF}))
     assert response == PatchResponse("Corrige o operador.", ("pkg/modulo.py", "tests/test_novo.py"),

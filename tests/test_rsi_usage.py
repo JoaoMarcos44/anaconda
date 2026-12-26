@@ -1,4 +1,5 @@
 """Billable provider metadata survives partial replies and rejected patch attempts."""
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -7,7 +8,7 @@ import pytest
 from anaconda_harness import ledger, rsi
 from anaconda_harness.provenance import Reply
 from anaconda_harness.review import ProviderError
-from tests.test_rsi import Fakes, environment, journal
+from tests.test_rsi import Fakes, GENEROUS_BUDGET, SUITE_OK, diff_level, environment, journal
 
 
 def generator(monkeypatch, root, provider="codex", **options):
@@ -39,6 +40,49 @@ def test_incomplete_reply_never_replaces_larger_counters_with_smaller_estimates(
     assert proposal.tokens == expected
     assert proposal.cost_usd == pytest.approx(expected * 10 / 1e6)
     assert proposal.source == "estimativa_bytes_4"
+
+
+@pytest.mark.parametrize("where", ["diff", "source"])
+def test_sensitive_generated_patch_stays_out_of_review_and_the_journal(environment, where):
+    from uuid import uuid4
+
+    repo, dev, profile = environment
+    marker = "synthetic" + uuid4().hex
+    diff = diff_level(complete=6, api_key=marker) if where == "diff" else diff_level(complete=6)
+    source = "token=" + marker if where == "source" else "recibo"
+    fakes = Fakes()
+    report = rsi.execute_cycle(repo, dev, generate_patch=lambda _: rsi.Proposal(diff, 17, .02, source),
+                               evaluate=fakes.evaluate, budget=GENEROUS_BUDGET, data_dir=profile,
+                               approve_patch=lambda *_: pytest.fail("a sensitive proposal reached review"),
+                               command_suite=SUITE_OK)
+    [cycle] = report.cycles
+    assert cycle.state == "REJEITADO" and "privacidade" in " ".join(cycle.reasons)
+    assert report.tokens == 17 and report.cost_usd == .02 and len(fakes.evaluations) == 1
+    [record] = ledger.patches(profile)
+    assert not record["desfechos"]["diff"] and record["desfechos"]["tokens"] == 17
+    assert marker not in json.dumps(journal(profile)) + json.dumps(record)
+    for entry in profile.rglob("*"):
+        if entry.is_file():
+            assert marker.encode() not in entry.read_bytes()
+
+
+def test_billable_reply_with_a_sensitive_explanation_is_rejected_without_the_text(environment, monkeypatch):
+    from uuid import uuid4
+
+    marker = "synthetic" + uuid4().hex
+    text = json.dumps({"justificativa": "Bearer " + marker, "arquivos_tocados": ["nivel.json"],
+                       "testes_novos": [], "riscos": [], "patch": diff_level(complete=6)})
+    send = Mock(return_value=Reply(text, {"input_tokens": 250, "output_tokens": 10}))
+    monkeypatch.setattr(rsi.implementation, "send", send)
+    report = run(environment, generator(monkeypatch, environment[0]), ceiling=519)
+    [cycle] = report.cycles
+    assert cycle.state == "REJEITADO" and "privacidade" in " ".join(cycle.reasons)
+    assert report.tokens == 260 and report.stop == "max_tokens_previsto"
+    send.assert_called_once()
+    profile = environment[2]
+    [record] = ledger.patches(profile)
+    assert marker not in json.dumps(journal(profile)) + json.dumps(record)
+    assert not record["desfechos"]["diff"]
 
 
 def test_incomplete_receipt_can_stop_the_next_request(environment, monkeypatch):

@@ -96,6 +96,8 @@ Em uma entrada `abortado`, `ciclos` conta os ciclos concluídos. Os totais de to
 
 ## Estados do patch
 
+Se a verificação de privacidade detectar dados sensíveis na proposta, o ciclo a rejeita antes de mostrá-la ao revisor. O registro mantém o motivo e o consumo da chamada. O diff e a explicação ficam de fora.
+
 Cada candidato passa pela mesma máquina de estados do modo implementação:
 
 ```text

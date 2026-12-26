@@ -71,6 +71,22 @@ def _sections(title: str, files: dict[str, str], output_format) -> list[str]:
     return [f"=== {title}: {path} ===\n{output_format(files[path])}" for path in sorted(files)]
 
 
+class SensitivePatch(ValueError):
+    reason = "A verificação de privacidade bloqueou a proposta."
+
+    def __init__(self):
+        super().__init__(self.reason)
+
+
+def sensitive_diff(diff: str) -> bool:
+    """Check both old and new lines, including content that a rejected patch would otherwise record."""
+    if not diff:
+        return False
+    lines = (line[1:] if line.startswith(("+", "-", " ")) else line for line in diff.splitlines())
+    body = "\n".join(lines)
+    return bool(privacy_flags({"proposta.txt": body}) or prompt_privacy.sensitive_literal(body))
+
+
 def build_request(request: str, target_files: dict[str, str], neighbors: dict[str, str], mapping: str,
                   required_tests: bool, *, new_files: tuple[str, ...] = (), repair_diff: str = "", kind: str = patch_kind.CHANGE, excerpts=None) -> str:
     if not isinstance(request, str) or not request.strip():
@@ -92,8 +108,7 @@ def build_request(request: str, target_files: dict[str, str], neighbors: dict[st
             or privacy_flags({"mapa.txt": mapping, "novos.txt": "\n".join(new_files)})):
         raise ValueError("Envio bloqueado pela verificação de privacidade.")
     if repair_diff:
-        lines = (line[1:] if line.startswith(("+", "-", " ")) else line for line in repair_diff.splitlines())
-        if privacy_flags({"proposta.txt": "\n".join(lines)}):
+        if sensitive_diff(repair_diff):
             raise ValueError("A verificação de privacidade bloqueou o envio do diff anterior.")
         editing_scope = (("The new tests pass on the base, and the previous proposal broke that behavior. " if patch_kind.keeps_behavior(kind) else
                           "The new test failed on the base and the previous proposal also failed testing. ") +
@@ -160,6 +175,10 @@ def _validate(fields: dict) -> PatchResponse:
         raise ValueError("arquivos_tocados não pode ser vazio.")
     if not isinstance(fields["patch"], str) or not fields["patch"].startswith("diff --git "):
         raise ValueError("O patch deve ser um diff unificado iniciado por 'diff --git'.")
+    if (prompt_privacy.sensitive(fields["justificativa"])
+            or any(prompt_privacy.sensitive(item) for name in _LISTS for item in fields[name])
+            or sensitive_diff(fields["patch"])):
+        raise SensitivePatch()
     return PatchResponse(fields["justificativa"], *(tuple(fields[name]) for name in _LISTS), fields["patch"])
 
 

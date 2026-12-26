@@ -57,8 +57,8 @@ class Repair:
 class Preparation:
     root: Path
     commit: str
-    request: str
-    prompt: str
+    request: str = field(repr=False)
+    prompt: str = field(repr=False)
     targets: tuple[str, ...]
     inventory: frozenset[str]
     policy: ScopePolicy

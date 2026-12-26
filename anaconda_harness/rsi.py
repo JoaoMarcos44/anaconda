@@ -29,7 +29,7 @@ from .i18n import say, tr
 from .contained_files import regular_file
 from .ledger import patch_attempt, transition_patch
 from .locking import audit_lock
-from .patch_prompt import extract_response
+from .patch_prompt import SensitivePatch, extract_response, sensitive_diff
 from .patching import applied_reasons, validate_patch
 from .policy import policy_for
 from .processes import temporary_workdir
@@ -549,7 +549,10 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
                      target_paths) -> CycleResult:
     try:
         _remaining()
-        reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch, target_paths=target_paths)
+        if proposal.withheld:
+            reasons, candidate = [SensitivePatch.reason], None
+        else:
+            reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch, target_paths=target_paths)
         _remaining()
     except _DeadlineReached:
         reasons, candidate = [TIME_EXPIRED], None
@@ -646,6 +649,11 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     # The reply has already been paid for, even if review or evaluation is interrupted.
                     tokens += proposal.tokens
                     cost += Decimal(str(proposal.cost_usd))
+                    # External generators can return Proposal directly, bypassing the parser.
+                    private_source = not isinstance(proposal.source, str) or prompt_privacy.sensitive(proposal.source)
+                    if private_source or proposal.withheld or sensitive_diff(proposal.diff):
+                        proposal = replace(proposal, diff="", withheld=True,
+                                           source="omitida" if private_source else proposal.source)
                     result = _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir,
                                               inventory, policy, journal_hash, target_paths)
                 cycles.append(result)
@@ -727,6 +735,8 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
                                         estimated_input=preparation.estimated_tokens, max_output=max_output)
         try:
             diff = extract_response(reply.text).patch
+        except SensitivePatch:
+            return Proposal("", tokens, cost, source, withheld=True)
         except ValueError:
             diff = ""
         return Proposal(diff, tokens, cost, source)

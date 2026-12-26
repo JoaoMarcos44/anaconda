@@ -659,6 +659,8 @@ Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto re
 
 A proteção automática vale também para perguntas comuns, prévias, pedidos de patch, objetivos de checkpoint e notas de investigação. Ela procura formatos conhecidos de token, chaves privadas, senhas, cabeçalhos de autenticação, endereços de e-mail, números de documento e cartão, entre outros padrões. O console visual mascara a linha ao reconhecer esses dados e bloqueia o envio, o preenchimento automático, a recuperação por setas e a cópia interna dessa entrada. Apagar apenas o rótulo, como `senha=`, mantém o valor protegido. Pressione Ctrl+C para limpar a linha e digite novamente com `<redacted>` no lugar do valor real. Não existe uma cópia recuperável do trecho removido no perfil.
 
+Ao receber uma proposta de código, o harness verifica a justificativa, os riscos, os nomes de arquivos e o diff antes de mostrar ou salvar a proposta. Se detectar dados sensíveis, registra a rejeição sem incluir esses textos. A leitura de uma variável como `os.environ["API_KEY"]` continua permitida.
+
 O filtro pode deixar passar um valor sem formato conhecido ou sinalizar um exemplo inocente. Prefira omitir dados reais desde o início. A linha de comando, o histórico do shell, gravações da tela, a área de transferência e os registros do provedor têm controles próprios. O recurso não apaga arquivos anteriores nem garante limpeza física da memória. Se uma credencial real já tiver sido exposta, revogue ou substitua a credencial.
 
 ### Verificação de fontes
