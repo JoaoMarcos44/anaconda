@@ -694,7 +694,9 @@ A prévia de privacidade e a auditoria verificam o texto e os caminhos seleciona
 
 O harness verifica senhas escritas em comandos nos arquivos selecionados e nas propostas de edição. Isso inclui comandos em comentários, scripts de implantação e listas de argumentos. Ele também verifica valores padrão em expressões de shell. Por exemplo, `${DB_PASSWORD:-$OUTRA_SENHA}` usa uma referência. Uma senha escrita diretamente no lugar de `$OUTRA_SENHA` pode bloquear o envio.
 
-Em um diff, examina as linhas removidas e adicionadas de acordo com a linguagem de cada arquivo. Isso inclui listas de chaves em trechos de configurações JSON e TOML. Quando detecta uma credencial, o programa omite o diff do recibo e de qualquer pedido de correção.
+Em um diff, o programa examina os dois lados da alteração, inclusive as linhas de contexto, de acordo com a linguagem de cada arquivo. A verificação inclui listas de chaves em trechos de configuração JSON e TOML. Quando detecta uma credencial, o programa omite o diff do recibo e de qualquer pedido de correção.
+
+Em comentários e documentos, a verificação procura declarações de senha, identificadores de sessão, códigos de login e dados pessoais em português e inglês. Valores curtos ou repetidos também podem bloquear o envio. Em exemplos, substitua o valor completo por `<redacted>`. Uma pergunta sobre o funcionamento do login pode ser feita sem incluir o código recebido.
 
 A verificação acompanha a sintaxe das linguagens elegíveis, como `ENV` em Dockerfile, `set` em Batch e atribuições em Makefile, Zsh e Fish. Ela reconhece nomes em português, como `senha`, `segredo` e `chave_api`, e formatos publicados de token. Referências como `$DB_PASSWORD`, valores de exemplo e rótulos como `"senha": "Digite sua senha"` são ignorados.
 

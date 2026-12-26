@@ -156,6 +156,7 @@ def test_failing_tests_reject_patch(environment):
 @pytest.mark.parametrize("field", [
     "justificativa", "riscos", "testes_novos", "arquivos_tocados", "diff", "contact", "yaml",
     "removed_shell", "config_list", "inline_env", "config_call", "personal_data",
+    "comment_password", "comment_code", "cookie_header",
 ])
 def test_sensitive_proposal_is_never_displayed_or_saved(environment, field):
     from uuid import uuid4
@@ -176,6 +177,9 @@ def test_sensitive_proposal_is_never_displayed_or_saved(environment, field):
         patch = patch.replace("+    return a + b", f"+    return settings.get('api_key', '{marker}')")
     elif field == "personal_data":
         patch = patch.replace("+    return a + b", f"+    profile.set('cpf', '{marker}')")
+    elif field in {"comment_password", "comment_code", "cookie_header"}:
+        label = {"comment_password": "Senha atual: ", "comment_code": "Código de login: ", "cookie_header": "JSESSIONID="}
+        patch = patch.replace("+    return a + b", f"+    return a + b  # {label[field]}{marker}")
     elif field == "inline_env":
         patch = patch.replace("+    return a + b", f"+    return a + b  # env API_TOKEN={marker} deploy")
     elif field == "removed_shell":

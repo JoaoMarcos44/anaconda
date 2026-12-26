@@ -106,7 +106,7 @@ class Prompt:
         prompt_privacy.check(self.system)
         prompt_privacy.check_messages(self.messages)
         if self.sources:
-            chat_context._refuse_secrets({"contexto.txt": self.sources.text})
+            self.sources.check_privacy()
         wire = self._render(chat_context._json(msg) for msg in self.messages)
         if wire != self.text:
             raise prompt_privacy.SensitivePrompt()

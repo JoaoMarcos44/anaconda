@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from . import lazy_re as re
 from . import changes_impact, envelope, privacy, snapshot as snapshots
-from .chat_context import SourceContext
+from .chat_context import SourceContext, WITHHELD_FILES
 from .context_callers import _shown
 from .engineering_context import is_test_path
 from .question_changes import Changes
@@ -572,7 +572,7 @@ def select(revision, budget, asked: Changes, filenames=(), names=(), question=""
                          ("arquivos que ficaram vazios, só o nome", emptied),
                          ("mudança só no fim de linha, sem o conteúdo", endings),
                          ("arquivos mudados grandes demais ou sem texto, só o nome", unread),
-                         ("arquivos fora das fontes por possível segredo", withheld)):
+                         (WITHHELD_FILES, withheld)):
         if paths:
             notes.append(f"{label}: {_named(paths)}")
     if moved:

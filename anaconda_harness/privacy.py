@@ -6,7 +6,7 @@ from itertools import chain
 import tomllib
 import unicodedata
 
-from . import credential_commands as commands, credential_text, lazy_re as re
+from . import credential_commands as commands, credential_fields, credential_text, lazy_re as re
 from .integrity import unique_object
 from .languages import language_for
 
@@ -61,11 +61,17 @@ _TOKEN_FORMS = (
 
 def _any_of(*literals: str) -> re.Pattern:
     """One scan for the literals that a rule needs. Drop those that contain another one."""
-    # Group by initial so a common character does not retry every unrelated prefix.
     shortest = dict.fromkeys(text for text in literals if not any(other != text and other in text for other in literals))
     groups = {}
+    # A presence check needs only one hit per line. Anchor each alternative on an infrequent
+    # letter, then check the skipped prefix with a fixed-width lookbehind. The ranking only
+    # affects speed, including for letters absent from this English frequency list.
+    frequency = " etaoinshrdlucmfwypvbgkjqxz"
     for word in shortest:
-        groups.setdefault(word[0], []).append(re.escape(word[1:]))
+        anchor = max(word, key=frequency.find)
+        index = word.index(anchor)
+        prefix = "(?<=" + re.escape(word[:index + 1]) + ")" if index else ""
+        groups.setdefault(anchor, []).append(prefix + re.escape(word[index + 1:]))
     return re.compile("|".join(re.escape(key) + "(?:" + "|".join(rest) + ")" for key, rest in groups.items()))
 
 
@@ -165,7 +171,20 @@ _SENSITIVE_SUFFIXES = (
 )
 # Every rule in _has_assignment needs one of these in the normalized text.
 _NAME_HINTS = _any_of(*_SENSITIVE_SUFFIXES, "pwd", "pass", "identified", "authorization", "securestring",
+                      "phpsessid", "codeverifier", "xgoogsignature", "código ", "codigo ", "chave",
+                      "nome completo", "nome do", "nome da", "endereço", "endereco", "address", "conta ",
+                      "cartão", "cartao", "agência ", "agencia ", "frase ", "data de ", "date of ",
+                      "credit card", "full name", "phone", "my name", "telefone", "api key", "key api", "cpf", "cnpj",
+                      "ssn", "iban", "cnh", "pix", "celular", "fone", "whatsapp", "cvv", "cvc", "matrícula", "matricula",
+                      "code mfa", "code 2fa", "session id", "totp",
+                      "número d", "numero d", "verificação", "verificacao", "private key", "access key", "signing key",
+                      "encryption key", "recovery ", "2fa code", "mfa code", "auth code", "authentication code",
+                      "backup code", "security code", "verification code", "one time ", "onetime ", "login code", "access code",
+                      "sign in code", "signin code", "título de ", "titulo de ", "meu ", "card number", "account number",
                       "session.id", "session.key", "session.cookie", "connect.sid", "sessionid", "sessionkey", "api.key", "access.key", "npm", "auth=")
+# These abbreviations are words. Looking for 'rg' in 'arg', or 'cep' in 'exception',
+# would send large sections of ordinary source code through every assignment check.
+_SHORT_FIELDS = tuple(re.compile(word + r"(?<=\b" + word + r")\b") for word in ("rg", "cep", "cel", "pin", "otp"))
 # Portuguese puts the noun first: senha_banco and SENHA_SMTP correspond to db_password and SMTP_PASSWORD.
 _PORTUGUESE_PASSWORD = re.compile(
     r"(?:.*[^a-z])?senhas?(?:d[eoa])?(?:banco(?:dedados)?|bd|db|smtp|email|admin|administrador|root|usuario|api|app|"
@@ -442,7 +461,7 @@ def _embedded_environment(line: str, path: str, language: str | None) -> bool:
         value = operand[0]
         if not _supplied(line, start, operand.end()):
             continue
-        in_text = path.endswith(".txt") and (not field.start() or line[field.start() - 1].isspace())
+        in_text = path.endswith((".txt", ".diff")) and (not field.start() or line[field.start() - 1].isspace())
         if field["command"] or ((script or in_text) and field["equals"] == "="):
             return True
         # Outside a command, a bare identifier often denotes a variable or an attribute in code.
@@ -454,6 +473,8 @@ def _embedded_environment(line: str, path: str, language: str | None) -> bool:
 
 
 def _has_assignment(line: str, path: str) -> bool:
+    if credential_fields.supplied_in_source(line, path):
+        return True
     language = language_for(path)
     if _command_field(line) or _unquoted_assignment(line, language) or _embedded_environment(line, path, language):
         return True
@@ -534,6 +555,23 @@ def _source_segments(text: str):
     return ((number, segment) for number, row in enumerate(physical_lines(text), 1) for segment in row.splitlines())
 
 
+def _name_lines(source: str) -> set[int]:
+    """Scan the normalized text once, counting physical lines even if a dash-only row disappears."""
+    if "\r" in source:
+        source = source.replace("\r\n", "\n").replace("\r", "\n")
+    text = source.lower()
+    result = set()
+    normalized = text.replace("_", "").replace("-", "")
+    for pattern in (*_SHORT_FIELDS, _NAME_HINTS):
+        body = normalized if pattern is _NAME_HINTS else text
+        previous, number = 0, 1
+        for match in pattern.finditer(body):
+            number += body.count("\n", previous, match.start())
+            result.add(number)
+            previous = match.end()
+    return result
+
+
 def privacy_flags(files: dict[str, str]) -> list[dict]:
     """Return deterministic path/line/rule warnings for possible sensitive content.
 
@@ -549,18 +587,16 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
             continue
         previous, source = len(flags), files[path]
         # Look for the literals that each rule needs in the whole text, then only in the lines that have them.
-        normalized = _normalize_name(source)
         keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
-        names, urls = _NAME_HINTS.search(normalized), "@" in source
+        names, urls = _name_lines(source), "@" in source
         value_lines = _value_lines(source)
-        # Normalizing before splitting can erase a final line made of dashes or join CR and LF.
         lines = _source_segments(source) if keys or tokens or names or urls or value_lines else ()
         for number, line in lines:
             if keys and _PRIVATE_KEY.search(line):
                 flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
             if tokens and _TOKEN_HINTS.search(line) and _has_token(line):
                 flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
-            if number in value_lines or names and _NAME_HINTS.search(_normalize_name(line)) and _has_assignment(line, path):
+            if number in value_lines or number in names and _has_assignment(line, path):
                 value_lines.discard(number)
                 flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
             if urls and _has_credential_url(line):

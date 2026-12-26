@@ -97,6 +97,7 @@ def _private_changes(lines: list[str]) -> bool:
     before, after = [], []
     header = True
     original = proposed = "proposta.txt"
+    metadata = []
     for line in lines:
         if line.startswith("diff --git "):
             if sensitive_fragment(original, "\n".join(before)) or sensitive_fragment(proposed, "\n".join(after)):
@@ -105,6 +106,7 @@ def _private_changes(lines: list[str]) -> bool:
             before, after = [], []
             header = True
         elif header and line.startswith(("--- ", "+++ ")):
+            metadata.append(line)
             continue
         elif line.startswith("@@"):
             header = False
@@ -116,7 +118,10 @@ def _private_changes(lines: list[str]) -> bool:
                 before.append(line[1:])
             if line[0] != "-":
                 after.append(line[1:])
-    return sensitive_fragment(original, "\n".join(before)) or sensitive_fragment(proposed, "\n".join(after))
+            continue
+        metadata.append(line)
+    return bool(privacy_flags({"cabeçalhos.txt": "\n".join(metadata)}) or sensitive_fragment(original, "\n".join(before))
+                or sensitive_fragment(proposed, "\n".join(after)))
 
 
 def sensitive_diff(diff: str) -> bool:
@@ -125,7 +130,8 @@ def sensitive_diff(diff: str) -> bool:
         return False
     lines = diff.splitlines()
     body = "\n".join(line[1:] if line.startswith(("+", "-", " ")) else line for line in lines)
-    return bool(privacy_flags({"proposta.txt": body}) or prompt_privacy.sensitive_literal(body)
+    # Keep the language of each file for prose rules. The aggregate still checks complete commands.
+    return bool(privacy_flags({"proposta.diff": body}) or prompt_privacy.sensitive_literal(body)
                 or _private_changes(lines))
 
 

@@ -34,6 +34,7 @@ _GUIDE += "\n".join(f"{cmd} {args}".rstrip() for cmd, args in _GUIDE_COMMANDS.it
 _GUIDE += "\nWith ID/JSON: " + " ".join(cmd for cmd, args in _GUIDE_COMMANDS.items() if _OPAQUE_ARGUMENT.search(args))
 
 _JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+WITHHELD_FILES = "arquivos fora das fontes por possível segredo"
 _FULL_HEADER = "Fontes Git selecionadas em JSON (demais módulos omitidos)"
 _DEPENDENCY_SLACK = 1.25
 _DEPENDENCY_FLOOR = 8000
@@ -165,6 +166,17 @@ class SourceContext:
     fit_factory: Callable[[int], SourceContext | None] | None = field(default=None, repr=False, compare=False)
     # What the text tells the model about files or definitions left out. The confirmation shows the same lines.
     notes: tuple[str, ...] = ()
+
+    def check_privacy(self) -> None:
+        """Check the rendered sources, including all paths in a generated omission notice."""
+        # "segredo: file.py" looks like a field. Remove only our label on a known note in
+        # the inspection copy. Preserve the original text for confirmation and submission.
+        prefix = WITHHELD_FILES + ": "
+        notices = {note for note in self.notes if note.startswith(prefix)}
+        text = self.text
+        if notices:
+            text = "\n".join(line.removeprefix(prefix) if line in notices else line for line in text.split("\n"))
+        _refuse_secrets({"contexto.txt": text})
 
     def __post_init__(self):
         # The envelope legend heads the text once, so size, budget and selection_id all count it.

@@ -341,7 +341,7 @@ def _without_secrets(files):
         return files, ""
     named = ", ".join(map(_shown, flagged[:3])) + (f" e mais {len(flagged) - 3}" if len(flagged) > 3 else "")
     return ({path: text for path, text in files.items() if path not in flagged},
-            f"arquivos fora das fontes por possível segredo: {named}")
+            f"{chat_context.WITHHELD_FILES}: {named}")
 
 
 def _definition_rows(source, definition, limit=_COMPANION_LINES):
