@@ -48,8 +48,8 @@ from .partial_sources import (
 from .question_changes import asked_changes
 from .question_target import (
     _AdjacentNames, _Frame, _InvalidTraceLine, _LANGUAGE_QUALIFIED_SUFFIXES, _NEW_JAVA_METHOD_PREFIX,
-    _SOURCE_SUFFIXES, _TraceFrame, _frame_file as _frame_file, _frame_match as _frame_match,
-    _guard_java_signature, _question_frames, _question_target, _reordered_caller, _single_symbol,
+    _SOURCE_SUFFIXES, _frame_file as _frame_file, _frame_match as _frame_match,
+    _guard_java_signature, _question_target, _reordered_caller, _single_symbol,
     quote_paths, separate_scripts,
 )
 from .question_usage import packaged_name, usage_key
@@ -526,7 +526,7 @@ class Conversation:
     subject: follow_up.Subject | None = field(default=None, repr=False)  # what `quem chama?` asks about
 
     _meant: dict[str, str] = field(default_factory=dict, init=False, repr=False)  # the last questions, with the names that the search used
-    _frames: tuple[_TraceFrame, ...] | None = field(default=None, init=False, repr=False)
+    _frames: line_context.Locations | None = field(default=None, init=False, repr=False)
 
     def compact(self, *, keep: int = 1, preview: bool = False) -> chat_history.Compaction:
         plan, excerpts = chat_history.compact(self.history, self.excerpts, keep=keep, max_pairs=MAX_PAIRS,
@@ -585,9 +585,8 @@ class Conversation:
             if scoped_target[0]:
                 target, scoped_java = scoped_target, True
         paths, symbols = target
-        # _Frame compares equal to the literal path and drops its line. Keep the
-        # ordered trace separately so a new frame can select a different function.
-        frames = tuple(_question_frames(question)) if any(isinstance(p, _Frame) for p in paths) else None
+        # Equal paths can name different frames or line ranges.
+        frames = line_context.locations(question, paths)
         # A pair of alternatives and two explicitly requested functions can spell the same names.
         last_symbols = self.target[1]
         same_symbols = symbols == last_symbols and _single_symbol(symbols) == _single_symbol(last_symbols)
