@@ -162,3 +162,171 @@ def test_an_altered_list_of_moves_is_ignored(tmp_path, project):
         with store.connect() as conn, store.transaction(conn):
             conn.execute("UPDATE ledger_meta SET value=? WHERE key=?", (value, moved_profile._MOVES))
         assert moved_profile.moves_of(profile) == {} and inspection.history(profile, new) == []
+
+
+def _private_name():
+    from uuid import uuid4
+    return "gh" + "p_" + "Yx34" + uuid4().hex
+
+
+def _check_private_move(profile, *markers):
+    files = [entry.read_bytes() for entry in profile.rglob("*") if entry.is_file()]
+    assert files
+    moves = moved_profile.moves_of(profile)
+    for name in markers:
+        assert all(name.lower().encode() not in contents.lower() for contents in files)
+        assert name.casefold() not in str(moves).casefold()
+
+
+@pytest.mark.parametrize("destination", ["public", "protected"])
+def test_adopting_two_moves_protects_the_destination_and_preserves_history(
+    tmp_path, project, monkeypatch, capsys, destination,
+):
+    from anaconda_harness import terminal
+
+    repo, saved = project
+    hidden, first, second = _private_name(), _private_name(), _private_name()
+    final = second if destination == "protected" else "loja"
+    expected = policy.set_policy(repo / ".anaconda", repo, ["src"], ["src/" + hidden], False)
+    monkeypatch.setattr(console_ui, "agreed", lambda prompt: True)
+    for name in (first, final):
+        repo, profile = moved(repo, tmp_path / name)
+        moved_profile.offer(profile)
+        terminal.Session(repo=repo, data_dir=profile).execute("/politica")
+        out, err = capsys.readouterr()
+        assert not err and all(marker.casefold() not in out.casefold() for marker in (first, second, hidden))
+        assert "Envio permitido: não" in out and "[caminho oculto]" in out
+        assert moved_profile.origin(profile) is None
+        restored = policy.policy_for(profile, repo)
+        assert restored == expected and not restored.includes("src/" + hidden + "/module.py")
+        assert restored.includes("src/a.py") and not restored.includes("src2/a.py")
+        assert inspection.repository_report(profile, repo, saved["audit_id"], directory=repo) == saved
+        assert [row["audit_id"] for row in inspection.history(profile, repo)] == [saved["audit_id"]]
+        assert inspection.history(profile, tmp_path / "other") == []
+        finding = saved["findings"][0]["finding_id"]
+        assert workflow.resolve_finding_id(profile, finding[8:16], repository=repo) == finding
+        assert workflow.status(profile, finding, repository=repo)["state"] == "HYPOTHESIS"
+        assert workflow.prior_coverage(profile, str(repo)) == {"src/a.py": "a" * 64}
+        assert workflow.prior_git_blobs(profile, str(repo), ["src/a.py"]) == {"src/a.py": None}
+        assert session_state._read(profile, repo)["model"] == "gpt-6.2-astra"
+        _check_private_move(profile, first, second, hidden)
+
+
+@pytest.mark.parametrize("private_destination", [False, True])
+def test_adoption_with_conflicting_policy_preserves_both_choices_and_the_profile(
+    tmp_path, project, monkeypatch, capsys, private_destination,
+):
+    repo, _ = project
+    destination = tmp_path / (_private_name() if private_destination else "nova")
+    profile = repo / ".anaconda"
+    source = policy.set_policy(profile, repo, ["src"], [], True)
+    other = policy.set_policy(profile, destination, ["docs"], [], False)
+    _, profile = moved(repo, destination)
+    before = (profile / "review-ledger.sqlite3").read_bytes()
+    monkeypatch.setattr(console_ui, "agreed", lambda prompt: True)
+    moved_profile.offer(profile)
+    out, err = capsys.readouterr()
+    assert not err and "Nada mudou" in out and "O histórico agora" not in out
+    assert (profile / "review-ledger.sqlite3").read_bytes() == before
+    assert moved_profile.origin(profile) is not None
+    repo, profile = moved(destination, repo)
+    assert policy.policy_for(profile, repo) == source
+    assert policy.policy_for(profile, destination) == other
+
+
+@pytest.mark.parametrize("other_policy", [False, True])
+def test_a_hidden_source_requires_an_unambiguous_choice_before_moving(
+    tmp_path, capsys, monkeypatch, other_policy,
+):
+    from contextlib import chdir
+    import json
+
+    monkeypatch.setenv("ANACONDA_LANG", "en")
+    old_name, new_name, private_rule = _private_name(), _private_name(), _private_name()
+    repo = tmp_path / old_name
+    fixture_repository(repo, FILES, "base")
+    profile, destination = repo / ".anaconda", tmp_path / new_name
+    base = ["--repo", ".", "--ledger-dir", ".anaconda", "--authorized"]
+    with chdir(repo):
+        assert cli.main([*base, "--set-policy", "--allow-path", "src", "--deny-path",
+                         "src/" + private_rule, "--send-mode", "deny"]) == 0
+    out, err = capsys.readouterr()
+    expected = json.loads(out)
+    assert not err and expected["repository"] == "[caminho oculto]"
+    assert expected["policy"] == {"configured": True, "allow_send": False,
+                                  "allow": ["src"], "deny": ["[caminho oculto]"]}
+    if other_policy:
+        policy.set_policy(profile, destination, ["docs"], [], True)
+    before = (profile / "review-ledger.sqlite3").read_bytes()
+    repo, profile = moved(repo, destination)
+    monkeypatch.setattr(console_ui, "agreed", lambda prompt: True)
+    moved_profile.offer(profile)
+    out, err = capsys.readouterr()
+    assert not err and all(name.casefold() not in out.casefold() for name in (old_name, new_name, private_rule))
+    if other_policy:
+        assert "Nothing changed" in out and (profile / "review-ledger.sqlite3").read_bytes() == before
+        assert moved_profile.origin(profile) is not None
+        return
+    assert "The history now belongs to this folder" in out
+    with chdir(repo):
+        assert cli.main([*base, "--policy"]) == 0
+    out, err = capsys.readouterr()
+    assert not err and json.loads(out) == expected
+    restored = policy.policy_for(profile, repo)
+    assert restored.includes("src/a.py") and not restored.includes("src/" + private_rule + "/b.py")
+    _check_private_move(profile, old_name, new_name, private_rule)
+
+
+def test_an_investigation_alone_identifies_the_original_project_without_rewriting_the_case(tmp_path):
+    from anaconda_harness import investigations
+
+    def saved_case(profile):
+        with ledger._store(profile).connect() as conn:
+            return tuple(conn.execute("SELECT repository, state_json FROM anaconda_investigations").fetchone())
+
+    repo = tmp_path / "loja"
+    fixture_repository(repo, FILES, "base")
+    profile = repo / ".anaconda"
+    case = investigations.create(profile, repo, "src", authorized=True, hypothesis="Verify sum", contract="Sum")
+    original = case["repository"]
+    initial = saved_case(profile)
+    assert initial[0] == original
+    hidden = _private_name()
+    for name in (hidden, "loja nova"):
+        repo, profile = moved(repo, tmp_path / name)
+        came = moved_profile.origin(profile)
+        assert len(came.repositories) == 1
+        assert moved_profile.adopt(profile, came)
+        assert moved_profile.moves_of(profile)[original] == policy.repository_key(str(repo.resolve()))
+        assert saved_case(profile) == initial
+        _check_private_move(profile, hidden)
+
+
+def test_a_public_sibling_cannot_identify_the_relative_position_of_a_hidden_project(
+    tmp_path, capsys, monkeypatch,
+):
+    base, destination = tmp_path / "origem", tmp_path / "destino"
+    base.mkdir()
+    private_name = _private_name()
+    public, private, profile = base / "loja", base / private_name, base / ".anaconda"
+    for repo in (public, private):
+        fixture_repository(repo, FILES, "base")
+    ledger.save(profile, report(public))
+    visible = policy.set_policy(profile, public, ["src"], [], True)
+    hidden = policy.set_policy(profile, private, ["src"], ["src/a.py"], False)
+    before = (profile / "review-ledger.sqlite3").read_bytes()
+    _, profile = moved(base, destination)
+    came = moved_profile.origin(profile)
+    assert os.path.normcase(came.base) == os.path.normcase(str(base.resolve()))
+    assert any(key.startswith("sha256:") for key in came.repositories)
+    monkeypatch.setattr(console_ui, "agreed", lambda prompt: True)
+    moved_profile.offer(profile)
+    out, err = capsys.readouterr()
+    assert not err and "Nada mudou" in out and "O histórico agora" not in out
+    assert private_name.casefold() not in out.casefold()
+    assert (profile / "review-ledger.sqlite3").read_bytes() == before
+    assert moved_profile.origin(profile) == came
+    _, profile = moved(destination, base)
+    assert policy.policy_for(profile, public) == visible
+    assert policy.policy_for(profile, private) == hidden
+    _check_private_move(profile, private_name)

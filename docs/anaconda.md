@@ -647,7 +647,7 @@ anaconda --repo C:\lab\meu-projeto --scope src --privacy --authorized
 
 Os caminhos são literais, relativos à raiz e comparados por componentes. Repita `--allow-path` ou `--deny-path` para informar várias regras. A negação tem precedência. Para permitir envio, substitua a política informando seus caminhos e `--send-mode allow`. Cada auditoria continua exigindo autorização do operador. O perfil inicial admite o escopo explícito da chamada. Um perfil separado tem regras próprias.
 
-Um caminho permitido é exato. Uma exclusão também cobre as outras grafias do mesmo nome, incluindo maiúsculas, minúsculas e acentos gravados de forma composta ou decomposta, como ocorre em commits feitos no macOS. Arquivos como `senhas.py` e `credenciais.json` ficam fora da seleção, assim como `passwords.py`.
+Um caminho permitido é exato. A CLI preserva a grafia das regras mesmo quando só existe uma pasta parecida no commit atual. Por exemplo, `--allow-path SRC` permite `SRC`, mas não `src`. Uma exclusão também cobre as outras grafias do mesmo nome, incluindo maiúsculas, minúsculas e acentos gravados de forma composta ou decomposta, como ocorre em commits feitos no macOS. Arquivos como `senhas.py` e `credenciais.json` ficam fora da seleção, assim como `passwords.py`.
 
 Se a raiz ou uma regra contiver dados que a verificação considera sensíveis, a tabela de políticas guarda um resumo SHA-256 desse caminho. Nas regras, guarda também o número de componentes para comparar somente o prefixo correto. A prévia mostra `[caminho oculto]` no lugar da regra. Duas regras ocultas diferentes continuam exigindo confirmações distintas. Os relatórios e as investigações guardam também o resumo do conjunto de regras. Se uma regra oculta mudar, a investigação pede uma nova autorização e cada relatório permanece vinculado às regras vigentes na revisão.
 
@@ -722,7 +722,9 @@ Um texto sobre uma credencial não é uma credencial. Estes também passam, para
 
 ### Mover, renomear ou copiar o projeto
 
-O histórico em `.anaconda` pertence à pasta em que foi criado. Quando o projeto muda de lugar, o console mostra a pasta anterior e pergunta se você quer continuar com o histórico, a política e os patches ali. Só `sim` muda algo. Os relatórios já salvos continuam com o caminho antigo, porque são selados, e aparecem em `/historico` da pasta nova. Aceite apenas se foi você que moveu o projeto: um histórico que veio pronto com o código de outra pessoa não é confiável. Um comando fora do console nunca faz essa mudança e explica o que fazer.
+O histórico em `.anaconda` pertence à pasta em que foi criado. Quando o projeto muda de lugar, o console mostra a pasta anterior, se o nome estiver disponível e for público, e pergunta se você quer continuar com o histórico, a política e os patches ali. Só `sim` muda algo. Os relatórios já salvos continuam com o caminho antigo, porque são selados, e aparecem em `/historico` da pasta nova. Aceite apenas se foi você que moveu o projeto. Um histórico que veio pronto com o código de outra pessoa não é confiável. Um comando fora do console nunca faz essa mudança e explica o que fazer.
+
+Se o novo caminho contiver dados sensíveis, o histórico usa o resumo SHA-256 para identificar a pasta. O console mantém o perfil intacto se já houver outra política para o destino ou se não for possível localizar uma raiz oculta entre vários projetos. Confira as regras no perfil original antes de tentar outra vez.
 
 ## Executar uma auditoria
 

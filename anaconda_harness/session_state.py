@@ -185,7 +185,7 @@ def _read(data_dir: Path, root: Path) -> dict:
                 exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                                       "AND name='anaconda_session_state'").fetchone()
                 row = conn.execute("SELECT * FROM anaconda_session_state WHERE repository=?",
-                                   (policy._repository(root),)).fetchone() if exists else None
+                                   (policy.repository_key(str(root.resolve())),)).fetchone() if exists else None
             finally:
                 conn.rollback()
     except sqlite3.OperationalError as exc:

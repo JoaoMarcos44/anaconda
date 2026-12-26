@@ -338,3 +338,49 @@ def test_reports_only_link_to_a_baseline_with_the_original_hidden_rules(tmp_path
     assert [item["audit_id"] for item in both["audits"]] == [old["audit_id"], new["audit_id"]]
     unchanged((left, right), json.dumps(both))
     no_plaintext(profile, left, right)
+
+
+@pytest.mark.parametrize(("language", "command", "flag"), [
+    ("pt", "/política", "Envio permitido: não"),
+    ("en", "/policy", "Sending allowed: no"),
+])
+def test_cli_saves_literal_allowances_even_if_git_has_a_single_case_variant(
+    tmp_path, capsys, monkeypatch, language, command, flag,
+):
+    from anaconda_harness import terminal
+    from anaconda_harness.experiment_data import fixture_repository
+
+    monkeypatch.setenv("ANACONDA_LANG", language)
+    repo, profile = tmp_path / "loja", tmp_path / "profile"
+    token = secret()
+    other = token[:4] + token[4:].upper()
+    fixture_repository(repo, {"src/pay.py": "fee = 2\n", "lib/" + other + "/app.py": "cost = 3\n",
+                              "docs/a.py": "a = 1\n", "docs/b.py": "b = 2\n"}, "Fixture")
+    args = ["--repo", str(repo), "--ledger-dir", str(profile), "--authorized"]
+    setup = ["--set-policy", "--allow-path", str(repo / "SRC"), "--allow-path", ".\\lib\\" + token,
+             "--allow-path", "docs/", "--deny-path", "DOCS/A.PY", "--send-mode", "deny"]
+    expected = {"allow": ["SRC", "[caminho oculto]", "docs"], "deny": ["DOCS/A.PY"],
+                "configured": True, "allow_send": False}
+    for action in (setup, ["--policy"]):
+        assert cli.main([*args, *action]) == 0
+        out, err = capsys.readouterr()
+        unchanged((token, other), out, err)
+        assert json.loads(out)["policy"] == expected
+    rules = policy.policy_for(profile, repo)
+    assert rules.includes("SRC/pay.py") and not rules.includes("src/pay.py")
+    assert rules.includes("lib/" + token + "/app.py") and not rules.includes("lib/" + other + "/app.py")
+    assert not rules.includes("docs/a.py") and rules.includes("docs/b.py")
+    assert cli.main([*args, "--scope", "src", "--index"]) == 1
+    out, err = capsys.readouterr()
+    assert not out and err and "src/pay.py" not in err
+    unchanged((token, other), err)
+    assert cli.main([*args, "--scope", "docs", "--privacy"]) == 0
+    out, err = capsys.readouterr()
+    unchanged((token, other), out, err)
+    preview = json.loads(out)
+    assert not err and preview["selected"] == ["docs/b.py"] and not preview["allowed_to_send"]
+    terminal.Session(repo=repo, data_dir=profile).execute(command)
+    out, err = capsys.readouterr()
+    unchanged((token, other), out, err)
+    assert not err and flag in out and "SRC" in out and "DOCS/A.PY" in out and "[caminho oculto]" in out
+    no_plaintext(profile, token, other)

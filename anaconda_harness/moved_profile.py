@@ -17,7 +17,9 @@ from typing import NamedTuple
 
 from review_ledger.models import LedgerError
 
+from . import policy
 from .ledger_store import _has_table, _missing, _store, profile_key
+from .privacy import display_path
 from .snapshot import repository_root
 
 _MOVES = "anaconda_moved_from"
@@ -33,12 +35,22 @@ class Origin(NamedTuple):
 def _repositories(conn) -> tuple[str, ...]:
     """The project folders in the history, the ones with their own spelling first."""
     found: dict[str, None] = {}
+    current = moves(conn)
+
+    def original(path):
+        # Reports and cases keep the original name even when the next move starts at a hidden root.
+        if isinstance(path, str):
+            found[current.get(os.path.normcase(path), path)] = None
+
     if _has_table(conn, "anaconda_audits"):
         for (raw,) in conn.execute("SELECT report_json FROM anaconda_audits ORDER BY rowid DESC LIMIT ?", (_READ,)):
             try:
-                found[json.loads(raw)["repository"]] = None
+                original(json.loads(raw)["repository"])
             except (ValueError, TypeError, KeyError, RecursionError):
                 continue
+    if _has_table(conn, "anaconda_investigations"):
+        for (path,) in conn.execute("SELECT DISTINCT repository FROM anaconda_investigations LIMIT ?", (_READ,)):
+            original(path)
     for table in _BY_FOLDER:
         if _has_table(conn, table):
             found.update(dict.fromkeys(row[0] for row in conn.execute(f"SELECT DISTINCT repository FROM {table} LIMIT ?", (_READ,))))
@@ -65,6 +77,8 @@ def origin(data_dir: Path) -> Origin | None:
     here = store.data_dir.resolve()
     inside = [here.parent.name, posixpath.join(here.parent.parent.name, here.parent.name)]
     for path in repositories:
+        if path.startswith("sha256:"):
+            continue
         flavor = _flavor(path)
         above = [path]
         while len(above) < 6 and flavor.dirname(above[-1]) != above[-1]:
@@ -90,6 +104,26 @@ def _destination(path: str, base: str, here: str) -> str:
     return os.path.normpath(os.path.join(here, *above)) if set(above) == {".."} else ""
 
 
+class _PolicyConflict(ValueError):
+    """We cannot assign exactly one established policy to the destination."""
+
+
+def _move_policy(conn, old: str, destination: str, key: str) -> None:
+    if not conn.execute("SELECT 1 FROM anaconda_scope_policy WHERE repository=?", (old,)).fetchone():
+        return
+    try:
+        _, existing = policy._record(conn, os.path.normcase(destination))
+    except ValueError:
+        raise _PolicyConflict from None
+    if existing and existing[0] != old:
+        raise _PolicyConflict
+    conn.execute("UPDATE anaconda_scope_policy SET repository=? WHERE repository=?", (key, old))
+
+
+def _stored(path: str) -> str:
+    return path if path.startswith("sha256:") else policy.repository_key(path)
+
+
 def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
     """Make the history belong to this folder, with the policy and the session. Return each old project folder and its place now."""
     store = _store(data_dir)
@@ -98,25 +132,34 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
         base = came.repositories[0]
         with suppress(ValueError):
             here = str(repository_root(Path(here)))
-    moves = {os.path.normcase(path): os.path.normcase(new) for path in came.repositories if base and (new := _destination(path, base, here))}
+    if any(path.startswith("sha256:") and path != base for path in came.repositories):
+        # A public sibling can identify the common parent, but not a hidden project's relative path.
+        raise _PolicyConflict
+    destinations = {os.path.normcase(path): new for path in came.repositories
+                    if base and (new := _destination(path, base, here))}
+    moves = {old: policy.repository_key(new) for old, new in destinations.items()}
     with closing(sqlite3.connect(store.path, timeout=2, isolation_level=None)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute("SELECT value FROM ledger_meta WHERE key=?", (_MOVES,)).fetchone()
             earlier = json.loads(row[0]) if row else {}
             known = {old: moves.get(new, new) for old, new in earlier.items()} | moves
+            known = {_stored(old): _stored(new) for old, new in known.items()}
             conn.execute("UPDATE ledger_meta SET value=? WHERE key='profile_key'", (store.profile_key,))
             conn.execute("INSERT INTO ledger_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                          (_MOVES, json.dumps(known, ensure_ascii=False)))
             for table in _BY_FOLDER:
                 if _has_table(conn, table):
                     for old, new in moves.items():
-                        conn.execute(f"UPDATE OR REPLACE {table} SET repository=? WHERE repository=?", (new, old))
+                        if table == "anaconda_scope_policy":
+                            _move_policy(conn, old, destinations[old], new)
+                        else:
+                            conn.execute(f"UPDATE OR REPLACE {table} SET repository=? WHERE repository=?", (new, old))
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
             raise
-    return moves
+    return {_stored(old): new for old, new in moves.items()}
 
 
 def moves(conn) -> dict[str, str]:
@@ -145,13 +188,16 @@ def offer(data_dir: Path) -> None:
     if (came := origin(data_dir)) is None:
         return
     emit(Note("O histórico local desta pasta foi criado em outra: o projeto foi movido, renomeado ou copiado.", "warn"),
-         *([Field("Pasta anterior", safe_text(came.base))] if came.base else []),
+         *([Field("Pasta anterior", safe_text(display_path(came.base)))] if came.base else []),
          Line("Aceite só se foi você que mudou o projeto de lugar. Um histórico que veio pronto com o código de outra pessoa não é confiável.", "muted"))
     if not console_ui.agreed("Continuar com o histórico, a política e os patches nesta pasta? Digite sim para continuar (Enter deixa como está): "):
         emit(Line("Nada mudou. Para começar um histórico novo, mova a pasta .anaconda para outro lugar.", "muted"))
         return
     try:
         moved = adopt(data_dir, came)
+    except _PolicyConflict:
+        emit(Note("Há mais de uma política possível para esta pasta. Nada mudou. Confira as regras no perfil original.", "error"))
+        return
     except (sqlite3.Error, OSError, LedgerError):
         emit(Note("Não foi possível trazer o histórico. Nada mudou. Feche as outras janelas do ANACONDA e abra de novo.", "error"))
         return

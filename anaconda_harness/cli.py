@@ -49,13 +49,17 @@ def _fail(text: str) -> None:
 
 def _commit_paths(args) -> None:
     """The paths of the options as the commit has them. Tab in PowerShell writes `.\\src\\a.py`, and an editor copies `C:\\loja\\src\\a.py`."""
-    from .path_spelling import typed_scope
+    from .path_spelling import literal_scope, typed_scope
     where = args.repo if args.repo is not None else Path.cwd()
     if args.scope:
         args.scope = typed_scope(where, args.scope)
-    for name in ("target", "config_path", "allow_path", "deny_path"):
+    for name in ("target", "config_path"):
         if paths := getattr(args, name, None):
             setattr(args, name, [typed_scope(where, path) for path in paths])
+    # A policy outlives HEAD. An existing file with a similar name is a different permission.
+    for name in ("allow_path", "deny_path"):
+        if paths := getattr(args, name, None):
+            setattr(args, name, [literal_scope(where, path) for path in paths])
 
 
 def _request(args) -> RepositoryRequest:

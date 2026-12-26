@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import moved_profile
+from . import moved_profile, policy
 from .bounded_io import discard, publish_new
 from .claims import claim_graph
 from .integrity import BROKEN_EVIDENCE
@@ -28,7 +28,7 @@ def _repository_key(repository) -> str:
         value = os.fspath(repository)
         if not isinstance(value, str) or not value.strip():
             raise ValueError("repository must be a local path")
-        return os.path.normcase(str(Path(value).resolve()))
+        return policy.repository_key(str(Path(value).resolve()))
     except TypeError as exc:
         raise ValueError("repository must be a local path") from exc
 

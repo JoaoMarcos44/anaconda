@@ -79,12 +79,17 @@ def within_directory(path: str, directory: str) -> bool:
     return directory == "." or path == directory or path.startswith(directory + "/")
 
 
+def literal_scope(repo: Path, text: str) -> str:
+    """Accept an absolute path or Windows separators, keeping the spelling the operator chose."""
+    return snapshot._scope(from_root(text, repo, path_only=True).replace("\\", "/"))
+
+
 def typed_scope(repo: Path, text: str) -> str:
     """The folder or file that a command names, from the root of the repository.
 
     In a folder of the project, `.` is this folder, and a name that the root does not have is looked for here, as the shell does.
     """
-    scope = snapshot._scope(from_root(text, repo, path_only=True).replace("\\", "/"))
+    scope = literal_scope(repo, text)
     try:
         root = snapshot.repository_root(repo)
         inside = directory_scope(root, Path(repo).resolve())

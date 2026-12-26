@@ -3,13 +3,12 @@ from __future__ import annotations
 
 from itertools import islice
 import json
-import os
 from pathlib import Path
 import re
 
 from review_ledger.storage import now
 
-from . import ledger_schema, moved_profile, prompt_privacy
+from . import ledger_schema, moved_profile, policy, prompt_privacy
 from .ledger import _has_table, _missing, _store
 
 
@@ -28,7 +27,7 @@ def prior_coverage(data_dir: Path, repository: str, paths=None) -> dict[str, str
     """Return the most recently recorded digest for each requested Git path."""
     if not isinstance(repository, str) or not repository.strip():
         raise ValueError("repository must be a local path")
-    repository = os.path.normcase(str(Path(repository).resolve()))
+    repository = policy.repository_key(str(Path(repository).resolve()))
     if isinstance(paths, (str, bytes)):
         raise ValueError("paths must be a collection of strings")
     if paths is not None:
@@ -70,7 +69,7 @@ def prior_git_blobs(data_dir: Path, repository: str, paths) -> dict[str, str | N
     """Return submitted paths and their Git OIDs when the coverage still matches."""
     if not isinstance(repository, str) or not repository.strip():
         raise ValueError("repository must be a local path")
-    repository = os.path.normcase(str(Path(repository).resolve()))
+    repository = policy.repository_key(str(Path(repository).resolve()))
     if isinstance(paths, (str, bytes)):
         raise ValueError("paths must be a collection of strings")
     try:
@@ -125,7 +124,7 @@ def _require_finding(conn, finding_id: str, repository: Path | None = None) -> N
             identity = None
         if not isinstance(identity, list) or not identity:
             raise ValueError("Identidade de achado inválida no Ledger.")
-        if moved_profile.moves(conn).get(identity[0], identity[0]) != os.path.normcase(str(repository.resolve())):
+        if moved_profile.moves(conn).get(identity[0], identity[0]) != policy.repository_key(str(repository.resolve())):
             raise ValueError("O achado pertence a outro repositório.")
 
 
@@ -154,7 +153,7 @@ def _finding_candidates(data_dir: Path, prefix: str, repository: Path | None) ->
     store = _store(data_dir)
     if _missing(store):
         return []
-    key = os.path.normcase(str(repository.resolve())) if repository is not None else None
+    key = policy.repository_key(str(repository.resolve())) if repository is not None else None
     with store.connect() as conn:
         conn.execute("BEGIN")
         try:

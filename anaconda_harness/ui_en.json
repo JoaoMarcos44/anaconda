@@ -510,6 +510,7 @@
  "Histórico local": "Local history",
  "Há funções repetidas no código da resposta. Peça uma versão única de cada função.": "The answer defines a function more than once. Ask for one version of each function.",
  "Há mais código na última linha de {}. Peça a função em linhas separadas.": "The last line of {0} contains other code. Ask for the function on separate lines.",
+ "Há mais de uma política possível para esta pasta. Nada mudou. Confira as regras no perfil original.": "More than one policy could apply to this folder. Nothing changed. Check the rules in the original profile.",
  "ID curto ambíguo ({} patches). Use o ID completo.": "Ambiguous short ID ({0} patches). Use the full ID.",
  "ID curto ambíguo: {} corresponde a {} achados ({}{}). Use mais dígitos.": "Ambiguous short ID: {0} matches {1} findings ({2}{3}). Use more digits.",
  "ID da análise": "Analysis ID",

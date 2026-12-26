@@ -154,9 +154,21 @@ def _repository(repository: Path) -> str:
     return os.path.normcase(_resolved_repository(repository))
 
 
+def _hidden_root(root: str) -> str:
+    return "sha256:" + _fingerprint(root)
+
+
+def repository_key(resolved: str) -> str:
+    """The on-disk identity of a resolved folder, including after a profile move."""
+    root = os.path.normcase(resolved)
+    if _private(resolved) or resolved != root and _private(root):
+        return _hidden_root(root)
+    return root
+
+
 def _record(conn, root: str):
     # Canonical paths are absolute, so the private key cannot collide with a literal one.
-    key = "sha256:" + _fingerprint(root)
+    key = _hidden_root(root)
     rows = conn.execute(
         "SELECT repository, allow_json, deny_json, allow_send FROM anaconda_scope_policy WHERE repository IN (?, ?)",
         (root, key),
@@ -350,7 +362,7 @@ def set_policy(
     policy = ScopePolicy(allowed, denied, allow_send, True)
     resolved = _resolved_repository(repository)
     root = os.path.normcase(resolved)
-    private = _private(resolved) or resolved != root and _private(root)
+    key = repository_key(resolved)
     binding = policy.binding()
     store = _store(data_dir)
     _ensure_untracked(store, root)
@@ -359,11 +371,10 @@ def set_policy(
         ledger_schema.migrate(conn, "policy")
         hidden, existing = _record(conn, root)
         # An older profile can still use the original absolute path. Migrate on write only.
-        key = existing[0] if existing else root
-        if private:
-            if existing and key == root:
-                conn.execute("UPDATE anaconda_scope_policy SET repository = ? WHERE repository = ?", (hidden, root))
+        if existing and existing[0] == hidden:
             key = hidden
+        elif existing and key == hidden:
+            conn.execute("UPDATE anaconda_scope_policy SET repository = ? WHERE repository = ?", (hidden, root))
         conn.execute("""INSERT INTO anaconda_scope_policy VALUES (?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET allow_json = excluded.allow_json,
                 deny_json = excluded.deny_json, allow_send = excluded.allow_send""",
