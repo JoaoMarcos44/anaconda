@@ -83,6 +83,42 @@ def test_pages_cover_every_line_including_unterminated_last_line(tmp_path):
     assert first == 4001
 
 
+@pytest.mark.parametrize("lines, budget", [(350, 5200), (1600, 32000)])
+def test_prompt_escaping_can_require_an_excerpt_even_below_the_default_budget(tmp_path, lines, budget):
+    text = 'x = "a" + "b"\r\n' * lines
+    assert len(text.encode()) < snapshot.DEFAULT_REVIEW_BYTES
+    _, _, run = repository(tmp_path, text)
+    plan = run("plan", budget=budget)
+    preview = run("privacy", budget=budget)
+    assert plan["selected"] == preview["selected"] == [PATH]
+    assert preview["allowed_to_send"] and plan["selection_status"] == "partial"
+    assert plan["source_excerpt"] == preview["source_excerpt"]
+    assert 1 <= plan["source_excerpt"]["last_line"] < lines
+    assert plan["planning"]["prompt_reserve_bytes"] <= budget
+
+
+def test_a_whole_file_keeps_its_history_and_is_read_once_per_preview(tmp_path, monkeypatch):
+    text = TEXT[:36000].rsplit("\r\n", 1)[0]
+    repo, profile, run = repository(tmp_path, text)
+    seen = []
+    simulated(monkeypatch, seen)
+    result = run("audit", budget=100_000)
+    assert "source_excerpt" not in result and result["selection_status"] == "selected_scope"
+    assert seen[0][0] == {PATH: text}
+    assert workflow.prior_coverage(profile, str(repo))[PATH] == hashlib.sha256(text.encode()).hexdigest()
+    reads, original = [], snapshot._read_blobs
+
+    def count(repo, rows, *args, **kwargs):
+        reads.extend(row[0] for row in rows)
+        return original(repo, rows, *args, **kwargs)
+
+    monkeypatch.setattr(snapshot, "_read_blobs", count)
+    plan = run("plan", budget=100_000, from_line=1, auto_lenses=True)
+    assert "source_excerpt" not in plan and plan["selection_status"] == "selected_scope"
+    assert plan["planning"]["modules"][0]["previous_coverage"] == 1
+    assert reads == [PATH]
+
+
 def test_a_preview_is_bound_to_the_range_even_if_the_text_repeats(tmp_path, monkeypatch):
     _, _, run = repository(tmp_path, "x = 1\n" * 20_000)
     seen = []

@@ -256,20 +256,20 @@ def _review(request, context):
     case_focus = {key: case[key] for key in ("hypothesis", "contract")} if case is not None else None
 
     scores = {}  # what the order of a large scope read, shared by both selections
-    source = review_excerpt.prepare(index, request.from_line, focused=bool(context.targets or context.configs),
-                                    budget=context.budget, render=partial(provider.audit_prompt, skill=request.skill,
-                                                                         case_focus=_prompt_focus(case_focus, lens_ids, False)))
+    source = review_excerpt.prepare(index, request.from_line, focused=bool(context.targets or context.configs))
 
     def selected_with(lens_ids, use_index):
         prompt_focus = _prompt_focus(case_focus, lens_ids, use_index)
-        if source:
-            prompt_focus = {**(prompt_focus or {}), "source_excerpt": review_excerpt.INSTRUCTIONS}
         options = {"skill": request.skill, **({"case_focus": prompt_focus} if prompt_focus is not None else {})}
         render = partial(provider.audit_prompt, **options)
-        if source:
+        if source and source.needs_excerpt(context.budget, render):
+            prompt_focus = {**(prompt_focus or {}), "source_excerpt": review_excerpt.INSTRUCTIONS}
+            options["case_focus"] = prompt_focus
+            render = partial(provider.audit_prompt, **options)
             return prompt_focus, options, render, source.select(context.budget, render)
         return prompt_focus, options, render, _select_review(context.location, request.profile, index, context.targets,
-                                                             context.configs, context.budget, render, scores)
+                                                             context.configs, context.budget, render, scores,
+                                                             captured=source.captured if source else None)
 
     if request.auto_lenses:
         # The lenses are for the files that go to the review, so a first selection without them finds these files.
@@ -301,8 +301,8 @@ def _review(request, context):
     if request.action == "plan":
         return {**base, **capability, "mode": "offline_plan", "selected": list(selected), "skipped": skipped,
                 "exhausted_budgets": exhausted, **blockers}
-    flags = privacy_flags({source.path: source.text} if source else selected)
-    if source and not flags:
+    flags = privacy_flags(source.captured.files if source else selected)
+    if source and "source_excerpt" in selection and not flags:
         flags = privacy_flags(selected)  # the excerpt by itself must also pass the provider's check
     if prompt_focus:
         flags.extend(privacy_flags({"investigation.txt": "\n".join(prompt_focus.values())}))
@@ -380,7 +380,7 @@ def _exhausted(case, source_bytes, selection):
             and (state["remaining"] is None or state["remaining"] < planned.get(metric, 1))]
 
 
-def _select_review(repo, data_dir, index, targets, configs, budget, render, scores):
+def _select_review(repo, data_dir, index, targets, configs, budget, render, scores, *, captured=None):
     if targets or configs:
         from .hypothesis import selection_context
         selected, context = selection_context(repo, index, targets, configs, data_dir, budget, render)
@@ -398,7 +398,9 @@ def _select_review(repo, data_dir, index, targets, configs, budget, render, scor
     if large or sum(index.entries[path].size for path in order) > available:  # a part of the scope goes: the best one first
         if best := review_order.ordered(index, order, history, scores):
             order, rank = best, {path: position for position, path in enumerate(best)}
-    if rank is not None and large:
+    if captured is not None:
+        snap = captured
+    elif rank is not None and large:
         snap, withheld = review_order.without_secrets(index, order, read_inventory)
     else:
         snap = read_inventory(index, order)

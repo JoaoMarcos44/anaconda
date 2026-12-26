@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import dataclass
+from functools import cached_property
 import re
 
 from . import snapshot
@@ -15,12 +16,31 @@ INSTRUCTIONS = ("The source is a contiguous excerpt. Count lines starting at 1 i
 
 @dataclass(frozen=True)
 class Source:
-    path: str
-    oid: str
-    size: int
-    text: str
-    ends: array  # offset after each physical line, with 0 for the start of the file
+    captured: snapshot.Snapshot
+    entry: snapshot.Entry
     first: int
+
+    @property
+    def path(self):
+        return self.captured.scope
+
+    @property
+    def text(self):
+        return self.captured.files[self.path]
+
+    @cached_property
+    def ends(self):
+        """Index physical lines once, and only for a file that needs a range."""
+        ends = array("I", [0])
+        ends.extend(match.end() for match in re.finditer(r"\r\n?|\n", self.text))
+        if ends[-1] != len(self.text):
+            ends.append(len(self.text))
+        return ends
+
+    def needs_excerpt(self, budget, render):
+        # Escaping, instructions and optional review focuses can push even a small file over budget.
+        return (self.first > 1 or self.entry.size > snapshot.MAX_FILE_BYTES
+                or len(render(self.captured.files).encode()) > budget)
 
     def select(self, budget, render):
         """Largest prefix of whole lines fitting both caps, with JSON escaping and provider instructions included."""
@@ -42,12 +62,12 @@ class Source:
         if not selected:
             return {}, base, {"prompt_budget": 1}, {}, {}
         base["source_excerpt"] = {"first_line": self.first, "last_line": low, "total_lines": total,
-                                  "file_bytes": self.size, "selected_bytes": len(part.encode())}
-        return selected, base, {}, digests, {self.path: self.oid}
+                                  "file_bytes": self.entry.size, "selected_bytes": len(part.encode())}
+        return selected, base, {}, digests, {self.path: self.entry.oid}
 
 
-def prepare(index, first, *, focused, budget, render) -> Source | None:
-    """Folders, configured dependency selections, and whole files that fit use the regular planner."""
+def prepare(index, first, *, focused) -> Source | None:
+    """Read an explicit source once. Folders and configured dependency selections keep their own limits."""
     entry = snapshot.explicit_source(index)
     if first is not None:
         if type(first) is not int or first < 1:
@@ -56,24 +76,15 @@ def prepare(index, first, *, focused, budget, render) -> Source | None:
             raise ValueError("Selecione apenas um arquivo de até 768 KiB para indicar a linha inicial.")
     if not entry or focused:
         return None
-    path = index.scope
-    if first is None and path in index.entries and entry.size < snapshot.DEFAULT_REVIEW_BYTES:
-        return None
-    source = snapshot.read_explicit(index)
-    if path not in source.files:
+    captured = snapshot.read_explicit(index)
+    if index.scope not in captured.files:
         if first is not None:
             raise ValueError("O arquivo não contém texto UTF-8 para recortar.")
         return None
-    if first in (None, 1) and path in index.entries and len(render(source.files).encode()) <= budget:
-        return None
-    text = source.files[path]
-    ends = array("I", [0])
-    ends.extend(match.end() for match in re.finditer(r"\r\n?|\n", text))
-    if ends[-1] != len(text):
-        ends.append(len(text))
-    if (first or 1) >= len(ends):
-        raise ValueError(f"A linha inicial está fora do arquivo de {len(ends) - 1} linhas.")
-    return Source(path, entry.oid, entry.size, text, ends, first or 1)
+    source = Source(captured, entry, first or 1)
+    if first is not None and first >= len(source.ends):
+        raise ValueError(f"A linha inicial está fora do arquivo de {len(source.ends) - 1} linhas.")
+    return source
 
 
 def original_lines(answer, excerpt):
