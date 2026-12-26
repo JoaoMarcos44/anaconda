@@ -15,6 +15,7 @@ from .commands import (
 )
 from .display import Cancelled, ErrorContext, human_error, readable, safe_text as _safe, source_error
 from .i18n import language, tr, usage as tr_usage, using, word
+from .local_tools import JOB_FIELDS, JOB_TITLE
 from .privacy import display_path
 from .report_ui import STATES
 from .review import DESTINATIONS
@@ -293,6 +294,7 @@ def _field(label: str, item, indent: str, rich: bool, key: object = "") -> Field
 
 # Portuguese labels for keys of saved records shown by /achados, /estado, /diagnostico and similar views.
 _LABELS = {
+    "windows_job": JOB_TITLE, **JOB_FIELDS,
     "audit_id": "ID da análise", "repository": "Repositório", "findings": "Achados", "finding_id": "ID do achado",
     "kind": "Tipo", "commit": "Commit", "scope": "Pasta ou arquivo em foco", "model": "Modelo",
     "provider": "Serviço do modelo", "state": "Estado", "history": "Histórico", "note": "Nota",

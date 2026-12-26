@@ -96,7 +96,7 @@ def _checked(result, function, arguments):
 
 
 @contextmanager
-def _job_for(pid, resource_limits=None):
+def _configured_job(resource_limits):
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     handle, dword, boolean = wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL
     signatures = (
@@ -131,6 +131,37 @@ def _job_for(pid, resource_limits=None):
             # | DISPLAYSETTINGS | GLOBALATOMS | DESKTOP | EXITWINDOWS. The login path keeps its UI.
             restrictions = wintypes.DWORD(0xFF)
             kernel.SetInformationJobObject(job, 4, ctypes.byref(restrictions), ctypes.sizeof(restrictions))
+        yield kernel, job
+    finally:
+        kernel.CloseHandle(job)
+
+
+def read_job_limits(resource_limits):
+    """Check the settings of an empty job. The values cannot prove enforcement on a running process."""
+    with _configured_job(resource_limits) as (kernel, job):
+        data = _ExtendedLimits()
+        ui = wintypes.DWORD()
+        lengths = []
+        for kind, target in ((9, data), (4, ui)):
+            written = wintypes.DWORD()
+            size = ctypes.sizeof(target)
+            kernel.QueryInformationJobObject(job, kind, ctypes.byref(target), size, ctypes.byref(written))
+            lengths.append(written.value == size)
+        if not all(lengths):
+            raise OSError("Incomplete job information")
+        basic = data.BasicLimitInformation
+        flags = basic.LimitFlags
+        return {
+            "job_memory": bool(flags & 0x200) and data.JobMemoryLimit == resource_limits.memory_bytes,
+            "active_processes": bool(flags & 0x8) and basic.ActiveProcessLimit == resource_limits.max_processes,
+            "kill_on_close": bool(flags & 0x2000),
+            "ui_restrictions": ui.value & 0xFF == 0xFF,
+        }
+
+
+@contextmanager
+def _job_for(pid, resource_limits=None):
+    with _configured_job(resource_limits) as (kernel, job):
         process = kernel.OpenProcess(0x0100 | 0x0001, False, pid)  # SET_QUOTA | TERMINATE
         try:
             kernel.AssignProcessToJobObject(job, process)
@@ -140,8 +171,6 @@ def _job_for(pid, resource_limits=None):
             yield
         finally:
             _terminate_and_wait(kernel, job)
-    finally:
-        kernel.CloseHandle(job)
 
 
 # The only program that the launcher runs itself instead of starting another Python for it.

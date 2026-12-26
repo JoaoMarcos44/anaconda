@@ -15,6 +15,7 @@ import unicodedata
 from . import theme
 from .display import safe_text
 from .i18n import tr, word
+from .local_tools import JOB_FIELDS, JOB_TITLE
 from .report_ui import severity as severity_label
 
 _ESCAPED_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
@@ -135,6 +136,14 @@ def doctor_blocks(report: dict, m: theme.Mode) -> list:
             blocks.append(theme.Field(word(title) if title == "conversa" else title, value, indent="    ", tone="ok" if supported else "warn"))
             if capability.get("reason"):
                 blocks.append(_reason(capability["reason"]))
+    if settings := report.get("windows_job"):
+        blocks.append(theme.Title(JOB_TITLE))
+        for key, label in JOB_FIELDS.items():
+            confirmed = settings.get(key) is True
+            blocks.append(theme.Field(label, word("sim" if confirmed else "não"), indent="  ",
+                                      tone="ok" if confirmed else "warn"))
+        if settings.get("reason"):
+            blocks.append(theme.Note(settings["reason"], "warn"))
     return blocks
 
 
