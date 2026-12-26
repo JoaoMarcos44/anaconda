@@ -281,18 +281,21 @@ class Waiting:
 
     def __enter__(self):
         if self.active:
-            _hide_typed_keys()
             self._start = self.clock()
             self._thread = threading.Thread(target=self._loop, name="anaconda-progress", daemon=True)
             try:
+                _hide_typed_keys()
                 self._thread.start()
                 _current.append(self)
-            except RuntimeError:  # The command can still run without a progress line.
-                _show_typed_keys()
+            except RuntimeError as error:
+                self.__exit__()  # The worker may already be drawing.
+                # On CPython an interrupted Thread.start() can fail again while releasing its condition lock.
+                if isinstance(error.__context__, KeyboardInterrupt):
+                    raise error.__context__ from None
+                # Failure to start a worker alone does not prevent the command.
                 self._thread = None
                 self.output = None
-            except KeyboardInterrupt:
-                # A thread can already be running when start() is interrupted.
+            except BaseException:
                 self.__exit__()
                 raise
         return self
@@ -302,9 +305,11 @@ class Waiting:
         self._refresh.set()
         if self in _current:
             _current.remove(self)
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=1)
-        self._pause_drawing()
+        try:
+            if self._thread is not None and self._thread.is_alive():
+                self._thread.join(timeout=1)
+        finally:
+            self._pause_drawing()
 
     def _loop(self) -> None:
         try:

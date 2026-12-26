@@ -652,6 +652,49 @@ def test_ctrl_c_while_starting_the_spinner_stops_the_thread(monkeypatch, started
             waiting._thread.join(timeout=1)
 
 
+def test_thread_start_must_not_turn_a_cancel_into_a_display_failure(monkeypatch):
+    start = threading.Thread.start
+    waiting, _ = _waiting(delay=60)
+    workers = []
+
+    def interrupted_start(worker):
+        start(worker)
+        workers.append(worker)
+        try:
+            raise KeyboardInterrupt
+        except KeyboardInterrupt:
+            # A signal during Condition.wait() can leave the lock released on CPython 3.12.
+            raise RuntimeError("release unlocked lock")
+
+    monkeypatch.setattr(threading.Thread, "start", interrupted_start)
+    try:
+        with pytest.raises(KeyboardInterrupt), waiting:
+            pytest.fail("the interrupted command ran")
+        assert not workers[0].is_alive()
+        assert not motion.announce("Próximo turno")
+    finally:
+        waiting._stop.set()
+        for worker in workers:
+            worker.join(timeout=1)
+
+
+def test_cancel_during_join_still_restores_input_and_cursor(monkeypatch):
+    waiting, buffer = _waiting(delay=60)
+    restored = []
+    monkeypatch.setattr(motion, "_hide_typed_keys", lambda: None)
+    monkeypatch.setattr(motion, "_show_typed_keys", lambda: restored.append(True))
+
+    def interrupted_join(**kwargs):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt), waiting:
+        waiting.tick()
+        monkeypatch.setattr(waiting._thread, "is_alive", lambda: True)
+        monkeypatch.setattr(waiting._thread, "join", interrupted_join)
+    assert restored and buffer.getvalue().endswith("\x1b[?25h")
+    assert not motion.announce("Próximo turno")
+
+
 def test_erasing_the_spinner_cannot_prevent_confirmation(monkeypatch):
     def disconnected():
         raise OSError("terminal indisponível")
