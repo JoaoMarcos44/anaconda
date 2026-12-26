@@ -223,12 +223,27 @@ def test_python_stays_a_patch_with_tests(tmp_path, monkeypatch):
     assert len(made.sent) == 1 and "def total(itens):\n    return sum(itens)\n" == (tmp_path / "repo/loja/preco.py").read_text(encoding="utf-8")
 
 
+def create_link(path, target, kind="symlink"):
+    try:
+        if kind == "hardlink":
+            path.hardlink_to(target)
+        else:
+            path.symlink_to(target, target_is_directory=kind == "parent")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) in (1, 50, 1314):
+            pytest.skip(f"Windows cannot create this link: {exc}")
+        raise
+    if sys.platform == "win32" and kind != "hardlink" and not path.is_symlink():
+        pytest.skip("Windows did not create a symbolic link")
+    assert path.samefile(target)
+
+
 @pytest.mark.parametrize("path", ["../fora.ts", ".git/config", "/etc/hosts", "web/nada.ts", "web/ligado.ts"])
 def test_only_files_of_the_project_change(tmp_path, monkeypatch, capsys, path):
     made = console(tmp_path, monkeypatch)
     (tmp_path / "fora.ts").write_text(TS, encoding="utf-8")
-    if sys.platform != "win32":
-        (tmp_path / "repo/web/ligado.ts").symlink_to(tmp_path / "fora.ts")
+    if path == "web/ligado.ts":
+        create_link(tmp_path / "repo" / path, tmp_path / "fora.ts")
     made.session.execute(f"aplique o código 1 em {path}")
     assert (tmp_path / "fora.ts").read_text(encoding="utf-8") == TS and made.session.applied_code is None and len(made.sent) <= 2
 

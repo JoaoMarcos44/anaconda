@@ -1,5 +1,4 @@
 """A new function needs an unambiguous destination and the same confirmation and undo as a replacement."""
-import os
 import subprocess
 
 import pytest
@@ -7,7 +6,7 @@ import pytest
 from anaconda_harness import apply_answer, i18n, question_focus, terminal
 from anaconda_harness.display import Cancelled
 from anaconda_harness.experiment_data import fixture_repository
-from tests.test_apply_answer import FILES, FIX, TS, console
+from tests.test_apply_answer import FILES, FIX, TS, console, create_link
 
 
 ADD = "export function dobro(n: number): number {\n  return n * 2;\n}\n"
@@ -477,7 +476,6 @@ def test_a_permanent_restore_failure_names_the_file_and_restores_the_others(tmp_
     assert made.session.applied_code is None
 
 
-@pytest.mark.skipif(os.name == "nt", reason="requires links")
 @pytest.mark.parametrize("link", ["symlink", "parent", "hardlink"])
 def test_a_link_swapped_after_the_preview_is_not_written(tmp_path, monkeypatch, link):
     made = console(tmp_path, monkeypatch, answer=ANSWER)
@@ -485,12 +483,9 @@ def test_a_link_swapped_after_the_preview_is_not_written(tmp_path, monkeypatch, 
     planned = apply_answer.plan(made.session)
     assert planned.files
     path = root / "web/preco.ts"
-    if link == "parent":
-        path.parent.rename(tmp_path / "outside")
-        path.parent.symlink_to(tmp_path / "outside", target_is_directory=True)
-    else:
-        path.rename(tmp_path / "other.ts")
-        (path.symlink_to if link == "symlink" else path.hardlink_to)(tmp_path / "other.ts")
+    original = path.parent if link == "parent" else path
+    target = original.rename(tmp_path / "outside")
+    create_link(original, target, link)
     with pytest.raises(ValueError):
         apply_answer.write(made.session, root, planned)
-    assert path.read_text() == TS
+    assert path.read_text(encoding="utf-8") == TS
