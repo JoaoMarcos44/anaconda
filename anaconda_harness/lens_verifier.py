@@ -5,8 +5,9 @@ citations outside the focus lines. Strict mode requires a matching family guard.
 missing context and exhausted budgets keep the lens.
 
 Prioritize focus lines, enclosing functions, imports and direct helpers. Check whole contributing
-files and the final prompt for privacy flags. Preserve line numbers while filtering comments
-and standalone strings. The additional text classification is heuristic.
+files and the entire rendered excerpt for privacy flags. Verify the exact instructions before
+sending. Preserve line numbers while filtering comments and standalone strings. The additional
+text classification is heuristic.
 
 Cache only parsed responses with a valid HMAC outside the repository. Live calls require
 ANACONDA_VERIFICADOR_REAL=1. Tests use fake providers."""
@@ -23,6 +24,7 @@ import random
 import re
 import secrets
 import tempfile
+from types import MappingProxyType
 
 from . import lenses
 from . import guard_verifier as guards
@@ -332,9 +334,18 @@ def _helper_calls(lines: dict[str, list[str]], focuses, functions) -> list[tuple
     return list(dict.fromkeys([*first, *after]))
 
 
-def build_prompt(lens_id: str, snippet: Snippet) -> str:
+def _instructions(lens_id: str) -> str:
     title, explores, safe = CHECKLISTS[lens_id]
-    return INSTRUCTIONS.format(titulo=f"[{lens_id}] {title}", explora=explores, seguro=safe) + snippet.text
+    return INSTRUCTIONS.format(titulo=f"[{lens_id}] {title}", explora=explores, seguro=safe)
+
+
+# The versioned checklist itself discusses hard-coded credentials. Only these exact
+# instructions are fixed. Any suffix, substitution or change of lens is untrusted.
+_HEADERS = MappingProxyType({lens: _instructions(lens) for lens in CHECKLISTS})
+
+
+def build_prompt(lens_id: str, snippet: Snippet) -> str:
+    return _instructions(lens_id) + snippet.text
 
 
 # --- Providers ---------------------------------------------------------------------------------------------
@@ -718,7 +729,7 @@ def verify_lenses(texts: dict[str, str], selection, provider, *, case: str | Non
     decisions = []
     for item in selection.lenses:
         lens = item.id
-        if lens not in CHECKLISTS:
+        if lens not in CHECKLISTS or lens not in _HEADERS:
             decisions.append(Decision(lens, KEEP, "lente_sem_checklist"))
             continue
         try:
@@ -734,7 +745,8 @@ def verify_lenses(texts: dict[str, str], selection, provider, *, case: str | Non
         if prompts is not None:
             prompts.append({"caso": case, "lente": lens, "bytes": size, "prompt_sha256": _sha(prompt)})
         base = Decision(lens, KEEP, "", prompt_bytes=size, truncated=snippet.truncated)
-        if snippet.files & flagged or privacy_flags({"trecho.txt": prompt}):
+        if (snippet.files & flagged or type(prompt) is not str or prompt != _HEADERS[lens] + snippet.text
+                or privacy_flags({"trecho.txt": snippet.text})):
             decisions.append(replace(base, reason="privacidade", prompt_bytes=0))
             continue
         if snippet.classification_failed:  # Without classification, comments cannot be removed. Skip submission.
