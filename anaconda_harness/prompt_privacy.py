@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+import os
 import sys
 import unicodedata
 
@@ -685,15 +686,48 @@ def sensitive_entry(text: str) -> bool:
     return sensitive(text, entry=True)
 
 
+def read_terminal_bytes(fd: int) -> bytes:
+    """Read one canonical POSIX terminal record without buffering a second line."""
+    import io
+    import select
+
+    # A Ctrl+C arriving between the prompt and the blocking read can leave a
+    # pending signal. Return to Python regularly even when no key is ready.
+    while not select.select([fd], [], [], 0.25)[0]:
+        pass
+    line = os.read(fd, io.DEFAULT_BUFFER_SIZE)
+    if b"\x03" in line:
+        raise KeyboardInterrupt
+    if not line.endswith(b"\n") or b"\x04" in line:
+        raise EOFError
+    return line[:-1]
+
+
+def decode_terminal_line(line: bytes) -> str:
+    # Linux keeps at most 4095 bytes and Enter. A full buffer cannot tell
+    # an exactly fitting question from one whose tail was silently dropped.
+    if sys.platform == "linux" and len(line) >= 4095:
+        raise ValueError("A pergunta excede o orçamento de 4094 bytes UTF-8.")
+    try:
+        return line.decode(sys.stdin.encoding or "utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("O prompt contém texto UTF-8 inválido.") from None
+
+
 def read_line(prompt: str) -> str:
     """Avoid Python's automatic readline history when embedded in an interactive interpreter."""
-    if "readline" not in sys.modules or not sys.stdin.isatty():
+    if sys.stdin is None or not sys.stdin.isatty():
+        return input(prompt)
+    if os.name == "posix" and sys.stdin is sys.__stdin__:
+        print(prompt, end="", flush=True)
+        return decode_terminal_line(read_terminal_bytes(sys.stdin.fileno())).removesuffix("\r")
+    if os.name == "nt" and "readline" not in sys.modules:
         return input(prompt)
     print(prompt, end="", flush=True)
     line = sys.stdin.readline()
-    if not line:
+    if not line.endswith("\n"):  # EOF after an unfinished answer must not grant consent.
         raise EOFError
-    return line.removesuffix("\n").removesuffix("\r")
+    return line[:-1].removesuffix("\r")
 
 
 def check(text: str) -> None:

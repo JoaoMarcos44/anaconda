@@ -55,7 +55,8 @@ def _session(body, steps, *, seconds=20):
             elif process.poll() is not None:
                 break
             while steps and steps[0][0].encode() in output:
-                os.write(master, steps.pop(0)[1].encode())
+                keys = steps.pop(0)[1]
+                os.write(master, keys.encode() if isinstance(keys, str) else keys)
         assert not steps, output.decode(errors="replace")
         process.wait(timeout=10)
         return output.decode(errors="replace")
@@ -130,17 +131,17 @@ def test_a_consent_typed_before_its_question_does_not_count():
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_hidden_input_keeps_echo_off_until_the_remaining_paste_has_been_discarded(interrupt):
     output = _session(f"""
-        import getpass, select
+        import select
         from anaconda_harness import private_prompt
-        original = getpass.getpass
-        def finish(prompt):
-            value = original(prompt)
+        original = private_prompt._read_posix
+        def finish(fd, prompt):
+            value = original(fd, prompt)
             print("SECOND_CHUNK", flush=True)
             assert select.select([0], [], [], 5)[0]
             if {interrupt!r}:
                 raise KeyboardInterrupt()
             return value
-        getpass.getpass = finish
+        private_prompt._read_posix = finish
         try:
             value = private_prompt.read_hidden()
             assert value == "first-marker"
@@ -184,3 +185,91 @@ def test_a_wait_without_a_terminal_changes_nothing(monkeypatch):
     motion._hide_typed_keys()
     assert motion._terminal_keys is None
     motion._show_typed_keys()
+
+
+@pytest.mark.parametrize(("mode", "keys", "status"), [
+    ("normal", b"\x04", 1),
+    ("normal", b"draft-marker\x04\x04", 1),
+    ("normal", b"draft-marker\xf0\x9f\x04\x04", 1),
+    ("normal", b"draft-marker\x03", 130),
+    ("no-signals", b"draft-marker\x03\r", 130),
+    ("custom-interrupt", b"draft-marker\x03\r", 130),
+    ("muted", "Como revisar ação 🐍 [privado]draft-marker[/privado]?\r", 0),
+    pytest.param("limit", "á" * 2047 + "\r", 0, id="4094-utf8-bytes"),
+    pytest.param("overflow", "á" * 2047 + "x\r", 1, id="4095-ambiguous-bytes"),
+    pytest.param("overflow", "Q" * 5000 + "\r", 1, id="5000-pasted-bytes"),
+])
+def test_private_requires_enter_even_with_prior_authorization(tmp_path, mode, keys, status):
+    output = _session(f"""
+        import json
+        from anaconda_harness import cli, i18n, providers, terminal
+        attrs = termios.tcgetattr(0)
+        if {mode!r} == "no-signals":
+            attrs[3] &= ~termios.ISIG
+        elif {mode!r} == "custom-interrupt":
+            attrs[6][termios.VINTR] = b"\\x1d"
+        elif {mode!r} == "muted":
+            attrs[3] = (attrs[3] & ~termios.ECHO) | termios.ECHONL
+        termios.tcsetattr(0, termios.TCSANOW, attrs)
+        before = termios.tcgetattr(0)
+        sent = []
+        def complete(wire, *args, **kwargs):
+            sent.append(json.loads(wire.splitlines()[-1])["content"])
+            return "OK", None
+        terminal.client_present = lambda _: True
+        providers.codex.complete = complete
+        i18n.choose("pt")
+        result = cli.main(["privado", "--authorized", "--ledger-dir", {str(tmp_path)!r}])
+        expected = ["Como revisar ação 🐍 <redacted>?"] if {status} == 0 else []
+        if {mode!r} == "limit":
+            expected = ["á" * 2047]
+        print("RESULT", result, sent == expected, termios.tcgetattr(0) == before, flush=True)
+        print("PUBLIC", input("NEXT_PUBLIC ") == "/help", flush=True)
+    """, [("Pergunta oculta (uma linha): ", keys), ("NEXT_PUBLIC ", "/help\r")])
+    assert "draft-marker" not in output and "Como revisar" not in output and "áá" not in output and "QQQ" not in output
+    assert f"RESULT {status} True True" in output
+    assert "PUBLIC True" in output
+    if status:
+        assert not list(tmp_path.iterdir())
+    if mode == "overflow":
+        assert "4094 bytes UTF-8" in output and "Encurte a pergunta" in output
+
+
+@pytest.mark.parametrize(("reply", "status"), [
+    ("\x03", 130), ("\x04", 1), ("yes\x04", 1), ("sim\x04", 1),
+    ("yes\x04\x04", 1), ("sim\x04\x04", 1), ("no\r", 1), ("yes\r", 0),
+    ("no\r/exit\r", 1), ("yes\r/exit\r", 0),
+])
+def test_private_consent_accepts_only_the_fresh_answer_and_preserves_next_commands(tmp_path, reply, status):
+    output = _session(f"""
+        import json
+        from anaconda_harness import cli, providers, terminal
+        before = termios.tcgetattr(0)
+        sent = []
+        def complete(wire, *args, **kwargs):
+            sent.append(json.loads(wire.splitlines()[-1])["content"])
+            return "Done.", None
+        providers.codex.complete = complete
+        terminal.client_present = lambda _: True
+        result = cli.main(["private", "--ledger-dir", {str(tmp_path)!r}])
+        expected = ["How to review opção 🐍 <redacted>?"] if {status} == 0 else []
+        print("RESULT", result, sent == expected, termios.tcgetattr(0) == before, flush=True)
+        first = input("PUBLIC_FIRST ")
+        second = input("PUBLIC_SECOND ")
+        print("READS", first == "/help", second == "/status", flush=True)
+    """, [("Hidden question (one line): ", "How to review opção 🐍 [private]sample-inside[/private]?\ryes\rqueued-inside"),
+          ("Type yes to send (Enter cancels): ", reply), ("PUBLIC_FIRST ", "/help\r"), ("PUBLIC_SECOND ", "/status\r")])
+    assert all(term not in output for term in ("sample-inside", "queued-inside", "How to review"))
+    assert f"RESULT {status} True True" in output and "READS True True" in output
+    if status:
+        assert not list(tmp_path.iterdir())
+
+
+def test_plain_script_keeps_its_final_line_without_a_newline(monkeypatch):
+    import io
+    from anaconda_harness import prompt_privacy
+    monkeypatch.setattr(sys, "stdin", io.StringIO("first\nlast"))
+    assert prompt_privacy.read_line("") == "first"
+    assert prompt_privacy.read_line("") == "last"
+    with pytest.raises(EOFError):
+        prompt_privacy.read_line("")

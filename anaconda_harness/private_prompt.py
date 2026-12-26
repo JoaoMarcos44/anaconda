@@ -20,7 +20,7 @@ from .theme import Field, Note, emit
 _NO_TTY = "Private input needs an interactive terminal with echo disabled. Nothing was sent."
 
 
-# A console can deliver the rest of a multiline paste after getpass returns.
+# A console can deliver the rest of a multiline paste after the hidden line.
 # Wait for a short pause even if scheduling splits the paste across key batches.
 _QUIET_MS = 100
 
@@ -78,11 +78,15 @@ def _hidden_line():
         fd = sys.stdin.fileno()
         saved = termios.tcgetattr(fd)
         quiet = saved.copy()
-        quiet[3] &= ~(termios.ECHO | termios.ECHONL)
+        quiet[0] = (quiet[0] | termios.ICRNL) & ~(termios.IGNCR | termios.INLCR)
+        quiet[3] = (quiet[3] | termios.ICANON | termios.ISIG) & ~(termios.ECHO | termios.ECHONL)
+        quiet[6] = saved[6].copy()
+        quiet[6][termios.VINTR] = b"\x03"
+        quiet[6][termios.VEOF] = b"\x04"
         try:
             termios.tcsetattr(fd, termios.TCSAFLUSH, quiet)
             try:
-                yield
+                yield fd
             finally:
                 # Make even an unfinished second line visible to select, never to the screen.
                 tty.setcbreak(fd, termios.TCSANOW)
@@ -94,16 +98,30 @@ def _hidden_line():
         raise OSError("Terminal mode unavailable") from None
 
 
+def _read_posix(fd: int, prompt: str) -> bytes:
+    # A canonical read keeps Enter. getpass strips it, making an unfinished line
+    # followed by EOF indistinguishable from a submitted question.
+    print(prompt, end="", flush=True)
+    try:
+        return prompt_privacy.read_terminal_bytes(fd)
+    finally:
+        print(flush=True)
+
+
 def read_hidden() -> str:
     """Never accept getpass's ordinary, echoed stdin fallback."""
     if not console_ui.interactive_terminal():
         raise ValueError(_NO_TTY)
     try:
-        with _hidden_line(), warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            return getpass.getpass(tr("Hidden question (one line): "))
+        with _hidden_line() as fd, warnings.catch_warnings():
+            prompt = tr("Hidden question (one line): ")
+            if fd is None:
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                return getpass.getpass(prompt)
+            line = _read_posix(fd, prompt)
     except (AttributeError, OSError, ValueError, getpass.GetPassWarning):
         raise ValueError(_NO_TTY) from None
+    return prompt_privacy.decode_terminal_line(line)
 
 
 def ask(session, *, authorized: bool) -> None:
@@ -120,8 +138,13 @@ def ask(session, *, authorized: bool) -> None:
         question = prompt_privacy.without_private(read_hidden())
     finally:
         console_ui.discard_pending_input()
-    if not authorized and not _confirm_send():
-        raise Cancelled("Cancelado. Nada foi enviado.")
+    if not authorized:
+        try:
+            if not _confirm_send():
+                raise Cancelled("Cancelado. Nada foi enviado.")
+        finally:
+            # A paste or repeated EOF at the confirmation belongs to this turn.
+            console_ui.discard_pending_input()
     chat = Conversation()
     try:
         with prompt_privacy.private_turn(), _working("Preparing question", prompt=True):
