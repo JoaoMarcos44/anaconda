@@ -377,7 +377,28 @@ def test_interrupt_keeps_code_130(monkeypatch, capsys):
         raise KeyboardInterrupt
     monkeypatch.setattr(cli, "catalog", stop)
     assert cli.main(["--rules"]) == 130
-    assert capsys.readouterr().err == "ANACONDA: revisão interrompida.\n"
+    assert capsys.readouterr().err == "ANACONDA: comando interrompido.\n"
+
+
+@pytest.mark.parametrize("words, target, message", [
+    (["lentes", "auto"], "anaconda_harness.terminal.session", "ANACONDA: Signal search cancelled."), (["buscar", "x"], "anaconda_harness.terminal.session", "ANACONDA: Search cancelled."),
+    (["historico"], "anaconda_harness.terminal.session", "ANACONDA: comando interrompido.")])
+def test_an_interrupted_command_says_which_one(monkeypatch, capsys, words, target, message):
+    monkeypatch.setattr(target, lambda *args, **kwargs: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert cli.main(words) == 130 and capsys.readouterr().err == message + "\n"
+
+
+def test_ctrl_c_while_the_program_starts_has_no_traceback(monkeypatch, capsys):
+    from anaconda_harness import launcher
+    monkeypatch.setattr(launcher, "_run", lambda: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert launcher.main() == 130 and capsys.readouterr().err == "ANACONDA: comando interrompido.\n"
+
+
+def test_rsi_explains_a_history_that_does_not_open(monkeypatch, capsys):
+    from review_ledger.models import LedgerError
+    from anaconda_harness import rsi
+    monkeypatch.setattr(rsi, "_status", lambda args: (_ for _ in ()).throw(LedgerError("storage_busy", "ocupado")))
+    assert rsi.main_cli(["status"]) == 1 and "Error: ocupado" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- JSON on a TTY

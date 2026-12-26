@@ -82,6 +82,13 @@ def install_command(label: str, newest: str = "") -> str:
     return f"npm install -g {package}" + (f"@{newest}" if newest and os.name == "nt" else "")
 
 
+def node_step() -> str:
+    """What comes before `npm install` on a computer without npm, or "" when npm is there."""
+    if shutil.which("npm"):
+        return ""
+    return "Rode winget install OpenJS.NodeJS.LTS em um terminal" if os.name == "nt" else "Instale o Node.js"
+
+
 def crashed(label: str, code: int, newest: str = "") -> ProviderError | None:
     """The error for a client that the system stopped, with a signal or a Windows exception. ``None`` for an exit that the client chose."""
     if 0 <= code < 0xC0000000:
@@ -93,6 +100,8 @@ def crashed(label: str, code: int, newest: str = "") -> ProviderError | None:
 def verified(path: str | None, pin_name: str, label: str, *, release_digests: tuple[str, ...] = (), newest: str = "") -> tuple[list[str], str]:
     """``newest`` is the latest version among ``release_digests``."""
     if not path:
+        if step := node_step():
+            raise ProviderError("client_unavailable", f"{label} não está instalado, e falta o Node.js, que traz o npm. {step}, abra outro terminal e rode {install_command(label, newest)}.")
         raise ProviderError("client_unavailable", f"{label} não está instalado. Rode {install_command(label, newest)} em um terminal e tente de novo.")
     expected = os.environ.get(pin_name)
     if expected is not None and re.fullmatch(r"[0-9a-fA-F]{64}", expected):

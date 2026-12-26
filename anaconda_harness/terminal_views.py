@@ -13,7 +13,7 @@ from .commands import (
     KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, english_name, portuguese_name,
     shown_description, shown_param, unknown_command,
 )
-from .display import Cancelled, ErrorContext, readable, safe_text as _safe, source_error
+from .display import Cancelled, ErrorContext, human_error, readable, safe_text as _safe, source_error
 from .i18n import language, tr, usage as tr_usage, using, word
 from .privacy import display_path
 from .report_ui import STATES
@@ -371,8 +371,12 @@ def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
     if provider == "claude":
         return Note("A API deste checkpoint foi retirada. Escolha /provedor claude-code ou /provedor codex.", "warn")
     destination = DESTINATIONS.get(provider, provider)
+    if (report.get("executables") or {}).get("git", {}).get("available") is False:
+        return Note(human_error("Git executable not found in absolute PATH entries", console=not one_shot), "warn")
     client = (report.get("providers") or {}).get(provider) or {}
     if not client.get("cli_available"):
+        if step := _node_step():
+            return Note(f"Faltam o Node.js, que traz o npm, e o {destination}. {step}, abra outro terminal e rode {_install_command(provider)}.", "warn")
         return Note(f"Falta instalar o {destination}: rode {_install_command(provider)} em um terminal.", "warn")
     return Note(f"{destination} instalado. Login: confira com {'anaconda login' if one_shot else '/login'}", "info")
 
@@ -449,10 +453,17 @@ def client_missing(provider: str) -> str:
     from . import providers  # lazy: the help does not need the clients
     label = providers.get(provider).label
     other = next((item for item in providers.PROVIDERS.values() if item.name != provider and item.installed_path() is not None), None)
+    if other is None and (step := _node_step()):
+        return f"{label} não está instalado, e falta o Node.js, que traz o npm. {step}, abra outro terminal e rode {_install_command(provider)}."
     if other is None:
         return f"{label} is not installed. Run {_install_command(provider)} in a terminal and check with /doctor."
     return (f"{label} is not installed. Run {_install_command(provider)} in a terminal and check with /doctor. "
             f"{other.label} is installed here: to use it, type /provider {other.name}.")
+
+
+def _node_step() -> str:
+    from .executables import node_step
+    return node_step()
 
 
 def _install_command(provider: str) -> str:

@@ -49,17 +49,17 @@ def test_cli_suggests_java_method_when_file_exceeds_budget(tmp_path, monkeypatch
     monkeypatch.setattr(providers.codex, "complete", complete)
     args = ["--repo", str(repo), "--scope", "src", "--ledger-dir", str(tmp_path / "profile"),
             "--budget-bytes", "2600", "--format", "json"]
-    assert cli.main([*args, "--authorized", "--prompt", f"Confira calcular em {PATH}."]) == 1
+    assert cli.main([*args, "--authorized", "--prompt", f"Confira tudo em {PATH}."]) == 1
     assert not sent
     assert "nomeDoMetodo()" in capsys.readouterr().err
 
-    question = ["--prompt", f"Confira calcular() em {PATH}."]
-    assert cli.main([*args, *question]) == 1
+    assert cli.main([*args, "--prompt", f"Confira calcular() em {PATH}."]) == 1
     assert not sent
-    assert cli.main([*args, "--authorized", *question]) == 0
-    prompt, = sent
-    assert len(prompt.encode("utf-8")) <= 2600
-    assert "return BigDecimal.ONE;" in prompt and "comentário fora do método" not in prompt
+    for question in (f"Confira calcular() em {PATH}.", f"Confira calcular em {PATH}."):  # the file declares this word
+        assert cli.main([*args, "--authorized", "--prompt", question]) == 0
+        prompt = sent.pop()
+        assert len(prompt.encode("utf-8")) <= 2600
+        assert "return BigDecimal.ONE;" in prompt and "comentário fora do método" not in prompt
 
 
 def test_named_java_file_remains_usable_without_a_jdk(java_repo, monkeypatch):

@@ -25,6 +25,7 @@ from .i18n import say, tr, usage as tr_usage
 from .inspection import repository_report
 from .languages import filter_argument, language_for
 from .local_tools import doctor
+from .locking import patient
 from .path_spelling import from_root, typed_scope
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
@@ -792,7 +793,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         emit(Note("This repository has no commits. Create an initial commit before inspecting sources.", "warn"))
     from . import console_ui
     from .context_window import indicator
-    with console_ui.active(console):  # confirmations read through the console (Ctrl+C cancels them)
+    # Confirmations read through the console (Ctrl+C cancels them), and a second console of the project waits for its turn.
+    with console_ui.active(console), patient() if console else nullcontext():
         try:
             if console:
                 moved_profile.offer(state.data_dir)

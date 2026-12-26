@@ -105,3 +105,10 @@ def rich_tty(monkeypatch, request):
 
     activate(**getattr(request, "param", {}))
     return activate
+
+
+@pytest.fixture(autouse=True)
+def assume_npm_installed(monkeypatch, request):
+    # The way to install a client starts with Node.js on a computer without npm.
+    if request.module.__name__.rpartition(".")[2] != "test_first_run":
+        monkeypatch.setattr("anaconda_harness.executables.node_step", lambda: "")

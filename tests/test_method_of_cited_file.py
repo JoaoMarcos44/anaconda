@@ -54,3 +54,14 @@ def test_the_budget_still_holds(revision):
             assert ask(revision, "o que faz vender() em loja.py?", budget).size_bytes <= budget
         except ValueError as error:
             assert "orçamento" in str(error)
+
+
+def test_a_helper_of_the_tests_is_not_the_first_answer(tmp_path):
+    repo = tmp_path / "repo"
+    helper = "from src.loja import Loja\n\n\ndef pagar(valor):\n    return Loja().pagar(valor)\n"
+    filler = {f"src/modulo_{number}.py": FILLER.replace("outra_", f"m{number}_") for number in range(12)}
+    commit = fixture_repository(repo, {"a_tests/tests/test_loja.py": helper, "src/loja.py": "class Loja:\n    def pagar(self, valor):\n        return valor * 2\n", **filler}, "base")
+    revision = Revision(repo, repo, commit, ".", tmp_path / "perfil", ScopePolicy())
+    for question in ("como funciona o método pagar?", "o que faz pagar()?"):
+        context = ask(revision, question)
+        assert context.paths[0] == "src/loja.py" and "return valor * 2" in context.text and "a_tests/tests/test_loja.py" in context.paths, question

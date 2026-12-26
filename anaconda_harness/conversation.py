@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from copy import copy
 from dataclasses import dataclass, field
 from functools import partial
@@ -15,6 +15,7 @@ from . import (
 )
 from .chat_prompt import Prompt, PromptPreview, _messages, _within_confirmed as _within_confirmed, source_budget
 from .display import Cancelled
+from .engineering_context import is_test_path
 from .locking import audit_lock
 from .path_spelling import as_committed, in_scope as _in_scope
 from .planning import inventory_order, plan
@@ -40,7 +41,7 @@ from .context_files import (
     _whole_files_context, _with_referenced_data, _without_frames,
 )
 from .partial_sources import (
-    _attach_citations, _named_in_file, _oversized_context, _overview, _usage_context, _with_compared,
+    _attach_citations, _named_in_file, _oversized_context, _overview, _plain_name, _usage_context, _with_compared,
     _with_notes, _with_oversized,
 )
 from .question_changes import asked_changes
@@ -76,8 +77,11 @@ def _question_focus(context, index, path, source, name, question):
     return focused(context, index, path, source, name, question)
 
 
-def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False, question=""):
-    """Return the captured context and the names that actually resolved in it."""
+def _targeted_context(index, revision, budget, target, *, exact_java=False, scoped_java=False, question="", declared=True):
+    """Return the captured context and the names that actually resolved in it.
+
+    With ``declared``, the methods that a cited file declares are the last resort, and it asks for each of them here once.
+    """
     filenames, functions = target
     adjacent = isinstance(functions, _AdjacentNames)
     cited_suffix = PurePosixPath(filenames[0]).suffix.casefold() if len(filenames) == 1 else ""
@@ -171,14 +175,9 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
             if unresolved is not None:
                 return full.context, functions
     if unresolved is not None:
-        # A method of a cited file that is larger than the budget: each class of the file that declares it answers.
-        declared = _definitions(files)
-        if (context := _homonyms_context(index, revision, budget, functions, question, lookup=lambda _, names: _chosen(declared, files, names))) is not None:
-            if absent := [name for name in functions if not _named(declared, name)]:
-                noted = _attach_citations(context, f"nome ausente do arquivo citado: {', '.join(absent[:3])}", "", ())
-                context = noted if noted.size_bytes <= budget else context
-            return context, ()
-        raise _UnresolvedName("Função ou método ausente nos arquivos citados. Confira o nome ou cite outro arquivo.")
+        if not declared:
+            raise unresolved
+        return _declared_context(index, revision, budget, files, functions, question, unresolved), ()
     if len(files) == len(functions) == 1:
         if context := _named_in_file(revision, files, functions[0], budget, full):
             return context, functions
@@ -193,13 +192,34 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
                     and not question_focus.mentions_code(question, _SOURCE_SUFFIXES, callee=functions[0])):
                 context = _with_python_support(context, path, source, functions[0], budget, python_trees[path])
             return _question_focus(context, index, path, source, functions[0], question), functions
+    if len(filenames) == 1 and not functions and declared and (name := _plain_name(question, filenames[0], files)):
+        with suppress(Exception):  # an implied name never fails a question that the outline of the file answers
+            return _targeted_context(index, revision, budget, (filenames, (name,)), question=question)
     if filenames and not functions and (context := file_overview.select(revision, files, budget, question)):
         return context, functions
     if filenames and not functions and len(files) == 1 and next(iter(files)).casefold().endswith(".java"):
         raise ValueError("O arquivo Java completo excede o orçamento. Na pergunta, cite o arquivo e "
                          "indique um método como nomeDoMetodo() ou método `nomeDoMetodo`. "
                          "Você também pode aumentar /orcamento.")
-    raise ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
+    exceeds = ValueError("O alvo completo excede o orçamento. Ajuste /orcamento antes de enviar.")
+    # The parser of a language finds the functions of a module and says when they do not fit. It does not look for the methods of a class.
+    if filenames and functions and declared and not scoped_java and (len(functions) > 1 or cited_suffix != ".java" and not any(
+            not found.owner for found in _named(_definitions(files), functions[0]))):
+        return _declared_context(index, revision, budget, files, functions, question, exceeds), ()
+    raise exceeds
+
+
+def _declared_context(index, revision, budget, files, functions, question, error):
+    """The functions and methods that a cited file larger than the budget declares, each class with its own. Raise ``error`` when nothing here tells."""
+    found = _definitions(files)
+    context = _homonyms_context(index, revision, budget, functions, question, lookup=lambda _, names: _chosen(found, files, names))
+    absent = [name for name in functions if not _named(found, name)]
+    if context is None:
+        raise _UnresolvedName("Função ou método ausente nos arquivos citados. Confira o nome ou cite outro arquivo.") if found and absent else error
+    if absent:
+        noted = _attach_citations(context, f"nome ausente do arquivo citado: {', '.join(absent[:3])}", "", ())
+        context = noted if noted.size_bytes <= budget else context
+    return context
 
 
 def _slice_context(revision: Revision, budget: int) -> SourceContext:
@@ -352,6 +372,9 @@ def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_j
                     _oversized_note(index, functions, required=True)  # Say which file has it, when one does.
                 raise
             return _unnamed_context(revision, budget, frames, question, cited_paths, names=functions)
+        if (not filenames and not scoped_java and len(resolved) == 1 and context.paths and is_test_path(context.paths[0])
+                and (outside := _homonyms_context(index, revision, budget, functions, question)) is not None and not is_test_path(outside.paths[0])):
+            return outside  # only a helper of the tests is a plain function, and the project has methods with this name
         context = _with_named_callers(index, question, resolved, context, budget, previous=previous)
         context = _with_referenced_data(context, revision, budget, cited_paths)
         if not filenames and not scoped_java:
@@ -462,7 +485,7 @@ def _homonyms_context(index, revision, budget, names, question, *, lookup=_homon
     # The first one is a file without a possible secret when there is any. Otherwise every definition is blocked.
     _refuse_secrets({target.path: source})
     try:
-        context, _ = _targeted_context(index, revision, budget, ((target.path,), (target.name,)), question=question)
+        context, _ = _targeted_context(index, revision, budget, ((target.path,), (target.name,)), question=question, declared=False)
     except Exception:  # noqa: BLE001 - its dependencies are not proven and the whole file does not fit
         context = _definition_alone(revision, target, source, budget)
         context = context and _with_called(context, [target], source, budget)

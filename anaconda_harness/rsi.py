@@ -18,6 +18,8 @@ import sys
 import time
 from typing import Callable, Sequence
 
+from review_ledger.models import LedgerError
+
 from . import codex_models, implementation, patch_kind
 from .engineering_context import is_test_path
 from .display import safe_text
@@ -844,6 +846,6 @@ def main_cli(argv: Sequence[str]) -> int:
     args = parser.parse_args(list(argv))
     try:
         return _status(args) if args.action == "status" else _cycle(args)
-    except (ValueError, OSError) as exc:
-        say(f"Error: {safe_text(exc)}", file=sys.stderr)
+    except (ValueError, OSError, RuntimeError, LedgerError) as exc:
+        say(f"Error: {safe_text(tr(str(exc)))}", file=sys.stderr)
         return 1
