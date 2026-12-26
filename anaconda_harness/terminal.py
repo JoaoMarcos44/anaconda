@@ -13,7 +13,7 @@ from pathlib import Path
 from review_ledger.models import LedgerError
 
 from . import (
-    asked_actions, git_cache, motion, moved_profile, nearby, path_completion, providers, repository_actions, retry_line, shell_hints, source_offer, stray_input, terminal_chat,
+    asked_actions, git_cache, motion, moved_profile, nearby, path_completion, providers, repository_actions, retry_line, source_offer, stray_input, terminal_chat,
     prompt_privacy, terminal_dispatch, terminal_history, terminal_slice, theme,
 )
 from .commands import first_steps, parse_command
@@ -38,6 +38,7 @@ from .triage import AstCache, _capture_order
 from .workflow import prior_git_blobs
 
 from .terminal_chat import _answer_blocks
+from .terminal_dispatch import initial_command as _initial_command
 from .terminal_reports import (
     _CONTEXT_BEFORE, _TAB, _analysis_blocks, _batch_lines, _closing, _forensic_blocks, _nothing_analyzed, _numbered_fragments,
     _privacy_reason as _privacy_reason, _program, _screen_markdown as _screen_markdown,
@@ -79,6 +80,7 @@ class Session:
     model_ids: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
     choosing_model: bool = field(default=False, init=False, repr=False, compare=False)
     repository_choices: tuple[Path, ...] = field(default=(), init=False, repr=False, compare=False)
+    repository_query: str = field(default="", init=False, repr=False, compare=False)
     local_checkout: Path | None = field(default=None, init=False, repr=False, compare=False)
     git_cache: git_cache.GitCache = field(default_factory=git_cache.GitCache, init=False, repr=False, compare=False)
     search_page: tuple | None = field(default=None, init=False, repr=False, compare=False)  # (search, next page, commit)
@@ -597,8 +599,8 @@ class Session:
     def inspect_saved(self, command, arg):
         return terminal_history.inspect_saved(self, command, arg)
 
-    def execute(self, line: str):
-        """Run one line. Ctrl+C cancels the running command, never the session."""
+    def execute(self, line: str, *, interactive: bool = True):
+        """Ctrl+C cancels the line in a live console and propagates to the caller in a script."""
         line = stray_input.whole_characters(line).strip()
         if prompt_privacy.sensitive_entry(line) or prompt_privacy.sensitive_entry(self.failed_line):
             self.failed_line = ""
@@ -611,7 +613,7 @@ class Session:
             self.failed_line = line
         try:
             with git_cache.during(self.git_cache):
-                result = self._execute(line)
+                result = self._execute(line, interactive=interactive)
         except prompt_privacy.SensitivePrompt:
             self.failed_line = ""
             raise
@@ -621,16 +623,21 @@ class Session:
         self.cancelled = False
         return result
 
-    def _execute(self, line: str):
+    def _execute(self, line: str, *, interactive: bool = True):
         if self.repository_choices and line.isdecimal():
             from .development_flow import select_checkout
+            self.failed_line = self.repository_query
             self.commands_run += 1
             try:
                 return select_checkout(self, line)
             except KeyboardInterrupt:
+                if not interactive:
+                    raise
+                self.cancelled = True
                 emit(Note("Repository selection cancelled.", "warn"))
                 return None
         self.repository_choices = ()
+        self.repository_query = ""
         choosing_model = self.choosing_model
         self.choosing_model = False
         if choosing_model and line.isascii() and line.isdecimal():
@@ -677,6 +684,8 @@ class Session:
                 emit(Line(following, "muted"))
             return result
         except KeyboardInterrupt:
+            if not interactive:
+                raise
             emit(Note(_CANCELLED.get(action, "Command cancelled."), "warn"))
             self.cancelled = True
             return None
@@ -718,41 +727,6 @@ class Session:
         elif not self.use_sources:
             restart_chat(self.chat, english=True)
         self.use_sources = True
-
-
-def _initial_command(state: Session, command: tuple[str, str], console, *, authorized: bool) -> bool:
-    """Use the same consent reader as the next turn, keeping script exit codes intact."""
-    reader = nullcontext()
-    interactive = False
-    if not state.one_shot:
-        from . import console_ui
-        # TERM=dumb disables the visual editor, but the operator still has a prompt.
-        interactive = console is not None or console_ui.interactive_terminal()
-        reader = console_ui.active(console)
-    try:
-        with reader:
-            with shell_hints.active(state.one_shot and command[0] not in {"/ajuda", "/skill"}):  # these two teach the console
-                if command[0] in {"_development", "_action"}:
-                    return state.execute(command[1]) is False
-                with git_cache.during(state.git_cache):
-                    return state.execute_command(*command, authorized=authorized) is False
-    except EOFError:
-        raise ValueError("Input closed before confirmation. Nothing was sent.") from None
-    except (LedgerError, ValueError, OSError, RuntimeError) as exc:
-        if not interactive:
-            raise
-        emit(*_error_blocks(exc, state.repo))
-        if console is not None:
-            console.mark_error(not isinstance(exc, Cancelled))
-    except KeyboardInterrupt:
-        if not interactive:
-            raise
-        emit(Note(_CANCELLED.get(command[0], "Command cancelled."), "warn"))
-    finally:
-        state.reviewed = None  # --yes-i-reviewed applies only to the initial /testar or /aplicar.
-        if authorized:
-            state.chat.approved = False
-    return False
 
 
 def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = DEFAULT_MODELS["codex"],
@@ -854,7 +828,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                     emit(*_error_blocks(exc, state.repo))
                     if console:
                         console.mark_error(not isinstance(exc, Cancelled))
-                        if (not isinstance(exc, prompt_privacy.SensitivePrompt) and console.bring_back(line)
+                        if (not isinstance(exc, prompt_privacy.SensitivePrompt) and console.bring_back(state.failed_line)
                                 and _rich() and (isinstance(exc, Cancelled) or not state.told_again)):
                             state.told_again = True
                             emit(Line("Press the up arrow to bring this text back." if line.startswith("/") else

@@ -7,12 +7,14 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import claude_code, cli_views, codex, motion, prompt_privacy, retry_line, terminal_history, theme
+from review_ledger.models import LedgerError
+
+from . import claude_code, cli_views, codex, git_cache, motion, prompt_privacy, retry_line, shell_hints, terminal_history, theme
 from .project_graph import module_graph
 from .claims import claim_graph
 from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_english_help, shown_param
 from .conversation import Conversation, MAX_PAIRS
-from .display import repository_hint, safe_text as _safe
+from .display import Cancelled, repository_hint, safe_text as _safe
 from .i18n import ENVIRONMENT, choose, language, say, tr, usage, word
 from .inspection import repository_report
 from .integrity import LOCAL_METHODS
@@ -37,12 +39,62 @@ from .terminal_reports import (
     _unresolved_label,
 )
 from .terminal_views import (
-    _CONFIG_NOTE, _EMPTY, _argument, _count, _fields, _help, _path_label, _rich, _scope_field,
+    _CANCELLED, _CONFIG_NOTE, _EMPTY, _argument, _count, _error_blocks, _fields, _help, _path_label, _rich, _scope_field,
     _working, restart_chat,
 )
 
 if TYPE_CHECKING:
     from .terminal import Session
+
+
+def initial_command(state: Session, command: tuple[str, str], console, *, authorized: bool) -> bool:
+    """Use the same consent reader as the next turn, keeping script exit codes intact."""
+    reader = nullcontext()
+    interactive = False
+    if not state.one_shot:
+        from . import console_ui
+        # TERM=dumb disables the visual editor, but the operator still has a prompt.
+        interactive = console is not None or console_ui.interactive_terminal()
+        reader = console_ui.active(console)
+    try:
+        with reader:
+            with shell_hints.active(state.one_shot and command[0] not in {"/ajuda", "/skill"}):  # these two teach the console
+                if command[0] in {"_development", "_action"}:
+                    return state.execute(command[1], interactive=interactive) is False
+                with git_cache.during(state.git_cache):
+                    return state.execute_command(*command, authorized=authorized) is False
+    except EOFError:
+        raise ValueError("Input closed before confirmation. Nothing was sent.") from None
+    except (LedgerError, ValueError, OSError, RuntimeError, KeyboardInterrupt) as exc:
+        if not interactive:
+            raise
+        _initial_failure(state, command, console, exc)
+    finally:
+        state.reviewed = None  # --yes-i-reviewed applies only to the initial /testar or /aplicar.
+        if authorized:
+            state.chat.approved = False
+    return False
+
+
+def _initial_failure(session: Session, command: tuple[str, str], console, exc: BaseException) -> None:
+    """Let the live console retry a cancelled first request through the same consent gates."""
+    name, value = command
+    if isinstance(exc, KeyboardInterrupt):
+        emit(Note(_CANCELLED.get(name, "Command cancelled."), "warn"))
+    else:
+        emit(*_error_blocks(exc, session.repo))
+        if console is not None:
+            console.mark_error(not isinstance(exc, Cancelled))
+    if isinstance(exc, prompt_privacy.SensitivePrompt):
+        return
+    # The shell dispatches these directly, bypassing Session.execute's retry buffer.
+    # Keep the explicit verb, never --authorized or --yes-i-reviewed.
+    if name in {"/perguntar", "/auditar", "/implementar", "/testar", "/aplicar"}:
+        line = f"{usage(name)} {value}".rstrip()
+        if not prompt_privacy.sensitive_entry(line):
+            session.failed_line = line
+    if console is not None and session.failed_line:
+        console.bring_back(session.failed_line)
 
 
 def _codex_login_ready(session: Session) -> None:

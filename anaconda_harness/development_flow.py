@@ -95,6 +95,7 @@ def _repository(session: Session, intent: Intent) -> tuple[Path, Path, bool] | N
         shown = _show_choices(found, "Local Git repositories", "/repo PATH")
         if not session.one_shot:
             session.repository_choices = shown
+            session.repository_query = session.failed_line  # A number has no meaning when the list closes.
             emit(Line("Type a repository number and press Enter. Press Enter alone to cancel.", "brand"))
         emit(Line("Use /repo PATH to select a checkout. Nothing was sent.", "muted"))
         return None
