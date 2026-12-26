@@ -77,9 +77,17 @@ def test_a_bad_marker_or_unmarked_secret_stops_before_consent(tmp_path, fake_ter
     marker = uuid4().hex
     hidden.return_value = question.format(marker)
     state = terminal.Session(data_dir=tmp_path, repo=tmp_path)
-    with pytest.raises(ValueError) as error:
+    only_hidden = question == "[privado]{}[/privado]"
+    expected = ValueError if only_hidden else prompt_privacy.SensitivePrompt
+    with pytest.raises(expected) as error:
         state.execute("/private")
-    assert state.failed_line in ("", "/private")
+    hidden.assert_called_once()
+    if only_hidden:
+        assert str(error.value) == "Digite uma pergunta."
+        assert state.failed_line == "/private"
+    else:
+        assert str(error.value) == prompt_privacy.BLOCKED
+        assert not state.failed_line
     assert not state.chat.history and not state.last_answer and not state.transcript
     captured = capsys.readouterr()
     assert marker not in captured.out + captured.err + str(error.value)
@@ -196,7 +204,7 @@ def test_never_accept_a_question_after_the_command(tmp_path, fake_terminal, caps
     marker = uuid4().hex
     state = terminal.Session(data_dir=tmp_path)
     for alias in ("/private", "/privado", "private", "privado"):
-        with pytest.raises(ValueError) as error:
+        with pytest.raises(prompt_privacy.SensitivePrompt) as error:
             state.execute(alias + " " + marker)
         assert not state.failed_line and marker not in str(error.value)
     captured = capsys.readouterr()
@@ -214,6 +222,10 @@ def test_cli_authorization_is_not_a_privacy_override(tmp_path, fake_terminal, ca
     hidden.return_value = "password=" + marker
     args = [word, "--ledger-dir", str(tmp_path), "--authorized"]
     assert cli.main(args) == 1
+    denied = capsys.readouterr()
+    assert denied.err.strip() == "ANACONDA: Possible sensitive data in a message. Edit the question."
+    assert marker not in denied.out + denied.err
+    hidden.assert_called_once()
     assert not list(tmp_path.iterdir())
     send.assert_not_called()
     hidden.return_value = "Como configuro [private]" + marker + "[/private]?"
@@ -348,9 +360,14 @@ def test_private_prompt_discards_pending_commands_before_and_after_hidden_input(
                 send.assert_called_once()
                 confirm.assert_called_once()
             else:
-                error = KeyboardInterrupt if outcome == "cancel" else ValueError
-                with pytest.raises(error):
+                expected = {"cancel": KeyboardInterrupt, "blocked": prompt_privacy.SensitivePrompt, "missing": ValueError}
+                with pytest.raises(expected[outcome]) as error:
                     private_prompt.ask(state, authorized=False)
+                if outcome == "missing":
+                    hidden.assert_not_called()
+                    assert str(error.value) == private_prompt.client_missing(state.provider)
+                else:
+                    hidden.assert_called_once()
                 send.assert_not_called()
                 confirm.assert_not_called()
         assert not get_typeahead(source)
@@ -371,14 +388,21 @@ def test_private_windows_keys_form_whole_characters_only_outside_the_markers(tmp
     assert not state.last_answer and not state.transcript and not state.chat.history
 
 
-@pytest.mark.parametrize("text", ["Como usar \ud83d {}?", "Como usar \udc03 {}?", "\ud835\udde6enha={}"])
-def test_incomplete_character_or_reassembled_credential_stops_before_consent(tmp_path, fake_terminal, capsys, text):
+@pytest.mark.parametrize("text, expected", [
+    ("Como usar \ud83d {}?", ValueError), ("Como usar \udc03 {}?", ValueError),
+    ("\ud835\udde6enha={}", prompt_privacy.SensitivePrompt),
+])
+def test_incomplete_character_or_reassembled_credential_stops_before_consent(tmp_path, fake_terminal, capsys, text, expected):
     hidden, send, confirm = fake_terminal
     marker = uuid4().hex
     hidden.return_value = text.format(marker)
     state = terminal.Session(data_dir=tmp_path)
-    with pytest.raises(ValueError) as error:
+    credential = expected is prompt_privacy.SensitivePrompt
+    with pytest.raises(expected) as error:
         state.execute("/private")
+    assert str(error.value) == (prompt_privacy.BLOCKED if credential else "O prompt contém texto UTF-8 inválido.")
+    assert state.failed_line == ("" if credential else "/private")
+    hidden.assert_called_once()
     confirm.assert_not_called()
     send.assert_not_called()
     captured = capsys.readouterr()
