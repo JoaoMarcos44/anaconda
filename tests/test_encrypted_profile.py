@@ -1,6 +1,7 @@
 """Profile protection uses real SQLCipher files and the production Ledger APIs."""
 from contextlib import closing
 from contextvars import copy_context
+import json
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +13,7 @@ import pytest
 from review_ledger.models import LedgerError
 
 from anaconda_harness.ledger_store import _store
+from tests.field_oracle import data_key, read_field
 from anaconda_harness.policy import policy_for, set_policy
 
 PASSPHRASE = "Frase fictícia 𐀀 com 'aspas' e espaços"
@@ -85,7 +87,10 @@ def test_native_encryption_and_independent_authenticated_reads(crypto, tmp_path,
         assert db.execute("PRAGMA cipher_integrity_check").fetchall() == []
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
-        assert CONTROL in str(db.execute("SELECT * FROM anaconda_scope_policy").fetchall())
+        assert CONTROL not in str(db.execute("SELECT * FROM anaconda_scope_policy").fetchall())
+        denial, = db.execute("SELECT deny_json FROM anaconda_scope_policy").fetchone()
+        _, key = data_key(db, PASSPHRASE)
+        assert json.loads(read_field(key, denial, "anaconda_scope_policy.deny_json", ())) == [CONTROL]
     with crypto.unlock(profile, PASSPHRASE):
         assert policy_for(profile, tmp_path) == expected
     private_bytes(profile)

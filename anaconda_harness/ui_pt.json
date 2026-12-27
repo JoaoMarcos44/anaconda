@@ -228,6 +228,7 @@
  "Coverage check cancelled.": "Conferência de cobertura cancelada.",
  "Create the project and select its initial commit.": "Criar o projeto e selecionar o commit inicial.",
  "Ctrl+C cancels": "Ctrl+C cancela",
+ "Current profile password (hidden): ": "Senha atual do perfil (oculta): ",
  "Cyclomatic complexity across {}. Maximum {} at {}:{} ({}).": "Complexidade ciclomática em {0}. Máximo {1} em {2}:{3} ({4}).",
  "DISCARDED": "DESCARTADO",
  "Decisions and patches": "Decisões e patches",

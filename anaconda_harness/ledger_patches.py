@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from review_ledger.models import LedgerError
 
-from . import ledger_privacy, prompt_privacy
+from . import encrypted_fields, ledger_privacy, prompt_privacy
 from .integrity import merkle
 from .ledger_store import _create_tables, _has_table, _json, _missing, _now, _store
 from .provenance import billing_metrics, measured_usage
@@ -23,6 +23,13 @@ _TRANSITIONS_PATCH = {
     "VALIDADO": {"APLICADO", "DESCARTADO", "REJEITADO"},
 }
 _COLUMNS_JSON_PATCH = ("arquivos", "recibo_provedor", "desfechos", "transicoes", "selo")
+_PROTECTED_FIELDS = {
+    "arquivos": "anaconda_patches.arquivos",
+    "recibo_provedor": "anaconda_patches.recibo_provedor",
+    "desfechos": "anaconda_patches.desfechos",
+    "motivo": "anaconda_patches.motivo",
+    "transicoes": "anaconda_patches.transicoes",
+}
 _FAILURE_SEAL_PATCH = "Falha de integridade no registro do patch."
 _INVALID_VERIFICATION = "Resultado de verificação incompatível com um patch aprovado nos testes."
 
@@ -97,8 +104,10 @@ def verify_patch(record: dict) -> dict:
     return {"status": "verified", **expected}
 
 
-def _patch_record(row) -> dict:
+def _patch_record(conn, row) -> dict:
     record = dict(row)
+    for column, field in _PROTECTED_FIELDS.items():
+        record[column] = encrypted_fields.unseal(conn, field, (record["id"],), record[column])
     try:
         for column in _COLUMNS_JSON_PATCH:
             if record[column] is not None:
@@ -113,6 +122,8 @@ def _save_patch(conn, record: dict, *, new: bool) -> dict:
     record = {**record, "selo": None}
     record["selo"] = _patch_seal(record)
     values = {k: (_json(v) if k in _COLUMNS_JSON_PATCH and v is not None else v) for k, v in record.items()}
+    for column, field in _PROTECTED_FIELDS.items():
+        values[column] = encrypted_fields.seal(conn, field, (record["id"],), values[column])
     if new:
         columns = ",".join(values)
         conn.execute(f"INSERT INTO anaconda_patches ({columns}) VALUES ({','.join('?' for _ in values)})",
@@ -192,7 +203,7 @@ def _current_patch(conn, patch_id: str) -> dict:
     row = conn.execute("SELECT * FROM anaconda_patches WHERE id=?", (patch_id,)).fetchone()
     if row is None:
         raise ValueError(f"Patch desconhecido: {patch_id}")
-    return _patch_record(row)
+    return _patch_record(conn, row)
 
 
 def _check_base(outcomes: dict, files: list[str], base: int | None) -> None:
@@ -313,7 +324,7 @@ def patch_attempt(data_dir: Path, *, commit_base: str, request_sha256: str, diff
         raise RuntimeError("Tentativa de patch encerrada sem desfecho.")
 
 
-def _read_patches(data_dir: Path, sql: str, parameters: tuple) -> Iterator[dict]:
+def _read_patches(data_dir: Path, sql: str, parameters: tuple, *, encrypted_sql: str | None = None) -> Iterator[dict]:
     """Read and verify one record at a time in a single snapshot."""
     store = _store(data_dir)
     if _missing(store):
@@ -324,8 +335,10 @@ def _read_patches(data_dir: Path, sql: str, parameters: tuple) -> Iterator[dict]
             store._checked_version(conn)
             if not _has_table(conn, "anaconda_patches"):
                 return
+            if encrypted_sql is not None and encrypted_fields.active(conn):
+                sql = encrypted_sql
             for row in conn.execute(sql, parameters):
-                yield _patch_record(row)
+                yield _patch_record(conn, row)
         finally:
             conn.rollback()
 
@@ -369,7 +382,8 @@ def finding_links(data_dir: Path) -> Iterator[dict]:
     sql = """SELECT * FROM anaconda_patches
              WHERE instr(desfechos, '"achados"') OR instr(desfechos, '"corrige"')
              ORDER BY rowid DESC"""
-    for record in _read_patches(data_dir, sql, ()):
+    encrypted_sql = "SELECT * FROM anaconda_patches WHERE desfechos IS NOT NULL ORDER BY rowid DESC"
+    for record in _read_patches(data_dir, sql, (), encrypted_sql=encrypted_sql):
         outcomes = record["desfechos"]
         if isinstance(outcomes, dict) and ("achados" in outcomes or "corrige" in outcomes):
             yield {**{key: record[key] for key in ("id", "criado_em", "estado", "commit_base")},

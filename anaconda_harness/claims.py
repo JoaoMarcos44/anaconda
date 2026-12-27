@@ -3,7 +3,7 @@ import ntpath
 import re
 from pathlib import Path
 
-from . import ledger_schema
+from . import encrypted_fields, ledger_schema
 from .bounded_io import private_file_errors
 from .integrity import merkle, verify_seal
 from .ledger import _json, _store, load
@@ -143,8 +143,9 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
             ledger_schema.migrate(conn, "claims")
         records = {}
         if _has_table(conn, "anaconda_claim_records"):
-            for key, raw in conn.execute("SELECT record_key, record_json FROM anaconda_claim_records WHERE audit_id=?",
-                                        (audit_id,)):
+            rows = conn.execute("SELECT record_key, record_json FROM anaconda_claim_records WHERE audit_id=?", (audit_id,))
+            for key, value in rows:
+                raw = encrypted_fields.unseal(conn, "anaconda_claim_records.record_json", (audit_id, key), value)
                 item = _object(raw, "Campos inválidos no vínculo de evidência.")
                 if item.get("id") != key:
                     raise ValueError("Campos inválidos no vínculo de evidência.")
@@ -162,8 +163,10 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
         decisions = {fid: _status(conn, fid) for fid in findings}
         graph = _build_graph(report, audit_id, findings, records, decisions, expected_root)
         for item in pending:
+            key = item["id"]
+            payload = encrypted_fields.seal(conn, "anaconda_claim_records.record_json", (audit_id, key), _json(item))
             conn.execute("INSERT INTO anaconda_claim_records VALUES (?,?,?) ON CONFLICT DO NOTHING",
-                         (audit_id, item["id"], _json(item)))
+                         (audit_id, key, payload))
         return graph
 
 

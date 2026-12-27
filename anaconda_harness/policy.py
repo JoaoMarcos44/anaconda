@@ -14,7 +14,7 @@ import unicodedata
 
 from review_ledger.models import LedgerError
 
-from . import git_cache, ledger_schema, snapshot
+from . import encrypted_fields, git_cache, ledger_schema, snapshot
 from .integrity import digest, unique_object
 from .ledger import _store
 from .snapshot import MAX_TREE_BYTES, MAX_TREE_ENTRIES, _MAX_PATH_BYTES, _environment, _git_executable, _scope
@@ -339,6 +339,9 @@ def policy_for(data_dir: Path, repository: Path) -> ScopePolicy:
             _, allow, deny, send = row
             if type(send) is not int or send not in (0, 1):
                 raise ValueError("invalid stored policy flag")
+            # The repository key changes when an operator adopts a moved project.
+            allow = encrypted_fields.unseal(conn, "anaconda_scope_policy.allow_json", (), allow)
+            deny = encrypted_fields.unseal(conn, "anaconda_scope_policy.deny_json", (), deny)
             try:
                 return ScopePolicy(_load_rules(allow), _load_rules(deny), bool(send), True)
             except (TypeError, ValueError, RecursionError):
@@ -381,9 +384,11 @@ def set_policy(
         elif existing and key == hidden:
             conn.execute("UPDATE anaconda_scope_policy SET repository = ? WHERE repository = ?", (hidden, root))
         store.remember_private_project(conn, resolved, key)
+        allow = json.dumps(binding["allow"], ensure_ascii=False)
+        deny = json.dumps(binding["deny"], ensure_ascii=False)
         conn.execute("""INSERT INTO anaconda_scope_policy VALUES (?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET allow_json = excluded.allow_json,
                 deny_json = excluded.deny_json, allow_send = excluded.allow_send""",
-            (key, json.dumps(binding["allow"], ensure_ascii=False),
-             json.dumps(binding["deny"], ensure_ascii=False), int(policy.allow_send)))
+            (key, encrypted_fields.seal(conn, "anaconda_scope_policy.allow_json", (), allow),
+             encrypted_fields.seal(conn, "anaconda_scope_policy.deny_json", (), deny), int(policy.allow_send)))
     return policy

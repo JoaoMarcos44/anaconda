@@ -11,6 +11,7 @@ from uuid import uuid4
 from review_ledger.models import LedgerError as LedgerError
 from review_ledger.storage import Store as Store
 
+from . import encrypted_fields
 from .integrity import BROKEN_EVIDENCE, LOCAL_METHODS, seal, verify_seal
 from .ledger_attempts import (
     _save_audit_metrics,
@@ -156,12 +157,14 @@ def _legacy_matches(conn, finding_id: str, identity: str, observation: str) -> b
     row = conn.execute(
         "SELECT identity_json FROM anaconda_findings WHERE finding_id = ?", (finding_id,)
     ).fetchone()
-    if row is None or row[0] != identity:
+    if row is None or encrypted_fields.unseal(conn, "anaconda_findings.identity_json", (finding_id,), row[0]) != identity:
         return False
     found = False
-    for row in conn.execute("SELECT finding_json FROM anaconda_audit_findings WHERE finding_id = ?", (finding_id,)):
+    rows = conn.execute("SELECT audit_id, finding_json FROM anaconda_audit_findings WHERE finding_id = ?", (finding_id,))
+    for audit_id, value in rows:
+        raw = encrypted_fields.unseal(conn, "anaconda_audit_findings.finding_json", (audit_id, finding_id), value)
         try:
-            finding = json.loads(row[0])
+            finding = json.loads(raw)
         except (TypeError, ValueError, RecursionError):
             return False
         if not isinstance(finding, dict) or finding.get("observation") != observation:
@@ -207,7 +210,8 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
         store._checked_version(conn)
         require_current_project(conn, metadata["repository"])
         _create_tables(conn)
-        conn.execute("INSERT INTO anaconda_audits VALUES (?, ?)", (audit_id, metadata_json))
+        payload = encrypted_fields.seal(conn, "anaconda_audits.report_json", (audit_id,), metadata_json)
+        conn.execute("INSERT INTO anaconda_audits VALUES (?, ?)", (audit_id, payload))
         conn.executemany("""INSERT INTO anaconda_coverage VALUES (?, ?, ?)
             ON CONFLICT(repository, path) DO UPDATE SET digest = excluded.digest""", coverage_rows)
         conn.executemany("""INSERT INTO anaconda_git_blobs VALUES (?, ?, ?, ?)
@@ -222,22 +226,27 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
                 finding = json.loads(finding_json)
                 finding["finding_id"] = finding_id
                 finding_json = _json(finding)
+            identity = encrypted_fields.seal(conn, "anaconda_findings.identity_json", (finding_id,), identity_json)
             inserted = conn.execute(
                 "INSERT INTO anaconda_findings VALUES (?, ?) ON CONFLICT(finding_id) DO NOTHING",
-                (finding_id, identity_json),
+                (finding_id, identity),
             )
             if not inserted.rowcount:
                 existing = conn.execute(
                     "SELECT identity_json FROM anaconda_findings WHERE finding_id = ?", (finding_id,)
                 ).fetchone()
-                if existing[0] != identity_json:
+                raw = encrypted_fields.unseal(conn, "anaconda_findings.identity_json", (finding_id,), existing[0])
+                if raw != identity_json:
                     raise ValueError("finding identity conflict")
+            payload = encrypted_fields.seal(conn, "anaconda_audit_findings.finding_json",
+                                            (audit_id, finding_id), finding_json)
             conn.execute("INSERT INTO anaconda_audit_findings VALUES (?, ?, ?, ?)",
-                         (audit_id, finding_id, position, finding_json))
+                         (audit_id, finding_id, position, payload))
             stored_findings.append(finding_json)
         report = {**metadata, "audit_id": audit_id, "findings": [json.loads(row) for row in stored_findings]}
         metadata["evidence_seal"] = report["evidence_seal"] = seal(report)
-        conn.execute("UPDATE anaconda_audits SET report_json = ? WHERE audit_id = ?", (_json(metadata), audit_id))
+        payload = encrypted_fields.seal(conn, "anaconda_audits.report_json", (audit_id,), _json(metadata))
+        conn.execute("UPDATE anaconda_audits SET report_json = ? WHERE audit_id = ?", (payload, audit_id))
         conn.execute("INSERT INTO anaconda_audit_seals VALUES (?, ?)", (audit_id, report["evidence_seal"]["root"]))
         if attempt_id is not None:
             # A report can omit the provider, but a stated destination must match the open attempt.
@@ -254,9 +263,13 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
 
 def _verified_report(conn, audit_id, metadata):
     """Assemble and verify a report against the same SQLite read transaction."""
-    report = {**metadata, "audit_id": audit_id, "findings": [_object(item[0], BROKEN_EVIDENCE) for item in conn.execute(
-        "SELECT finding_json FROM anaconda_audit_findings WHERE audit_id = ? ORDER BY position", (audit_id,),
-    )]}
+    rows = conn.execute("SELECT finding_id, finding_json FROM anaconda_audit_findings "
+                        "WHERE audit_id = ? ORDER BY position", (audit_id,))
+    findings = []
+    for finding_id, value in rows:
+        raw = encrypted_fields.unseal(conn, "anaconda_audit_findings.finding_json", (audit_id, finding_id), value)
+        findings.append(_object(raw, BROKEN_EVIDENCE))
+    report = {**metadata, "audit_id": audit_id, "findings": findings}
     anchor = None
     if _has_table(conn, "anaconda_audit_seals"):
         anchor = conn.execute("SELECT root FROM anaconda_audit_seals WHERE audit_id=?", (audit_id,)).fetchone()
@@ -285,6 +298,7 @@ def load(data_dir: Path, audit_id: str) -> dict:
             ).fetchone() if tables else None
             if row is None:
                 raise ValueError(f"ID de análise não encontrado: {audit_id}.")
-            return _verified_report(conn, audit_id, _audit_metadata(row[0]))
+            raw = encrypted_fields.unseal(conn, "anaconda_audits.report_json", (audit_id,), row[0])
+            return _verified_report(conn, audit_id, _audit_metadata(raw))
         finally:
             conn.rollback()

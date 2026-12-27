@@ -2,14 +2,17 @@
 from contextlib import closing, suppress
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import tempfile
 
 from review_ledger.models import LedgerError
 
-from . import encrypted_journal, ledger_schema
+from . import encrypted_fields, encrypted_journal, ledger_schema
 from .contained_files import regular_file
-from .encrypted_profile import _DATABASE, _FORMAT, _MARKER, _authenticate, _database, _marked, physical_directory, protected
+from .encrypted_profile import (
+    _DATABASE, _FORMAT, _MARKER, _authenticate, _database, _marked, physical_directory, protected, single_layer,
+)
 from .ledger_store import _has_table, _store, damaged_database, storage_failure
 from .locking import audit_lock
 
@@ -53,12 +56,16 @@ def _original(store) -> int:
     )) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
-        version = store._checked_version(db)
-        if _has_table(db, "anaconda_schema_versions"):
-            for component in ledger_schema.MIGRATIONS:
-                ledger_schema.writable_version(db, component)
-        _verify(db)
-        return version
+        return _validate_source(store, db)
+
+
+def _validate_source(store, db) -> int:
+    version = store._checked_version(db)
+    if _has_table(db, "anaconda_schema_versions"):
+        for component in ledger_schema.MIGRATIONS:
+            ledger_schema.writable_version(db, component)
+    _verify(db)
+    return version
 
 
 def _copy(db, store, version: int) -> None:
@@ -76,6 +83,24 @@ def _copy(db, store, version: int) -> None:
     db.execute("DETACH DATABASE previous")
 
 
+def _upgrade(store, target: Path, secret: bytearray) -> None:
+    """Work only on ciphertext. An interrupted marker update must not seal the same data twice."""
+    encrypted_journal.require_no_external_journal(store.data_dir)
+    with regular_file(store.path, single_link=True) as src, regular_file(target, update=True, single_link=True) as dst:
+        shutil.copyfileobj(src, dst)
+    with _database(target, "ro", secret) as db:
+        _authenticate(db)
+        version = _validate_source(store, db)
+        if not _has_table(db, "anaconda_encrypted_journal"):
+            raise LedgerError("profile_verification", _INVALID)
+        layered = encrypted_fields.installed(db)
+    if not layered:
+        with _database(target, "rw", secret) as db:
+            db.execute("PRAGMA synchronous=FULL")
+            encrypted_fields.initialize(db, secret)
+    _verify_copy(store, target, secret, version)
+
+
 def _build(store, target: Path, secret: bytearray, version: int | None):
     with _database(target, "rw", secret) as db:
         db.execute("PRAGMA synchronous=FULL")
@@ -84,16 +109,28 @@ def _build(store, target: Path, secret: bytearray, version: int | None):
             store._initialize(db)
         else:
             _copy(db, store, version)
+        encrypted_fields.initialize(db, secret)
         journal = encrypted_journal.migrate(db, store.data_dir)
+    _verify_copy(store, target, secret, version)
+    return journal
+
+
+def _verify_copy(store, target, secret, version) -> None:
+    from .rsi import _chain, IntegrityViolation, journal_path
     with _database(target, "ro", secret) as db:
         _authenticate(db)
+        db._field_key = encrypted_fields.load_key(db, secret)
+        encrypted_fields.verify(db)
+        try:
+            _chain(journal_path(store.data_dir), stream=encrypted_journal.Journal(db))
+        except IntegrityViolation:
+            raise LedgerError("profile_verification", _INVALID) from None
         _verify(db)
         copied = store._checked_version(db)
         if not copied or (version is not None and copied != version):
             raise LedgerError("profile_verification", _INVALID)
     with regular_file(target, update=True, single_link=True) as stream:
         os.fsync(stream.fileno())
-    return journal
 
 
 def _sync_directory(directory: Path) -> None:
@@ -103,6 +140,20 @@ def _sync_directory(directory: Path) -> None:
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def _update_marker(directory: Path) -> None:
+    fd, name = tempfile.mkstemp(dir=directory, prefix=".anaconda-encrypt-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(_FORMAT)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, directory / _MARKER)
+        _sync_directory(directory)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(name)
 
 
 def _publish(store, target: Path, previous, marked: bool, journal) -> None:
@@ -121,6 +172,8 @@ def _publish(store, target: Path, previous, marked: bool, journal) -> None:
         encrypted_journal.confirm_original(store.data_dir, journal)
         os.replace(target, store.path)
         _sync_directory(store.data_dir)
+        if marked and single_layer(store.data_dir):
+            _update_marker(store.data_dir)
         encrypted_journal.finish(store.data_dir, journal)
         if journal is not None:
             _sync_directory(store.data_dir / "rsi")
@@ -140,16 +193,23 @@ def convert(directory: Path, secret: bytearray) -> None:
             if marked:
                 protected(directory)
             previous = _stamp(store.path)
-            if marked and not previous[-1].startswith(b"SQLite format 3\0"):
-                raise LedgerError("profile_encrypted", "Este perfil já está criptografado.")
-            if previous and 2 in previous[-1][18:20]:
+            if marked and previous is None:
                 raise LedgerError("profile_busy", _CHANGED)
-            version = _original(store) if previous else None
+            upgrade = marked and not previous[-1].startswith(b"SQLite format 3\0")
+            if upgrade and not single_layer(directory):
+                raise LedgerError("profile_encrypted", "Este perfil já está criptografado.")
+            if previous and not upgrade and 2 in previous[-1][18:20]:
+                raise LedgerError("profile_busy", _CHANGED)
+            version = _original(store) if previous and not upgrade else None
             fd, temporary = tempfile.mkstemp(dir=directory, prefix=".anaconda-encrypt-")
             os.close(fd)
             target = Path(temporary)
             try:
-                journal = _build(store, target, secret, version)
+                if upgrade:
+                    _upgrade(store, target, secret)
+                    journal = None
+                else:
+                    journal = _build(store, target, secret, version)
                 _publish(store, target, previous, marked, journal)
             finally:
                 for path in [target, *(Path(temporary + suffix) for suffix in _SIDECARS)]:

@@ -10,10 +10,12 @@ import sqlite3
 
 from review_ledger.models import LedgerError
 
+from . import encrypted_fields
 from .contained_files import regular_file
 
 _MARKER = ".anaconda-sqlcipher"
-_FORMAT = b"ANACONDA SQLCipher 4\n"
+_SINGLE = b"ANACONDA SQLCipher 4\n"
+_FORMAT = b"ANACONDA SQLCipher 4 + XChaCha20-Poly1305 1\n"
 _DATABASE = "review-ledger.sqlite3"
 _LOCKED = "Este perfil está criptografado. Abra o Anaconda e digite a senha do perfil."
 _INCOMPLETE = "Perfil criptografado incompleto. Restaure a pasta inteira de uma cópia protegida."
@@ -26,6 +28,7 @@ class _Session:
     directory: Path
     pid: int
     secret: bytearray = field(repr=False)
+    field_key: bytearray = field(repr=False)
 
 
 _current: ContextVar[_Session | None] = ContextVar("anaconda_profile", default=None)
@@ -66,17 +69,26 @@ def physical_directory(data_dir: Path) -> Path:
 
 
 def _marked(directory: Path) -> bool:
+    return _marker_format(directory) is not None
+
+
+def single_layer(directory: Path) -> bool:
+    return _marker_format(directory) == _SINGLE
+
+
+def _marker_format(directory: Path) -> bytes | None:
     marker = directory / _MARKER
     try:
         marker.lstat()
     except (FileNotFoundError, NotADirectoryError):
-        return False
+        return None
     except OSError:
         raise LedgerError("profile_incomplete", _INCOMPLETE) from None
     try:
         with regular_file(physical_directory(directory) / _MARKER, single_link=True) as stream:
-            if stream.read(len(_FORMAT) + 1) == _FORMAT:
-                return True
+            tag = stream.read(len(_FORMAT) + 1)
+            if tag in (_FORMAT, _SINGLE):
+                return tag
     except OSError:
         pass
     raise LedgerError("profile_incomplete", _INCOMPLETE)
@@ -122,6 +134,7 @@ def _configure(db, secret: bytearray) -> None:
     db.execute("PRAGMA cipher_log_level=NONE")
     db.execute("PRAGMA cipher_memory_security=ON")
     db.execute("PRAGMA temp_store=MEMORY")
+    db.execute("PRAGMA secure_delete=ON")
     expected = (
         ("cipher", "AES-256-CBC"), ("cipher_use_hmac", "1"),
         ("cipher_hmac_algorithm", "HMAC_SHA512"), ("cipher_kdf_algorithm", "PBKDF2_HMAC_SHA512"),
@@ -135,15 +148,25 @@ def _configure(db, secret: bytearray) -> None:
 
 
 @contextmanager
-def _database(path: Path, mode: str, secret: bytearray, timeout: float = 2, *, rows: bool = False):
+def _database(path: Path, mode: str, secret: bytearray, timeout: float = 2, *, rows: bool = False, field_key=None):
     driver = _driver()
+
+    class ProtectedConnection(driver.Connection):
+        _requires_field_key = True
+
     try:
         with closing(driver.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=timeout,
-                                    isolation_level=None)) as db:
+                                    isolation_level=None, factory=ProtectedConnection)) as db:
             _configure(db, secret)
             if rows:
                 db.row_factory = driver.Row
-            yield db
+            db._field_key = field_key
+            try:
+                yield db
+            finally:
+                if db._field_key is not None and db._field_key is not field_key:
+                    _wipe(db._field_key)
+                db._field_key = None
     except driver.IntegrityError:
         raise LedgerError("integrity_conflict", "Um registro viola as regras do histórico local.") from None
     except driver.OperationalError as exc:
@@ -173,6 +196,7 @@ def unlock(data_dir: Path, password: str):
 
 @contextmanager
 def _unlocked(directory: Path, secret: bytearray):
+    field_key = None
     try:
         if not protected(directory):
             raise LedgerError("profile_incomplete", _INCOMPLETE)
@@ -181,14 +205,19 @@ def _unlocked(directory: Path, secret: bytearray):
             raise LedgerError("profile_interrupted", "Conversão interrompida. Repita --encrypt-profile para concluir.")
         with _database(directory / _DATABASE, "ro", secret) as db:
             _authenticate(db)
+            if single_layer(directory) and not encrypted_fields.installed(db):
+                raise LedgerError("profile_upgrade", "Adicione a segunda camada com --encrypt-profile e a senha atual.")
+            field_key = encrypted_fields.load_key(db, secret)
         from .encrypted_journal import require_no_external_journal
         require_no_external_journal(directory)
-        token = _current.set(_Session(directory.resolve(), os.getpid(), secret))
+        token = _current.set(_Session(directory.resolve(), os.getpid(), secret, field_key))
         try:
             yield
         finally:
             _current.reset(token)
     finally:
+        if field_key is not None:
+            _wipe(field_key)
         _wipe(secret)
 
 
@@ -196,7 +225,7 @@ def connect(path: Path, mode: str, timeout: float, *, rows: bool):
     session = _current.get()
     if (not _matches(session, path.parent) or session.pid != os.getpid() or not session.secret):
         raise LedgerError("profile_locked", _LOCKED)
-    return _database(path, mode, session.secret, timeout, rows=rows)
+    return _database(path, mode, session.secret, timeout, rows=rows, field_key=session.field_key)
 
 
 def protect(data_dir: Path, password: str) -> None:

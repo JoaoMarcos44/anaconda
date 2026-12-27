@@ -8,6 +8,7 @@ import pytest
 from sqlcipher3 import dbapi2 as driver
 
 from anaconda_harness import cli, encrypted_profile, ledger, profile_cli, rsi
+from tests.field_oracle import data_key, read_field
 
 
 @pytest.fixture
@@ -25,9 +26,11 @@ def _stored_lines(profile, password):
     database = profile / "review-ledger.sqlite3"
     with closing(driver.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         db.set_key(password.encode("utf-8"))
+        _, key = data_key(db, password)
         rows = db.execute("SELECT seq, line FROM anaconda_encrypted_journal ORDER BY seq").fetchall()
     assert [seq for seq, _ in rows] == list(range(len(rows)))
-    return [line for _, line in rows]
+    assert all(line.startswith("ACF1:") and '"dados"' not in line for _, line in rows)
+    return [read_field(key, line, "anaconda_encrypted_journal.line", (seq,)) for seq, line in rows]
 
 
 def _read_chain(path, digests):

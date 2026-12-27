@@ -7,10 +7,12 @@ from pathlib import Path
 
 from review_ledger.models import LedgerError
 
+from . import encrypted_fields
 from .contained_files import regular_file
 from .encrypted_profile import physical_directory
 from .ledger_store import _store
 
+_FIELD = "anaconda_encrypted_journal.line"
 _INVALID = "Não foi possível validar o diário RSI. A conversão foi cancelada."
 _PENDING = ("Há um diário RSI externo ao banco criptografado. Guarde esse arquivo em local seguro "
             "e retire-o da pasta do perfil antes de continuar.")
@@ -52,12 +54,19 @@ class Journal:
         for expected, (seq, line) in enumerate(rows):
             if seq != expected or not isinstance(line, str):
                 raise IntegrityViolation(f"Diário RSI adulterado na entrada {expected}.")
-            yield line
+            try:
+                yield encrypted_fields.unseal(self._db, _FIELD, (seq,), line)
+            except LedgerError:
+                raise IntegrityViolation(f"Diário RSI adulterado na entrada {expected}.") from None
 
     def append(self, seq: int, line: str, separator: str) -> None:
         if separator:
-            self._db.execute("UPDATE anaconda_encrypted_journal SET line=line||? WHERE seq=?", (separator, seq - 1))
-        self._db.execute("INSERT INTO anaconda_encrypted_journal(seq,line) VALUES (?,?)", (seq, line))
+            raw = self._db.execute("SELECT line FROM anaconda_encrypted_journal WHERE seq=?", (seq - 1,)).fetchone()[0]
+            previous = encrypted_fields.unseal(self._db, _FIELD, (seq - 1,), raw)
+            updated = encrypted_fields.seal(self._db, _FIELD, (seq - 1,), previous + separator)
+            self._db.execute("UPDATE anaconda_encrypted_journal SET line=? WHERE seq=?", (updated, seq - 1))
+        block = encrypted_fields.seal(self._db, _FIELD, (seq,), line)
+        self._db.execute("INSERT INTO anaconda_encrypted_journal(seq,line) VALUES (?,?)", (seq, block))
 
 
 @contextmanager
@@ -85,7 +94,8 @@ def migrate(db, directory: Path):
         try:
             with regular_file(path, single_link=True) as stream:
                 stamp = _manifest(stream)
-                rows = ((seq, line.decode("utf-8")) for seq, line in enumerate(stream))
+                rows = ((seq, encrypted_fields.seal(db, _FIELD, (seq,), line.decode("utf-8")))
+                        for seq, line in enumerate(stream))
                 db.executemany("INSERT INTO anaconda_encrypted_journal(seq,line) VALUES (?,?)", rows)
                 _chain(path, stream=Journal(db))
         except FileNotFoundError:

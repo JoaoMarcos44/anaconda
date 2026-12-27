@@ -68,7 +68,10 @@ def protect(data_dir: Path) -> int:
     from .privacy import display_path
     from .profile_conversion import interrupted
 
-    if encrypted_profile.protected(data_dir) and not interrupted(data_dir):
+    from .encrypted_profile import single_layer
+    existing = encrypted_profile.protected(data_dir) and not interrupted(data_dir)
+    upgrade = existing and single_layer(data_dir)
+    if existing and not upgrade:
         raise ValueError("This profile database is already encrypted.")
     if not console_ui.interactive_terminal():
         raise ValueError("Encrypting a profile requires an interactive terminal.")
@@ -83,6 +86,10 @@ def protect(data_dir: Path) -> int:
         raise ValueError("Profile encryption cancelled.") from None
     finally:
         console_ui.discard_pending_input()
-    encrypted_profile.protect(data_dir, _new_password())
+    password = _password("Current profile password (hidden): ") if upgrade else _new_password()
+    try:
+        encrypted_profile.protect(data_dir, password)
+    finally:
+        del password
     say("Profile database encrypted.")
     return 0

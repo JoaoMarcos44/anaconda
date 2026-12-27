@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from review_ledger.models import LedgerError
 
-from . import lazy_re as re, prompt_privacy
+from . import encrypted_fields, lazy_re as re, prompt_privacy
 from .integrity import merkle
 from .ledger_privacy import check_receipt
 from .ledger_store import _create_tables, _has_table, _json, _missing, _object, _store, patiently
@@ -117,8 +117,9 @@ def _save_audit_metrics(conn, attempt_id, started_at, execution):
     if execution is not None:
         data["provider_execution"] = _receipt_metrics(execution)
     data["receipt_seal"] = _receipt_seal(attempt_id, data, dict(binding))
+    payload = encrypted_fields.seal(conn, "anaconda_provider_receipts.data_json", (attempt_id,), _json(data))
     conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, ?, ?, ?)",
-                 (attempt_id, attempt_id, binding["started_at"], _json(data)))
+                 (attempt_id, attempt_id, binding["started_at"], payload))
 
 
 def _finish_open_attempt(store, attempt_id, started_at, execution, started, state, exc, *, unknown_elapsed=False):
@@ -157,7 +158,8 @@ def conversation_receipt(data_dir, *, provider, model, commit, selection_id):
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
         _create_tables(conn)
-        conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, NULL, ?, ?)", (receipt_id, started_at, _json(record)))
+        payload = encrypted_fields.seal(conn, "anaconda_provider_receipts.data_json", (receipt_id,), _json(record))
+        conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, NULL, ?, ?)", (receipt_id, started_at, payload))
     execution = {"requested_model": model}
     started = time.monotonic()
     try:
@@ -179,7 +181,9 @@ def conversation_receipt(data_dir, *, provider, model, commit, selection_id):
             def save_receipt():
                 with store.connect() as conn, store.transaction(conn):
                     store._checked_version(conn)
-                    conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?", (contents, receipt_id))
+                    payload = encrypted_fields.seal(conn, "anaconda_provider_receipts.data_json", (receipt_id,), contents)
+                    conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?",
+                                 (payload, receipt_id))
             try:
                 patiently(save_receipt)
             except (LedgerError, OSError, KeyboardInterrupt) as failure:
@@ -272,8 +276,9 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
                                                      (*audits, *audits)).fetchall())
                 seen = set()
                 for receipt in receipts:
-                    row = _receipt(receipt["data_json"])
                     key = receipt["receipt_id"]
+                    raw = encrypted_fields.unseal(conn, "anaconda_provider_receipts.data_json", (key,), receipt["data_json"])
+                    row = _receipt(raw)
                     if key in seen:
                         continue
                     seen.add(key)

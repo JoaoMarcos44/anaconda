@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import moved_profile, policy
+from . import encrypted_fields, moved_profile, policy
 from .bounded_io import discard, private_file_errors, publish_new, write_complete
 from .claims import claim_graph
 from .integrity import BROKEN_EVIDENCE
@@ -132,7 +132,8 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
                     raise ValueError(BROKEN_EVIDENCE)
                 if not row["audit_id"].startswith(audit_prefix):
                     continue
-                metadata = _audit_metadata(row["report_json"])
+                raw = encrypted_fields.unseal(conn, "anaconda_audits.report_json", (row["audit_id"],), row["report_json"])
+                metadata = _audit_metadata(raw)
                 key = policy.repository_key(metadata["repository"])
                 if moved.get(key, key) != repository:
                     continue

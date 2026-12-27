@@ -18,7 +18,7 @@ from typing import NamedTuple
 from review_ledger.models import LedgerError
 from review_ledger.storage import Store
 
-from . import ledger_schema, policy
+from . import encrypted_fields, ledger_schema, policy
 from .integrity import unique_object
 from .ledger_store import (
     WINDOWS_FOLDER, _has_table, _missing, _store, profile_key, storage_failure, valid_profile_key, windows_folder_key,
@@ -69,8 +69,9 @@ def _repositories(conn) -> tuple[str, ...]:
 
     if _has_table(conn, "anaconda_audits"):
         # A project might have only an older sealed report, without policy, checkpoint or coverage.
-        rows = conn.execute("SELECT report_json FROM anaconda_audits ORDER BY rowid DESC")
-        for (raw,) in rows:
+        rows = conn.execute("SELECT audit_id, report_json FROM anaconda_audits ORDER BY rowid DESC")
+        for audit_id, raw in rows:
+            raw = encrypted_fields.unseal(conn, "anaconda_audits.report_json", (audit_id,), raw)
             try:
                 path = json.loads(raw)["repository"]
             except (ValueError, TypeError, KeyError, RecursionError):
@@ -255,8 +256,9 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
             store.record_windows_folder(conn)
             for old, new in moves.items():
                 store.remember_private_project(conn, destinations[old], new)
+            history = encrypted_fields.seal(conn, "ledger_meta.value", (_MOVES,), json.dumps(known, ensure_ascii=False))
             conn.execute("INSERT INTO ledger_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                         (_MOVES, json.dumps(known, ensure_ascii=False)))
+                         (_MOVES, history))
             for table in _BY_FOLDER:
                 if _has_table(conn, table):
                     for old, new in moves.items():
@@ -273,8 +275,11 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
 
 def _read_moves(conn) -> dict[str, str]:
     row = conn.execute("SELECT value FROM ledger_meta WHERE key=?", (_MOVES,)).fetchone()
+    if row is None:
+        return {}
+    raw = encrypted_fields.unseal(conn, "ledger_meta.value", (_MOVES,), row[0])
     try:
-        value = json.loads(row[0], object_pairs_hook=unique_object) if row else {}
+        value = json.loads(raw, object_pairs_hook=unique_object)
     except (ValueError, TypeError, RecursionError):
         raise _DamagedHistory from None
     if not isinstance(value, dict) or not all(_valid_folder(old) and _valid_folder(new) for old, new in value.items()):

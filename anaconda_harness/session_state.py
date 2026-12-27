@@ -10,12 +10,19 @@ from review_ledger.models import LedgerError
 from review_ledger.storage import now
 
 from . import ledger_schema, policy, snapshot
+from .encrypted_fields import seal, unseal
 from .languages import language_for
 from .ledger import _store
 from .path_spelling import directory_scope, within_directory
 from .prompt_privacy import SensitivePrompt, check, sensitive, sensitive_entry
 from .reader import _safe_path
 from .review import validate_settings
+
+
+# Adopting a moved profile changes the repository key of this single checkpoint.
+_SCOPE = "anaconda_session_state.scope"
+_READ_PATH = "anaconda_session_state.read_path"
+_OBJECTIVE = "anaconda_session_state.objective"
 
 
 def _validate(scope: str, budget_tokens: int, audit_id: str | None, slice_line: int | None) -> str:
@@ -136,11 +143,13 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
         ledger_schema.migrate(conn, "session")
         repository = policy._repository(root)
         if objective is None:
-            previous = conn.execute("""SELECT objective FROM anaconda_session_state
-                WHERE repository=? AND commit_id=? AND scope=? AND investigation_id IS ?""",
-                (repository, commit, scope, investigation_id)).fetchone()
-            if previous and _valid_objective(previous[0]):
-                objective = previous[0]
+            previous = conn.execute("""SELECT scope, objective FROM anaconda_session_state
+                WHERE repository=? AND commit_id=? AND investigation_id IS ?""",
+                (repository, commit, investigation_id)).fetchone()
+            if previous and unseal(conn, _SCOPE, (), previous[0]) == scope:
+                retained = unseal(conn, _OBJECTIVE, (), previous[1])
+                if _valid_objective(retained):
+                    objective = retained
         conn.execute("""INSERT INTO anaconda_session_state
             (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at,
              blue, provider, skill, slice_line, use_sources, include_config, investigation_id, read_path, read_next_line,
@@ -154,10 +163,10 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
                 investigation_id=excluded.investigation_id, read_path=excluded.read_path,
                 read_next_line=excluded.read_next_line, objective=excluded.objective,
                 sources_declined=excluded.sources_declined""",
-            (repository, commit, scope, model, budget_tokens, audit_id, updated_at,
+            (repository, commit, seal(conn, _SCOPE, (), scope), model, budget_tokens, audit_id, updated_at,
              int(blue), provider, skill, slice_line, int(use_sources), int(include_config), investigation_id,
-             page["path"] if page else None, page["next_line"] if page else None,
-             objective or None, int(sources_declined)))
+             seal(conn, _READ_PATH, (), page["path"] if page else None), page["next_line"] if page else None,
+             seal(conn, _OBJECTIVE, (), objective or None), int(sources_declined)))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill,
             **({"include_config": True} if include_config else {}), "use_sources": use_sources,
@@ -181,6 +190,11 @@ def _read(data_dir: Path, root: Path) -> dict:
                                   "AND name='anaconda_session_state'").fetchone()
             row = conn.execute("SELECT * FROM anaconda_session_state WHERE repository=?",
                                (policy.repository_key(str(root.resolve())),)).fetchone() if exists else None
+            if row is not None:
+                row = dict(row)
+                for name, field in (("scope", _SCOPE), ("read_path", _READ_PATH), ("objective", _OBJECTIVE)):
+                    if name in row:
+                        row[name] = unseal(conn, field, (), row[name])
         finally:
             conn.rollback()
     if row is None:
