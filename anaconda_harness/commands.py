@@ -458,6 +458,21 @@ def _bare(word: str) -> str:
     return "/" + unicodedata.normalize("NFC", word).casefold()
 
 
+def effort_model_ref(value: str) -> bool:
+    """Recognize a list number or Codex ID without treating ordinary words as model names."""
+    return bool(re.fullmatch(r"[0-9]+|(?:(?:gpt|chatgpt|codex)-[a-z0-9]|o[1-9])[a-z0-9._-]*", value.casefold()))
+
+
+def _effort_shortcut(value: str) -> bool:
+    from .codex_models import EFFORTS
+
+    parts = value.casefold().split()
+    level = parts[-1] == "auto" or parts[-1] in EFFORTS
+    if len(parts) == 1:
+        return level or effort_model_ref(parts[0])
+    return len(parts) == 2 and level and effort_model_ref(parts[0])
+
+
 # Words that also open ordinary sentences. Without a slash they stay local only with one argument.
 _SENTENCE_WORDS = frozenset({"/testar", "/copiar", "/esforco", "/forense", "/compactar", "/janela", "/context-window"})
 COMPACT_WORDS = {"preview": "preview", "previa": "preview", "prévia": "preview", "keep": "keep", "manter": "keep"}
@@ -602,6 +617,8 @@ def parse_command(line: str) -> tuple[str, str] | None:
         if language() == "pt":  # /ajuda english still opens the English list
             return "/ajuda", value
         return "/ajuda", "english" if not value else f"english {value}"
+    if name == "/esforco" and value and not parts[0].startswith("/") and _effort_shortcut(value):
+        return name, value
     if key == "/skills" and value:
         # A focus ID or isolated number stays local. "skills available?" is a question.
         first = value.split(maxsplit=1)[0].casefold()

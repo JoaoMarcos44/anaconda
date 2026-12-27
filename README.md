@@ -2,7 +2,9 @@
 
 ANACONDA is a terminal assistant for software engineering and defensive code review. Run `anaconda` in a Git checkout or start in your home directory and name the repository in your request. Use **`/effort`** to choose a Codex model and reasoning level, **`/skill`** to choose a review focus, or **`/help`** to browse commands.
 
-To start from a checkout, use Python 3.12–3.14 and Git. Create a virtual environment outside the project you want to inspect. Run `python -m pip install .` for the console with TypeScript, JavaScript, Go, Rust and Java context selection. Use `python -m pip install ".[forensics]"` for additional language parsers. Run **`anaconda skill`** to read the tutorial from the shell, or **`anaconda --console --skill code-review`** to start with code review selected.
+To start from a checkout, use Python 3.12–3.14 and Git. Create a virtual environment outside the project you want to inspect. Run `python -m pip install .` for the console with TypeScript, JavaScript, Go, Rust and Java context selection. Use `python -m pip install ".[forensics]"` for additional language parsers.
+
+Run **`anaconda effort`** to choose a model and reasoning level from your terminal. Run **`anaconda skill`** to open the skills menu, **`anaconda --format text skill`** to print the tutorial, or **`anaconda --console --skill code-review`** to start with code review selected.
 
 ## Skills and context
 

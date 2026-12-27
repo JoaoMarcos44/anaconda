@@ -31,7 +31,7 @@ For example, use this sequence in the interactive console.
 3. Enter **`/ask Which tests should cover the empty input case?`** to send the question to the selected provider. Opening the tutorial and selecting the focus are local. If prompted, check the destination, model and selected sources. Type **`yes`** to approve or press Enter to cancel. Git source approval covers later questions with that selection. Use **`/context off`** to turn off Git sources and start a new chat.
 4. Enter **`/skill off`** to return to general assistance and start a new chat.
 
-For a one-time reference from your shell, run **`anaconda skill`**. A selection such as **`anaconda skill code-review`** applies only to that command. To begin an interactive session with the focus active, run **`anaconda --console --skill code-review`**. Scripts can use **`anaconda --skills --format json`** for the mapping from focus IDs to their instructions.
+Run **`anaconda skill`** or **`anaconda skills`** in a terminal to open the menu directly. Redirecting the output or running **`anaconda --format text skill`** prints the tutorial. A selection such as **`anaconda skill code-review`** applies only to that command. To begin an interactive session with the focus active, run **`anaconda --console --skill code-review`**. Scripts can use **`anaconda --skills --format json`** for the mapping from focus IDs to their instructions.
 
 ## Manage chat history
 
@@ -85,6 +85,8 @@ Use **`/effort`** to choose both settings. Effort controls how much reasoning th
 To jump to the levels for one model, type **`/effort gpt-6.3-astra`** or **`/effort 2`**. To choose both at once, type **`/effort 2 high`** or **`2 high`** at the model step. The console loads the catalog if needed and checks the combination before saving. Numbers refer to the order in the current catalog. Use the ID if you want a specific model across sessions.
 
 Changing the model starts a new chat after confirmation. **`/effort high`** changes only the level and keeps the chat. Inside a menu, **Tab** completes the visible options. Start with **`/`** to complete a different command.
+
+In a terminal, **`anaconda effort`** opens the model list. **`anaconda effort 2`** opens the levels for the second model. To start a chat with both settings already chosen, use **`anaconda --console --model gpt-6.3-astra --effort high`**. Redirect the output or add **`--format text`** to read the choices without opening a chat. In the chat, shortcuts such as **`effort high`** and **`effort 2 high`** also work without the slash.
 
 To change only the model, open **`/models`**, type its number and press **Enter**. Use **`/model 1`** later to select the first entry from the latest list. If the catalog is empty or your ID is missing, check **`/login`**, refresh **`/models`** or use **`/model ID`** with a known identifier.
 

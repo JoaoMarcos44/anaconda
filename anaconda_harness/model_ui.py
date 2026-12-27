@@ -1,6 +1,6 @@
 """Choose a Codex model and reasoning level without changing the chat mid-selection."""
 from .choice_ui import Picker
-from .commands import numbered_choice as model_by_number
+from .commands import effort_model_ref, numbered_choice as model_by_number
 from .display import safe_text as _safe
 from .i18n import tr, word
 from .review import ProviderError, validate_settings
@@ -23,10 +23,11 @@ _EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and to
 _NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
 
 
-def effort_guide():
+def effort_guide(*, one_shot=False):
     return [Line(_EFFORT_GUIDE),
             Commands(tuple(EFFORT_HINTS.items()), column=12, data=True),
-            Line("Available levels depend on the model. Use /effort to choose both.", "muted")]
+            Line("Run anaconda --console effort to choose both settings." if one_shot else
+                 "Available levels depend on the model. Use /effort to choose both.", "muted")]
 
 
 def effort_blocks(effort, *, show_value=True):
@@ -141,10 +142,11 @@ def _choose_effort(session, model):
                  for number, (level, hint) in enumerate(zip(levels, hints), 1))
     blocks = [Title("Choose effort", note="2/2"), Field("Model", _safe(model), data=True),
               Commands(rows, column=17, data=True)]
-    if model != session.model:
+    if model != session.model and not session.one_shot:
         blocks.append(Line("Changing the model starts a new chat when you confirm.", "muted"))
     if session.one_shot:
-        blocks.append(Line("Run anaconda --console effort to choose both settings.", "muted"))
+        blocks.extend((Line("To choose a level in the console, run", "muted"),
+                       Line(f"  anaconda --console effort {_safe(model)}", "brand")))
     else:
         blocks.append(Line("Type a level or number. Use back for models. Press Enter alone to cancel.", "brand"))
     emit(*blocks)
@@ -169,7 +171,7 @@ def configure_model(session, command, arg):
         if not effort_menu:
             show_models(session)
         elif session.one_shot:
-            emit(Field("Selected model", _safe(model), data=True), *effort_blocks(effort), *effort_guide())
+            emit(Field("Selected model", _safe(model), data=True), *effort_blocks(effort), *effort_guide(one_shot=True))
         else:
             try:
                 show_models(session, with_effort=True)
@@ -186,8 +188,10 @@ def configure_model(session, command, arg):
         effort = words[0].casefold()
     else:
         # A direct /effort ID or /effort N LEVEL can be the first command of the session.
-        if effort_menu and not session.one_shot and not session.model_ids:
+        if effort_menu and not session.model_ids:
             validate_settings(session.provider, words[0], session.blue, session.skill)
+            if session.one_shot and not paired and not effort_model_ref(words[0]):
+                raise ValueError("Use /effort ID [LEVEL] or /effort N [LEVEL].")
             _load_models(session)
             if not session.model_ids:
                 raise ValueError(_NO_MODELS)
@@ -219,3 +223,8 @@ def configure_model(session, command, arg):
         emit(*effort_blocks(effort))
         if effort != "persistent":
             emit(Line(EFFORT_HINTS[effort or "auto"], "muted"))
+    if effort_menu and session.one_shot:
+        selected = f" --model {_safe(model)}" if paired else ""
+        option = f"--effort {effort}" if effort else "effort auto"
+        emit(Line("This setting applies only to this command. To start a chat with it, run", "muted"),
+             Line(f"  anaconda --console{selected} {option}", "brand"))

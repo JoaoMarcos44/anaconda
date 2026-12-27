@@ -144,7 +144,8 @@ def _model_rows(picker: Picker, index: int, room: int, width: int) -> tuple[list
     return hints, description
 
 
-def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: int) -> theme.Fragments:
+def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: int, *,
+                 model_label: str = "") -> theme.Fragments:
     """Keep the current row, its purpose and the keyboard prompt in view as the terminal resizes."""
     fragments = []
     ellipsis = "…" if mode.unicode else "."
@@ -211,7 +212,11 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     if get_cwidth(step + title + page) > width:
         page = ""
     if available > 1:
-        line(("class:brand", step + title), ("class:muted", page), ("class:accent", dot + detail if detail else ""))
+        suffix = dot + detail if detail else ""
+        context = safe_text(model_label) if picker.kind == "skill" else ""
+        gap = width - get_cwidth(step + title + page + suffix + context)
+        line(("class:brand", step + title), ("class:muted", page), ("class:accent", suffix),
+             ("class:muted", " " * gap + context if context and gap >= 3 else ""))
     for part in guide:
         line(("class:muted", part))
     for i in range(start, end):
