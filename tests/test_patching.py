@@ -169,7 +169,7 @@ def test_protected_file_list_contains_contract() -> None:
     assert set(data["protegidos"]) == set(protected())
     for module in ("policy", "privacy", "prompt_privacy", "private_prompt", "snapshot", "git_batch", "integrity", "ledger", "windows_job",
                    "executables", "patching", "rsi", "rsi_budget", "rsi_cli", "rsi_compare", "rsi_dataset", "rsi_history", "rsi_metrics",
-                   "sandbox_git", "processes", "implementation",
+                   "sandbox_git", "processes", "implementation", "implementation_modules",
                    "cli", "repository_actions", "providers", "review", "patch_ui", "engineering_context",
                    "credential_commands", "credential_text", "chat_prompt", "patch_prompt", "lens_verifier",
                    "contained_files", "locking", "provenance", "provider_usage", "codex", "claude_code"):
