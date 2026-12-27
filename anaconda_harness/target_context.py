@@ -411,7 +411,8 @@ def _covered_imports(path, source, rows, dependencies):
     layout = cross_file._layout(suffix, source) if dependencies and source and suffix != ".go" else None
     if layout is None:
         return set()
-    defined = {name for item in dependencies for name, _ in item.names}
+    # For a reexport the caller's import is the evidence joining the two modules.
+    defined = {name for item in dependencies if not item.together for name, _ in item.names}
     lines = physical_lines(source)
     import_lines = {n for numbers, _ in layout.imports for n in numbers}
     used = set(re.findall(r"[\w$]+", "\n".join(text for n, text in rows.items() if n not in import_lines)))
@@ -521,11 +522,16 @@ def _cross_file_context(context, index, revision, path, source, name, budget, qu
 
 def _fit_dependencies(context, dependencies, limit, render):
     """Each accepted trial is itself the next link in the fallback chain."""
-    selected = []
+    groups = {}
     for item in dependencies:
-        trial = render([*selected, item], context)
+        groups.setdefault(item.together or frozenset((item.path,)), []).append(item)
+    selected = []
+    for paths, group in groups.items():
+        if len(paths) != len(group):
+            continue
+        trial = render([*selected, *group], context)
         if trial.size_bytes <= limit:
-            selected.append(item)
+            selected.extend(group)
             context = trial
     return context
 

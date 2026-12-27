@@ -20,7 +20,7 @@ from . import lazy_re as re
 from .architecture import _aliases, _lookup_module, _module, _relative_base
 from .languages import SCRIPT_SUFFIXES
 from .privacy import privacy_flags
-from .python_bindings import parse_source
+from .python_bindings import parse_source, physical_lines
 from .python_calls import _imported_module, _package_bindings
 from .python_parsing import identifier_form, parse_module
 from .review import ProviderError
@@ -73,6 +73,7 @@ class Dependency:
     path: str
     rows: tuple[tuple[int, str], ...]
     names: tuple[tuple[str, str], ...]
+    together: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -456,6 +457,103 @@ def _resolution_paths(index, path):
     return getattr(index, "resolution_paths", index.entries) if path.casefold().endswith(".py") else index.entries
 
 
+def _reexport_calls(index, path, source, name, packages, files, deadline):
+    """Match calls in the target with a single explicit import in a readable package."""
+    from .python_calls import _CallScope, _ImportIndex
+    from .python_closure import _CLOSURE_ERRORS, _closure_parts
+    from .python_flow import _function_calls
+
+    try:
+        _, _, tree, _, function, _, _ = _closure_parts(source, name)
+    except _CLOSURE_ERRORS:
+        return {}
+    modules = _Cited(path, _resolution_paths(index, path), index.scope).python_modules
+    trees, possible = {}, set()
+    for package in packages:
+        _in_time(deadline)
+        try:
+            trees[package] = parse_source(files[package])
+        except _PARSE_ERRORS:
+            continue
+        for statement in trees[package].body:
+            if not isinstance(statement, ast.ImportFrom):
+                continue
+            base = _relative_base(package, _module(package), statement)
+            dest = _imported_module(base, modules, relative=bool(statement.level)) if base else None
+            if dest != path and dest in index.entries:
+                possible.update((dest, alias.name) for alias in statement.names
+                                if (alias.asname or alias.name) in packages[package])
+    if not possible:
+        return {}
+
+    # Resolve shadowing and competing imports before spending any more of the capture budget.
+    imports = _ImportIndex(modules, possible, trees.get)
+    scope = _CallScope(imports.bindings(path, tree), path, function, imports)
+    lines = physical_lines(source)
+    calls = {}
+    for call, local in _function_calls(function, scope):
+        _in_time(deadline)
+        if len(lines[call.lineno - 1]) > _MAX_LINE or len(lines[call.func.end_lineno - 1]) > _MAX_LINE:
+            continue
+        link = scope.function_link(call, local)
+        if link.export and not (link.export.rows or link.first_load or link.replacement):
+            calls[link.site] = link.export
+    return calls
+
+
+def _python_reexports(index, path, source, name, found, checks, files, proofs, deadline):
+    """Only offer an import when the actual definition also fits and passes the ordinary checks."""
+    if not name or "." in name:
+        return {}
+    packages = {}
+    for number, package, symbol, _ in checks:
+        if (package.endswith("/__init__.py") and symbol.isidentifier()
+                and not any(option == package for _, option, _ in proofs[number])):
+            packages.setdefault(package, set()).add(symbol)
+    if not packages or not (calls := _reexport_calls(index, path, source, name, packages, files, deadline)):
+        return {}
+
+    from . import snapshot
+    from .python_aliases import _import_lines
+
+    reserved = {option for item in found for option, _ in item.options if option in index.entries}
+    reserved.add(path)
+    used = sum(index.entries[p].size for p in reserved)
+    paths = []
+    for export in calls.values():
+        dest, _ = export.target
+        if dest in reserved:
+            continue
+        size = index.entries[dest].size
+        if len(reserved) >= snapshot.MAX_FILES or used + size > snapshot.MAX_TOTAL_BYTES:
+            continue
+        reserved.add(dest)
+        paths.append(dest)
+        used += size
+    if paths:
+        _in_time(deadline)
+        limits = {} if deadline is None else {"deadline": deadline}
+        files.update(read_inventory(index, paths, **limits).files)
+
+    exports = {}
+    for number, package, symbol, stage in checks:
+        _in_time(deadline)
+        export = calls.get((package, symbol))
+        if not export:
+            continue
+        dest, target = export.target
+        if dest not in files or privacy_flags({dest: files[dest]}):
+            continue
+        lines = physical_lines(files[package])
+        selected = _import_lines(export.origin)
+        if any(n > len(lines) or len(lines[n - 1]) > _MAX_LINE for n in selected):
+            continue
+        if rows := _python_rows(files[dest], target):
+            proofs[number].append((stage, package, {n: lines[n - 1] for n in selected}))
+            exports[number, package] = (dest, target, rows)
+    return exports
+
+
 def collect(index, path, source, unresolved, root, *, name=None, question="", deadline=None):
     """Read candidate files once and keep the single proven definition of each name, up to MAX_FILES files.
 
@@ -478,7 +576,9 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
     for (number, option, _, stage), rows in zip(checks, proven):
         if rows:
             proofs[number].append((stage, option, rows))
-    selected, names, constants = {}, {}, 0
+    reexports = (_python_reexports(index, path, source, name, found, checks, files, proofs, deadline)
+                 if path.casefold().endswith(".py") else {})
+    selected, names, constants, groups = {}, {}, 0, {}
     _in_time(deadline)
     producers = value_producers(index, path, source, name, unresolved) if name else None
     _in_time(deadline)
@@ -494,7 +594,7 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
             if "." not in item.name:
                 origins.setdefault(item.name, set()).add(item.origin)
 
-    for item, candidates, reason in zip(found, proofs, reasons):
+    for number, (item, candidates, reason) in enumerate(zip(found, proofs, reasons)):
         if (item.name, item.kind) in extra:
             continue
         # The best stage among all inventory candidates decides; an unproven best one hides the rest.
@@ -504,10 +604,18 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
             continue
         (_, option, rows), = first
         label = f"{_module(option)}.{item.name}" if len(origins.get(item.name, ())) > 1 else item.name
-        if option not in selected and len(selected) >= MAX_FILES:
+        forwarded = reexports.get((number, option))
+        additional = {option, forwarded[0]} if forwarded else {option}
+        if len(selected.keys() | additional) > MAX_FILES:
             omitted.append(Omission(label, item.kind, LIMIT))
             continue
         add(option, rows, (label, item.kind))
+        if forwarded:
+            dest, target, definition = forwarded
+            add(dest, definition, (target, item.kind))
+            # A shared package or implementation joins the evidence into one budget decision.
+            together = frozenset(additional).union(*(groups.get(p, ()) for p in additional))
+            groups.update(dict.fromkeys(together, together))
     for dependency in producers.dependencies if producers else ():
         files.setdefault(dependency.path, producers.sources[dependency.path])
         for label in dependency.names:
@@ -537,7 +645,7 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
         labels = tuple(dict.fromkeys(names[option]))
         rows = dependency_rows(option, files[option], lean_rows(option, files[option], selected[option]),
                                {name.split(".")[-1] for name, _ in labels})
-        dependencies.append(Dependency(option, tuple(sorted(rows.items())), labels))
+        dependencies.append(Dependency(option, tuple(sorted(rows.items())), labels, groups.get(option, frozenset())))
     dependencies = tuple(dependencies)
     return dependencies, omitted
 
