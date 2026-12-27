@@ -96,10 +96,11 @@ def test_a_failed_shared_process_leaves_each_function_to_be_read_alone(tmp_path,
     path, source = next(iter(FILES["javascript"].items()))
     names = [f"step{n}" for n in range(6)]
     expected = [cross_file.unresolved_names(path, source, name, tmp_path) for name in names]
-    resolve, singles = typescript_context.resolve_batch, []
+    resolve, failed, singles = typescript_context.resolve_batch, [], []
 
     def broken(entries, **options):
         if len(entries) > 1:
+            failed.append([entry[2] for entry in entries])
             raise ProviderError("timeout", "slow")
         singles.append(entries[0][2])
         return resolve(entries, **options)
@@ -108,6 +109,7 @@ def test_a_failed_shared_process_leaves_each_function_to_be_read_alone(tmp_path,
     with cross_file.question_cache():
         cross_file.prepare_targets(path, source, names, tmp_path, float("inf"))
         assert [cross_file.unresolved_names(path, source, name, tmp_path) for name in names] == expected
+    assert failed == [names, names[:3], names[3:]]
     assert singles == names and all(expected)
 
 

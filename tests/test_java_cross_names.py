@@ -1,5 +1,6 @@
 """Java closures list the names the file itself cannot resolve, with the import that declares them."""
 from io import BytesIO
+from pathlib import Path
 import shutil
 
 import pytest
@@ -110,18 +111,21 @@ def test_field_target_brings_transitive_initializers(name):
 
 
 def test_many_targets_share_one_java_process(monkeypatch):
-    calls = []
+    calls, compilations = [], []
     original = java_context.capture
 
-    def counted(*args, **kwargs):
-        if "--closure-deps" in args[0]:
-            calls.append(args)
-        return original(*args, **kwargs)
+    def counted(argv, *args, **kwargs):
+        if Path(argv[0]).stem == "javac" or "jdk.compiler/com.sun.tools.javac.Main" in argv:
+            compilations.append(argv)
+        else:
+            calls.append(argv)
+        return original(argv, *args, **kwargs)
 
     monkeypatch.setattr(java_context, "capture", counted)
     results = java_context.find_closures([(SOURCE, "registrar"), (SOURCE, "inexistente"),
                                           ("class Quebrado {", "x"), (SOURCE, "Item")])
     assert len(calls) == 1
+    assert "--closure-deps" in calls[0] and len(compilations) <= 1
     assert [bool(result.rows) for result in results] == [True, False, False, True]
     assert results[1].unresolved == () and results[2].unresolved == ()
     assert "record Item(" in _texts(results[3])
