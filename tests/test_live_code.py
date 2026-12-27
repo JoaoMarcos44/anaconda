@@ -524,6 +524,64 @@ def test_claude_deltas_outside_an_assistant_message_stay_hidden(waiting):
     assert reply.text == "Complete." and not any(waiting.frames)
 
 
+@pytest.mark.parametrize("patch", [False, True], ids=["chat", "patch"])
+@pytest.mark.parametrize("content, empty_text", [
+    ([], False),
+    ([{"type": "thinking", "thinking": "not public"}], False),
+    ([{"type": "redacted_thinking", "data": "not public"}], False),
+    ([{"type": "text", "text": ""}], True),
+], ids=["empty", "thinking", "redacted-thinking", "empty-text"])
+def test_claude_message_without_text_clears_visible_and_pending_drafts(monkeypatch, patch, content, empty_text):
+    from types import SimpleNamespace
+
+    from anaconda_harness import live_code
+    from tests.test_waiting_preview import Screen, waiting
+
+    def part(kind, **details):
+        return {"type": "stream_event", "event": {"type": kind, "index": 0, **details}}
+
+    now = 1.0
+    monkeypatch.setattr(live_code, "time", SimpleNamespace(monotonic=lambda: now))
+    source = ("cart.py", ((2, "return initial_value"),)) if patch else None
+    fragment = "\n+    return 102\n" if patch else "\nprint(102)\n"
+    events = stream(
+        part("message_start", message={"role": "assistant", "model": MODEL}),
+        part("content_block_start", content_block={"type": "text"}),
+        part("content_block_delta", delta={"type": "text_delta", "text": _burst_update(101, patch=patch)}),
+        part("content_block_delta", delta={"type": "text_delta", "text": fragment}),
+        part("content_block_stop"), part("message_stop"),
+        {"type": "assistant", "message": {"model": MODEL, "content": content}},
+        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+         "stop_reason": "end_turn", "result": "No changes."})
+    screen = Screen(columns=80)
+
+    class Observe:
+        def readline(self, size):
+            nonlocal now
+            line = events.readline(size)
+            if b'"type": "assistant"' in line:
+                assert "101" in "\n".join(screen.visible())
+            if b'"type": "result"' in line:
+                now += 1
+                progress.tick()
+                shown = "\n".join(screen.visible())
+                assert "101" not in shown and "102" not in shown and "not public" not in shown
+            return line
+
+    reply = Reply()
+    with waiting(screen) as progress, live_code.showing(progress, patch=patch, source=source) as preview:
+        if patch:
+            assert "return initial_value" in "\n".join(screen.visible())
+        if empty_text:
+            with pytest.raises(ProviderError) as error:
+                claude_code._read_events(Observe(), MODEL, reply, preview=preview)
+            assert error.value.kind == "integrity_mismatch"
+        else:
+            claude_code._read_events(Observe(), MODEL, reply, preview=preview)
+            assert reply.text == "No changes." and reply.execution["reported_model"] is None
+    assert screen.visible() == [] and screen.cursor_visible
+
+
 @pytest.mark.parametrize("patch", [True, False])
 def test_sensitive_and_invalid_output_cannot_be_previewed(waiting, patch):
     from anaconda_harness import live_code
