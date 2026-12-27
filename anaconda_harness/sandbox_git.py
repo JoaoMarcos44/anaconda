@@ -23,7 +23,7 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
     import warnings
 
     from .processes import ProcessLimits, owned_process, process_alive, temporary_workdir
-    from .sandbox_io import OUTPUT_LIMIT, _output_text, _read_bounded, minimal_environment
+    from .sandbox_io import OUTPUT_LIMIT, _output_text, _read_bounded, _read_tail, minimal_environment
     from .snapshot import _environment, _git_executable
     from .rsi_pytest import PYTEST_RUNNER as _PYTEST, UNPROVEN_CODE
     from .rsi_suite_evidence import MAX_CASE_FILES, SuiteEvidence, read_cases, read_suite
@@ -398,7 +398,7 @@ def apply_patch(worktree: Path, diff: str) -> Outcome:
 
 
 def execute(cmd: list[str], cwd: Path, timeout_s: float, *, cap_ram: int = SANDBOX_RAM_LIMIT,
-             max_processes: int = MAX_SANDBOX_PROCESSES) -> Outcome:
+             max_processes: int = MAX_SANDBOX_PROCESSES, tail: bool = False) -> Outcome:
     start = time.monotonic()
     captured: list[bytes] = []
 
@@ -406,7 +406,8 @@ def execute(cmd: list[str], cwd: Path, timeout_s: float, *, cap_ram: int = SANDB
         parts: list[bytes] = []
         try:
             with stream:
-                _read_bounded(stream, parts)
+                reader = _read_tail if tail else _read_bounded
+                reader(stream, parts)
         except (OSError, ValueError):
             return  # The caller must not accept an incomplete result.
         captured.append(b"".join(parts))
@@ -527,7 +528,7 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
         options = [offset, must_pass, files, name, require_red, require_each_red,
                    require_complete, collect_suite, added_tests]
         runner = [cmd[0], "-c", _PYTEST, json.dumps(options)]
-        result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
+        result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation, True)
         if result.timed_out:
             return result
         code = result.code - offset
@@ -554,16 +555,16 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
 
 
 def _execute_isolated(cmd: list[str], cwd: Path, timeout_s: float,
-                      evaluation: tuple[Path, Path, Path] | None) -> Outcome:
+                      evaluation: tuple[Path, Path, Path] | None, tail: bool = False) -> Outcome:
     """Never retry a failed sandbox on the host."""
     if sys.platform != "linux":
-        return execute([*cmd, *map(str, evaluation or ())], cwd, timeout_s)
+        return execute([*cmd, *map(str, evaluation or ())], cwd, timeout_s, tail=tail)
     with temporary_workdir(prefix="anaconda-control-") as control:
         # Only the supervisor can write this status. Neither stdout nor the launcher exit
         # code can prove a pytest failure on the baseline (RED).
         command = [sys.executable, "-I", "-S", str(Path(__file__).resolve()), str(timeout_s),
                    *_linux_command(cmd, cwd, evaluation)]
-        result = execute(command, Path(control), timeout_s + 3)
+        result = execute(command, Path(control), timeout_s + 3, tail=tail)
         if result.timed_out or result.code == 124:
             return Outcome(-1, result.output, result.elapsed, True)
         if result.code == 0:
