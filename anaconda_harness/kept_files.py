@@ -1,13 +1,13 @@
 """Keep the files of the project as they are while a patch is written, so that a failure or Ctrl+C never leaves half of it."""
 from __future__ import annotations
 
-from contextlib import suppress
+from contextlib import ExitStack, nullcontext, suppress
 import os
 from os import chmod
 from pathlib import Path
 import stat
 import time
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 
 from .contained_files import regular_file
 
@@ -15,10 +15,31 @@ _LATE_WRITE = 0.3
 _TRIES = 5  # on Windows an antivirus or an editor can hold a file for a moment
 
 
+class Postimage(NamedTuple):
+    contents: bytes
+    mode: int
+
+
+def postimage(path: Path, limit: int = -1) -> Postimage | None:
+    """Read the contents and permissions from the same file. Absence is different from an empty file."""
+    try:
+        with regular_file(path, single_link=True) as stream:
+            return Postimage(stream.read(limit), os.fstat(stream.fileno()).st_mode)
+    except FileNotFoundError:
+        return None
+
+
+def git_image(path: Path) -> tuple[bytes | None, int]:
+    """Git can convert line endings and records only the owner execute bit."""
+    image = postimage(path)
+    return (image.contents.replace(b"\r\n", b"\n"), image.mode & stat.S_IXUSR) if image else (None, 0)
+
+
 class _File(NamedTuple):
     contents: bytes
     mode: int
     observed: tuple[tuple | None, bytes | None] | None = None
+    stream: BinaryIO | None = None
 
 
 class Kept:
@@ -29,11 +50,26 @@ class Kept:
         self.folders = sorted(folders, key=lambda folder: len(folder.parts), reverse=True)
         self.root = root
 
+    def modes_changed(self) -> bool:
+        return any((info := _stamp(path)) and info[-1] != before.mode for path, before in self.files.items())
+
+    def preserve_modes(self, expected: dict[Path, Postimage | None], opened: ExitStack) -> None:
+        """Git recreates modified files with the current umask. Keep the original permissions on our edits."""
+        for path, before in self.files.items():
+            if (image := expected.get(path)) is None or image.mode == before.mode:
+                continue
+            # Keep a checked handle so even a read-only file can be rolled back without relaxing its mode.
+            stream = opened.enter_context(regular_file(path, single_link=True, update=True))
+            if os.fstat(stream.fileno()).st_mode != image.mode or stream.read(len(image.contents) + 1) != image.contents:
+                raise _Conflict
+            _restore_mode(path, stream, before.mode)
+            self.files[path] = before._replace(observed=(_stamp(path), image.contents), stream=stream)
+
     def interrupted_files(self, paths: list[str]) -> dict:
         """A later save during reconstruction is not a partial Git write, even if it is a prefix."""
         return {self.root / name: _stamp(self.root / name) for name in paths}
 
-    def put_back(self, expected: dict[Path, bytes | None] | None = None, partial=None) -> list[str]:
+    def put_back(self, expected: dict[Path, Postimage | bytes | None] | None = None, partial=None) -> list[str]:
         """Leave each file as it was and return the paths where it was not possible. A second Ctrl+C does not stop it."""
         conflicts = set()
         for _ in range(_TRIES):
@@ -51,7 +87,8 @@ class Kept:
             if expected is not None:
                 if path not in expected:
                     return  # Git never attempted this file.
-                target = expected[path]
+                image = expected[path]
+                target = image.contents if isinstance(image, Postimage) else image
                 stamp = _stamp(path)
                 try:
                     with regular_file(path, single_link=True) as stream:
@@ -62,6 +99,11 @@ class Kept:
                     raise _Conflict
                 if current == (before.contents if before else None):
                     return
+                if before and before.observed:
+                    if before.observed[0] != stamp:
+                        raise _Conflict
+                elif isinstance(image, Postimage) and stamp and stamp[-1] != image.mode:
+                    raise _Conflict
                 if partial and path in partial and partial[path] != stamp:
                     raise _Conflict
                 if current != target and not (partial and path in partial and target and current and target.startswith(current)):
@@ -85,7 +127,7 @@ def _stamp(path: Path):
         info = path.lstat()
     except OSError:
         return None
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode
 
 
 def _restore_mode(path, stream, mode) -> None:
@@ -121,9 +163,11 @@ def _write(path: Path, before: _File) -> None:
         # the file that will actually be written before changing any of its bytes.
         stamp, current = before.observed
         try:
-            with regular_file(path, single_link=True, create=current is None,
-                              exclusive=current is None, update=current is not None) as stream:
+            handle = nullcontext(before.stream) if before.stream is not None else regular_file(
+                path, single_link=True, create=current is None, exclusive=current is None, update=current is not None)
+            with handle as stream:
                 if current is not None:
+                    stream.seek(0)
                     if stream.read(len(current) + 1) != current or _stamp(path) != stamp:
                         raise _Conflict
                     stream.seek(0)

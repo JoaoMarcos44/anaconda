@@ -577,8 +577,7 @@ def _undo_advice(repo, record: dict, reference: str) -> list:
         if implementation._head(root) != record["commit_base"]:
             return [Note(f"The current commit differs from the base of patch {reference}. Check the project and review /patches {reference}.", "warn")]
         changed, new = _applied_files(root, record)
-        staged = implementation._git(root, ["--literal-pathspecs", "diff", "--cached", "--quiet", "HEAD", "--", *files])
-        if staged.code == 0 and not staged.timed_out:
+        if not implementation._changes(root, files, staged=True):
             if diff := implementation.recorded_diff(record):
                 parts = implementation._parts(root, files, changed, diff)
                 expected = implementation._postimages(root, record["commit_base"], parts)
@@ -593,13 +592,10 @@ def _undo_advice(repo, record: dict, reference: str) -> list:
     return [Note(f"Possible undo conflict in {names}. Compare /patches {reference} with your files and undo only the patch lines.", "warn")]
 
 
-def _matches(path, expected: bytes | None) -> bool:
-    from .contained_files import regular_file
+def _matches(path, expected) -> bool:
+    from .kept_files import postimage
     try:
-        with regular_file(path, single_link=True) as stream:
-            return expected is not None and stream.read(len(expected) + 1) == expected
-    except FileNotFoundError:
-        return expected is None
+        return postimage(path, len(expected.contents) + 1 if expected else 0) == expected
     except OSError:
         return False
 

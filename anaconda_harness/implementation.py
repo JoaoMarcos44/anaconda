@@ -1,14 +1,12 @@
 """Prepare and validate a patch, then apply it after human review."""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field, replace
 import hashlib
 import keyword
-import os
 from pathlib import Path
 import posixpath
-import stat
 import sys
 import time
 from typing import NamedTuple, TypedDict
@@ -16,8 +14,7 @@ import unicodedata
 
 from . import lazy_re as re
 from . import engineering_context, patch_kind, patch_sources, plain_names, prompt_privacy, providers, scope_lookup, snapshot
-from .contained_files import regular_file
-from .kept_files import Kept
+from .kept_files import Kept, Postimage, git_image, postimage
 from .ledger import patch_attempt, patch_record, transition_patch, verify_patch
 from .ledger_patches import latest_patch, matching_patch_ids, record_verification
 from .ledger_store import patiently
@@ -704,7 +701,7 @@ def validated_diff(data_dir: Path, patch_id: str) -> tuple[dict, str]:
 def _existing_in_head(root: Path, files: list[str]) -> list[str]:
     if not files:
         return []
-    result = _git(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *files])
+    result = _git(root, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *files])
     if result.code != 0 or result.timed_out:
         raise ValueError("Não foi possível listar os arquivos tocados em HEAD. Nada foi aplicado.")
     return [c for c in result.output.split("\0") if c]
@@ -717,13 +714,10 @@ class _Part(NamedTuple):
 
 
 def _parts(root: Path, files: list[str], existing: list[str], diff: str) -> list[_Part]:
-    """The diff in at most two parts: the files that need explicit autocrlf, because system Git settings are ignored, and the others.
-
-    With CRLF in the folder and LF in the index, Git has to convert. A file that an editor wrote with LF keeps it.
-    """
+    """Enable autocrlf for CRLF files with LF in the index, preserving LF in files saved that way."""
     converted = []
     if existing:
-        result = _git(root, ["ls-files", "--eol", "-z", "--", *existing])
+        result = _git(root, ["--literal-pathspecs", "ls-files", "--eol", "-z", "--", *existing])
         if result.code != 0 or result.timed_out:
             raise ValueError("Não foi possível ler os fins de linha dos arquivos tocados. Nada foi aplicado.")
         for entry in filter(None, result.output.split("\0")):
@@ -745,41 +739,39 @@ _APPLY = ("apply", "--whitespace=nowarn")
 
 
 def _check_tree(root: Path, extra: list[str], existing: list[str]) -> list[str]:
-    """Return the files with local changes. Refuse the ones whose changes Git does not report."""
+    """Refuse hidden changes before checking the working tree."""
     if existing:
-        # Git reports no change in a file with these flags, so its local edits would mix with the patch.
-        flags = _git(root, ["ls-files", "-v", "-z", "--", *existing])
+        flags = _git(root, ["--literal-pathspecs", "ls-files", "-v", "-z", "--", *existing])
         if flags.code != 0 or flags.timed_out:
             raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
         if any(entry[0] == "S" or entry[0].islower() for entry in flags.output.split("\0") if entry):
             raise ValueError("Arquivos tocados pelo patch estão marcados no Git como assume-unchanged ou skip-worktree, "
                              "que ocultam alterações locais. Remova a marca com git update-index antes. "
                              "Nada foi aplicado.")
-        clean = _git(root, [*extra, "diff", "--quiet", "HEAD", "--", *existing])
-        if clean.code == 1:
-            names = set(_git(root, [*extra, "diff", "--name-only", "-z", "HEAD", "--", *existing]).output.split("\0")) - {""}
-            # With a warning of Git in the output, all of them count as changed.
-            return [path for path in existing if path in names] if names and names <= set(existing) else existing
-        if clean.code != 0 or clean.timed_out:
-            raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
-    return []
+    return _changes(root, existing, extra)
+
+
+def _changes(root: Path, files: list[str], options=(), *, staged=False) -> list[str]:
+    """Inspect one side of the index without refreshing the user's cached file metadata."""
+    if not files:
+        return []
+    kind = ["--cached", "--ita-visible-in-index"] if staged else []
+    result = _git(root, ["--literal-pathspecs", "-c", "diff.autoRefreshIndex=false", *options, "diff", *kind,
+                         "--exit-code", "--no-renames", "--name-only", "-z", "HEAD", "--", *files])
+    if result.timed_out or result.code not in (0, 1):
+        raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
+    if result.code == 0:
+        return []
+    names = set(result.output.split("\0")) - {""}
+    return [path for path in files if path in names] if names and names <= set(files) else files
 
 
 def _written_by_patch(root: Path, commit: str, diff: str, paths: list[str]) -> bool:
     """Whether these files are exactly what the patch writes: an earlier application ended before its record."""
-    def postimage(path: Path) -> tuple[bytes | None, int]:
-        try:
-            with regular_file(path, single_link=True) as stream:
-                # Git tracks the owner execute bit. Equal text alone cannot prove an interrupted write.
-                mode = os.fstat(stream.fileno()).st_mode & stat.S_IXUSR
-                return stream.read().replace(b"\r\n", b"\n"), mode
-        except FileNotFoundError:
-            return None, 0  # A deletion is distinct from an empty file.
-
     for path in paths:  # the usual case is an edit of the person, and it does not need a copy of the project
         added = {line[1:].rstrip("\r").encode("utf-8") for line in _blocks_of(diff, [path]).split("\n") if line.startswith("+") and not line.startswith("+++ ")}
         try:
-            data, _ = postimage(root / path)
+            data, _ = git_image(root / path)
             if not added <= set((data or b"").split(b"\n")):
                 return False
         except OSError:
@@ -787,7 +779,7 @@ def _written_by_patch(root: Path, commit: str, diff: str, paths: list[str]) -> b
     with with_worktree(root, commit) as worktree:
         applied = _git(worktree, [*_APPLY, "-"], _blocks_of(diff, paths).encode("utf-8"))
         try:
-            return applied.code == 0 and not applied.timed_out and all(postimage(root / path) == postimage(worktree / path) for path in paths)
+            return applied.code == 0 and not applied.timed_out and all(git_image(root / path) == git_image(worktree / path) for path in paths)
         except OSError:
             return False
 
@@ -796,23 +788,26 @@ def _named(paths: list[str]) -> str:
     return ", ".join([*paths[:5], *(["…"] if len(paths) > 5 else [])])
 
 
-def files_to_write(root: Path, record: dict, diff: str) -> tuple[list[str], list[str]]:
-    """The files of the patch that exist and the new ones, without those that an interrupted application already wrote.
+def _local_changes(paths: list[str]) -> ValueError:
+    return ValueError(f"O patch muda arquivos com alterações locais suas: {_named(paths)}. Faça commit ou stash antes. Nada foi aplicado.")
 
-    Refuse a project whose files have other local changes.
-    """
+
+def files_to_write(root: Path, record: dict, diff: str) -> tuple[list[str], list[str]]:
+    """Return only the remaining files after a possible interruption. Never write over local changes."""
     files = list(record["arquivos"])
+    if staged := _changes(root, files, staged=True):
+        raise _local_changes(staged)
     existing = _existing_in_head(root, files)
     changed = [path for part in _parts(root, files, existing, diff) for path in _check_tree(root, part.options, part.existing)]
     present = [path for path in files if path not in existing and (root / path).exists()]
     if (written := [*changed, *present]) and not _written_by_patch(root, record["commit_base"], diff, written):
         if changed:
-            raise ValueError(f"O patch muda arquivos com alterações locais suas: {_named(changed)}. Faça commit ou stash antes. Nada foi aplicado.")
+            raise _local_changes(changed)
         raise ValueError(f"O patch cria arquivos que já existem no projeto: {_named(present)}. Mova ou remova antes. Nada foi aplicado.")
     return [path for path in existing if path not in written], [path for path in files if path not in existing and path not in written]
 
 
-def _postimages(root: Path, commit: str, parts: list[_Part]) -> dict[Path, bytes | None]:
+def _postimages(root: Path, commit: str, parts: list[_Part]) -> dict[Path, Postimage | None]:
     """Reconstruct the patch's own bytes away from a possibly edited working tree."""
     expected = {}
     with with_worktree(root, commit) as worktree:
@@ -821,14 +816,13 @@ def _postimages(root: Path, commit: str, parts: list[_Part]) -> dict[Path, bytes
             if done.code != 0 or done.timed_out:
                 raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
             for path in _diff_files(part.diff):
-                output = worktree / path
-                expected[root / path] = output.read_bytes() if output.is_file() else None
+                expected[root / path] = postimage(worktree / path)
     return expected
 
 
 def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | None = None) -> dict:
     """Apply to the working tree and record APLICADO. Leave the index and commit history unchanged."""
-    with audit_lock(data_dir):
+    with audit_lock(data_dir), ExitStack() as opened:
         record, diff = validated_diff(data_dir, patch_id)
         root = repository_root(repo)
         if _head(root) != record["commit_base"]:
@@ -847,6 +841,8 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
         recording = False
         try:
             for part in parts:
+                if staged := _changes(root, _diff_files(part.diff), staged=True):
+                    raise _local_changes(staged)
                 interrupted = part
                 attempted.append(part)
                 done = _git(root, [*part.options, *_APPLY, "-"], part.diff.encode("utf-8"))
@@ -857,6 +853,8 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
                         attempted.pop()
                 if done.code != 0 or done.timed_out:
                     raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
+            if kept.modes_changed():
+                kept.preserve_modes(_postimages(root, record["commit_base"], attempted), opened)
             recording = True
             applied = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
             if applied is None:
@@ -875,12 +873,16 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
             if not attempted:
                 raise
             partial = kept.interrupted_files(interrupted.existing) if interrupted else None
+            names = [path for part in attempted for path in _diff_files(part.diff)]
             try:
                 expected = _postimages(root, record["commit_base"], attempted)
+                staged = _changes(root, names, staged=True)
             except (KeyboardInterrupt, OSError, RuntimeError, ValueError):
-                failed = [path for part in attempted for path in _diff_files(part.diff)]
+                failed = names
             else:
-                failed = kept.put_back(expected, partial)
+                for name in staged:
+                    expected.pop(root / name, None)
+                failed = staged + kept.put_back(expected, partial)
             if failed:
                 raise ValueError(f"A aplicação parou no meio e estes arquivos não voltaram ao que eram: {', '.join(failed)}. Revise com git diff.") from exc
             raise
