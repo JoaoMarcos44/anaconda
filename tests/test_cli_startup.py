@@ -71,6 +71,36 @@ def test_standalone_help_uses_the_same_parser_without_starting_a_session(entry, 
     assert expected.stderr == actual.stderr == b""
 
 
+@pytest.mark.parametrize("entry", [SCRIPTS["anaconda"], "module"])
+@pytest.mark.parametrize("setting, heading", [(None, b"Usage:"), ("en", b"Usage:"),
+                                               ("pt", b"Uso:"), ("auto", b"Uso:")])
+def test_standalone_help_defaults_to_english_on_a_portuguese_system(entry, setting, heading, monkeypatch):
+    for name in ("LC_ALL", "LC_MESSAGES", "ANACONDA_LANG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LANG", "pt_BR.UTF-8")
+    if setting:
+        monkeypatch.setenv("ANACONDA_LANG", setting)
+    result = run_entry(entry, ["--help"])
+    assert result.returncode == 0 and not result.stderr
+    assert result.stdout.startswith(heading)
+
+
+def test_checkout_console_starts_in_english_and_keeps_both_language_commands(tmp_path, monkeypatch):
+    for name in ("LC_ALL", "LC_MESSAGES", "ANACONDA_LANG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LANG", "pt_BR.UTF-8")
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
+    result = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness.py")],
+        input="/language\n/idioma pt\n/language en\n/idioma auto\n/language en\n/sair\n", text=True, encoding="utf-8",
+        cwd=tmp_path, capture_output=True, env=os.environ.copy(), timeout=20,
+    )
+    assert result.returncode == 0 and not result.stderr
+    assert "Software engineering and defensive review" in result.stdout
+    assert result.stdout.count("Interface language: English") == 3
+    assert result.stdout.count("Idioma da interface: português") == 2
+
+
 @pytest.mark.parametrize("language", ["en", "pt"])
 def test_global_help_works_on_an_ascii_pipe_without_site_packages(language):
     result = subprocess.run([sys.executable, "-S", "-B", "-m", "anaconda_harness", "--help"],

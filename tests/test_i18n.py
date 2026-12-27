@@ -39,23 +39,42 @@ def keep_session_choice():
 
 
 @pytest.mark.parametrize("variables,interface,reply", [
-    ({}, "en", "English"), ({"LANG": "C"}, "en", "English"), ({"LANG": "pt_BR.UTF-8"}, "pt", "Portuguese"),
-    ({"LANG": "pt"}, "pt", "Portuguese"), ({"LANG": "es_ES.UTF-8"}, "en", "Spanish"), ({"LANG": "ja_JP"}, "en", "Japanese"),
+    ({}, "en", "English"), ({"LANG": "C"}, "en", "English"), ({"LANG": "pt_BR.UTF-8"}, "en", "English"),
+    ({"LANG": "pt"}, "en", "English"), ({"LANG": "es_ES.UTF-8"}, "en", "English"), ({"LANG": "ja_JP"}, "en", "English"),
     ({"LANG": "xx_XX"}, "en", "English"),
     ({"LANG": "pt_BR", "LC_ALL": "en_US.UTF-8"}, "en", "English"),
-    ({"LANG": "en_US", "LC_MESSAGES": "pt_PT@euro"}, "pt", "Portuguese"),
+    ({"LANG": "en_US", "LC_MESSAGES": "pt_PT@euro"}, "en", "English"),
     ({"LANG": "pt_BR", "ANACONDA_LANG": "en"}, "en", "English"),
     ({"LANG": "en_US", "ANACONDA_LANG": "pt-BR"}, "pt", "Portuguese"),
     ({"LANG": "pt_BR", "ANACONDA_LANG": "auto"}, "pt", "Portuguese"),
-    ({"LANG": "pt_BR", "ANACONDA_LANG": "klingon"}, "pt", "Portuguese"),
+    ({"LANG": "es_ES.UTF-8", "ANACONDA_LANG": "auto"}, "en", "Spanish"),
+    ({"LANG": "pt_BR", "ANACONDA_LANG": "klingon"}, "en", "English"),
 ])
-def test_the_language_follows_the_choice_then_the_system(monkeypatch, variables, interface, reply):
+def test_the_language_defaults_to_english_and_auto_follows_the_system(monkeypatch, variables, interface, reply):
     for name in ("LC_ALL", "LC_MESSAGES", "LANG", i18n.ENVIRONMENT):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(i18n.sys, "platform", "linux")
     for name, value in variables.items():
         monkeypatch.setenv(name, value)
     assert (i18n.language(), i18n.reply_language()) == (interface, reply)
+
+
+def test_windows_ui_language_is_used_only_when_auto_is_chosen(monkeypatch):
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG", i18n.ENVIRONMENT):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(i18n.sys, "platform", "win32")
+    monkeypatch.setattr(i18n, "_windows_language", lambda: "pt_BR")
+
+    assert (i18n.language(), i18n.reply_language()) == ("en", "English")
+    monkeypatch.setenv(i18n.ENVIRONMENT, "auto")
+    assert (i18n.language(), i18n.reply_language()) == ("pt", "Portuguese")
+    monkeypatch.setenv(i18n.ENVIRONMENT, "en")
+    i18n.choose("auto")  # Session selection takes precedence over the environment.
+    assert (i18n.language(), i18n.reply_language()) == ("pt", "Portuguese")
+    i18n.choose("en")
+    assert (i18n.language(), i18n.reply_language()) == ("en", "English")
+    i18n.choose("pt")
+    assert (i18n.language(), i18n.reply_language()) == ("pt", "Portuguese")
 
 
 def test_the_session_command_changes_the_interface_and_reports_it(monkeypatch, capsys):
@@ -82,6 +101,26 @@ def test_a_formal_review_writes_in_the_operator_language(monkeypatch):
     prompt = render_prompt({"a.py": "'Write in English.'\n"})
     assert "Write in Portuguese." in prompt
     assert prompt.count("Write in English.") == 1  # the one in the source
+
+
+def test_reviews_without_a_question_follow_the_default_or_explicit_auto(monkeypatch):
+    from anaconda_harness.review import render_prompt
+
+    for name in ("LC_ALL", "LC_MESSAGES", i18n.ENVIRONMENT):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LANG", "pt_BR.UTF-8")
+    assert "Write in English." in render_prompt({"a.py": "x = 1\n"})
+    i18n.choose("auto")
+    assert "Write in Portuguese." in render_prompt({"a.py": "x = 1\n"})
+
+
+def test_default_interface_keeps_the_instruction_to_follow_the_question_language(monkeypatch):
+    from anaconda_harness.chat_context import ChatSettings
+
+    monkeypatch.delenv(i18n.ENVIRONMENT, raising=False)
+    monkeypatch.setenv("LANG", "pt_BR.UTF-8")
+    assert i18n.language() == "en"
+    assert "Use the last message's language unless told otherwise." in ChatSettings().instructions
 
 
 # ---------------------------------------------------------------- the catalogue

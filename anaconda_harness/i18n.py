@@ -4,10 +4,10 @@ The code keeps one source text per message, in English or in Portuguese. ``tr`` 
 before the terminal, so JSON output, exported reports, stored records, prompts and exception texts never change with the
 language.
 
-The language comes from ``/idioma`` (this session), ``ANACONDA_LANG`` (``pt``, ``en`` or ``auto``) or the system, in this
-order. Portuguese systems get Portuguese and every other one gets English. ``ANACONDA_LANG=source`` shows the texts as
-written in the code: the tests use it. The model is a separate matter: it answers in the language of the question (see
-``chat_context``).
+The language comes from ``/language`` (this session), then ``ANACONDA_LANG`` (``pt``, ``en`` or ``auto``), and defaults to
+English. Explicit ``auto`` follows the system: Portuguese systems get Portuguese and every other one gets English.
+``ANACONDA_LANG=source`` shows the texts as written in the code: the tests use it. The model answers in the language of
+the question (see ``chat_context``).
 
 Catalogues (``ui_pt.json``, ``ui_en.json``): source text to translation. In the source, ``{}`` is any text and ``{#}`` a number; ``{0}``,
 ``{1}``... in the translation reuse them, translated too when the catalogue has them. A lone lowercase word is never an
@@ -72,19 +72,21 @@ def system_language() -> str:
 
 def _chosen() -> str:
     if _choice:
-        return "" if _choice == "auto" else _choice
+        return _choice
     code = _code(os.environ.get(ENVIRONMENT, ""))
-    return code if code in (*LANGUAGES, "source") else ""
+    return code if code in (*CHOICES, "source") else "en"
 
 
 def language() -> str:
     """The interface language: ``pt`` or ``en`` (or ``source`` in the tests)."""
-    return _chosen() or ("pt" if system_language() == "pt" else "en")
+    chosen = _chosen()
+    return ("pt" if system_language() == "pt" else "en") if chosen == "auto" else chosen
 
 
 def reply_language() -> str:
     """English name of the language for texts that the model writes without a question to follow."""
-    return _NAMES.get(_chosen() or system_language(), "English")
+    chosen = _chosen()
+    return _NAMES.get(system_language() if chosen == "auto" else chosen, "English")
 
 
 def choose(value: str) -> None:
