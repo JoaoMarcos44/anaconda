@@ -39,6 +39,10 @@ from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset
 from .rsi_history import RunIndex, RunSummary
 from .rsi_local import LocalDiff, read_candidate
 from .rsi_metrics import ARM, CaseOutcomes, InconsistentMetrics, Metrics, case_transitions, check_breakdown
+from .rsi_reasons import (CASE_COUNT_CHANGED, COMPLETE_CASE_LOST, EVALUATOR_FAILED, FEWER_COMPLETE,
+                          GREEN_UNPROVEN, LOWER_RECALL, METRICS_INCONSISTENT, MORE_FAILURES, NEW_CASE_FAILURE,
+                          NEW_TEST_REQUIRED, NO_IMPROVEMENT, OUTSIDE_WORKTREE, RED_UNPROVEN, REJECTION_CODES,
+                          REVIEW_REJECTED, SCALE_CHANGED, SUITE_FAILED, TEST_CASES_CHANGED, TIME_EXPIRED)
 from .sandbox_git import (DeadlineReached as _DeadlineReached, SandboxError, _git, apply_patch,
                           execute_reviewed as execute, git_time_budget, with_worktree)
 from .snapshot import repository_root, tree_paths
@@ -70,20 +74,6 @@ LIMITATIONS = (
     "A human must still review the change before using /apply",
 )
 OUTSIDE_WORKTREE_CODE = 97
-# Rejection reasons enter the next request. Keep them fixed and independent of candidate output.
-SCALE_CHANGED = "régua do avaliador alterada pelo candidato (braços de referência divergiram)"
-EVALUATOR_FAILED = "avaliador falhou no candidato"
-METRICS_INCONSISTENT = "métricas do candidato incoerentes com os casos (agregados ou faixas)"
-OUTSIDE_WORKTREE = "avaliador recusou o candidato: anaconda_harness fora do worktree ou código reservado"
-SUITE_FAILED = "suíte reprovada no worktree descartável"
-COMPLETE_CASE_LOST = "o candidato perdeu um caso que estava completo na base"
-NEW_CASE_FAILURE = "o candidato introduziu uma falha em um caso que não falhava na base"
-NEW_TEST_REQUIRED = "a prova RED/GREEN exige um arquivo de teste pytest novo em tests/"
-RED_UNPROVEN = "os testes novos não comprovaram uma falha na base (sem RED)"
-GREEN_UNPROVEN = "os testes novos não comprovaram sucesso no candidato (sem GREEN)"
-TEST_CASES_CHANGED = "os casos ou parâmetros dos testes novos mudaram entre RED e GREEN"
-REVIEW_REJECTED = "execução do patch recusada na revisão humana do diff"
-TIME_EXPIRED = "prazo do RSI esgotado antes de concluir a validação"
 # -P excludes the working directory from sys.path[0]. Insert it between the standard library
 # and site-packages, then verify that the harness came from this worktree.
 _EVALUATOR_CODE = (
@@ -114,17 +104,17 @@ class Guard:
 
     def decide(self, base: Metrics, candidate: Metrics) -> tuple[bool, str]:
         if candidate.cases != base.cases:
-            return False, "número de casos mudou"
+            return False, CASE_COUNT_CHANGED
         if candidate.failures > base.failures:
-            return False, "falhas do braço aumentaram"
+            return False, MORE_FAILURES
         b, c = base.key(), candidate.key()
         if c[0] < b[0]:
-            return False, "completos piorou"
+            return False, FEWER_COMPLETE
         if c[1] < b[1]:
-            return False, "recall essencial piorou"
+            return False, LOWER_RECALL
         if c > b:
             return True, "melhora lexicográfica estrita (completos, recall essencial, precisão, -bytes)"
-        return False, "sem melhora estrita em (completos, recall essencial, precisão, -bytes)"
+        return False, NO_IMPROVEMENT
 
 
 @dataclass(frozen=True)
@@ -140,15 +130,7 @@ class CycleResult:
         """Report a stable decision without copying diagnostics from a candidate."""
         if not self.reasons:
             return None
-        codes = {
-            NEW_TEST_REQUIRED: "new_test_required", RED_UNPROVEN: "red_unproven",
-            GREEN_UNPROVEN: "green_unproven", TEST_CASES_CHANGED: "test_cases_changed",
-            SUITE_FAILED: "suite_failed", SCALE_CHANGED: "scale_changed", EVALUATOR_FAILED: "evaluator_failed",
-            METRICS_INCONSISTENT: "inconsistent_metrics", OUTSIDE_WORKTREE: "outside_worktree",
-            COMPLETE_CASE_LOST: "complete_case_lost", NEW_CASE_FAILURE: "new_case_failure",
-            REVIEW_REJECTED: "review_rejected", TIME_EXPIRED: "deadline",
-        }
-        return codes.get(self.reasons[0], "guard_rejected" if self.candidate is not None else "invalid_patch")
+        return REJECTION_CODES.get(self.reasons[0], "guard_rejected" if self.candidate is not None else "invalid_patch")
 
 
 @dataclass(frozen=True)

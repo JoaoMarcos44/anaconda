@@ -495,6 +495,8 @@ def show_run(run: dict) -> None:
             f"Showing the last {shown} cycles. Adjust with --limit.")
     for row in run["recent"]:
         print(f"  {row['seq']:>4} {row['patch_id'] or '?'} {row['state'] or '?'}")
+        if row.get("reason"):
+            print(f"    {tr('Reason')}: {row['reason']}")
         _usage(row["tokens"], row["cost_usd"], indent="    ")
         _metrics(row["candidate"])
         _change(row["delta"])

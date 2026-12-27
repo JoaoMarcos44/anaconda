@@ -6,6 +6,8 @@ import math
 import re
 import sys
 
+from .rsi_reasons import REJECTION_CODES
+
 
 _STOPS = {"prazo", "max_ciclos", "max_tokens", "max_custo_usd",
           "max_tokens_previsto", "max_custo_previsto"}
@@ -237,9 +239,14 @@ class RunSummary:
             candidate = _fields(data.get("metricas_candidato"), _METRIC_FIELDS)
             delta = metric_delta(base, candidate) if base is not None and base == self._summary["baseline"] else None
             changes = _case_changes(data.get("mudancas_casos"), base, delta)
+            reasons = data.get("motivos")
+            reason = None
+            if state == "REJEITADO" and isinstance(reasons, list) and reasons and isinstance(reasons[0], str):
+                reason = REJECTION_CODES.get(reasons[0])
             self._recent.append({
                 "seq": seq, "patch_id": patch_id, "state": state, **usage,
                 "candidate": candidate, "delta": delta,
+                **({"reason": reason} if reason else {}),
                 **({"case_changes": changes} if changes else {}),
             })
         elif kind in ("fim", "abortado"):

@@ -194,6 +194,8 @@ O objeto `run` reúne a base, o orçamento, as métricas dos candidatos, os IDs 
 
 O campo `recorded_cycles` conta as entradas de ciclo disponíveis no diário. Se uma gravação falhar, o registro de encerramento pode informar mais ciclos em `cycles` do que o diário conseguiu armazenar. As contagens de validações e rejeições consideram apenas os registros disponíveis. O consumo por ciclo aparece quando foi registrado, mesmo se o total final for desconhecido.
 
+Nos ciclos rejeitados, `run.recent[].reason` traz o código do primeiro motivo reconhecido pelo RSI. O terminal mostra o mesmo código. Por exemplo, `red_unproven` indica que o teste novo não comprovou a falha na base e `guard_rejected` indica que a comparação de métricas reprovou o candidato. Se o primeiro motivo estiver ausente ou for desconhecido, a consulta omite o campo. Isso também vale para diários antigos. Nenhum diagnóstico livre é exibido.
+
 Em `status --run latest --format json`, cada candidato medido pode trazer `case_changes`. O RSI associa os resultados pelo ID do caso, mesmo quando a ordem muda. O diário guarda somente as quatro contagens em `mudancas_casos`. A consulta omite o bloco quando faltam dados ou quando as contagens divergem das métricas, inclusive em registros antigos.
 
 | Campo | Mudança da base para o candidato |
