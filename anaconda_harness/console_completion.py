@@ -32,7 +32,7 @@ class _ConsoleCompleter(Completer):
     def __init__(self, commands: dict[str, str]):
         self.commands = {"/" + name.lstrip("/"): description
                          for name, description in commands.items()}
-        self._paths: tuple[str, ...] = ()
+        self._path_index = path_completion.PathIndex(())
         self._path_languages: frozenset[str] | None = None
         self.load_paths = None  # reads the committed paths when a Tab needs them
         self.menu: path_completion.Menu | None = None
@@ -87,7 +87,7 @@ class _ConsoleCompleter(Completer):
         match = re.fullmatch(r"\s*/?(\w+)\s+(.*)", text)
         if not match or command_name(match.group(1)) not in self.commands:
             if complete_event.completion_requested and not text.lstrip().startswith("/"):
-                for path, start in path_completion.in_question(self.known_paths(), text):
+                for path, start in path_completion.in_question(self._indexed_paths, text):
                     yield Completion(path, start_position=start, display=_safe(path))
             return
         alias = english_alias(match.group(1))
@@ -222,7 +222,7 @@ class _ConsoleCompleter(Completer):
             return
         if "/" + command not in _PATH_COMMANDS:
             return
-        paths = self.known_paths()
+        paths = self._indexed_paths()
         if ":" in argument and (command == "ler" or command == "fatiar" and ".py" not in argument):
             for name, start in path_completion.of_a_file(paths, argument, self.load_names):
                 yield Completion(name, start_position=start, display=_safe(name))
@@ -370,14 +370,18 @@ class _ConsoleCompleter(Completer):
     def _path_candidates(self, command: str, prefix: str) -> Iterator[tuple[str, str]]:
         return path_completion.candidates(self.known_paths(), command, prefix, self.scope_root)
 
+    def _indexed_paths(self) -> path_completion.PathIndex:
+        self.known_paths()  # Revalidate HEAD and policy before consulting a previous file-name order.
+        return self._path_index
+
     @property
     def paths(self) -> tuple[str, ...]:
-        return self._paths
+        return self._path_index.paths
 
     @paths.setter
     def paths(self, paths: Iterable[str]) -> None:
-        if paths is not self._paths:
-            self._paths = tuple(paths)
+        if paths is not self.paths:
+            self._path_index = path_completion.PathIndex(paths)
             self._path_languages = None
 
     def _indexed_languages(self) -> frozenset[str]:
