@@ -49,6 +49,34 @@ def test_retry_of_invalid_model_number_never_becomes_a_question(transport, lang,
         assert transport.call_args.args[1] == "gpt-alpha"
 
 
+@pytest.mark.parametrize("menu,answer,kind", [
+    ("/models", "gpt-", "model"), ("/models", "gpt-unlisted", "model"),
+    ("/effort", "gpt-", "effort-model"), ("/effort 2", "m", "effort"), ("/skill", "re", "skill"),
+])
+@pytest.mark.parametrize("leave", ["", "/help"])
+def test_retry_after_leaving_an_incomplete_choice_only_reopens_its_menu(
+        transport, monkeypatch, tmp_path, menu, answer, kind, leave):
+    models = [
+        {"id": "gpt-alpha", "reasoning_efforts": ["low"]},
+        {"id": "gpt-beta", "reasoning_efforts": ["minimal", "medium"]},
+    ]
+    monkeypatch.setattr(codex_models, "catalog", lambda: {"models": models})
+    state = terminal.Session(model="gpt-alpha", effort="low", data_dir=tmp_path / "profile")
+    state.inline_choices = True
+    state.execute(menu)
+    with pytest.raises(ValueError, match="Tab|listed model"):
+        state.execute(answer)
+    state.execute(leave)
+    assert state.picker is None
+    state.execute("try again")
+    transport.assert_not_called()
+    assert state.picker.kind == kind
+    if kind == "effort":
+        assert state.picker.model == "gpt-beta"
+    assert (state.model, state.effort, state.skill) == ("gpt-alpha", "low", None)
+    assert not state.data_dir.exists()
+
+
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
 @pytest.mark.parametrize("level", ["HIGH", "auto", "turbo"])
 @pytest.mark.parametrize("shell", [False, True])

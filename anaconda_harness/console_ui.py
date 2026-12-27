@@ -115,7 +115,7 @@ class _ConsoleCompleter(Completer):
                     yield Completion(path, start_position=start, display=_safe(path))
             return
         alias = english_alias(match.group(1))
-        if alias and not text.lstrip().startswith("/"):
+        if alias and alias not in {"/effort", "/skills"} and not text.lstrip().startswith("/"):
             return
         command = command_name(match.group(1))[1:]
         argument = match.group(2).lstrip()
@@ -489,6 +489,7 @@ class _ConsoleUI:
         self._context_indicator = ""
         self._choosing_model = False
         self._picker: Picker | None = None
+        self._choice_cycle: tuple[tuple[str, ...], int] | None = None
         self._repository_choices: tuple[Path, ...] = ()
         self._failed = False
         self._intro_played = False
@@ -520,6 +521,8 @@ class _ConsoleUI:
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         self._session.app.layout.current_window.dont_extend_height = to_filter(True)
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
+        self._session.default_buffer.on_text_changed += self._reset_choice_cycle
+        self._session.default_buffer.on_cursor_position_changed += self._reset_choice_cycle
         self._session.app.before_render += self._finish_choice
         self._session.app.before_render += self._update_snake
 
@@ -528,8 +531,8 @@ class _ConsoleUI:
         if app.is_done:
             entry = self._session.default_buffer.text.strip()
             first = entry.partition(" ")[0]
-            app.erase_when_done = self._picker is not None and (
-                not entry or first.isdecimal() or first in self._picker.values
+            app.erase_when_done = self._picker is not None and self._picker.accepts(entry) and (
+                not entry or first.isdecimal() or bool(self._picker.matches(first))
                 or (self._picker.kind, entry.casefold()) in {("effort", "back"), ("skill", "off")})
 
     def _choosing(self) -> bool:
@@ -537,18 +540,52 @@ class _ConsoleUI:
         return (self._picker is not None and not self._session.masked and not buffer.complete_state
                 and self._session.app.current_buffer is buffer and not buffer.text.lstrip().startswith("/"))
 
+    def _reset_choice_cycle(self, _):
+        self._choice_cycle = None
+
     def _choice_bindings(self, bindings: KeyBindings) -> None:
         active = Condition(self._choosing)
 
-        move_keys = active & Condition(lambda: not self._session.default_buffer.text or self._session.default_buffer.text.isdecimal())
+        @bindings.add("tab", filter=active)
+        @bindings.add("s-tab", filter=active)
+        def cycle(event):
+            """Keep local completions in the picker so its explanations stay visible."""
+            buffer = event.current_buffer
+            # A completed built-in skill such as redirect-credentials can end in a field name.
+            # Only a Tab-inserted, unedited option belongs to this cycle.
+            if not self._choice_cycle and _field_separator(event):
+                return
+            if buffer.document.text_after_cursor:
+                return
+            back = event.key_sequence[-1].key == "s-tab"
+            if self._choice_cycle:
+                options, previous = self._choice_cycle
+                index = (previous + (-1 if back else 1)) % len(options)
+                completion = Completion(options[index], start_position=-len(options[previous]))
+            else:
+                matches = list(buffer.completer.get_completions(buffer.document, CompleteEvent(completion_requested=True)))
+                if not matches:
+                    return
+                options = tuple(item.text for item in matches)
+                index = len(options) - 1 if back else 0
+                completion = matches[index]
+            buffer.apply_completion(completion)
+            self._choice_cycle = (options, index) if len(options) > 1 else None
 
-        @bindings.add("up", filter=move_keys)
-        @bindings.add("down", filter=move_keys)
+        @bindings.add("up", filter=active)
+        @bindings.add("down", filter=active)
         def move(event):
             buffer = event.current_buffer
             items = self._picker.values
             step = 1 if event.key_sequence[-1].key == "down" else -1
-            value = model_by_number(items, buffer.text) if buffer.text else self._picker.current
+            text = buffer.text.strip()
+            if text and not text.isdecimal() and text not in items:
+                matches = self._picker.matches(text)
+                if matches:
+                    value = matches[0 if step == 1 else -1]
+                    buffer.document = Document(str(items.index(value) + 1))
+                return
+            value = (model_by_number(items, text) or text) if text else self._picker.current
             index = items.index(value) if value in items else (-1 if step == 1 else 0)
             buffer.document = Document(str((index + step) % len(items) + 1))
 
@@ -616,7 +653,7 @@ class _ConsoleUI:
         mode = self._mode()
         if is_done():  # Keep only the submitted line in terminal scrollback.
             return self._prompt_fragments(mode)
-        if self._picker and not self._session.masked and not self._session.default_buffer.text.lstrip().startswith("/"):
+        if self._picker and not self._session.masked and self._picker.accepts(self._session.default_buffer.text):
             lines = picker_lines(self._picker, self._session.default_buffer.text.strip(), mode,
                                  max(1, min(theme.MAX_WIDTH, self._width() - 4)), self._output.get_size().rows,
                                  model_label=self._context[2])
@@ -672,12 +709,17 @@ class _ConsoleUI:
             return bar([(1, [("class:warn", tr("Possible sensitive data. Press Ctrl+C to clear this line."))])], width)
         sep = ("class:bottom-toolbar.muted", " · ")
         text = self._session.default_buffer.text.lstrip()
-        if self._picker and not text.startswith("/"):
+        if self._picker and self._picker.accepts(text):
             if text.isdecimal() and model_by_number(self._picker.values, text) is None:
                 return bar([(1, [("class:warn", tr("Invalid number"))])], width)
             key = "class:bottom-toolbar.key"
             arrows = "↑↓" if self._mode().unicode else "Up/Down"
-            controls = [(2, [(key, arrows), ("", " " + tr("Move"))]),
+            if len(self._picker.matches(text)) > 1:
+                return bar([(2, [(key, arrows), ("", " " + tr("Move"))]),
+                            (4, [(key, "Tab"), ("", " " + tr("Next match"))]),
+                            (3, [(key, "Esc"), ("", " " + tr("Cancel"))])], width)
+            move = ("Tab", tr("Next")) if self._choice_cycle else (arrows, tr("Move"))
+            controls = [(2, [(key, move[0]), ("", " " + move[1])]),
                         (4, [(key, "Enter" if text else "N + Enter"), ("", " " + tr("Select"))]),
                         (3, [(key, "Esc"), ("", " " + tr("Cancel"))])]
             if self._picker.kind == "effort" and not text:
@@ -928,6 +970,7 @@ class _ConsoleUI:
         self._completer.model_ids = tuple(model_ids)
         self._choosing_model = choosing_model and bool(self._completer.model_ids)
         self._picker = self._completer.picker = picker
+        self._choice_cycle = None
         self._repository_choices = repository_choices
         self._completer.model_efforts = dict(model_efforts or {})
         self._completer.current_model = model

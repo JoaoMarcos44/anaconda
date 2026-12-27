@@ -1,6 +1,8 @@
 # Skills and context guide
 
-ANACONDA's skills are built-in review focuses. A focus adds guidance for your next questions and reviews. Type **`/skill`** or **`/skills`** to see the active focus and a short explanation of each choice. Use the arrow keys or type a number, then press **Enter**. On a narrow screen the explanation follows the highlighted row. Press **Esc** or submit a blank line to cancel. **`/help skills`** opens the full tutorial.
+ANACONDA's skills are built-in review focuses. A focus adds guidance for your next questions and reviews. Type **`/skill`** or **`/skills`** to see the active focus and a short explanation of each choice. On a narrow screen the explanation follows the highlighted row. **`/help skills`** opens the full tutorial.
+
+In **`/skill`**, **`/models`** and **`/effort`**, use the arrow keys, type a number or start typing a name. For example, type **`code-r`** for **`code-review`**. If several choices match, press **Tab** for the next match or **Shift+Tab** for the previous one. Press **Enter** to confirm, or **Esc** to cancel. An empty line also cancels.
 
 Choose a focus with **`/skill NAME`** or its shortcut from the table. Use **`/help NAME`** to read its full instruction without activating it. The active focus appears beside the model when space allows. You can always check it with **`/skill`** or **`/context-window`**.
 
