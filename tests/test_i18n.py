@@ -375,6 +375,47 @@ def test_rejected_incomplete_patch_is_explained_in_english(english, request, cap
     assert "src/ação.py" in shown and literal in shown
 
 
+@pytest.mark.parametrize("rich", [False, True], ids=["plain", "rich"])
+@pytest.mark.parametrize("detail", [False, True], ids=["history", "record"])
+def test_english_patch_history_translates_each_reason_before_rendering(
+        english, monkeypatch, tmp_path, request, capsys, rich, detail):
+    from types import SimpleNamespace
+    from anaconda_harness import patch_ui
+
+    if rich:
+        request.getfixturevalue("rich_tty")
+    path = "tests/ação.py"
+    reason = f"teste existente não pode ser alterado: {path}; arquivo fora dos alvos do pedido: {path}"
+    record = {"id": "patch_" + "a" * 32, "estado": "REJEITADO", "commit_base": "b" * 40,
+              "motivo": reason, "arquivos": [path], "criado_em": "2026-01-01T00:00:00Z",
+              "desfechos": {}, "recibo_provedor": None}
+    monkeypatch.setattr(patch_ui, "patches", lambda _: [record])
+    monkeypatch.setattr(patch_ui, "patch_record", lambda *_: record)
+    patch_ui.handle_patch(SimpleNamespace(data_dir=tmp_path), "/patches", record["id"] if detail else "")
+    text = " ".join(capsys.readouterr().out.split())
+    assert f"an existing test cannot be changed: {path}" in text
+    assert f"file outside the targets of the request: {path}" in text
+    assert "arquivo fora" not in text and record["motivo"] == reason
+
+
+@pytest.mark.parametrize("rich", [False, True], ids=["plain", "rich"])
+def test_english_rejection_for_a_new_conftest_keeps_the_literal_path(english, request, capsys, rich):
+    from anaconda_harness import implementation, patch_ui, patching
+    from anaconda_harness.policy import ScopePolicy
+
+    if rich:
+        request.getfixturevalue("rich_tty")
+    path = "tests/conftest.py"
+    diff = (f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+            "@@ -0,0 +1 @@\n+flag = True\n")
+    validation = patching.validate_patch(diff, ["tests/test_cart.py"], ScopePolicy())
+    assert f"revisão humana obrigatória: conftest.py novo: {path}" in validation.reasons
+    patch_ui._show_result(implementation.Result("patch_" + "a" * 32, "REJEITADO", validation.reasons, diff, None, None))
+    text = " ".join(capsys.readouterr().out.split())
+    assert f"human review required for new conftest.py: {path}" in text
+    assert "revisão humana" not in text
+
+
 def test_every_command_spelling_works_in_both_languages(monkeypatch):
     for language in i18n.LANGUAGES:
         monkeypatch.setenv(i18n.ENVIRONMENT, language)
