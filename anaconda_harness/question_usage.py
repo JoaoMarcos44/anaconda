@@ -35,6 +35,13 @@ _ITS_CALLERS = re.compile(
     r"\b(?:and|also|then|e|tambem|depois)\s+(?:(?:list|show|identify|liste|mostre|identifique)\s+)?"
     r"(?:its (?:callers|call sites)|who (?:calls|invokes|uses) (?:it|this function)|seus chamadores|"
     r"quem (?:[ao] (?:chama|invoca|usa)|(?:chama|invoca|usa) (?:essa|esta) funcao))\b")
+# Here even an ordinary word such as "total" has a subject, a source file and a caller clause.
+_CITED_SUBJECT = re.compile(
+    r"^[ \t]*(?:explain|how does|what does|explique|explica|como funciona|o que faz)[ \t]+"
+    r"(?:(?:(?:the|a|o)[ \t]+)?(?:function|funcao|method|metodo)[ \t]+)?"
+    r"(?P<tick>`?)(?P<name>[^\W\d]\w{0,79})(?:\(\))?(?P=tick)[ \t]+"
+    r"(?:in|from|em|no|na)[ \t]+(?:(?:the|o)[ \t]+)?(?:(?:file|arquivo)[ \t]+)?"
+    r"(?P<quote>[\x22'`]?)[\w./\\-]+\.py(?P=quote)[ \t]+(?:(?:work|do)[ \t]+)?")
 # The name can sit anywhere: "onde total() é usada", "se eu mudar total() o que quebra".
 _AROUND_NAME = tuple(re.compile(pattern) for pattern in (
     rf"\b(?:onde|aonde|donde|em que lugar(?:es)?|em quais lugares|where|dove)\b[^.;\n]{{0,120}}?{_VERB}",
@@ -108,6 +115,17 @@ _COMPARES = re.compile(r"\b(?:compar\w*|diferenc\w*|difference|differ\w*|diferen
                        r"confront\w*|equivalentes?|equivalent|semelhan\w*|parecid\w*)\b|\bqual\s+(?:\w+\s+)?(?:usar|uso|escolher|preferir)\b|"
                        r"\bem\s+vez\s+d[eoa]\b|\bao\s+inves\s+d[eoa]\b|\b(?:instead\s+of|rather\s+than)\b|\bwhich\s+(?:one\s+)?(?:should|to\s+use|is\s+better)\b|"
                        r"\bmesma\s+coisa\b|\bsame\s+thing\b")
+
+
+def cited_subject(question, *, folded=None):
+    """A single Python name in a direct explanation and caller request. Verify its declaration separately."""
+    if len(question) > 600:
+        return None
+    text = (folded if folded is not None else _folded(question)).rstrip(" \t.?!")
+    lead = _CITED_SUBJECT.match(text)
+    if not lead or lead["name"] in _NO_NAME or not _ITS_CALLERS.fullmatch(text, lead.end()):
+        return None
+    return question[lead.start("name"):lead.end("name")]
 
 
 def asks_comparison(question):
@@ -184,6 +202,8 @@ def _asked(question):
             return (after, True), ""
     if len(names) == 1 and _ITS_CALLERS.search(folded, names[0][0]):
         return (names[0][1], True), ""
+    if not names and (subject := cited_subject(question, folded=folded)):
+        return (subject, False), ""
     if names and any(pattern.search(folded) for pattern in (*_AROUND_NAME, *_ABOUT_TESTS)):
         return (names[0][1], True), ""
     plain = [(match, 0) for mark in marks if (match := _PLAIN.match(folded, mark.end()))]

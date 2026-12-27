@@ -15,7 +15,7 @@ from .context_files import _cited_path
 from .other_definitions import ALONE_SUFFIXES
 from .question_target import _Frame
 from .question_focus import named_words
-from .question_usage import asked_usage, asks_about_tests, asks_comparison
+from .question_usage import asked_usage, asks_about_tests, asks_comparison, cited_subject
 from .snapshot import MAX_FILE_BYTES
 from .target_context import _FILE_TARGET_CONTEXT, _excerpt_context
 
@@ -96,7 +96,7 @@ def _usage_context(index, revision, budget, filenames, question):
     if filenames and len(question) <= 600 and _EXPLANATION.match(question):
         if _MODULE_SCOPE.search(question.replace(filenames[0], "\0")):
             explain = "file"
-        elif _focus_candidate(question, filenames[0]) == name:
+        elif _focus_candidate(question, filenames[0]) == name or cited_subject(question) == name:
             explain = "function"
     try:
         selected = usage_context.select(index, revision, budget - _NOTE_BYTES, name, path, declared=not written_as_code,
