@@ -177,13 +177,18 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         budget = min(budget, MAX_FILE_BYTES)
     if not qualified and not oversized:
         text = _source_json(files, _FULL_HEADER)
-        if unresolved is None and isinstance(functions, _ComparedNames) and len(files) == 1:
+        full_size = _sized(text)
+        # For an ordinary question prefer the full module when it fits. A
+        # smaller answer needs the prerequisites of both explicit functions.
+        tight_pair = (full_size > budget and declared and cited_suffix == ".py" and not adjacent
+                      and len(functions) == 2 and all(name.isidentifier() for name in functions))
+        if unresolved is None and len(files) == 1 and (tight_pair or isinstance(functions, _ComparedNames)):
             (path, source), = files.items()
             rows = compared_function_rows(source, functions)
             if rows and (pair := _target_context_variants(revision, path, source, [rows], budget)):
-                if pair.size_bytes < _sized(text):
+                if pair.size_bytes < full_size:
                     return pair, functions
-        if len(text.encode("utf-8")) <= budget:
+        if full_size <= budget:
             if unresolved is None and not len(files) == len(functions) == 1:
                 return _whole_files_context(index, revision, files, text, budget, question), functions
             full = _WholeFile(revision, *next(iter(files.items())), budget, text)
