@@ -27,6 +27,26 @@ def _valid_case(line) -> bool:
             and line.get("completo") is (line["recall_essenciais"] == 1))
 
 
+def matches_prompt_budget(data: dict, requested: int) -> bool:
+    """Check the evaluator's limit and any actual prompt sizes reported by ANACONDA."""
+    reported = data.get("orcamento_bytes") if isinstance(data, dict) else None
+    if type(reported) is not int or reported != requested:
+        return False
+    try:
+        for case in data["casos"]:
+            line = case["bracos"][ARM]
+            if not _integer(line["bytes"]):
+                return False
+            if "bytes_prompt" not in line:  # Older evaluators and failed selections omit the size.
+                continue
+            prompt = line["bytes_prompt"]
+            if type(prompt) is not int or not line["bytes"] <= prompt <= requested:
+                return False
+    except (KeyError, TypeError):
+        return False
+    return True
+
+
 def _score(value: float) -> float:
     return round(value, 9)
 

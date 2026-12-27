@@ -20,7 +20,7 @@ from .rsi_budget import Budget, estimated_cost, validate_estimates
 from .rsi_dataset import IntegrityViolation
 from .rsi_history import RunIndex, RunSummary
 from .rsi_local import read_candidate, require_commit
-from .rsi_metrics import InconsistentMetrics
+from .rsi_metrics import InconsistentMetrics, matches_prompt_budget
 from .rsi_reasons import NEW_TEST_REQUIRED
 from .sandbox_git import DeadlineReached as _DeadlineReached, SandboxError
 
@@ -35,8 +35,7 @@ def _evaluator_for(checked: rsi_cases.CheckedCases | None, budget_bytes: int | N
             data = rsi.evaluate_with_ab(evaluator, worktree, dev_set)
         else:
             data = rsi.evaluate_with_ab(evaluator, worktree, dev_set, budget_bytes=budget_bytes)
-            reported = data.get("orcamento_bytes") if isinstance(data, dict) else None
-            if type(reported) is not int or reported != budget_bytes:
+            if not matches_prompt_budget(data, budget_bytes):
                 raise rsi.PromptBudgetMismatch
         if checked is not None and not checked.matches(data):
             raise rsi.CaseMismatch
