@@ -159,6 +159,8 @@ def resolve_model(session, value):
         return value
     model = model_by_number(session.model_ids, value)
     if model is None:
+        if session.one_shot and not session.model_ids:
+            raise ValueError("Run anaconda --console models to choose a number or use --model ID.")
         raise ValueError("That number is outside this session's list. Try a listed number or refresh with /models.")
     return model
 
@@ -182,6 +184,8 @@ def configure_model(session, command, arg):
         return
     words = arg.split()
     if len(words) > 2:
+        if session.one_shot and not effort_menu:
+            raise ValueError("Use anaconda --console --model ID [--effort LEVEL].")
         raise ValueError("Use /effort ID [LEVEL] or /effort N [LEVEL]." if effort_menu else
                          "Use /model ID [LEVEL] or /model N [LEVEL].")
     paired = len(words) == 2
