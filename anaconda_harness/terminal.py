@@ -762,7 +762,10 @@ class Session:
                     self.ask(finding_request.question(self, line))
                 return None, None
             previous_model = self.provider, self.model
+            previous_choices = self.model, self.effort, self.skill
             result = self.execute_command(*parsed)
+            if parsed[0] == "/retomar" and self.inline_choices and previous_model[0] != self.provider:
+                self.provider_choices[previous_model[0]] = previous_choices
             if parsed[0] == "/retomar" and interactive and previous_model != (self.provider, self.model):
                 # As at startup, use the checkpoint model before looking up its saved effort.
                 self.restore_effort()

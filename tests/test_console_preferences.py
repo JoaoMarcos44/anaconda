@@ -65,6 +65,49 @@ def test_preferences_are_independent_by_profile_provider_and_kind(tmp_path, pref
     assert preferences.load(second, "claude-code") == {}
 
 
+@pytest.mark.parametrize("provider,model,effort,skill,target,target_model", [
+    ("codex", "gpt-6.3-astra", "xhigh", "context-builder", "claude-code", "claude-sonnet-4-6"),
+    ("claude-code", "claude-opus-4-6", None, "regression-review", "codex", "gpt-6.2-astra"),
+])
+def test_resume_preserves_outgoing_provider_choices_for_the_session(
+        tmp_path, monkeypatch, preferences, provider, model, effort, skill, target, target_model):
+    from anaconda_harness import terminal, terminal_dispatch
+
+    saved_choices = {
+        "codex": {"model": "gpt-6.3-astra", "effort": "high", "skill": "code-review"},
+        "claude-code": {"model": "claude-sonnet-4-6", "effort": None, "skill": "code-review"},
+    }
+    checkpoint = {"provider": target, "model": target_model, "blue": False, "skill": "code-review",
+                  "scope": ".", "budget_tokens": 32000, "audit_id": None, "use_sources": False, "stale": False}
+    monkeypatch.setattr(preferences, "load", lambda _path, name: saved_choices[name].copy())
+    monkeypatch.setattr(terminal_dispatch, "resume", lambda *_: checkpoint)
+    state = terminal.Session(data_dir=tmp_path / "profile", provider=provider, model=model, effort=effort, skill=skill)
+    state.inline_choices = True
+
+    state.execute("/resume")
+    assert (state.provider, state.model, state.skill) == (target, target_model, "code-review")
+    state.execute(f"/provider {provider}")
+    assert (state.provider, state.model, state.effort, state.skill) == (provider, model, effort, skill)
+    assert not state.data_dir.exists()
+
+
+def test_initial_resume_does_not_remember_default_provider_before_loading_preferences(tmp_path, monkeypatch, preferences):
+    from anaconda_harness import terminal, terminal_dispatch
+
+    saved_choices = {"model": "gpt-6.3-astra", "effort": "high", "skill": "context-builder"}
+    checkpoint = {"provider": "claude-code", "model": "claude-sonnet-4-6", "blue": False, "skill": "code-review",
+                  "scope": ".", "budget_tokens": 32000, "audit_id": None, "use_sources": False, "stale": False}
+    monkeypatch.setattr(preferences, "load", lambda _path, _provider: saved_choices.copy())
+    monkeypatch.setattr(terminal_dispatch, "resume", lambda *_: checkpoint)
+    state = terminal.Session(data_dir=tmp_path / "profile")
+    state.inline_choices = True
+
+    state.execute_command("/retomar", "")
+    state.execute("/provider codex")
+    assert (state.model, state.effort, state.skill) == ("gpt-6.3-astra", "high", "context-builder")
+    assert not state.data_dir.exists()
+
+
 @pytest.mark.parametrize(
     ("provider", "model", "effort"),
     [
