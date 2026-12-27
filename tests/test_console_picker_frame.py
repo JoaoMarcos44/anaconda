@@ -234,6 +234,22 @@ def test_partial_effort_page_shows_its_range_model_and_purposes(tmp_path, monkey
         assert len(set(positions)) == 1
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width,height", [(24, 10), (28, 9), (32, 9), (40, 9)])
+@pytest.mark.parametrize("command,number,total", [
+    ("/effort", 2, 3), ("/models", 2, 3), ("/skill", 4, 13), ("/skill", 13, 13),
+])
+def test_compact_menu_identifies_the_visible_part_of_the_catalog(frame, language, width, height, command, number, total):
+    with i18n.using(language):
+        lines = frame(command, str(number), width=width, height=height)
+    rows = [int(match[1]) for line in lines if (match := re.search(r"(\d+)\. (?:/|gpt-)", line))]
+    assert number in rows and len(rows) < total
+    span = str(number) if len(rows) == 1 else f"{rows[0]}-{rows[-1]}"
+    assert f"{span}/{total}" in lines[0], lines
+    assert "…" not in lines[0]
+    assert ("1/2" in lines[0].split()) == (command == "/effort")
+
+
 def test_summary_fits_the_last_narrow_row_without_wrapping_a_single_word(frame):
     lines = frame("/effort 2", "2", width=48, height=20)
     assert any("#2" in line and "Trace a bug or plan a multi-file change." in line for line in lines)
