@@ -212,6 +212,14 @@ def test_local_evaluation_json_and_verified_history_share_the_confirmed_diff(env
     assert run["budget"] == {"max_ciclos": 1, "prazo_s": 7200.0}
     attempt, = run["attempts"]["recent"]
     assert attempt["patch_id"] == result["patch_id"] and attempt["provider_calls"] == 0
+    assert cli.main(["rsi", "status", "--ledger-dir", str(profile), "--compare",
+                     str(run["start_seq"]), str(attempt["cycle_seq"]), "--format", "json"]) == 0
+    out, err = capsys.readouterr()
+    comparison = json.loads(out)["comparison"]
+    assert not err and MARKER not in out and CASE_SECRET not in out
+    assert "diff_sha256" not in comparison["from"]
+    assert comparison["to"]["source"] == "local_diff" and comparison["to"]["diff_sha256"] == digest
+    assert comparison["to"]["patch_id"] == attempt["patch_id"]
 
 
 def test_local_baseline_does_not_repeat_evaluator_exceptions(environment, monkeypatch, capsys):

@@ -461,6 +461,10 @@ def show_comparison(comparison: dict) -> None:
         if item["kind"] == "candidate":
             details.extend((item["patch_id"] or "?", item["state"]))
         print("  " + " · ".join(details))
+        if item.get("source") == "local_diff":
+            say(f"Local diff SHA-256: {item['diff_sha256']}")
+        elif "diff_sha256" in item:
+            say(f"Diff SHA-256: {item['diff_sha256']}")
         _metrics(item["metrics"])
     _change(comparison["delta"], comparison=True)
 

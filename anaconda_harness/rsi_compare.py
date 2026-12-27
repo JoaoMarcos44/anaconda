@@ -1,5 +1,5 @@
 """Compare two RSI measurements while visiting already-verified journal entries."""
-from .rsi_history import _number, _patch_id, complete_metrics, measurement_identity, metric_delta
+from .rsi_history import _hex, _number, _patch_id, complete_metrics, measurement_identity, metric_delta
 
 
 class Comparison:
@@ -22,6 +22,8 @@ class Comparison:
         data = data if isinstance(data, dict) else {}
         if kind == "inicio":
             self._run = {"start_seq": seq, "bases": 0} if seq is not None else None
+            if self._run is not None and data.get("fonte") == "local_diff":
+                self._run["local_diff"] = _hex(data.get("diff_sha256"), (64,))
         elif kind == "base" and self._run is not None:
             self._run["bases"] += 1
             if self._run["bases"] == 1:
@@ -39,6 +41,7 @@ class Comparison:
                     "repeated": complete_metrics(data.get("metricas_base")),
                     "metrics": complete_metrics(data.get("metricas_candidato")),
                     "patch_id": _patch_id(data.get("patch_id")), "state": state,
+                    "diff_sha256": _hex(data.get("diff_sha256"), (64,)),
                 }
         if kind in ("fim", "abortado"):
             self._run = None
@@ -83,6 +86,10 @@ class Comparison:
                         **run["identity"], "metrics": dict(metrics)}
             if item["kind"] == "candidate":
                 endpoint.update({"patch_id": item["patch_id"], "state": item["state"]})
+                if digest := item["diff_sha256"]:
+                    endpoint["diff_sha256"] = digest
+                    if digest == run.get("local_diff"):
+                        endpoint["source"] = "local_diff"
             endpoints.append(endpoint)
         delta = metric_delta(endpoints[0]["metrics"], endpoints[1]["metrics"])
         if delta is None:

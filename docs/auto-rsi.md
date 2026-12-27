@@ -256,6 +256,8 @@ anaconda rsi status --compare 0 12 --ledger-dir .anaconda --format json
 
 O JSON traz `comparison.from`, `comparison.to` e `comparison.delta`. A variação é a segunda medição menos a primeira. Uma redução de 200 bytes aparece como `-200`. A consulta preserva a decisão registrada sobre cada candidato e não executa código do projeto.
 
+Cada candidato também informa `diff_sha256` quando o ciclo registrou um hash válido. O campo `source` vale `local_diff` somente quando o início da execução identifica um diff local com esse mesmo hash. Para conferir se dois candidatos mediram o mesmo diff, compare os dois hashes completos. A ausência do hash em um diário antigo não impede a comparação de métricas. As medições de base não recebem esses campos.
+
 Os commits podem ser distintos. As duas medições precisam ter métricas completas, o mesmo número positivo de casos e os mesmos hashes de manifesto, avaliador e resultados de referência. Um candidato também precisa repetir a base da sua execução. Sem essas garantias, o comando retorna código 1, `status` igual a `incomparable` e um motivo em `reason`, sem calcular a variação. Por exemplo, `reference_mismatch` indica que os resultados de referência ou a régua de avaliação mudaram. Um número inexistente ou de outro tipo retorna `not_found`. Registros antigos sem os hashes continuam disponíveis em `--run`.
 
 ### Integridade do diário
