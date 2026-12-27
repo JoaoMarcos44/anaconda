@@ -66,6 +66,8 @@ Durante a medição, `--validar-casos` também confere se cada ID de `casos.json
 
 O RSI confere se o recall informado corresponde a uma contagem inteira de linhas do gabarito. Com três linhas essenciais, só são possíveis 0, 1/3, 2/3 e 1. As linhas essenciais também contam como relevantes. O total de linhas selecionadas, a precisão e o recall das linhas relevantes precisam concordar com as fontes e entre si.
 
+O avaliador A/B padrão confere o texto final da conversa depois de ajustar o histórico ao orçamento. Cada linha numerada deve reproduzir o conteúdo daquela posição no arquivo original. Um arquivo integral em JSON deve conter todo o texto. A seleção declarada e as fontes enviadas precisam coincidir. Linhas repetidas, omitidas ou alteradas invalidam a medição desse braço e contam como falha. Uma linha citada apenas na pergunta não dá crédito de cobertura.
+
 Se o avaliador informar o recall das linhas relevantes e omitir o total selecionado, o RSI verifica se existe uma seleção possível. Por exemplo, com dois acertos relevantes, uma precisão de 2/3 exige três linhas selecionadas. Uma precisão de 75% exigiria 8/3 de linha. O RSI rejeita a segunda medição com `inconsistent_metrics`, mesmo sem `--mostrar-casos`.
 
 ### Selar e verificar o conjunto

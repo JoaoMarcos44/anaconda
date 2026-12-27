@@ -4,7 +4,7 @@ Usage: ab_contexto.py ROOT OUTPUT.json [--budget-bytes N]
 
 Read casos.jsonl, gabarito.jsonl and the cases under casos/ID. Each case uses a temporary
 single-commit repository and Conversation.ask. Capture Prompt.submit locally after fitting
-the history. Count selected lines from the resulting SourceContext, including references.
+the history. Check the actual prompt against the selected lines and original files, including references.
 
 Relevant lines include every essential line. The bytes field counts the actual source text
 including JSON framing for ANACONDA. bytes_linhas counts just the selected lines on every
@@ -22,9 +22,11 @@ import sys
 import tempfile
 from unittest.mock import patch
 
+from anaconda_harness import chat_context, envelope
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.experiment_tokens import token_counter
+from anaconda_harness.integrity import unique_object
 from anaconda_harness.slicing import physical_lines
 
 
@@ -147,6 +149,53 @@ def context_lines(context, files):
     return lines
 
 
+def _verified_lines(prompt, files):
+    """Require the declared selection, rendered sources and submitted prompt to agree."""
+    context = prompt.sources
+    invalid = "O texto enviado não corresponde às linhas declaradas do caso."
+    messages = (chat_context._json(message) for message in prompt.messages)
+    if prompt.text != "\n".join([prompt.system, context.text, *messages]):
+        raise ValueError(invalid)
+
+    rendered = context.text.split("\n")
+    blocks = envelope.blocks(context.text, context.paths)
+    # The display parser keeps only the first block and the last value of a row.
+    # Repeated evidence would otherwise change the prompt without changing its score.
+    if (sum(line.startswith("@@ ") for line in rendered) != len(blocks)
+            or sum("|" in line and line.partition("|")[0].isdigit() for line in rendered)
+            != sum(len(block.rows) for block in blocks.values())):
+        raise ValueError(invalid)
+    seen, sent = set(blocks), set()
+    for path, block in blocks.items():
+        if path not in files:
+            raise ValueError(invalid)
+        source = physical_lines(files[path])
+        for number, text in block.rows.items():
+            if not 1 <= number <= len(source) or source[number - 1] != text:
+                raise ValueError(invalid)
+            sent.add((path, number))
+
+    headers = {"Fontes Git em JSON", chat_context._FULL_HEADER,
+               "Referência Python integral do commit em JSON (apenas referência)"}
+    for index, line in enumerate(rendered):
+        if line not in headers:
+            continue
+        try:
+            whole = json.loads(rendered[index + 1], object_pairs_hook=unique_object)
+        except (ValueError, IndexError):
+            raise ValueError(invalid) from None
+        if not isinstance(whole, dict) or not whole:
+            raise ValueError(invalid)
+        for path, text in whole.items():
+            if path in seen or path not in files or text != files[path]:
+                raise ValueError(invalid)
+            seen.add(path)
+            sent.update(_file_lines(path, text))
+    if seen != set(context.paths) or len(seen) != len(context.paths) or sent != context_lines(context, files):
+        raise ValueError(invalid)
+    return sent
+
+
 def _capture_request(captures):
     def capture(prompt, settings, *, authorized=False, data_dir=None):
         captures.append(prompt)
@@ -167,7 +216,7 @@ def select_anaconda(case, budget, folder):
     context = captures[-1].sources
     if context is None:
         raise ValueError("A conversa não montou contexto de código para a pergunta.")
-    lines = context_lines(context, case.files)
+    lines = _verified_lines(captures[-1], case.files)
     extras = {"caminhos": list(context.paths), "recorte": bool(context.lines),
               "bytes_prompt": captures[-1].size()}
     return Selection(frozenset(lines), context.text, _lines_text(lines, case.files), extras)
