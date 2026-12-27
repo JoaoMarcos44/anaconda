@@ -6,7 +6,7 @@ the old path, and ``current`` tells the comparisons which folder it is now.
 """
 from __future__ import annotations
 
-from contextlib import closing, suppress
+from contextlib import suppress
 import json
 import ntpath
 import os
@@ -97,7 +97,7 @@ def origin(data_dir: Path) -> Origin | None:
         return None
     try:
         store._preflight_journal()
-        with closing(sqlite3.connect(store.path.as_uri() + "?mode=ro", uri=True, timeout=1, isolation_level=None)) as conn:
+        with store.open_existing("ro", 1) as conn:
             store._journal_mode(conn)
             conn.execute("BEGIN")
             return _origin(conn, store)
@@ -229,7 +229,7 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
     if store.path.is_symlink() or store.data_dir.is_symlink():
         raise LedgerError("unsafe_path", "Ledger path must not be a symlink")
     store._preflight_journal()
-    with closing(sqlite3.connect(store.path.as_uri() + "?mode=rw", uri=True, timeout=2, isolation_level=None)) as conn:
+    with store.open_existing("rw", 2) as conn:
         store._journal_mode(conn)
         conn.execute("BEGIN IMMEDIATE")
         try:

@@ -50,6 +50,7 @@ FROZEN_ACTIONS = (
     (('--deny-path',), 'deny_path', None, None, None, None, None, '_AppendAction', 'PATH'),
     (('--doctor',), 'doctor', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--effort', '--esforco'), 'effort', None, None, None, None, None, '_StoreAction', 'LEVEL'),
+    (('--encrypt-profile',), 'encrypt_profile', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--evidence-file',), 'evidence_file', None, None, None, None, 'Path', '_StoreAction', 'JSON_FILE'),
     (('--expect-selection',), 'expect_selection', None, None, None, None, None, '_StoreAction', 'SHA256'),
     (('--expected-root',), 'expected_root', None, None, None, None, None, '_StoreAction', 'ROOT'),
@@ -97,7 +98,7 @@ FROZEN_ACTIONS = (
 FROZEN_EXCLUSIVE = [
     ('--analyze', '--compare', '--index', '--plan', '--policy', '--privacy', '--prompt', '--search',
      '--set-policy'),
-    ('--attempts', '--benchmark', '--benchmark-cases', '--claims', '--console', '--doctor',
+    ('--attempts', '--benchmark', '--benchmark-cases', '--claims', '--console', '--doctor', '--encrypt-profile',
      '--minimize', '--models', '--ochiai', '--report', '--rules', '--skills', '--status', '--transition', '--verify-evidence'),
 ]
 SECTIONS = ("Modes (choose one)", "Repository actions (choose one)", "Repository and selection", "Local analysis",

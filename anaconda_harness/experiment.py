@@ -480,7 +480,9 @@ def _main(argv=None):
         elif args.operation == "audit-fixture":
             value = create_audit_fixture(args.output)
         elif args.operation == "audit-evaluate":
-            value = evaluate_audits(args.profile, args.input)
+            from .profile_cli import unlocked
+            with unlocked(args.profile):
+                value = evaluate_audits(args.profile, args.input)
         elif args.operation == "api-catalog":
             value = api_inventory()
         elif args.operation == "purple-team":

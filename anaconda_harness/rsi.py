@@ -166,7 +166,14 @@ def journal_path(data_dir: Path) -> Path:
 
 @contextmanager
 def journal_stream(path: Path, *, create: bool = False):
+    from . import encrypted_profile
     profile = path.parent.parent
+    if encrypted_profile.protected(profile):
+        from .encrypted_journal import opened
+        with opened(profile, create=create) as journal:
+            yield journal
+        return
+    encrypted_profile.require_plain_journal(profile)
     # The selected profile's parent may use a system alias, such as /var on macOS.
     # Its root and all journal components still pass through no-follow opens.
     physical = profile.parent.resolve() / profile.name / path.relative_to(profile)
@@ -221,8 +228,13 @@ def record(data_dir: Path, kind: str, data: dict) -> str:
         entry = {"seq": seq, "em": datetime.now(timezone.utc).isoformat(), "tipo": kind, "dados": data,
                    "anterior": previous}
         entry["hash"] = _entry_hash(entry)
-        stream.seek(0, 2)
-        stream.write(separator + json.dumps(entry, ensure_ascii=True) + "\n")
+        from .encrypted_journal import Journal
+        line = json.dumps(entry, ensure_ascii=True) + "\n"
+        if isinstance(stream, Journal):
+            stream.append(seq, line, separator)
+        else:
+            stream.seek(0, 2)
+            stream.write(separator + line)
     return entry["hash"]
 
 
@@ -702,23 +714,28 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
 
 
 def _status(args) -> int:
+    from .encrypted_profile import protected
+    from .ledger_store import _store
+    from .privacy import display_path
     path = journal_path(args.ledger_dir)
+    location = _store(args.ledger_dir).path if protected(args.ledger_dir) else path
+    shown = safe_text(display_path(str(location)))
     recent = deque(maxlen=10)
     try:
         total, last_digest, _ = _chain(path, recent=recent)
     except IntegrityViolation as exc:
         return _status_error(args.format, "invalid", f"RSI journal verification failed: {safe_text(exc)}")
     except (OSError, UnicodeError):
-        return _status_error(args.format, "unreadable", f"Could not read the RSI journal at {safe_text(path)}.")
+        return _status_error(args.format, "unreadable", f"Could not read the RSI journal at {shown}.")
     summary = [_summarize_entry(entry) for entry in recent]
     if args.format == "json":
         print(json.dumps({"status": "verified", "total": total, "last_sha256": last_digest if total else None,
                           "recent": summary}))
         return 0
     if total == 1:
-        say(f"RSI journal verified: 1 entry ({safe_text(path)}).")
+        say(f"RSI journal verified: 1 entry ({shown}).")
     else:
-        say(f"RSI journal verified: {total} entries ({safe_text(path)}).")
+        say(f"RSI journal verified: {total} entries ({shown}).")
     for entry in summary:
         print(f"  {entry['seq']:>4} {safe_text(entry['tipo']):<9} "
               f"{safe_text(entry['patch_id'])} {safe_text(entry['detalhe'])}")
@@ -775,6 +792,12 @@ def _cycle(args) -> int:
             return 2
         say("anaconda rsi cycle requires --repo, --dev-set, --scope and --authorized. Nothing was sent.", file=sys.stderr)
         return 2
+    from .profile_cli import unlocked
+    with unlocked(args.ledger_dir):
+        return _run_cycle(args)
+
+
+def _run_cycle(args) -> int:
     model = args.model if args.model is not None else implementation_default(args.provider)
     validate_settings(args.provider, model, args.blue, None)
     if args.effort is not None:
@@ -918,7 +941,14 @@ def main_cli(argv: Sequence[str]) -> int:
     cycle.add_argument("--authorized", action="store_true")
     args = parser.parse_args(list(argv))
     try:
-        return _status(args) if args.action == "status" else _cycle(args)
+        if args.action == "status":
+            from .profile_cli import unlocked
+            with unlocked(args.ledger_dir):
+                return _status(args)
+        return _cycle(args)
+    except KeyboardInterrupt:
+        say("ANACONDA: comando interrompido.", file=sys.stderr)
+        return 130
     except OSError as exc:
         from .launcher import io_error
         return io_error(exc)

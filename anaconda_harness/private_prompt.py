@@ -101,27 +101,27 @@ def _hidden_line():
         raise OSError("Terminal mode unavailable") from None
 
 
-def _read_posix(fd: int, prompt: str) -> bytes:
+def _read_posix(fd: int, prompt: str, stream=None) -> bytes:
     # A canonical read keeps Enter. getpass strips it, making an unfinished line
     # followed by EOF indistinguishable from a submitted question.
-    print(prompt, end="", flush=True)
+    print(prompt, end="", flush=True, file=stream)
     try:
         return prompt_privacy.read_terminal_bytes(fd)
     finally:
-        print(flush=True)
+        print(flush=True, file=stream)
 
 
-def read_hidden() -> str:
+def read_hidden(prompt: str = "Hidden question (one line): ", *, stream=None) -> str:
     """Never accept getpass's ordinary, echoed stdin fallback."""
-    if not console_ui.interactive_terminal():
-        raise ValueError(_NO_TTY)
     try:
+        if not (console_ui.interactive_terminal() if stream is None else sys.stdin.isatty() and stream.isatty()):
+            raise ValueError(_NO_TTY)
         with _hidden_line() as fd, warnings.catch_warnings():
-            prompt = tr("Hidden question (one line): ")
+            prompt = tr(prompt)
             if fd is None:
                 warnings.simplefilter("error", getpass.GetPassWarning)
                 return getpass.getpass(prompt)
-            line = _read_posix(fd, prompt)
+            line = _read_posix(fd, prompt) if stream is None else _read_posix(fd, prompt, stream)
     except (AttributeError, OSError, ValueError, getpass.GetPassWarning):
         raise ValueError(_NO_TTY) from None
     return prompt_privacy.decode_terminal_line(line)

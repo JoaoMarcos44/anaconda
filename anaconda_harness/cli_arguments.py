@@ -32,6 +32,8 @@ def _build_parser() -> Parser:
 
     mode = parser.section("Modes (choose one)").add_mutually_exclusive_group()
     mode.add_argument("--console", action="store_true", help="open a session and apply an optional initial command")
+    mode.add_argument("--encrypt-profile", action="store_true",
+                      help="encrypt the profile database with an interactive password. Lost passwords cannot be recovered")
     mode.add_argument("--doctor", action="store_true", help="check the local installation")
     mode.add_argument("--models", action="store_true", help="list Codex models as JSON for ChatGPT login")
     mode.add_argument("--skills", action="store_true", help="list the available review focuses")

@@ -13,7 +13,7 @@ import sqlite3
 from review_ledger.models import LedgerError
 from review_ledger.storage import MIN_SQLITE_VERSION, Store
 
-from . import ledger_schema
+from . import encrypted_profile, ledger_schema
 from .integrity import BROKEN_EVIDENCE
 from .locking import ignore_default_profile
 from .privacy import display_path
@@ -116,6 +116,34 @@ class _Store(Store):
                               "abra o console do anaconda nele e responda sim para continuar com esse histórico. Para começar outro, mova essa pasta para outro lugar.") from exc
 
     @contextmanager
+    def open_existing(self, mode: str, timeout: float, *, rows: bool = False):
+        if encrypted_profile.protected(self.data_dir):
+            with encrypted_profile.connect(self.path, mode, timeout, rows=rows) as db:
+                yield db
+            return
+        with closing(sqlite3.connect(
+            self.path.as_uri() + "?mode=" + mode, uri=True, timeout=timeout, isolation_level=None,
+        )) as db:
+            if rows:
+                db.row_factory = sqlite3.Row
+            yield db
+
+    @contextmanager
+    def _writing(self):
+        if not encrypted_profile.protected(self.data_dir):
+            with super().connect() as db:
+                yield db
+            return
+        self._preflight_journal()
+        with encrypted_profile.connect(self.path, "rw", self.busy_timeout_ms / 1000, rows=True) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms}")
+            db.execute("PRAGMA synchronous=FULL")
+            self._journal_mode(db)
+            self._initialize(db)
+            yield db
+
+    @contextmanager
     def read_only(self):
         """Open an existing database without initializing or migrating it.
 
@@ -127,10 +155,7 @@ class _Store(Store):
             raise LedgerError("unsupported_sqlite", "SQLite 3.35 or newer is required")
         self._preflight_journal()
         try:
-            with damaged_database(self.path), closing(sqlite3.connect(
-                self.path.as_uri() + "?mode=ro", uri=True, timeout=self.busy_timeout_ms / 1000, isolation_level=None,
-            )) as conn:
-                conn.row_factory = sqlite3.Row
+            with damaged_database(self.path), self.open_existing("ro", self.busy_timeout_ms / 1000, rows=True) as conn:
                 conn.execute("PRAGMA query_only=ON")
                 self._journal_mode(conn)
                 yield conn
@@ -145,7 +170,7 @@ class _Store(Store):
         self._directory()  # The folder must exist before its .gitignore, and that before the database.
         ignore_default_profile(Path(self.data_dir))
         try:
-            with damaged_database(self.path), super().connect() as connection:
+            with damaged_database(self.path), self._writing() as connection:
                 yield connection
         except sqlite3.OperationalError as exc:
             raise storage_failure(exc, self.path) from exc
@@ -178,7 +203,10 @@ def windows_folder_key(owner: str, folder: str) -> str:
 
 def _store(data_dir: Path) -> _Store:
     data_dir = Path(data_dir)
-    return _Store(data_dir, profile_key(str(data_dir.resolve())))
+    store = _Store(data_dir, profile_key(str(data_dir.resolve())))
+    if not store.path.exists():
+        encrypted_profile.protected(data_dir)  # Never infer a fresh policy from a lost encrypted database.
+    return store
 
 
 def _missing(store) -> bool:

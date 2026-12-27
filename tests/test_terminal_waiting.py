@@ -273,3 +273,128 @@ def test_plain_script_keeps_its_final_line_without_a_newline(monkeypatch):
     assert prompt_privacy.read_line("") == "last"
     with pytest.raises(EOFError):
         prompt_privacy.read_line("")
+
+
+def _profile_command(root, language, arguments, steps, status):
+    """Use the real launcher in a fresh process. Only the terminal receives the password."""
+    output = _session(f"""
+        import os, readline
+        from anaconda_harness import launcher
+        os.environ.update(ANACONDA_LANG={language!r}, TERM="dumb")
+        os.chdir({str(root)!r})
+        sys.argv = ["anaconda", *{arguments!r}]
+        if any(mode in sys.argv for mode in ("--attempts", "--transition", "--status")):
+            with open("result.json", "wb") as result:
+                os.dup2(result.fileno(), 1)
+            assert not sys.stdout.isatty()
+        before = termios.tcgetattr(0)
+        status = launcher.main()
+        print("RESULT", status, echo(), termios.tcgetattr(0) == before, readline.get_current_history_length(),
+              file=sys.stderr, flush=True)
+    """, steps)
+    assert "synthetic-hidden" not in output and "queued-marker" not in output
+    assert f"RESULT {status} True True 0" in output
+    return output
+
+
+@pytest.mark.parametrize("language", ["pt", "en"])
+def test_encrypted_profile_round_trip_on_a_terminal(tmp_path, language):
+    """Preserve a local receipt and the exact hidden input, including spaces at both ends."""
+    import json
+    from anaconda_harness import ledger
+
+    pt = language == "pt"
+    profile = tmp_path / "perfil com espaço"
+    with ledger.conversation_receipt(profile, provider="fixture", model="synthetic-model",
+                                     commit=None, selection_id=None) as (receipt, _):
+        pass
+    before = ledger.recent_attempts(profile)
+    assert [row["attempt_id"] for row in before] == [receipt]
+    phrase = "  synthetic-hidden çã 🐍  "
+    prompt = "Senha do perfil (oculta): " if pt else "Profile password (hidden): "
+    create = [
+        ("Digite sim para criptografar" if pt else "Type yes to encrypt", "sim\r" if pt else "yes\r"),
+        ("Nova senha do perfil (oculta" if pt else "New profile password (hidden", phrase + "\rqueued-marker\r"),
+        ("Repita a senha do perfil (oculta" if pt else "Repeat the profile password (hidden", phrase + "\r"),
+    ]
+    directory = ["--ledger-dir", profile.name]
+    output = _profile_command(tmp_path, language, ["--encrypt-profile", *directory], create, 0)
+    assert ("Banco de dados do perfil criptografado." if pt else "Profile database encrypted.") in output
+    database = profile / "review-ledger.sqlite3"
+    encrypted = database.read_bytes()
+    assert encrypted and not encrypted.startswith(b"SQLite format 3\0")
+    assert receipt.encode() not in encrypted
+
+    read = ["--attempts", "--format=json", *directory]
+    result = tmp_path / "result.json"
+    wrong = phrase.lstrip() if pt else phrase.rstrip()
+    output = _profile_command(tmp_path, language, read, [(prompt, wrong + "\r")], 1)
+    assert ("Confira a senha" if pt else "Check your password") in output
+    assert result.read_bytes() == b"" and database.read_bytes() == encrypted
+
+    output = _profile_command(tmp_path, language, read, [(prompt, phrase + "\r")], 0)
+    assert output.count(prompt) == 1
+    assert json.loads(result.read_text(encoding="utf-8")) == {"attempts": before}
+
+    database.rename(tmp_path / "saved.sqlite3")
+    output = _profile_command(tmp_path, language, read, [], 1)
+    assert ("Perfil criptografado incompleto" if pt else "The encrypted profile is incomplete") in output
+    assert prompt not in output and result.read_bytes() == b"" and not database.exists()
+
+
+def test_protected_default_console_discards_an_interrupted_password_and_pasted_lines(tmp_path):
+    phrase = "  synthetic-hidden with spaces  "
+    prompt = "Profile password (hidden): "
+    confirmation = "Type yes to encrypt"
+    _profile_command(tmp_path, "en", ["--encrypt-profile"], [(confirmation, "\r")], 1)
+    profile = tmp_path / ".anaconda"
+    assert not profile.exists()
+    _profile_command(tmp_path, "en", ["--encrypt-profile"], [
+        (confirmation, "yes\r"),
+        ("New profile password (hidden", phrase + "\r"),
+        ("Repeat the profile password (hidden", phrase + "\r"),
+    ], 0)
+    database = profile / "review-ledger.sqlite3"
+    snapshot = database.read_bytes()
+    for keys, status in ((phrase + "\x03", 130), ("\x04", 1)):
+        output = _profile_command(tmp_path, "en", [], [(prompt, keys)], status)
+        assert "anaconda> " not in output and database.read_bytes() == snapshot
+    output = _profile_command(tmp_path, "en", [], [
+        (prompt, phrase + "\r/help queued-marker\r"),
+        ("anaconda> ", "/exit\r"),
+    ], 0)
+    assert output.count(prompt) == 1 and output.count("anaconda> ") == 1 and "Goodbye." in output
+
+
+def test_encrypted_finding_decision_requires_a_password_and_survives_reopening(tmp_path):
+    import json
+    from anaconda_harness import encrypted_profile, ledger
+
+    profile = tmp_path / ".anaconda"
+    phrase = "  synthetic-hidden decisão  "
+    prompt = "Senha do perfil (oculta): "
+    report = ledger.save(profile, {
+        "repository": str(tmp_path.resolve()), "commit": "a" * 40, "scope": ".", "model": "fixture",
+        "findings": [{"path": "total.py", "line": 1, "quote": "total = 2",
+                      "observation": "Conferir a soma.", "recommendation": "Verificar o contrato."}],
+    })
+    encrypted_profile.protect(profile, phrase)
+    finding = report["findings"][0]["finding_id"]
+    database = profile / "review-ledger.sqlite3"
+    result = tmp_path / "result.json"
+    note = "Revisão sintética do cálculo."
+    change = ["--transition", finding, "--to", "UNDER_REVIEW", "--note", note, "--authorized"]
+    before = database.read_bytes()
+    for keys, status in ((phrase.strip() + "\r", 1), (phrase + "\x03", 130), ("\x04", 1)):
+        _profile_command(tmp_path, "pt", change, [(prompt, keys)], status)
+        assert result.read_bytes() == b"" and database.read_bytes() == before
+
+    _profile_command(tmp_path, "pt", change, [(prompt, phrase + "\r")], 0)
+    decision = json.loads(result.read_text(encoding="utf-8"))
+    assert decision["finding_id"] == finding and decision["state"] == "UNDER_REVIEW"
+    event, = decision["history"]
+    assert (event["from"], event["to"], event["note"]) == ("HYPOTHESIS", "UNDER_REVIEW", note)
+    after = database.read_bytes()
+    assert after != before and note.encode() not in after
+    _profile_command(tmp_path, "en", ["--status", finding], [("Profile password (hidden): ", phrase + "\r")], 0)
+    assert json.loads(result.read_text(encoding="utf-8")) == decision and database.read_bytes() == after

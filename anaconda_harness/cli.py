@@ -9,7 +9,7 @@ from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import asked_actions, cli_views, prompt_privacy, providers, repository_actions, sarif, source_offer, theme
+from . import asked_actions, cli_views, profile_cli, prompt_privacy, providers, repository_actions, sarif, source_offer, theme
 from .claims import claim_graph
 from .commands import command_name, parse_command
 from .conversation import ChatSettings, Conversation, GitScope
@@ -205,8 +205,10 @@ def _run(argv, *, ast_cache, on_json) -> int:
         replace_what_the_encoding_lacks(sys.stdout)
         argv = sys.argv[1:]
     if not argv:
-        from .terminal import session
-        return session()
+        argv = ["--console"]
+    if profile_cli.invalid_options(argv):
+        _fail("ANACONDA: " + tr(profile_cli.USAGE))
+        return 2
 
     if argv[0] == "rsi":
         if _sensitive_rsi(argv[1:]):
@@ -232,6 +234,8 @@ def _run(argv, *, ast_cache, on_json) -> int:
         if (blocked or (args.words and _explicit_private(args.words[0]))
                 or prompt_privacy.sensitive_entry(" ".join(args.words or ()))):
             raise prompt_privacy.SensitivePrompt()
+        if args.encrypt_profile:
+            return profile_cli.protect(args.ledger_dir)
         args.words = _cli_alias(_undo_msys_words(args.words))
         if args.format == "compact" and args.search is None:
             raise ValueError("O formato compact exige --search.")
@@ -357,11 +361,16 @@ def _run(argv, *, ast_cache, on_json) -> int:
                 from .console_ui import interactive_terminal
                 keep_open = keep_open or interactive_terminal()
             from .terminal import session
-            return session(data_dir=args.ledger_dir, provider=args.provider, model=model, blue=args.blue,
-                           skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
-                           command=command, keep_open=keep_open, authorized=args.authorized,
-                           include_config=args.include_config, case_id=args.case_id,
-                           reviewed=args.yes_i_reviewed, effort=args.effort)
+            standalone = not keep_open and command and command[0] in {
+                "/ajuda", "/login", "/doctor", "/sair", "/benchmark", "/minimizar", "/ochiai", "/modelos",
+                "/modelo", "/skill", "/compact", "/context-window", "/regras", "/update", "/idioma",
+            }
+            with nullcontext() if standalone else profile_cli.unlocked(args.ledger_dir):
+                return session(data_dir=args.ledger_dir, provider=args.provider, model=model, blue=args.blue,
+                               skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
+                               command=command, keep_open=keep_open, authorized=args.authorized,
+                               include_config=args.include_config, case_id=args.case_id,
+                               reviewed=args.yes_i_reviewed, effort=args.effort)
         if question is not None:
             if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
@@ -400,6 +409,29 @@ def _run(argv, *, ast_cache, on_json) -> int:
         validate_settings(args.provider, args.model, args.blue, args.skill)
         if question is not None:
             _reject_typo(args, question)
+        return _execute(args, question, human_view=human_view, ast_cache=ast_cache, on_json=on_json)
+    except _CommandTypo as exc:
+        _fail(f"ANACONDA: {tr(safe_text(exc))}")
+        return 2  # a usage error, like argparse's
+    except (LedgerError, ValueError, OSError, RuntimeError) as exc:
+        from .launcher import PIPE_CLOSED, reader_left
+        if isinstance(exc, BrokenPipeError) and reader_left():
+            return PIPE_CLOSED
+        text = safe_text(exc)
+        _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False, repo=args.repo or Path.cwd(), context=ErrorContext.of(exc))}")
+        return 1
+    except KeyboardInterrupt:
+        from .terminal_views import _CANCELLED
+        stopped = _CANCELLED.get("/perguntar" if question is not None else command[0] if command else "")
+        _fail(f"ANACONDA: {tr(stopped)}" if stopped else tr("ANACONDA: comando interrompido."))
+        return 130
+
+
+def _execute(args, question, *, human_view, ast_cache, on_json) -> int:
+    standalone = (args.rules or args.minimize is not None or args.ochiai is not None or args.doctor or args.models
+                  or args.skills or args.benchmark_cases or args.benchmark is not None)
+    with nullcontext() if standalone else profile_cli.unlocked(args.ledger_dir):
+        if question is not None:
             settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens, args.effort)
             source = GitScope(args.repo, args.scope, args.ledger_dir, args.slice, args.include_config) if args.repo is not None else None
             result = Conversation().ask(question, settings, source, confirm=lambda _: args.authorized, data_dir=args.ledger_dir)
@@ -475,18 +507,3 @@ def _run(argv, *, ast_cache, on_json) -> int:
             else:
                 cli_views.print_json(result)
         return 0
-    except _CommandTypo as exc:
-        _fail(f"ANACONDA: {tr(safe_text(exc))}")
-        return 2  # a usage error, like argparse's
-    except (LedgerError, ValueError, OSError, RuntimeError) as exc:
-        from .launcher import PIPE_CLOSED, reader_left
-        if isinstance(exc, BrokenPipeError) and reader_left():
-            return PIPE_CLOSED
-        text = safe_text(exc)
-        _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False, repo=args.repo or Path.cwd(), context=ErrorContext.of(exc))}")
-        return 1
-    except KeyboardInterrupt:
-        from .terminal_views import _CANCELLED
-        stopped = _CANCELLED.get("/perguntar" if question is not None else command[0] if command else "")
-        _fail(f"ANACONDA: {tr(stopped)}" if stopped else tr("ANACONDA: comando interrompido."))
-        return 130
