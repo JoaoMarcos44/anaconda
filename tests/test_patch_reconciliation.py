@@ -1,7 +1,9 @@
 """Verify the repository and saved decisions together when a reviewed application stops."""
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 
 import pytest
 
@@ -166,6 +168,35 @@ def test_retry_compares_the_exact_reviewed_spaces_despite_git_settings(tmp_path,
     assert implementation.apply(profile, repo, before["id"])["estado"] == "APLICADO"
     assert (repo / _NEW).read_bytes() == expected and (repo / "calc.py").read_bytes() == _EXPECTED
     assert len(unique_patch(profile)["transicoes"]) == 3
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Git executable permissions require a POSIX worktree")
+@pytest.mark.parametrize("path", ["calc.py", _NEW])
+def test_bytes_alone_cannot_prove_a_reviewed_write_after_local_chmod(proposal, path):
+    repo, profile, before = proposal
+    target = repo / path
+    target.parent.mkdir(exist_ok=True)
+    expected = _EXPECTED if path == "calc.py" else _TEST
+    target.write_bytes(expected)
+    original = target.stat().st_mode
+    assert not original & stat.S_IXUSR
+    target.chmod(original | stat.S_IXUSR)
+    mode = target.stat().st_mode
+    assert mode & stat.S_IXUSR
+    with pytest.raises(ValueError, match="alterações locais|já existem") as conflict:
+        implementation.apply(profile, repo, before["id"])
+    assert path in str(conflict.value)
+    assert target.stat().st_mode == mode and target.read_bytes() == expected
+    assert (repo / _OLD).read_bytes() == b"LEGACY = 1\n"
+    assert (repo / "notes.txt").read_bytes() == _NOTE
+    assert git(repo, "diff", "--cached", "--name-only") == ""
+    assert unique_patch(profile) == before
+
+    # With the original Git permissions restored, a retry must complete the other two changes.
+    target.chmod(original)
+    implementation.apply(profile, repo, before["id"])
+    assert target.stat().st_mode == original
+    _check_once(repo, profile, before)
 
 
 def test_an_empty_file_is_not_a_completed_deletion(proposal):

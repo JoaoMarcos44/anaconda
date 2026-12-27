@@ -5,8 +5,10 @@ from contextlib import closing
 from dataclasses import dataclass, field, replace
 import hashlib
 import keyword
+import os
 from pathlib import Path
 import posixpath
+import stat
 import sys
 import time
 from typing import NamedTuple, TypedDict
@@ -765,24 +767,27 @@ def _check_tree(root: Path, extra: list[str], existing: list[str]) -> list[str]:
 
 def _written_by_patch(root: Path, commit: str, diff: str, paths: list[str]) -> bool:
     """Whether these files are exactly what the patch writes: an earlier application ended before its record."""
-    def contents(path: Path) -> bytes | None:
+    def postimage(path: Path) -> tuple[bytes | None, int]:
         try:
             with regular_file(path, single_link=True) as stream:
-                return stream.read().replace(b"\r\n", b"\n")
+                # Git tracks the owner execute bit. Equal text alone cannot prove an interrupted write.
+                mode = os.fstat(stream.fileno()).st_mode & stat.S_IXUSR
+                return stream.read().replace(b"\r\n", b"\n"), mode
         except FileNotFoundError:
-            return None  # A deletion must also be absent after replay, distinct from an empty file.
+            return None, 0  # A deletion is distinct from an empty file.
 
     for path in paths:  # the usual case is an edit of the person, and it does not need a copy of the project
         added = {line[1:].rstrip("\r").encode("utf-8") for line in _blocks_of(diff, [path]).split("\n") if line.startswith("+") and not line.startswith("+++ ")}
         try:
-            if not added <= set((contents(root / path) or b"").split(b"\n")):
+            data, _ = postimage(root / path)
+            if not added <= set((data or b"").split(b"\n")):
                 return False
         except OSError:
             return False
     with with_worktree(root, commit) as worktree:
         applied = _git(worktree, [*_APPLY, "-"], _blocks_of(diff, paths).encode("utf-8"))
         try:
-            return applied.code == 0 and not applied.timed_out and all(contents(root / path) == contents(worktree / path) for path in paths)
+            return applied.code == 0 and not applied.timed_out and all(postimage(root / path) == postimage(worktree / path) for path in paths)
         except OSError:
             return False
 
