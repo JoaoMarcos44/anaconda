@@ -28,7 +28,7 @@ def _path_label(path) -> str:
 
 def _scope_field(path) -> Field:
     """Only the display name for the root is a message. A directory can itself be named 'root'."""
-    return Field("Scope", "root" if path == "." else _path_label(path), data=path != ".")
+    return Field("Scope", "root") if path == "." else Field("Scope", _path_label(path), data=True, hard=True)
 
 
 _LINES = re.compile(r"([0-9]+)(?:-([0-9]+))?")

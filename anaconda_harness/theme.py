@@ -262,6 +262,7 @@ class Field:
     indent: str = ""
     tone: str = ""  # rich only: ok/warn/error/info add a coloured glyph; muted dims the value
     data: bool = False  # a value from a record or a file: only the label follows the interface language
+    hard: bool = False  # wrap literal values by cell so spaces inside a path survive a line break
 
 
 @dataclass(frozen=True)
@@ -564,7 +565,7 @@ def _rich_field(field: Field, column: int, m: Mode) -> Fragments:
         value_x = min(value_x, max(0, m.width - MIN_VALUE))
         first = False
     avail = m.width - value_x
-    for index, (_, frags) in enumerate(_lines(parts, avail, avail)):
+    for index, (_, frags) in enumerate(_lines(parts, avail, avail, hard=field.hard)):
         if index or not first:
             out.append(("", " " * value_x))
         out += [(style, text.replace(_GLUE, " ") if style == mark_style else text) for style, text in frags]

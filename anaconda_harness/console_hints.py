@@ -386,6 +386,25 @@ def bar(segments: list[tuple[int, list[tuple[str, str]]]], width: int) -> list[t
     return fit_fragments(join(segments), width)
 
 
+def shell_toolbar(width: int, action: str) -> list[tuple[str, str]]:
+    """Show only complete RSI commands. Arguments can contain private paths."""
+    key = "class:bottom-toolbar.key"
+    command = f"anaconda rsi {action}"
+    if get_cwidth(command) > width:
+        if width >= len("RSI · terminal"):
+            return [(key, "RSI"), ("", " · terminal")]
+        return [(key, "terminal" if width >= 8 else _fit("RSI", width))]
+    parts = [(key, command)]
+    space = width - get_cwidth(command)
+    for hint in (tr("execute no terminal"), "terminal"):
+        needed = get_cwidth(" · " + hint)
+        if needed <= space:
+            parts.extend([("class:bottom-toolbar.muted", " · "), ("", hint)])
+            space -= needed
+            break
+    return [("", " "), *parts, ("", " ")] if space >= 2 else parts
+
+
 def choice_toolbar(width: int, number: str, repositories, models) -> list[tuple[str, str]]:
     """Preview the exact numbered entry without accessing the filesystem."""
     choice = numbered_choice(repositories or models, number)
