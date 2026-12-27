@@ -376,13 +376,22 @@ def _word_end(word: str, start: int, width: int) -> int:
     return slash if slash > start and cells(word[start:slash]) * 2 >= width else end
 
 
+def _words(text: str) -> Iterable[str]:
+    """Split on literal spaces without allocating every word of a long paragraph at once."""
+    start = 0
+    while (end := text.find(" ", start + 4096)) >= 0:
+        yield from text[start:end].split(" ")
+        start = end + 1
+    yield from text[start:].split(" ")
+
+
 def _word_wrap(text: str, width: int) -> list[str]:
     lines: list[str] = []
     for para in text.split("\n"):
         start = len(lines)
         parts: list[str] = []
         used = 0
-        for word in para.split(" "):
+        for word in _words(para):
             # Measure only the new word. Empty parts represent literal spaces.
             size = cells(word)
             needed = used + (1 if parts else 0) + size

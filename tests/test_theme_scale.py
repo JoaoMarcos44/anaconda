@@ -82,3 +82,10 @@ def test_ascii_cells_match_the_terminal_including_controls():
 ])
 def test_short_words_preserve_indentation_and_long_bullets(text, width, expected):
     assert theme.wrap(text, width) == expected
+
+
+@pytest.mark.parametrize("length", [4094, 4095, 4096, 4097, 8192, 13013])
+def test_word_batches_keep_empty_tokens_paths_and_indentation(length):
+    for fragment in ("x", " ", "\u754c", "a\u0301", "pkg/"):
+        paragraph = " start  " + fragment * length + "   mid " + "a  b " * length + " end  "
+        assert list(theme._words(paragraph)) == paragraph.split(" ")
