@@ -312,3 +312,49 @@ def test_startup_preserves_the_title_prompt_and_wrapped_notices(
             assert report.count("Ctrl+C") == 1 and "24" in report
         if width >= 48:
             assert "/skill" in report and i18n.usage("/effort") in report
+
+
+@pytest.mark.parametrize("width", [40, 41, 52, 80, 120])
+@pytest.mark.parametrize("failed", [False, True])
+def test_context_and_editable_line_share_the_picker_inset(width, failed):
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=24, columns=width))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        ui._context = ("shop", "src", "gpt-small · high")
+        ui.mark_error(failed)
+        positions = []
+        for value in ("", "f", "/effort", "a long question"):
+            ui._session.default_buffer.reset(Document(value))
+            context, prompt = "".join(t for _, t in ui._message()).splitlines()
+            assert context.startswith(" ◆ shop · src · "), context
+            assert prompt.startswith(" ") and prompt.endswith("! › " if failed else "› ")
+            assert get_cwidth(context) <= width - 4
+            positions.append(get_cwidth(prompt))
+        assert len(set(positions)) == 1
+
+
+@pytest.mark.parametrize("width", [40, 54, 80])
+@pytest.mark.parametrize("failed", [False, True])
+def test_wrapped_question_aligns_with_first_character_inside_both_borders(width, failed):
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=24, columns=width))
+    text = "Q" * 133
+    frames = []
+
+    def record(app):
+        screen = app.renderer.last_rendered_screen
+        if not app.is_done and screen is not None and app.current_buffer.text == text:
+            rows = ["".join(cells[x].char for x in range(width)) for _, cells in sorted(screen.data_buffer.items())]
+            frames.append([row for row in rows if "Q" in row])
+
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        ui._context = ("shop", ".", "gpt-small")
+        ui.mark_error(failed)
+        ui._session.app.after_render += record
+        pipe.send_text("\r")
+        assert ui._session.prompt(default=text) == text
+    assert frames
+    for rows in frames:
+        assert len(rows) > 1 and "".join("Q" * row.count("Q") for row in rows) == text
+        assert len({row.index("Q") for row in rows}) == 1, rows
+        assert all(row.startswith("│ ") and row.endswith(" │") for row in rows), rows
