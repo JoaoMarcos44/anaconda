@@ -621,9 +621,8 @@ class Session:
         except prompt_privacy.SensitivePrompt:
             self.failed_line = ""
             raise
-        if not self.cancelled:
-            # A command between the failure and the new try, such as /login, does not lose the question.
-            self.failed_line = pending if self.failed_line and line.startswith("/") and line != pending else ""
+        if not self.cancelled and self.failed_line:
+            self.failed_line = retry_line.after_success(line, pending)
         self.cancelled = False
         return result
 

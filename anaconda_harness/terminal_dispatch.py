@@ -89,7 +89,7 @@ def _initial_failure(session: Session, command: tuple[str, str], console, exc: B
         return
     # The shell dispatches these directly, bypassing Session.execute's retry buffer.
     # Keep the explicit verb, never --authorized or --yes-i-reviewed.
-    if name in {"/perguntar", "/auditar", "/implementar", "/testar", "/aplicar"}:
+    if name in {"/perguntar", "/auditar", "/implementar", "/testar", "/aplicar"} or command == ("/privado", ""):
         line = f"{usage(name)} {value}".rstrip()
         if not prompt_privacy.sensitive_entry(line):
             session.failed_line = line
