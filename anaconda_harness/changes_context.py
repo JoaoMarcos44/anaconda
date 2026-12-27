@@ -89,6 +89,7 @@ class _Found(NamedTuple):
     withheld: list[str]
     beyond: list[str]
     moved: list[str]
+    edited_moves: list[str]
     outside: int
     others: list[str]
 
@@ -352,6 +353,21 @@ def _hunks(git, span, files):
     return found
 
 
+def _line_distances(lines, start, end):
+    """Distance to the next matching row as a cursor moves forward, consuming each position at most once."""
+    positions = {}
+    for n in reversed(range(start, end)):
+        positions.setdefault(lines[n], []).append(n)
+
+    def distance(text, at):
+        matches = positions.get(text)
+        while matches and matches[-1] < at:
+            matches.pop()
+        return matches[-1] - at if matches else float("inf")
+
+    return distance
+
+
 def _fallback_hunks(old, new):
     """Match physical lines in order when Git has no pair or counts bare CR as content."""
     old_end, new_end = len(old), len(new)
@@ -359,22 +375,28 @@ def _fallback_hunks(old, new):
         old_end -= 1
         new_end -= 1
 
-    # Keep this linear even for repeated blank lines. A new file needs no index.
-    positions = {}
-    if old_end:
-        for n in reversed(range(new_end)):
-            positions.setdefault(new[n], []).append(n)
     a = b = 0
-    for i in range(old_end):
-        matches = positions.get(old[i])
-        while matches and matches[-1] < b:
-            matches.pop()
-        if not matches:
-            continue
-        j = matches.pop()
-        if i != a or j != b:
-            yield a + 1, i - a, b + 1 if j > b else b, j - b
-        a, b = i + 1, j + 1
+    while a < old_end and b < new_end and old[a] == new[b]:
+        a += 1
+        b += 1
+    if a < old_end and b < new_end:
+        # Prefer nearby matches on either side. One repeated line must not consume an unchanged run.
+        in_old = _line_distances(old, a, old_end)
+        in_new = _line_distances(new, b, new_end)
+        i, j = a, b
+        while i < old_end and j < new_end:
+            if old[i] != new[j]:
+                removed, added = in_old(new[j], i), in_new(old[i], j)
+                if removed <= added:
+                    i += 1
+                if added <= removed:
+                    j += 1
+                continue
+            if i != a or j != b:
+                yield a + 1, i - a, b + 1 if j > b else b, j - b
+            i += 1
+            j += 1
+            a, b = i, j
     if a != old_end or b != new_end:
         yield a + 1, old_end - a, b + 1 if new_end > b else b, new_end - b
 
@@ -538,12 +560,14 @@ def _collect(git, revision, span, filenames=(), question=""):
     pairs = [items[path] for path, (old, new) in texts.items()
              if old is not None and items[path].old != items[path].new and not (_BARE_CR.search(old) or _BARE_CR.search(new))]
     hunks = _hunks(git, span, pairs)
-    files, moved, emptied, endings = [], [], [], []
+    files, moved, edited_moves, emptied, endings = [], [], [], [], []
     for path, (old, new) in texts.items():
         item, lines = items[path], physical_lines(new)
-        if item.old == item.new:
-            moved.append(f"{_shown(item.old_path)} -> {_shown(path)}")
-            continue
+        if item.old_path and item.old_path != path:
+            targets = moved if item.old == item.new else edited_moves
+            targets.append(f"{_shown(item.old_path)} -> {_shown(path)}")
+            if item.old == item.new:
+                continue
         old_lines = physical_lines(old) if old is not None else []
         ranges = hunks.get((item.old.oid, item.new.oid)) if item.old else None
         if ranges is None:
@@ -556,7 +580,7 @@ def _collect(git, revision, span, filenames=(), question=""):
         else:
             added = frozenset(n for piece in pieces for n in range(piece.at, piece.at + piece.added))
             files.append(_File(path, lines, pieces, _definitions(path, new), added, old))
-    return _Found(files, deleted, emptied, endings, unread, withheld, beyond, moved, sum(outside.values()), others)
+    return _Found(files, deleted, emptied, endings, unread, withheld, beyond, moved, edited_moves, sum(outside.values()), others)
 
 
 def changed_lines(source, asked: Changes) -> tuple[str, dict[str, tuple[int, ...]]]:
@@ -576,7 +600,7 @@ def select(revision, budget, asked: Changes, filenames=(), names=(), question=""
     git = _Git(revision.root)
     if (span := _range(git, revision, asked)) is None:
         return None
-    files, deleted, emptied, endings, unread, withheld, beyond, moved, outside, others = _collect(
+    files, deleted, emptied, endings, unread, withheld, beyond, moved, edited_moves, outside, others = _collect(
         git, revision, span, filenames, question)
     if not files and withheld:
         raise ValueError(f"Envio das mudanças bloqueado pela verificação de privacidade: {_named(withheld)}. Há um possível "
@@ -590,8 +614,10 @@ def select(revision, budget, asked: Changes, filenames=(), names=(), question=""
                          (WITHHELD_FILES, withheld)):
         if paths:
             notes.append(f"{label}: {_named(paths)}")
-    if moved:
-        notes.append(f"arquivos movidos sem mudança: {', '.join(moved[:_LISTED])}" + (f" (+{len(moved) - _LISTED})" if len(moved) > _LISTED else ""))
+    for label, pairs in (("arquivos movidos sem mudança", moved), ("arquivos movidos com alterações", edited_moves)):
+        if pairs:
+            extra = f" (+{len(pairs) - _LISTED})" if len(pairs) > _LISTED else ""
+            notes.append(f"{label}: {', '.join(pairs[:_LISTED])}{extra}")
     if outside:
         named = f" ({_named(others)})" if others else ""
         notes.append(f"arquivos mudados fora da análise: {outside}{named}")

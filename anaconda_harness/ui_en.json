@@ -1347,6 +1347,7 @@
  "arquivos fora das fontes por possível segredo: {}": "files left out of the sources because of a possible secret: {0}",
  "arquivos fora das fontes por possível segredo: {} e mais {#}": "files left out of the sources because of a possible secret: {0} and {1} more",
  "arquivos grandes que ficaram fora desta revisão, e que pedem uma pergunta própria: {}": "large files that this review leaves out, and that need a question of their own: {0}",
+ "arquivos movidos com alterações: {}": "files moved with changes: {0}",
  "arquivos movidos sem mudança: {}": "files moved without changes: {0}",
  "arquivos mudados fora da análise: {#}": "changed files outside the analysis: {0}",
  "arquivos mudados fora da análise: {#} ({})": "changed files outside the analysis: {0} ({1})",
