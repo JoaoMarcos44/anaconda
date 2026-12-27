@@ -952,6 +952,7 @@
  "Session cache": "Cache da sessão",
  "Session closed.": "Sessão encerrada.",
  "Session commands": "Comandos da sessão",
+ "Shell": "Terminal",
  "Session interrupted.": "Sessão interrompida.",
  "Set a level with /effort LEVEL or /model N LEVEL. Reset it with /effort auto.": "Escolha o nível com /esforco NÍVEL ou /modelo N NÍVEL. /esforco auto volta ao padrão.",
  "Shorten old turns locally and keep the latest turn in full.": "Resumir turnos antigos e manter o último completo.",
