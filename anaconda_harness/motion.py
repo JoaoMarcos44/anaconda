@@ -8,6 +8,7 @@ the indicator and is erased with it when the wait ends.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 import os
 import re
@@ -391,6 +392,7 @@ class Waiting:
         self._drawn = self._paused = False
         self._drawn_lines = 0
         self._preview: theme.Fragments = []
+        self._pending_preview: Callable[[], theme.Fragments | None] | None = None
         self._preview_changed = False
         self._last_size: tuple[int, int] | None = None
         self._thread: threading.Thread | None = None
@@ -416,13 +418,27 @@ class Waiting:
             if self.static:
                 self._refresh.set()
 
+    def defer_preview(self, build: Callable[[], theme.Fragments | None] | None) -> None:
+        """Keep at most one pending draft for the next frame, or cancel it on close."""
+        with self._lock:
+            if self.active and self._thread is not None and not self._stop.is_set():
+                self._pending_preview = build
+
+    def _replace_preview(self, fragments: theme.Fragments | None) -> bool:
+        self._pending_preview = None
+        if fragments is None or fragments == self._preview:
+            return False
+        self._preview = list(fragments)
+        self._preview_changed = True
+        return True
+
     def preview(self, fragments: theme.Fragments) -> None:
         """Replace the temporary preview; the first line is its already-safe heading."""
         with self._lock:
             if not self.active or self._thread is None or self._stop.is_set():
                 return
-            self._preview = list(fragments)
-            self._preview_changed = True
+            if not self._replace_preview(fragments):
+                return
         try:
             self.tick()  # Show even a preview produced immediately before exit.
         except Exception:  # noqa: BLE001 - decoration must not interrupt the operation
@@ -466,6 +482,7 @@ class Waiting:
                 self._pause_drawing()
             finally:
                 with self._lock:
+                    self._pending_preview = None
                     self._preview.clear()
 
     def _loop(self) -> None:
@@ -478,8 +495,10 @@ class Waiting:
                     return
                 self.tick()
                 if self.static:
-                    # Update a still frame on resize without animating it.
+                    # A still frame only needs updating for new code or a resize.
                     while not self._refresh.wait(max(self.interval, 0.1)):
+                        if self._pending_preview is not None:
+                            break
                         try:
                             size = self.output.get_size()
                             if (size.columns, size.rows) != self._last_size:
@@ -513,9 +532,15 @@ class Waiting:
 
     def tick(self) -> None:
         """Draw the current frame (the static line under reduced motion)."""
+        # Parse outside the output lock. Newer events take precedence over this snapshot.
+        pending = self._pending_preview
+        if pending is not None:
+            ready = pending()
         with self._lock:
             if not self.active or self._paused or self._stop.is_set() and self._thread is not None:
                 return
+            if pending is not None and pending is self._pending_preview:
+                self._replace_preview(ready)
             fragments = spinner_frame(self._t, self.clock() - self._start, self._width(), self.m, self.label,
                                       static=self.static, prompt=self.prompt)
             keep_preview = False

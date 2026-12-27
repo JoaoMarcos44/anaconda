@@ -317,6 +317,53 @@ def test_reduced_motion_updates_preview_without_waiting_for_animation(monkeypatc
         assert not any("+ first" in line for line in screen.visible())
 
 
+@pytest.mark.parametrize("reduced", [True, False])
+def test_queued_preview_refreshes_without_more_input(monkeypatch, reduced):
+    monkeypatch.setenv("ANACONDA_REDUCED_MOTION", "1" if reduced else "")
+    screen = Screen()
+    progress = motion.Waiting("Working", output=screen, m=theme.Mode(rich=True), delay=0, interval=0.01)
+    drawn = threading.Event()
+    flush = screen.flush
+
+    def observe():
+        flush()
+        if "+ latest" in screen.visible():
+            drawn.set()
+
+    monkeypatch.setattr(screen, "flush", observe)
+    with progress:
+        progress.preview(draft(("", "+ first\n")))
+        progress.defer_preview(lambda: draft(("", "+ latest\n")))
+        assert drawn.wait(2)
+        assert "+ first" not in screen.visible()
+    assert screen.visible() == [] and screen.cursor_visible
+
+
+def test_a_slow_draft_cannot_overwrite_the_final_one():
+    screen = Screen()
+    started, resume = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        resume.wait(2)
+        return draft(("", "+ stale\n"))
+
+    with waiting(screen) as progress:
+        progress.defer_preview(slow)
+        worker = threading.Thread(target=progress.tick)
+        worker.start()
+        try:
+            assert started.wait(2)
+            progress.preview(draft(("", "+ final\n")))
+            assert "+ final" in screen.visible()
+        finally:
+            resume.set()
+            worker.join(timeout=2)
+        assert not worker.is_alive()
+        assert "+ final" in screen.visible() and "+ stale" not in screen.visible()
+    assert screen.visible() == [] and screen.cursor_visible
+
+
 def test_reduced_motion_redraws_a_still_preview_after_resize(monkeypatch):
     monkeypatch.setenv("ANACONDA_REDUCED_MOTION", "1")
     screen = Screen()
