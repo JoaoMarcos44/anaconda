@@ -276,17 +276,16 @@ class _ConsoleCompleter(Completer):
 
     def _picker_completions(self, picker: Picker, text: str) -> Iterator[Completion]:
         """Unprefixed Tab stays in the current list. A slash still opens command completion."""
-        if picker.kind in {"model", "effort-model"} and (pair := re.fullmatch(r"(\S+)\s+(\S*)", text)):
-            yield from self._paired_efforts(*pair.groups(), include_auto=picker.kind == "effort-model")
+        if picker.model_levels and (pair := re.fullmatch(r"(\S+)\s+(\S*)", text)):
+            for level in picker.paired_levels(*pair.groups()):
+                yield Completion(level, start_position=-len(pair[2]), display_meta=tr(EFFORT_HINTS[level]))
             return
         choices = list(zip(picker.values, picker.hints))
-        if picker.kind == "skill":
-            choices.append(("off", "Return to general assistance."))
-        elif picker.kind == "effort":
-            choices.append(("back", "Choose a model"))
+        if action := picker.action:
+            choices.append((action[0], tr(action[1])))
         for value, hint in choices:
             if value.casefold().startswith(text.casefold()):
-                yield Completion(value, start_position=-len(text), display=_safe(value), display_meta=_safe(tr(hint)))
+                yield Completion(value, start_position=-len(text), display=_safe(value), display_meta=_safe(hint))
 
     def _development_completions(self, argument: str, *, english: bool, creating: bool) -> Iterator[Completion]:
         position = 0
@@ -523,17 +522,34 @@ class _ConsoleUI:
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
         self._session.default_buffer.on_text_changed += self._reset_choice_cycle
         self._session.default_buffer.on_cursor_position_changed += self._reset_choice_cycle
+        self._session.app.on_reset += self._watch_first_resize
         self._session.app.before_render += self._finish_choice
         self._session.app.before_render += self._update_snake
+
+    def _watch_first_resize(self, app) -> None:
+        """Catch an idle resize before prompt_toolkit establishes its polling baseline."""
+        interval = app.terminal_size_polling_interval
+        if interval is None or not app.is_running:
+            return
+        initial = app.output.get_size()
+
+        async def check_first_size():
+            await asyncio.sleep(interval)
+            if app.output.get_size() != initial:
+                app.invalidate()
+
+        app.create_background_task(check_first_size())
 
     def _finish_choice(self, app) -> None:
         """Keep commands and their named results in scrollback, without the menu keystrokes."""
         if app.is_done:
             entry = self._session.default_buffer.text.strip()
             first = entry.partition(" ")[0]
-            app.erase_when_done = self._picker is not None and self._picker.accepts(entry) and (
-                not entry or first.isdecimal() or bool(self._picker.matches(first))
-                or (self._picker.kind, entry.casefold()) in {("effort", "back"), ("skill", "off")})
+            picker = self._picker
+            action = picker.action if picker else None
+            app.erase_when_done = picker is not None and picker.accepts(entry) and (
+                not entry or first.isdecimal() or bool(picker.matches(first))
+                or (action is not None and entry.casefold() == action[0]))
 
     def _choosing(self) -> bool:
         buffer = self._session.default_buffer
@@ -578,6 +594,17 @@ class _ConsoleUI:
             buffer = event.current_buffer
             items = self._picker.values
             step = 1 if event.key_sequence[-1].key == "down" else -1
+            if self._picker.model_levels and (pair := re.fullmatch(r"(\S+)\s+(\S*)", buffer.text.lstrip())):
+                model, prefix = pair.groups()
+                levels = self._picker.paired_levels(model)
+                if prefix.casefold() in levels:
+                    value = levels[(levels.index(prefix.casefold()) + step) % len(levels)]
+                elif matches := self._picker.paired_levels(model, prefix):
+                    value = matches[0 if step == 1 else -1]
+                else:
+                    return
+                buffer.document = Document(f"{model} {value}")
+                return
             text = buffer.text.strip()
             if text and not text.isdecimal() and text not in items:
                 matches = self._picker.matches(text)
@@ -710,22 +737,49 @@ class _ConsoleUI:
         sep = ("class:bottom-toolbar.muted", " · ")
         text = self._session.default_buffer.text.lstrip()
         if self._picker and self._picker.accepts(text):
+            paired = bool(self._picker.model_levels) and " " in text
+            text = text.rstrip()
             if text.isdecimal() and model_by_number(self._picker.values, text) is None:
                 return bar([(1, [("class:warn", tr("Invalid number"))])], width)
             key = "class:bottom-toolbar.key"
             arrows = "↑↓" if self._mode().unicode else "Up/Down"
-            if len(self._picker.matches(text)) > 1:
+            matches, levels = self._picker.preview(text)
+            cancel = (3, [(key, "Esc"), ("", " " + tr("Cancel") if width >= 48 else "")])
+            if levels is not None:
+                if not levels:
+                    hint = "No matching level" if len(matches) == 1 else "Choose a model"
+                    return bar([(4, [("class:warn", tr(hint))]), cancel], width)
+                matches = levels
+            if text and not matches and self._picker.model_levels and command_name(text.split()[0]) not in COMMANDS:
+                return bar([(4, [("class:warn", tr("No matching model"))]), cancel], width)
+            if text and not matches and (action := self._picker.action):
+                name, purpose = action
+                if name.startswith(text.casefold()):
+                    button, label = ("Enter", tr(purpose)) if name == text.casefold() else ("Tab", name)
+                    return bar([(4, [(key, button), ("", " " + label)]), cancel], width)
+                if command_name(text.split()[0]) not in COMMANDS:
+                    hint = "No matching skill" if self._picker.kind == "skill" else "No matching level"
+                    return bar([(4, [("class:warn", tr(hint))]), cancel], width)
+            if len(matches) > 1:
                 return bar([(2, [(key, arrows), ("", " " + tr("Move"))]),
                             (4, [(key, "Tab"), ("", " " + tr("Next match"))]),
-                            (3, [(key, "Esc"), ("", " " + tr("Cancel"))])], width)
-            move = ("Tab", tr("Next")) if self._choice_cycle else (arrows, tr("Move"))
+                            cancel], width)
+            move = ("Tab", tr("Next")) if self._choice_cycle else (arrows, tr("Levels" if paired else "Move"))
+            select = "Select"
+            if self._picker.kind == "effort-model" and levels is None:
+                select = "Choose effort" if width >= 32 else "Next"
             controls = [(2, [(key, move[0]), ("", " " + move[1])]),
-                        (4, [(key, "Enter" if text else "N+Enter"), ("", " " + tr("Select"))]),
-                        (3, [(key, "Esc"), ("", " " + tr("Cancel"))])]
+                        (4, [(key, "Enter" if text else "N+Enter"), ("", " " + tr(select))]),
+                        cancel]
             if not text:
                 controls.insert(1, (1, [(key, "Tab"), ("", " " + tr("Complete"))]))
             if self._picker.kind == "effort" and not text:
                 back = [(key, "Backspace"), ("", " " + tr("Back"))]
+                if width < 34:
+                    keys = [(key, "N+Enter"), ("", " ")]
+                    if width >= 23:
+                        keys.extend([(key, "Backspace"), ("", " ")])
+                    return bar([(1, [(key, arrows)]), (2, [*keys, (key, "Esc")])], width)
                 if width < 64:
                     return bar([(1, [(key, arrows)]), (4, [(key, "N+Enter")]),
                                 (3, back), (2, [(key, "Esc")])], width)

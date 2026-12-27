@@ -406,6 +406,44 @@ def test_model_menu_compares_reported_windows_with_the_focused_levels(session, c
     catalog.assert_called_once_with()
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_menu_redraw_does_not_retranslate_an_entire_model_catalog(session, catalog, language):
+    from anaconda_harness import console_hints, i18n
+
+    catalog.return_value["models"].extend(
+        {"id": f"gpt-example-{n}", "reasoning_efforts": ["low", "high"], "default_reasoning_effort": "high"}
+        for n in range(200)
+    )
+    session.inline_choices = True
+    with i18n.using(language):
+        session.execute("/effort")
+        mode = theme.Mode(rich=True, color=False, width=80)
+        with patch.object(console_hints, "tr", wraps=i18n.tr) as translate:
+            frame = console_hints.picker_lines(session.picker, "202", mode, 76, 16)
+        view = "".join(text for _, text in frame)
+        assert "gpt-example-199" in view and i18n.word("default") + " high" in view
+        assert "low, high" in view and "gpt-example-100" not in view
+        assert translate.call_count <= 16  # Limit translation work to the visible screen.
+    catalog.assert_called_once_with()
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_skill_menu_and_tab_use_the_same_localized_purpose(session, language):
+    from anaconda_harness import console_hints, i18n
+
+    session.inline_choices = True
+    with i18n.using(language):
+        session.execute("/skill")
+        hint = i18n.tr(SKILL_HINTS["code-review"])
+        frame = console_hints.picker_lines(session.picker, "4", theme.Mode(rich=True), 36, 16)
+        assert hint in " ".join("".join(part for _, part in frame).split())
+        completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+        completer.picker = session.picker
+        item, = completer.get_completions(Document("code-r"), CompleteEvent(completion_requested=True))
+        assert item.display_meta_text == hint and item.text == "code-review"
+
+
 def test_model_text_view_distinguishes_normal_from_maximum_window(session, catalog, capsys):
     catalog.return_value["models"][1]["max_context_window"] = 256000
     session.execute("/models")
@@ -736,7 +774,8 @@ def test_choices_do_not_leave_isolated_numbers_in_scrollback(session, catalog):
     session.inline_choices = True
     with create_pipe_input() as source:
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=DummyOutput())
-        for entry, transient in (("/effort", False), ("2", True), ("high", True),
+        for entry, transient in (("/effort", False), ("2", True), ("back", True), ("2", True), ("high", True),
+                                 ("/skill", False), ("off", True),
                                  ("/skill", False), ("4", True), ("/skill", False), ("/help effort", False)):
             source.send_text(entry + "\r")
             line = ui.read("shop", ".", session.model, picker=session.picker, model_ids=session.model_ids)
@@ -759,6 +798,93 @@ def test_small_screen_always_keeps_the_chosen_row_in_view(session, catalog, widt
             lines = "".join(s for _, s in parts).splitlines()
             assert len(lines) <= height - 5 and all(theme.cells(line) <= width - 4 for line in lines)
             assert any(f"{text}. " in line and picker.values[-1][:5] in line for line in lines)
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width,height", [(24, 10), (28, 14), (32, 16), (40, 16), (80, 24)])
+def test_effort_step_identifies_the_pending_model_before_confirmation(session, catalog, language, width, height):
+    from anaconda_harness import console_hints, i18n
+
+    session.inline_choices = True
+    with i18n.using(language):
+        session.execute("/effort 2")
+        parts = console_hints.picker_lines(session.picker, "3", theme.Mode(rich=True), width - 4, height)
+        lines = "".join(text for _, text in parts).splitlines()
+        assert lines[0].startswith("2/2") and i18n.tr("Effort").casefold() in lines[0].casefold()
+    assert "gpt-6.3-astra" in " ".join(lines[:2])
+    assert any("3. xhigh" in line for line in lines)
+    assert len(lines) <= height - 5 and all(theme.cells(line) <= width - 4 for line in lines)
+    assert session.model == "gpt-small" and session.effort == "low" and session.chat.history
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("unicode", [True, False], ids=["unicode", "ascii"])
+@pytest.mark.parametrize("command,height", [("/effort 2", 10), ("/skill", 9)])
+def test_narrow_picker_shows_each_complete_english_purpose(session, catalog, unicode, command, height):
+    from anaconda_harness import console_hints, i18n
+    from anaconda_harness.model_ui import EFFORT_HINTS
+
+    catalog.return_value["models"][1]["reasoning_efforts"] = list(codex_models.EFFORTS)
+    session.inline_choices = True
+    with i18n.using("en"):
+        session.execute(command)
+        picker = session.picker
+        hints = SKILL_HINTS if picker.kind == "skill" else EFFORT_HINTS
+        mode = theme.Mode(rich=True, color=False, unicode=unicode, width=20)
+        for number, name in enumerate(picker.values, 1):
+            parts = console_hints.picker_lines(picker, str(number), mode, 20, height)
+            lines = "".join(text for _, text in parts).splitlines()
+            assert len(lines) <= height - 5 and all(theme.cells(line) <= 20 and "\x1b" not in line for line in lines)
+            shown = " ".join(text.strip() for style, text in parts if style == "class:info")
+            assert shown == hints[name]
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("unicode,mark", [(True, "…"), (False, ".")])
+def test_hint_reduced_to_one_row_signals_truncation(session, unicode, mark):
+    from anaconda_harness import console_hints
+
+    session.inline_choices = True
+    session.execute("/skill")
+    frame = console_hints.picker_lines(session.picker, "4", theme.Mode(rich=True, unicode=unicode), 20, 8)
+    hint, = (text for style, text in frame if style == "class:info")
+    assert hint.startswith("Review edge cases") and hint.endswith(mark) and theme.cells(hint) <= 20
+
+
+@pytest.mark.parametrize("unicode", [True, False], ids=["unicode", "ascii"])
+def test_narrow_single_option_page_uses_compact_number(session, catalog, unicode):
+    import re
+    from anaconda_harness import console_hints, i18n
+
+    session.inline_choices = True
+    with i18n.using("en"):
+        session.execute("/effort 2")
+        mode = theme.Mode(rich=True, color=False, unicode=unicode, width=20)
+        lines = "".join(text for _, text in console_hints.picker_lines(session.picker, "3", mode, 20, 10)).splitlines()
+    options = [line for line in lines if re.search(r"(?<!\d)\d+\.\s+(?:auto|high|xhigh|persistent)(?:\s|$)", line)]
+    assert len(options) == 1 and "3. xhigh" in options[0]
+    assert "3/4" in lines[0] and "3-3/4" not in lines[0]
+    assert all(theme.cells(line) <= 20 and "\x1b" not in line for line in lines)
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("unicode,mark", [(True, "…"), (False, ".")])
+def test_compact_effort_header_keeps_the_distinguishing_model_suffix(session, catalog, unicode, mark):
+    from anaconda_harness import console_hints
+
+    model = "gpt-example-long-shared-prefix-2026-advanced"
+    catalog.return_value["models"][1]["id"] = model
+    session.inline_choices = True
+    session.execute("/effort 2")
+    mode = theme.Mode(rich=True, unicode=unicode)
+    frame = console_hints.picker_lines(session.picker, "2", mode, 24, 15)
+    lines = "".join(text for _, text in frame).splitlines()
+    assert lines[1].startswith(mark) and lines[1].endswith("2026-advanced")
+    assert len(lines) <= 10 and all(theme.cells(line) <= 24 for line in lines)
+    assert any("2. high" in line for line in lines)
+    full = console_hints.picker_lines(session.picker, "2", mode, 88, 15)
+    assert model in "".join(text for _, text in full).splitlines()[0]
+    assert session.model == "gpt-small" and session.picker.model == model
 
 
 def test_persistence_failure_does_not_undo_a_valid_choice(session, monkeypatch, capsys):
@@ -887,6 +1013,46 @@ def _prompt_timeout(source):
     finally:
         timeout.cancel()
         timeout.join()
+
+
+@pytest.mark.parametrize("start,end", [(28, 78), (78, 28)])
+def test_idle_effort_picker_redraws_if_resized_before_the_first_poll(session, catalog, start, end):
+    from prompt_toolkit.data_structures import Size
+
+    session.inline_choices = True
+    session.execute("/effort 2")
+    output = DummyOutput()
+    size = Size(rows=16, columns=start)
+    output.get_size = lambda: size
+    screens = []
+
+    def resize():
+        nonlocal size
+        size = Size(rows=16, columns=end)
+
+    with patch.object(console_ui.motion, "reduced_motion", return_value=True), create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=output)
+        app = ui._session.app
+        app.terminal_size_polling_interval = 0.2
+
+        def observe(app):
+            if app.is_done:
+                return
+            if not screens:
+                app.loop.call_later(0.04, resize)
+                app.loop.call_later(0.8, lambda: app.exit(result="stale"))
+            screens.append("".join(text for _, text in ui._message()).splitlines())
+            if size.columns == end:
+                app.exit(result="")
+
+        app.after_render += observe
+        with _prompt_timeout(source):
+            result = ui.read("shop", ".", session.model, picker=session.picker, model_ids=session.model_ids)
+    assert result == ""
+    assert "gpt-6.3-astra" in screens[0][int(start == 28)]
+    assert "gpt-6.3-astra" in screens[-1][int(end == 28)]
+    assert all(theme.cells(line) <= end - 4 for line in screens[-1])
+    assert not session.data_dir.exists() and session.model == "gpt-small"
 
 
 def _prefix_regression_read(session, prefix, action):
@@ -1071,6 +1237,133 @@ def test_picker_toolbar_offers_tab_instead_of_enter_for_ambiguous_text(session, 
     assert theme.cells(bar) <= 40
 
 
+@pytest.mark.parametrize("command, typed, expected", [
+    ("/skill", "off", "Enter Clear focus"),
+    ("/skill", "of", "Tab off"),
+    ("/skill", "code-reivew", "No matching skill"),
+    ("/effort 2", "BACK", "Enter Back to models"),
+    ("/effort 2", "ba", "Tab back"),
+    ("/effort 2", "hgh", "No matching level"),
+])
+def test_compact_menu_follows_special_actions_and_typos(session, catalog, command, typed, expected):
+    from prompt_toolkit.data_structures import Size
+
+    session.inline_choices = True
+    session.execute(command)
+    output = DummyOutput()
+    output.get_size = lambda: Size(rows=16, columns=40)
+    with create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=output)
+        ui._picker = session.picker
+        ui._session.default_buffer.reset(Document(typed))
+        bar = "".join(value for _, value in ui._toolbar())
+        menu = " ".join("".join(value for _, value in ui._message()).split())
+    assert expected in bar and "Esc" in bar and "Select" not in bar
+    assert theme.cells(bar) <= 40
+    assert session.picker.hints[0] not in menu
+    assert session.chat.history and not session.data_dir.exists()
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("typed", ["2 hig", "2 HIGH", "gpt-6.3 hig"])
+def test_combined_choice_previews_the_level_it_will_save(session, catalog, typed):
+    from anaconda_harness import console_preferences
+    from anaconda_harness.model_ui import EFFORT_HINTS
+
+    before = _prefix_regression_open(session, catalog, "effort-model")
+    line, samples = _prefix_regression_read(session, typed, "enter")
+    _, menu_open, view, toolbar = samples[0]
+    assert not menu_open and "Enter" in toolbar and "gpt-6.3-astra" in view
+    assert EFFORT_HINTS["high"] in " ".join(view.split())
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    assert not session.data_dir.exists()
+    session.execute(line)
+    assert console_preferences.load(session.data_dir, "codex") == {"model": "gpt-6.3-astra", "effort": "high"}
+    assert session.picker is None and not session.chat.history
+    catalog.assert_called_once_with()
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("typed, direction, result", [
+    ("2 ", "down", "2 auto"), ("2 ", "up", "2 persistent"),
+    ("2 m", "up", "2 medium"), ("2 m", "down", "2 minimal"),
+    ("2 high", "down", "2 xhigh"), ("gpt-6.3 high", "up", "gpt-6.3 medium"),
+])
+def test_arrows_in_the_second_word_keep_the_model_and_move_between_its_levels(
+        session, catalog, typed, direction, result):
+    before = _prefix_regression_open(session, catalog, "effort-model")
+    line, samples = _prefix_regression_read(session, typed, direction)
+    assert line == result
+    if typed == "2 m":
+        assert "Tab" in samples[0][3] and "Enter" not in samples[0][3]
+        with pytest.raises(ValueError, match="Tab"):
+            session.execute(typed)
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.execute(line)
+    assert session.model == "gpt-6.3-astra" and (session.effort or "auto") == result.split()[1]
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("kind,typed,warning", [
+    ("model", "gpt-missing", "No matching model"),
+    ("effort-model", "gpt-missing", "No matching model"),
+    ("effort-model", "hgh", "No matching model"),
+    ("effort-model", "high", "No matching level"),
+    ("effort-model", "1 high", "No matching level"),
+    ("effort-model", "2 low", "No matching level"),
+])
+def test_unavailable_choices_never_offer_confirmation_or_promise_a_chat_change(session, catalog, kind, typed, warning):
+    before = _prefix_regression_open(session, catalog, kind)
+    line, samples = _prefix_regression_read(session, typed, "enter")
+    _, _, view, toolbar = samples[0]
+    assert warning in toolbar and "Enter" not in toolbar and "Esc" in toolbar
+    assert "Changing effort" not in view and "Changing models" not in view
+    with pytest.raises(ValueError):
+        session.execute(line)
+    assert session.picker.kind == kind and not session.data_dir.exists()
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("typed", ["2", "2 ", "gpt-6.3"])
+def test_first_step_explains_that_enter_opens_the_effort_list(session, catalog, typed):
+    before = _prefix_regression_open(session, catalog, "effort-model")
+    line, samples = _prefix_regression_read(session, typed, "enter")
+    toolbar = samples[0][3]
+    assert "Enter Choose effort" in toolbar and "Esc" in toolbar and theme.cells(toolbar) <= 40
+    session.execute(line)
+    assert session.picker.kind == "effort" and session.picker.model == "gpt-6.3-astra"
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("typed", ["medium", "AUTO"])
+def test_effort_shortcut_describes_the_level_for_the_current_model(session, catalog, typed):
+    from anaconda_harness.model_ui import EFFORT_HINTS
+
+    _prefix_regression_open(session, catalog, "effort-model")
+    line, samples = _prefix_regression_read(session, typed, "enter")
+    _, _, view, toolbar = samples[0]
+    assert "Enter Select" in toolbar and "Esc" in toolbar
+    assert EFFORT_HINTS[typed.casefold()] in " ".join(view.split())
+    assert "Changing effort keeps this chat." in view
+    session.execute(line)
+    assert session.model == "gpt-small" and (session.effort or "auto") == typed.casefold()
+    assert session.chat.history and session.picker is None
+    session.ask.assert_not_called()
+
+
+def test_unknown_combined_level_keeps_the_menu_open_and_does_not_offer_confirmation(session, catalog):
+    _prefix_regression_open(session, catalog, "effort-model")
+    line, samples = _prefix_regression_read(session, "2 low", "enter")
+    bar = samples[0][3]
+    assert "No matching level" in bar and "Enter" not in bar and "Esc" in bar
+    with pytest.raises(ValueError, match="supported level"):
+        session.execute(line)
+    assert session.picker.kind == "effort-model" and session.chat.history and not session.data_dir.exists()
+    session.ask.assert_not_called()
+
+
 @pytest.mark.parametrize("line", [
     "gpt-6.3-astra is available?", "gpt- models support this?", "a short question",
 ])
@@ -1131,7 +1424,7 @@ def test_going_back_to_a_distant_model_keeps_it_visible_but_only_confirmation_sa
     catalog.assert_called_once_with()
 
 
-@pytest.mark.parametrize("width", [40, 48, 56, 72, 80, 120])
+@pytest.mark.parametrize("width", [24, 28, 32, 40, 48, 56, 72, 80, 120])
 def test_keyboard_can_discover_backspace_even_in_a_narrow_effort_menu(session, catalog, width):
     from prompt_toolkit.data_structures import Size
 

@@ -183,6 +183,52 @@ def test_unrelated_headers_keep_the_existing_truncation():
     assert line == fit_fragments(header, 17)
 
 
+def replacement_preview(before, after, mode):
+    from anaconda_harness.patch_ui import _diff_fragments
+
+    patch = ("diff --git a/cart.py b/cart.py\n--- a/cart.py\n+++ b/cart.py\n"
+             f"@@ -128,{len(before)} +128,{len(after)} @@\n"
+             + "".join("-" + line + "\n" for line in before)
+             + "".join("+" + line + "\n" for line in after))
+    return [("class:brand", "Draft  "), *_diff_fragments(patch, mode, preview=True)]
+
+
+@pytest.mark.parametrize("unicode,mark", [(True, "…"), (False, ".")])
+@pytest.mark.parametrize("prefix", ["invoice.summary." * 6, "商品.價格." * 10])
+def test_long_replacements_keep_the_changed_value_and_its_gutter(unicode, mark, prefix):
+    mode = theme.Mode(rich=True, unicode=unicode)
+    suffix = ", display_name=invoice.customer.name)"
+    before = [prefix + "tax=old_rate" + suffix, prefix + "rounding=False"]
+    after = [prefix + "tax=new_rate" + suffix, prefix + "rounding=True"]
+    parts = replacement_preview(before, after, mode)
+    rows = motion._preview_lines(parts, 40, 24, mode)
+    assert len(rows) == 5
+    for row, number, value, style, sign in zip(
+        rows[1:], ["128", "129"] * 2, ["old_rate", "False", "new_rate", "True"],
+        ["class:diff.del"] * 2 + ["class:diff.add"] * 2, "--++"
+    ):
+        assert row[0][0] == "class:muted" and row[0][1].strip() == number
+        changed = "".join(text for color, text in row if color == style)
+        assert changed.startswith(sign) and value in changed
+        shown = "".join(text for _, text in row)
+        assert mark in shown and theme.cells(shown) < 40
+    # A wider terminal can display the original code after the very same update.
+    restored = motion._preview_lines(parts, 250, 24, mode)
+    assert [row[-1][1] for row in restored[1:]] == [
+        "-" + before[0], "-" + before[1], "+" + after[0], "+" + after[1]
+    ]
+
+
+def test_short_screen_keeps_the_changed_tail_when_only_the_addition_fits():
+    mode = theme.Mode(rich=True)
+    prefix = "products.current_inventory." * 4
+    parts = replacement_preview([prefix + "count = 9"], [prefix + "count = 10"], mode)
+    header, last = motion._preview_lines(parts, 32, 3, mode)
+    assert "cart.py" in "".join(text for _, text in header)
+    assert "".join(text for _, text in last).endswith("count = 10")
+    assert last[0][1].strip() == "128"
+
+
 @pytest.mark.parametrize("width", [18, 30, 40, 72, 100])
 @pytest.mark.parametrize("kind", ["draft", "current"])
 def test_no_color_still_shows_the_filename(monkeypatch, width, kind):

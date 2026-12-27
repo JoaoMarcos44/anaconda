@@ -117,11 +117,12 @@ def welcome_actions(provider: str, width: int):
 
 def _model_rows(picker: Picker, index: int, room: int, width: int) -> tuple[list[str], list[str]]:
     """Align reported capacities, keeping the focused model's full levels below the list."""
-    hints = [f"{word('default')} {safe_text(level)}" if level else "" for level in picker.defaults]
+    default = word("default")
+    hints = [f"{default} {safe_text(level)}" if level else "" for level in picker.defaults]
     offset = max(map(get_cwidth, hints)) + 3
     detail = safe_text(picker.hints[index])
     if picker.defaults[index] and get_cwidth(hints[index]) <= room:
-        detail = detail.replace(f" ({word('default')})", "")
+        detail = detail.replace(f" ({default})", "")
     if detail != tr("No levels reported"):
         detail = tr("Levels") + "  " + detail
     description = theme.wrap(detail, width)
@@ -156,9 +157,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         fragments.append(("", "\n"))
 
     values = picker.values
-    answer = text.partition(" ")[0]
-    matches = picker.matches(answer)
-    choice = matches[0] if matches else picker.pending_model
+    matches, levels = picker.preview(text)
+    choice = next(iter(matches), None if text else picker.pending_model)
     focus = choice or (picker.current if picker.current in values else values[0])
     index = values.index(focus)
     step = {"effort-model": "1/2  ", "effort": "2/2  "}.get(picker.kind, "")
@@ -167,22 +167,40 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     if picker.effort:
         detail += dot + safe_text(picker.effort)
     labels = [("/" if picker.kind == "skill" else "") + safe_text(value) for value in values]
-    hints = [safe_text(tr(hint)) for hint in picker.hints]
+    hints = [safe_text(hint) for hint in picker.hints]
     column = max(map(get_cwidth, labels))
     # Prefer the full row. A single long list of levels shouldn't hide the other models' defaults.
     digits = len(str(len(values)))
     room = width - column - digits - 6
     compact = max(map(get_cwidth, hints)) > room or any(size for size, _ in picker.windows)
     available = max(1, rows - 5)
+    model_line = ""
+    if picker.kind == "effort" and get_cwidth(step + title + dot + detail) > width:
+        title = tr("Effort")
+        if available >= 3 and get_cwidth(step + title + dot + detail) > width:
+            # Keep the pending model in view until the level is confirmed.
+            model_line = cut_right(detail, width, left=True, ellipsis=ellipsis)
+            detail = ""
+            available -= 1
     # Attach a wrapped explanation to its own row, even before the user starts typing.
     indent = " " * (digits + 4 if width >= 32 else 2 if width >= 20 else 0)
     detail_width = width - len(indent)
     description = []
     if compact and picker.defaults:
         hints, description = _model_rows(picker, index, room, detail_width)
+        if text and not matches:
+            description = []
     elif compact:
-        description = theme.wrap(hints[index], detail_width)
+        if not text or matches:
+            description = theme.wrap(hints[index], detail_width)
         hints = [""] * len(values)
+    if levels:
+        from .model_ui import EFFORT_HINTS
+
+        if len(levels) == 1:
+            description = theme.wrap(f"{levels[0]}  {tr(EFFORT_HINTS[levels[0]])}", detail_width)
+        else:
+            description = theme.wrap(tr("Levels") + "  " + ", ".join(levels), detail_width)
     guide = theme.wrap(tr(picker.guide), width) if available >= 8 else []
     if len(guide) > 2:
         guide = []
@@ -192,20 +210,38 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         "model": "Use /effort to choose a model and reasoning level together.",
         "effort": "Changing models starts a new chat." if picker.current is None else "Changing effort keeps this chat.",
     }[picker.kind])
-    if get_cwidth(footer) > width:
+    if text and (not matches or levels == ()):
+        footer = ""
+    elif levels:
+        footer = tr("Changing effort keeps this chat." if focus == picker.current else
+                    "Changing models starts a new chat.")
+    elif get_cwidth(footer) > width:
         if picker.kind == "effort-model":
             example = picker.defaults[index] or "auto"
             footer = shown_usage(f"/effort {index + 1} {example}")
         else:
             footer = {"skill": "/skill off  |  " + shown_usage("/help skills"),
                       "model": shown_usage("/effort"), "effort": shown_usage("/help effort")}[picker.kind]
-    show_footer = available >= 8 and get_cwidth(footer) <= width
-    description = description[:max(0, available - 2 - len(guide) - int(show_footer))]
+    show_footer = bool(footer) and available >= 8 and get_cwidth(footer) <= width
+    limit = max(0, available - 2 - len(guide) - int(show_footer))
+    if len(description) > limit and picker.kind in {"effort", "skill"}:
+        # Reclaim the indent for short windows before cutting off an explanation.
+        indent = ""
+        description = theme.wrap(safe_text(picker.hints[index]), width)
+        if len(description) > limit and picker.kind == "effort" and focus == "auto":
+            from .model_ui import EFFORT_HINTS
+
+            description = theme.wrap(tr(EFFORT_HINTS["auto"]), width)
+    if len(description) > limit:
+        description = description[:limit]
+        if description:
+            description[-1] = _fit(description[-1] + ellipsis, width - len(indent), ellipsis=ellipsis)
     count = max(1, available - 1 - len(guide) - len(description) - int(show_footer))
     start = max(0, min(index - count // 2, len(values) - count))
     end = min(len(values), start + count)
-    page = f"  {start + 1}-{end}/{len(values)}" if count < len(values) else ""
-    if get_cwidth(step + title + page + dot + detail) > width:
+    visible = str(end) if count == 1 else f"{start + 1}-{end}"
+    page = f"  {visible}/{len(values)}" if count < len(values) else ""
+    if detail and get_cwidth(step + title + page + dot + detail) > width:
         if picker.effort:
             detail = tr("Effort") + " " + safe_text(picker.effort)
             if get_cwidth(step + title + dot + detail) > width:
@@ -222,6 +258,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         gap = width - get_cwidth(step + title + page + suffix + context)
         line(("class:brand", step + title), ("class:muted", page), ("class:accent", suffix),
              ("class:muted", " " * gap + context if context and gap >= 3 else ""))
+    if model_line:
+        line(("class:accent", model_line))
     for part in guide:
         line(("class:muted", part))
     for i in range(start, end):

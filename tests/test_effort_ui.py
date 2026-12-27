@@ -60,6 +60,49 @@ def test_effort_is_checked_atomically_against_current_model_and_list(listing):
     assert state.effort is None
 
 
+@pytest.mark.parametrize("default", ["medium", None])
+def test_auto_defers_to_codex_and_distinguishes_the_listed_default(listing, default, tmp_path, capsys):
+    state = terminal.Session(model=ASTRA, effort="low", data_dir=tmp_path / "profile")
+    listing.return_value["models"][0]["default_reasoning_effort"] = default
+    state.execute("/effort 1")
+    menu = capsys.readouterr().out
+    row = next(line for line in menu.splitlines() if "1. auto" in line)
+    assert "Codex settings" in row
+    assert ("listed default medium" in row) == bool(default)
+    state.execute("auto")
+    assert state.effort is None and "Codex settings" in capsys.readouterr().out
+    listing.assert_called_once_with()
+
+
+def test_direct_level_explains_when_support_will_be_checked_without_a_lookup(listing, capsys):
+    state = terminal.Session(model=OTHER)
+    state.execute("/effort high")
+    text = capsys.readouterr().out
+    assert "before sending" in text and "/effort" in text
+    listing.assert_not_called()
+    state.execute("/effort 2 high")
+    assert "before sending" not in capsys.readouterr().out
+    listing.assert_called_once_with()
+
+
+def test_unlisted_model_can_be_selected_but_not_paired_with_an_unavailable_level(listing, tmp_path):
+    state = terminal.Session(model=OTHER, effort="low", data_dir=tmp_path / "profile")
+    state.inline_choices = True
+    state.chat.history.append(("question", "answer"))
+    state.execute("/models")
+    with pytest.raises(ValueError, match="listed model"):
+        state.execute("/model custom-model high")
+    assert (state.model, state.effort) == (OTHER, "low")
+    assert state.chat.history and not state.data_dir.exists()
+    state.execute("/model custom-model")
+    assert state.model == "custom-model" and state.effort is None
+    with pytest.raises(ValueError, match="listed model"):
+        state.execute("/effort high")
+    assert state.effort is None
+    state.execute("/effort auto")
+    listing.assert_called_once_with()
+
+
 def test_login_and_restore_forget_explicit_effort(listing, monkeypatch, tmp_path):
     from anaconda_harness import terminal_dispatch
 

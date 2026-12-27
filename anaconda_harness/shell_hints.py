@@ -16,8 +16,8 @@ _ACTIVE: ContextVar[bool] = ContextVar("anaconda_hints_for_the_shell", default=F
 # Exclude paths, web addresses and closing tags such as [/private].
 _COMMAND = re.compile(r"(?<![\w./\\:~<>\[-])/(?P<name>[a-z][a-z-]{1,30})(?![\w/\\-]|\.\w)(?=(?P<next> [^\s.,;)]+)?)")
 # They change the session, and the next command of the shell starts another one.
-_OPTIONS = {"/escopo": "--scope", "/repo": "--repo", "/orcamento": "--budget-bytes", "/modelo": "--model", "/provedor": "--provider", "/esforco": "--effort",
-            "/fatiar": "--slice"}
+_OPTIONS = {"/escopo": "--scope", "/repo": "--repo", "/orcamento": "--budget-bytes", "/modelo": "--model",
+            "/provedor": "--provider", "/fatiar": "--slice"}
 _BUDGET_VERBS = frozenset({"prever", "preview", "tokens"})
 _ONLY_IN_THE_CONSOLE = frozenset({"/mais", "/contexto", "/config", "/copiar", "/limpar", "/compact", "/context-window", "/sair", "/cache", "/caso", "/daybreak"})
 

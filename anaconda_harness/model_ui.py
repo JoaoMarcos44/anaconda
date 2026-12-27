@@ -8,19 +8,20 @@ from .theme import Commands, Field, Line, Note, Title, emit
 
 
 EFFORT_HINTS = {
-    "auto": "Use the model's default for everyday work.",
+    "auto": "Follow Codex settings.",
     "none": "Skip extra reasoning for direct answers.",
     "minimal": "Make a quick edit or reformat a snippet.",
     "low": "Handle a small, well-defined change.",
-    "medium": "Balance speed and care for routine coding.",
+    "medium": "Balance speed and depth for coding.",
     "high": "Trace a bug or plan a multi-file change.",
-    "xhigh": "Check interactions and difficult edge cases.",
+    "xhigh": "Check interactions and edge cases.",
     "max": "Work through complex design tradeoffs.",
-    "ultra": "Spend more time on hard, multi-step tasks.",
-    "persistent": "Work for up to 24 hours. Ctrl+C cancels.",
+    "ultra": "Spend more time on multi-step tasks.",
+    "persistent": "Work up to 24 hours. Ctrl+C cancels.",
 }
 _EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and tokens."
 _NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
+_UNLISTED = "Choose a listed model with /effort, or use /model ID for a custom model."
 
 
 def effort_guide(*, one_shot=False):
@@ -59,6 +60,11 @@ def _levels(session, model):
                      for level in session.model_efforts[model]) or tr("No levels reported")
 
 
+def _level_choices(session, model):
+    """The catalog already filtered unsupported levels and kept the client's order."""
+    return ("auto", *session.model_efforts[model])
+
+
 def _window(session, model):
     """Keep a maximum distinct from the model's reported context window."""
     window, maximum = session.model_windows.get(model, (None, None))
@@ -87,7 +93,7 @@ def show_models(session, *, with_effort=False):
                                 _EFFORT_GUIDE if with_effort else "Choose a model for this chat.",
                                 models, levels, session.model, model=returning, effort=session.effort or "auto",
                                 defaults=tuple(session.model_defaults.get(model) for model in models),
-                                windows=windows)
+                                windows=windows, model_levels=tuple(_level_choices(session, model) for model in models))
         if session.inline_choices:
             return
     if with_effort:
@@ -127,15 +133,13 @@ def show_models(session, *, with_effort=False):
 
 
 def _choose_effort(session, model):
-    from .codex_models import selectable_efforts
-
     if model not in session.model_ids:
-        raise ValueError("Choose a listed model with /effort, or use /model ID for a custom model.")
-    levels = ("auto", *selectable_efforts(model, session.model_efforts[model]))
+        raise ValueError(_UNLISTED)
+    levels = _level_choices(session, model)
     current = (session.effort or "auto") if model == session.model else None
     hints = tuple(tr(EFFORT_HINTS[level]) for level in levels)
     if (default := session.model_defaults.get(model)) in levels:
-        hints = (f"{tr('Use the model default')} ({default}).", *hints[1:])
+        hints = (tr(f"Follow Codex settings (listed default {default})."), *hints[1:])
     if not session.one_shot:
         session.picker = Picker("effort", "Choose effort", _EFFORT_GUIDE, levels, hints, current, model)
         if session.inline_choices:
@@ -159,6 +163,8 @@ def resolve_model(session, value):
         return value
     model = model_by_number(session.model_ids, value)
     if model is None:
+        if session.one_shot and not session.model_ids:
+            raise ValueError("Run anaconda --console models to choose a number or use --model ID.")
         raise ValueError("That number is outside this session's list. Try a listed number or refresh with /models.")
     return model
 
@@ -182,6 +188,8 @@ def configure_model(session, command, arg):
         return
     words = arg.split()
     if len(words) > 2:
+        if session.one_shot and not effort_menu:
+            raise ValueError("Use anaconda --console --model ID [--effort LEVEL].")
         raise ValueError("Use /effort ID [LEVEL] or /effort N [LEVEL]." if effort_menu else
                          "Use /model ID [LEVEL] or /model N [LEVEL].")
     paired = len(words) == 2
@@ -199,7 +207,7 @@ def configure_model(session, command, arg):
                 raise ValueError(_NO_MODELS)
         model = resolve_model(session, words[0])
         if effort_menu and session.model_ids and model not in session.model_ids:
-            raise ValueError("Choose a listed model with /effort, or use /model ID for a custom model.")
+            raise ValueError(_UNLISTED)
         validate_settings(session.provider, model, session.blue, session.skill)
         if effort_menu and not paired:
             _choose_effort(session, model)
@@ -213,8 +221,10 @@ def configure_model(session, command, arg):
         effort = None
     if effort is not None:
         from .codex_models import validate_effort
+        if (paired or level_only) and session.model_ids and model not in session.model_ids:
+            raise ValueError(_UNLISTED)
         if model in session.model_efforts and effort not in session.model_efforts[model]:
-            levels = ", ".join(("auto", *session.model_efforts[model]))
+            levels = ", ".join(_level_choices(session, model))
             raise ValueError(f"Choose a supported level for {_safe(model)}. Available levels: {levels}.")
         validate_effort(session.provider, model, effort)
     session.model, session.effort = model, effort
@@ -225,6 +235,8 @@ def configure_model(session, command, arg):
         emit(*effort_blocks(effort))
         if effort != "persistent":
             emit(Line(EFFORT_HINTS[effort or "auto"], "muted"))
+        if effort and model not in session.model_efforts:
+            emit(Line("Codex will check support before sending. Use /effort to see listed levels.", "muted"))
     if effort_menu and session.one_shot:
         selected = f" --model {_safe(model)}" if paired else ""
         option = f"--effort {effort}" if effort else "effort auto"

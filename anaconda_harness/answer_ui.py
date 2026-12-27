@@ -176,7 +176,12 @@ def _without_indent(line: str, columns: int) -> str:
     while used < columns and line[start:start + 1] in {" ", "\t"}:
         used += 1 if line[start] == " " else 4 - used % 4
         start += 1
-    return line[start:]
+    # A tab can straddle the list margin. Keep its remaining code columns.
+    return " " * max(0, used - columns) + line[start:]
+
+
+def _fence(line: str) -> re.Match[str] | None:
+    return _FENCE.fullmatch(readable(line))
 
 
 def codes(answer: str) -> list[str]:
@@ -184,7 +189,7 @@ def codes(answer: str) -> list[str]:
     found: list[list[str]] = []
     fence, indent = "", 0
     for line in answer.replace("\r\n", "\n").split("\n"):
-        mark = _FENCE.fullmatch(readable(line))
+        mark = _fence(line)
         if not fence:
             if mark:
                 fence, indent = mark[2], len(mark[1])
@@ -198,7 +203,8 @@ def codes(answer: str) -> list[str]:
 
 def answer_blocks(answer: str, m: Mode, *, copy_command: str = "") -> list[Block]:
     """Blocks for ``theme.emit``. The caller adds the header and the footer. ``copy_command`` goes above each code block with its number."""
-    lines = readable(answer).split("\n")
+    raw = answer.replace("\r\n", "\n").split("\n")
+    lines = [readable(line) for line in raw] if "\t" in answer else raw
     blocks: list[Block] = []
     fence, indent, diff, index, codes = "", 0, False, 0, 0
     while index < len(lines):
@@ -211,13 +217,15 @@ def answer_blocks(answer: str, m: Mode, *, copy_command: str = "") -> list[Block
                     blocks.append(Line("  " + mark[2], "muted", hard=True))
                 fence = ""
                 continue
-            code = line[min(indent, len(line) - len(line.lstrip(" "))):]
+            code = readable(_without_indent(raw[index - 1], indent))
             blocks.append(Line("    " + code, _DIFF.get(code[:1], "") if diff else "", hard=True))
             continue
         if mark:
             fence, indent, name = mark[2], len(mark[1]), mark[3].strip()
             diff, codes = name.casefold() in {"diff", "patch"}, codes + 1
             if not m.color:
+                if copy_command:
+                    blocks.append(Line(f"  {copy_command} {codes}", "muted", hard=True))
                 blocks.append(Line("  " + fence + name, "muted", hard=True))
             elif copy_command:
                 blocks.append(Spans((("", "  "), ("muted", f"{name}  " if name else ""), ("muted", f"{copy_command} {codes}")), hang=2, data=True))

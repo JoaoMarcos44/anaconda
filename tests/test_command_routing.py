@@ -25,7 +25,9 @@ def test_local_commands_share_routing_and_never_submit(monkeypatch, capsys):
         assert cli.main(args) == 0
         assert capsys.readouterr().out.strip() == "Programa solicitado: padrão"
     assert cli.main(["help", "ler"]) == 0
-    assert "/ler CAMINHO" in capsys.readouterr().out
+    help_text = capsys.readouterr().out
+    assert "/read PATH[:LINE]" in help_text
+    assert "Also accepted as /ler" in help_text.splitlines()
     for args in (["/ajuad"], ["/ler"], ["codex", "login", "--", "anything"], ["/ajuda", "--format=json"]):
         assert cli.main(args) != 0
         out = capsys.readouterr()

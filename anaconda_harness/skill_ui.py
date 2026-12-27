@@ -177,7 +177,8 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             raise ValueError("Unknown help topic. Use /help for commands or /skill for review focuses.")
         emit(_usage(key))
         if original in COMMANDS and original != key:
-            emit(Line(f"Also accepted as {original} {shown_param(original)}".rstrip(), "muted"))
+            alias = original if language() == "en" else f"{original} {shown_param(original)}".rstrip()
+            emit(Line(f"Also accepted as {alias}", "muted"))
         if key == "/compact":
             emit(_entry("/compact preview keep 2", "Check the savings without changing the chat."),
                  _entry("/compact keep 2", "Keep two recent turns in full. Older excerpts can omit details."),
