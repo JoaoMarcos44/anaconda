@@ -66,6 +66,7 @@ def test_resize_keeps_the_effort_whole_and_uses_the_terminals_separator(monkeypa
             if charset == "ascii":
                 assert header.isascii()
             assert not any(header.endswith(" " + effort[:end] + ellipsis) for end in range(1, len(effort)))
+            assert "." + ellipsis not in header and "-" + ellipsis not in header
             if width >= 19 + len(effort):  # Frame, repository and room for a five-cell model prefix.
                 assert effort in header.split(), (width, header)
             if width >= 27 + len(effort):
