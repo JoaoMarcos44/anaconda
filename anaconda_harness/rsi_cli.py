@@ -42,6 +42,12 @@ def _limit(value: str) -> int:
     return int(value)
 
 
+def _sequence(value: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,20}", value):
+        raise argparse.ArgumentTypeError(tr("Enter a nonnegative sequence number."))
+    return int(value)
+
+
 def parse_args(argv, *, max_output, usd_per_mtok):
     parser = PlainParser(prog="anaconda rsi", description=tr("Preview and review changes to ANACONDA under a fixed budget."))
     sub = parser.add_subparsers(dest="action", required=True)
@@ -54,14 +60,22 @@ def parse_args(argv, *, max_output, usd_per_mtok):
         if name == "seal":
             command.add_argument("--replace", "--substituir", action="store_true",
                                  help=tr("replace the manifest after reviewing dataset changes"))
+        else:
+            command.add_argument("--changes", "--mudancas", action="store_true",
+                                 help=tr("count added, removed and modified files without showing paths"))
 
     status = sub.add_parser("status", help=tr("verify the local journal and show recent entries"))
     status.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
     status.add_argument("--format", choices=("text", "json"), default="text", help=tr("journal output format"))
-    status.add_argument("--run", "--execucao", type=_run, metavar="SEQ",
-                        help=tr("show one run by its starting sequence number or latest"))
+    view = status.add_mutually_exclusive_group()
+    view.add_argument("--run", "--execucao", type=_run, metavar="SEQ",
+                      help=tr("show one run by its starting sequence number or latest"))
+    view.add_argument("--runs", "--execucoes", action="store_true",
+                      help=tr("list runs with the most recent first"))
+    status.add_argument("--before", "--antes", type=_sequence, metavar="SEQ",
+                        help=tr("with --runs, show runs starting before this entry"))
     status.add_argument("--limit", "--limite", type=_limit, default=10, metavar="N",
-                        help=tr("show 1 to 100 recent entries or cycles (default 10)"))
+                        help=tr("show 1 to 100 recent entries, cycles or runs (default 10)"))
     status.add_argument("--checkpoint", type=_checkpoint, metavar="SEQ:SHA256",
                         help=tr("also check a previously saved journal entry"))
 
@@ -218,6 +232,34 @@ def _usage(tokens: int | None, cost: float | None, *, indent: str = "") -> None:
         say(f"{indent}Recorded usage: {tokens} tokens")
     elif cost is not None:
         say(f"{indent}Recorded usage: USD {_budget_number(cost)}")
+
+
+def show_changes(data: dict, changed: bool) -> None:
+    say("The dataset differs from its manifest." if changed else "Development dataset verified.")
+    print(f"{MANIFEST}: {data['manifest_sha256']}")
+    say(f"Files now {data['files']} · Unchanged {data['unchanged']} · Added {data['added']} "
+        f"· Removed {data['removed']} · Modified {data['modified']}")
+    if changed:
+        say("Review the changes before replacing the manifest.")
+
+
+def show_runs(page: dict) -> None:
+    if not page["runs"]:
+        say("No RSI runs on this page.")
+        return
+    states = {"finished": tr("Run finished"), "aborted": tr("Run aborted"),
+              "incomplete": tr("No recorded end, final usage unknown")}
+    for run in page["runs"]:
+        details = [f"--run {run['start_seq']}", states[run["state"]]]
+        if run["started_at"]:
+            details.append(run["started_at"])
+        if run["commit"]:
+            details.append(run["commit"][:12])
+        print("  " + " · ".join(details))
+        say(f"    Cycles {run['cycles']} · validated {run['validated']} · rejected {run['rejected']}")
+        _usage(run["tokens"], run["cost_usd"], indent="    ")
+    if page["next_before"] is not None:
+        say(f"See earlier runs with --runs --before {page['next_before']}.")
 
 
 def show_run(run: dict) -> None:

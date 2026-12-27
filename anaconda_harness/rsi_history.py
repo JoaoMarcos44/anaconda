@@ -143,18 +143,25 @@ class RunSummary:
                 "evaluator_sha256": _hex(data.get("avaliador_sha256"), (64,)),
                 "baseline": _fields(data.get("metricas"), _METRIC_FIELDS),
             })
+            reference = _hex(data.get("referencias_sha256"), (64,))
+            if reference is None:
+                self._summary.pop("reference_sha256", None)
+            else:
+                self._summary["reference_sha256"] = reference
         elif kind == "ciclo" and seq is not None:
             state = data.get("estado")
             state = state if type(state) is str and state in ("VALIDADO", "REJEITADO") else None
-            base = _fields(data.get("metricas_base"), _METRIC_FIELDS)
-            candidate = _fields(data.get("metricas_candidato"), _METRIC_FIELDS)
-            delta = metric_delta(base, candidate) if base is not None and base == self._summary["baseline"] else None
             self._summary["recorded_cycles"] += 1
             self._summary["cycles"] = self._summary["recorded_cycles"]
             if state == "VALIDADO":
                 self._summary["validated"] += 1
             elif state == "REJEITADO":
                 self._summary["rejected"] += 1
+            if not self._recent.maxlen:
+                return
+            base = _fields(data.get("metricas_base"), _METRIC_FIELDS)
+            candidate = _fields(data.get("metricas_candidato"), _METRIC_FIELDS)
+            delta = metric_delta(base, candidate) if base is not None and base == self._summary["baseline"] else None
             self._recent.append({
                 "seq": seq, "patch_id": _patch_id(data.get("patch_id")), "state": state,
                 "tokens": _number(data.get("tokens"), integer=True),
@@ -181,3 +188,44 @@ class RunSummary:
         if self._summary is None:
             return None
         return deepcopy({**self._summary, "recent": list(self._recent)})
+
+
+class RunIndex:
+    """Keep a bounded page of run summaries while visiting verified entries once."""
+
+    def __init__(self, limit: int, *, before: int | None = None):
+        if type(limit) is not int or limit < 0 or limit > sys.maxsize:
+            raise ValueError("limit must be a non-negative integer")
+        if before is not None and (type(before) is not int or before < 0):
+            raise ValueError("before must be a non-negative sequence number or None")
+        self._before = before
+        self._runs = deque(maxlen=limit)
+        self._active = False
+        self._total_runs = 0
+        self._eligible = 0
+
+    def add(self, entry: dict) -> None:
+        if not isinstance(entry, dict):
+            return
+        if entry.get("tipo") == "inicio":
+            self._active = False
+            seq = _number(entry.get("seq"), integer=True)
+            if seq is None:
+                return
+            self._total_runs += 1
+            if self._before is None or seq < self._before:
+                self._eligible += 1
+                if self._runs.maxlen:
+                    self._runs.append(RunSummary(seq, 0))
+                    self._active = True
+        if self._active:
+            self._runs[-1].add(entry)
+
+    def result(self) -> dict:
+        runs = []
+        for selected in reversed(self._runs):
+            summary = selected.result()
+            summary.pop("recent")
+            runs.append(summary)
+        next_before = runs[-1]["start_seq"] if runs and self._eligible > len(runs) else None
+        return {"runs": runs, "total_runs": self._total_runs, "next_before": next_before}

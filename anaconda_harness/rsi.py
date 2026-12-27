@@ -36,7 +36,7 @@ from .provenance import billing_metrics, measured_usage
 from .review import ProviderError, validate_settings
 from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_estimates, validate_spending
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
-from .rsi_history import RunSummary
+from .rsi_history import RunIndex, RunSummary
 from .rsi_metrics import ARM, InconsistentMetrics, Metrics, check_breakdown
 from .sandbox_git import SandboxError, _git, apply_patch, execute_reviewed as execute, with_worktree
 from .snapshot import repository_root, tree_paths
@@ -753,6 +753,14 @@ def _dataset_command(args) -> int:
     seal = args.action in ("seal", "selar")
     if seal:
         digest = rsi_dataset.prepare_dataset(args.dev_set, replace=args.replace)
+    elif args.changes:
+        data = rsi_dataset.inspect_dataset(args.dev_set)
+        changed = any(data[key] for key in ("added", "removed", "modified"))
+        if args.format == "json":
+            print(json.dumps({"status": "changed" if changed else "verified", **data}))
+        else:
+            rsi_cli.show_changes(data, changed)
+        return int(changed)
     else:
         rsi_dataset.validate_dataset_root(args.dev_set)
         digest = verify_seal(args.dev_set)
@@ -772,7 +780,11 @@ def _status(args) -> int:
     location = _store(args.ledger_dir).path if protected(args.ledger_dir) else path
     shown = safe_text(display_path(str(location)))
     recent = deque(maxlen=args.limit)
-    selected = RunSummary(None if args.run == "latest" else args.run, args.limit) if args.run is not None else None
+    selected = None
+    if args.runs:
+        selected = RunIndex(args.limit, before=args.before)
+    elif args.run is not None:
+        selected = RunSummary(None if args.run == "latest" else args.run, args.limit)
     matched = False
 
     def collect(entry):
@@ -792,13 +804,15 @@ def _status(args) -> int:
         return _status_error(args.format, "unreadable", f"Could not read the RSI journal at {shown}.")
     if args.checkpoint and not matched:
         return _status_error(args.format, "checkpoint_mismatch", "The saved journal entry is missing or has changed.")
-    run = selected.result() if selected is not None else None
-    if selected is not None and run is None:
+    summary = selected.result() if selected is not None else None
+    if selected is not None and summary is None:
         return _status_error(args.format, "not_found", "No RSI run starts at the requested entry.")
     if args.format == "json":
         result = {"status": "verified", "total": total, "last_sha256": last_digest if total else None}
-        if run is not None:
-            result["run"] = run
+        if args.runs:
+            result.update(summary)
+        elif summary is not None:
+            result["run"] = summary
         else:
             result["recent"] = list(recent)
         if matched:
@@ -813,8 +827,10 @@ def _status(args) -> int:
         say(f"Saved checkpoint verified at entry {args.checkpoint[0]}.")
     if total:
         print(f"  --checkpoint {total - 1}:{last_digest}")
-    if run is not None:
-        rsi_cli.show_run(run)
+    if args.runs:
+        rsi_cli.show_runs(summary)
+    elif summary is not None:
+        rsi_cli.show_run(summary)
     for entry in recent:
         print(f"  {entry['seq']:>4} {safe_text(entry['tipo']):<9} "
               f"{safe_text(entry['patch_id'])} {safe_text(entry['detalhe'])}")
@@ -949,6 +965,8 @@ def main_cli(argv: Sequence[str]) -> int:
         if args.action in ("seal", "selar", "verify", "verificar"):
             return _dataset_command(args)
         if args.action == "status":
+            if args.before is not None and not args.runs:
+                return rsi_cli.invalid_options(args, "--before requires --runs.")
             from .profile_cli import unlocked
             with unlocked(args.ledger_dir):
                 return _status(args)

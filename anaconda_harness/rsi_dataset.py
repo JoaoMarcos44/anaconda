@@ -5,6 +5,7 @@ import errno
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 
@@ -167,24 +168,59 @@ def prepare_dataset(folder: Path, *, replace: bool = False) -> str:
     return verify_seal(folder)
 
 
-def verify_seal(folder: Path) -> str:
-    """Verify every file and return the digest of the exact manifest that was checked."""
+def _parse_manifest(data: bytes) -> dict[str, str]:
+    if not data.strip():
+        raise IntegrityViolation("O conjunto de desenvolvimento está vazio.")
+    # Split bytes so Unicode separators in file names remain ordinary characters.
+    expected = {}
+    for line in data.splitlines():
+        digest, separator, name = line.decode("utf-8").partition("  ")
+        if (not separator or not re.fullmatch(r"[0-9a-f]{64}", digest) or name == MANIFEST
+                or "\x00" in name or any(part in {"", ".", ".."} for part in name.split("/"))):
+            raise IntegrityViolation("Manifesto do conjunto inválido.")
+        if name in expected:
+            raise IntegrityViolation("Caminhos duplicados não são permitidos.")
+        expected[name] = digest
+    return expected
+
+
+def _read_seal(folder: Path) -> tuple[str, dict[str, str], dict[str, str]]:
+    """Read the manifest and the files, checking for a concurrent publication."""
     folder = Path(folder)
+    validate_dataset_root(folder)
     manifest = folder / MANIFEST
     try:
-        if _manifest_state(manifest) is None:
+        original = _manifest_state(manifest)
+        if original is None:
             raise IntegrityViolation("Conjunto sem MANIFESTO.sha256: selo ausente.")
         data = manifest.read_bytes()
-        if not data.strip():
-            raise IntegrityViolation("O conjunto de desenvolvimento está vazio.")
-        expected = {}
-        for line in data.splitlines():
-            digest, _, name = line.decode("utf-8").partition("  ")
-            if name in expected:
-                raise IntegrityViolation("Caminhos duplicados não são permitidos.")
-            expected[name] = digest
-        if expected != dataset_files(folder) or _manifest_state(manifest) is None or manifest.read_bytes() != data:
-            raise IntegrityViolation(_BROKEN)
+        expected = _parse_manifest(data)
+        current = dataset_files(folder)
+        validate_dataset_root(folder)
+        if (_manifest_state(manifest) != original or manifest.read_bytes() != data
+                or _manifest_state(manifest) != original):
+            raise IntegrityViolation("O manifesto mudou durante a conferência do conjunto.")
+        validate_dataset_root(folder)
     except (OSError, UnicodeError):
         raise IntegrityViolation("Não foi possível conferir o selo do conjunto.") from None
-    return sha256(data).hexdigest()
+    return sha256(data).hexdigest(), expected, current
+
+
+def inspect_dataset(folder: Path) -> dict[str, str | int]:
+    """Describe changes since the manifest without returning paths or changing files."""
+    digest, expected, current = _read_seal(folder)
+    common = sum(name in current for name in expected)
+    unchanged = sum(current.get(name) == value for name, value in expected.items())
+    return {
+        "manifest_sha256": digest, "files": len(current),
+        "unchanged": unchanged, "added": len(current) - common,
+        "removed": len(expected) - common, "modified": common - unchanged,
+    }
+
+
+def verify_seal(folder: Path) -> str:
+    """Verify every file and return the digest of the exact manifest that was checked."""
+    digest, expected, current = _read_seal(folder)
+    if expected != current:
+        raise IntegrityViolation(_BROKEN)
+    return digest

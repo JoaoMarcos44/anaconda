@@ -46,12 +46,15 @@ Prepare os arquivos em uma pasta separada. Na raiz do repositório, substitua `.
 ```shell
 anaconda rsi selar --dev-set ../dev --repo .
 anaconda rsi verificar --dev-set ../dev --repo . --format json
+anaconda rsi verificar --dev-set ../dev --mudancas
 anaconda rsi ciclo --previa --repo . --scope anaconda_harness --dev-set ../dev --format json
 ```
 
 `selar` (`seal`) cria `MANIFESTO.sha256` e confere o resultado. Por padrão, o comando preserva um manifesto válido existente. Se você alterar os arquivos de propósito, revise as mudanças antes de executar `anaconda rsi selar --dev-set ../dev --repo . --substituir` (`--replace`). Guarde o novo hash e refaça a prévia. `verificar` (`verify`) apenas confere o conjunto. Ambos funcionam sem perfil ou provedor e aceitam `--repo` para rejeitar pastas que se sobrepõem ao repositório.
 
 Com `--format json`, os dois comandos retornam `manifest_sha256` e o estado `sealed` ou `verified`. Um conjunto inválido resulta em código 1. O diário registra esse SHA-256 no campo `manifesto_sha256` da entrada `base`. Compare resultados apenas quando o conjunto for o mesmo.
+
+Antes de substituir o manifesto, use `verificar --mudancas` (`verify --changes`). A consulta conta os arquivos atuais, inalterados, adicionados, removidos e modificados. Não grava o selo nem exibe caminhos. Uma renomeação conta como remoção e adição. Se houver mudanças, o retorno é 1 e o JSON traz `status` igual a `changed`. O campo `manifest_sha256` ainda identifica o manifesto anterior. Se o manifesto estiver ilegível ou malformado, o resultado é `invalid`, sem contagens.
 
 Use arquivos e pastas regulares no conjunto, inclusive na raiz. A CLI recusa pastas vazias, links simbólicos e junções. O manifesto deve ser um arquivo independente, sem outros vínculos físicos. A API Python `seal_dataset` (também `selar_conjunto`) continua aceitando a inicialização de uma pasta vazia. Esvaziar um conjunto que já continha arquivos e tentar selá-lo novamente produz um erro e preserva o manifesto existente.
 
@@ -106,9 +109,12 @@ Qualquer outra resposta, ou a entrada fechada, cancela com código 1 e nada é e
 ```shell
 anaconda rsi status --ledger-dir .anaconda
 anaconda rsi status --ledger-dir .anaconda --format json
+anaconda rsi status --execucoes --limite 5 --ledger-dir .anaconda
 anaconda rsi status --execucao ultima --ledger-dir .anaconda
 anaconda rsi status --run 0 --limit 25 --ledger-dir .anaconda --format json
 ```
+
+Use `--execucoes` ou `--runs` para encontrar uma execução. A lista começa pela mais recente e mostra o número para consultar os detalhes com `--run`. Com `--format json`, a lista fica em `runs`, o total do diário em `total_runs` e o início da execução mais antiga da página em `next_before` quando há mais resultados. Para continuar, passe esse número em `--runs --before SEQ` ou `--execucoes --antes SEQ`. Essa consulta considera apenas execuções iniciadas antes de SEQ. Mesmo se chegarem registros novos, a navegação mantém a ordem e evita repetições. Pare quando `next_before` for nulo.
 
 Use `--run latest` ou `--execucao ultima` para consultar a execução mais recente. Para uma execução específica, informe o número da entrada `inicio`, contado a partir de zero. O número continua válido quando novas execuções entram no diário. O comando retorna código 1 e `not_found` em JSON se a entrada solicitada não iniciar uma execução.
 
@@ -116,7 +122,7 @@ O objeto `run` reúne a base, o orçamento, as métricas dos candidatos, os IDs 
 
 O campo `recorded_cycles` conta as entradas de ciclo disponíveis no diário. Se uma gravação falhar, o registro de encerramento pode informar mais ciclos em `cycles` do que o diário conseguiu armazenar. As contagens de validações e rejeições consideram apenas os registros disponíveis. O consumo por ciclo aparece quando foi registrado, mesmo se o total final for desconhecido.
 
-Use `--limit N` ou `--limite N` para exibir de 1 a 100 registros recentes. Com `--run`, o limite vale para os ciclos listados. O padrão é 10 e os totais consideram a execução inteira. Os estados são os da avaliação original. Use `/patches ID` no mesmo perfil para conferir o estado atual antes de revisar a proposta.
+Use `--limit N` ou `--limite N` para exibir de 1 a 100 registros recentes. Com `--run`, o limite vale para os ciclos listados. Com `--runs`, vale para as execuções na página. O padrão é 10 e os totais consideram a execução inteira. Os estados são os da avaliação original. Use `/patches ID` no mesmo perfil para conferir o estado atual antes de revisar a proposta.
 
 O relatório compara cada candidato medido com a base da própria execução. Em texto, as variações de recall e precisão aparecem em pontos percentuais. No JSON, `delta` contém as diferenças nas unidades originais, calculadas como candidato menos base. Por exemplo, uma precisão que passa de 0,75 para 0,80 aparece como +5 p.p. em texto e `0.05` em JSON. Se faltarem métricas, a base registrada no ciclo divergir ou o número de casos mudar, `delta` fica nulo. A comparação não altera a decisão registrada sobre o patch.
 
