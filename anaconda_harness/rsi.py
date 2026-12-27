@@ -747,10 +747,31 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
     return _ImplementationGenerator(prepare, send, max_output, usd_per_mtok, provider)
 
 
+def _check_cases(args, *, show: bool = False) -> int:
+    from .rsi_cases import CaseError, check_cases
+    try:
+        result = check_cases(args.dev_set)
+    except CaseError as exc:
+        return rsi_cli.show_case_error(exc, args.format)
+    if show:
+        rsi_cli.show_cases(result, args.format)
+    return 0
+
+
 def _dataset_command(args) -> int:
     if args.repo is not None:
         _check_separation(repository_root(args.repo), args.dev_set)
-    seal = args.action in ("seal", "selar")
+    if args.action == "init":
+        from .rsi_example import create_example
+        create_example(args.dev_set)
+        if args.format == "json":
+            print(json.dumps({"status": "created", "sealed": False}))
+        else:
+            say("Example created. Edit the files, then run check-cases before sealing the dataset.")
+        return 0
+    if args.action == "check-cases":
+        return _check_cases(args, show=True)
+    seal = args.action == "seal"
     if seal:
         digest = rsi_dataset.prepare_dataset(args.dev_set, replace=args.replace)
     elif args.changes:
@@ -895,10 +916,17 @@ def _cycle(args) -> int:
         return rsi_cli.invalid_options(args, "Use --format json only with --preview.")
     if args.manifest_sha256 and args.dev_set is None:
         return rsi_cli.invalid_options(args, "--manifest-sha256 requires --dev-set.")
+    if args.check_cases and args.dev_set is None:
+        return rsi_cli.invalid_options(args, "--check-cases requires --dev-set.")
     if args.repo is None or not args.scope or (not args.preview and (not args.authorized or args.dev_set is None)):
         if args.preview:
             return rsi_cli.invalid_options(args, "anaconda rsi cycle --preview requires --repo and --scope. Nothing was sent.")
         return rsi_cli.invalid_options(args, "anaconda rsi cycle requires --repo, --dev-set, --scope and --authorized. Nothing was sent.")
+    if args.check_cases:
+        # Bind the preflight to the exact set that will be read after unlocking the profile.
+        args.manifest_sha256 = _verify_dev_set(repository_root(args.repo), args.dev_set, args.manifest_sha256)
+        if _check_cases(args):
+            return 1
     from .profile_cli import unlocked
     with unlocked(args.ledger_dir):
         return _run_cycle(args)
@@ -976,7 +1004,7 @@ def implementation_default(provider: str) -> str:
 def main_cli(argv: Sequence[str]) -> int:
     args = rsi_cli.parse_args(argv, max_output=MAX_OUTPUT_TOKENS, usd_per_mtok=USD_PER_MILLION_TOKENS)
     try:
-        if args.action in ("seal", "selar", "verify", "verificar"):
+        if args.action in ("init", "check-cases", "seal", "verify"):
             return _dataset_command(args)
         if args.action == "status":
             if args.before is not None and not args.runs:

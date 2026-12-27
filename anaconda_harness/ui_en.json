@@ -703,6 +703,7 @@
  "Não foi possível confirmar o registro do patch. Os arquivos foram preservados. Confira git diff e /patches {}.": "Could not confirm the patch record. Files were left in place. Check git diff and /patches {0}.",
  "Não foi possível confirmar um nome único para cada função nova. Confira os nomes e as importações.": "Could not confirm a unique name for each new function. Check the names and imports.",
  "Não foi possível converter o perfil. Confira a pasta e o espaço livre.": "Could not convert the profile. Check the directory and available space.",
+ "Não foi possível criar o exemplo. Escolha uma pasta nova com pai existente.": "Could not create the example. Choose a new directory with an existing parent.",
  "Não foi possível gravar o manifesto do conjunto.": "Could not write the dataset manifest.",
  "Não foi possível identificar a revisão oficial de main.": "Could not identify the official revision of main.",
  "Não foi possível ler o HEAD do repositório.": "Could not read the HEAD of the repository.",

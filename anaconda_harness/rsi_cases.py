@@ -1,0 +1,183 @@
+"""Check local A/B case metadata without returning private case data."""
+from __future__ import annotations
+
+import io
+import json
+import ntpath
+from pathlib import Path, PureWindowsPath
+
+from . import prompt_privacy
+from .contained_files import regular_file
+from .rsi_dataset import IntegrityViolation, validate_dataset_root
+
+
+class CaseError(ValueError):
+    """A fixed diagnostic and, when available, its metadata document and line."""
+
+    def __init__(self, code: str, source: str | None = None, line: int | None = None):
+        super().__init__(code)
+        self.code = code
+        self.source = source
+        self.line = line
+
+
+def _unique(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError
+        value[key] = item
+    return value
+
+
+def _invalid_constant(_value):
+    raise ValueError
+
+
+def _records(folder: Path, source: str):
+    try:
+        with regular_file(folder / source, single_link=True) as binary:
+            with io.TextIOWrapper(binary, encoding="utf-8", newline=None) as stream:
+                for number, line in enumerate(stream, 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        record = json.loads(line, object_pairs_hook=_unique, parse_constant=_invalid_constant)
+                    except (ValueError, RecursionError):
+                        raise CaseError("invalid_record", source, number) from None
+                    if not isinstance(record, dict):
+                        raise CaseError("invalid_record", source, number)
+                    yield number, record
+    except (OSError, UnicodeError):
+        raise CaseError("document_unreadable", source) from None
+
+
+def _portable(value, *, component: bool = False) -> bool:
+    if not isinstance(value, str) or not value or "\\" in value or ":" in value:
+        return False
+    parts = value.split("/")
+    if component and len(parts) != 1:
+        return False
+    for part in parts:
+        if (not part or part in {".", ".."} or part.casefold() == ".git" or part.endswith((" ", "."))
+                or any(char in '<>"|?*' or ord(char) < 32 or ord(char) == 127
+                       or 0xD800 <= ord(char) <= 0xDFFF for char in part)
+                or (ntpath.isreserved(part) if hasattr(ntpath, "isreserved") else PureWindowsPath(part).is_reserved())):
+            return False
+    return True
+
+
+def _case_records(folder: Path):
+    source = "casos.jsonl"
+    cases = {}
+    for line, record in _records(folder, source):
+        ident = record.get("id")
+        if not isinstance(ident, str) or not ident.strip():
+            raise CaseError("invalid_record", source, line)
+        if not _portable(ident, component=True):
+            raise CaseError("invalid_path", source, line)
+        if ident in cases:
+            raise CaseError("duplicate_id", source, line)
+        language, files, target = record.get("language"), record.get("files"), record.get("target")
+        if (not isinstance(language, str) or not language.strip() or not language.isprintable()
+                or prompt_privacy.sensitive(language) or not isinstance(record.get("query"), str)
+                or not isinstance(files, list) or not files or not isinstance(target, dict)
+                or not isinstance(target.get("file"), str) or not isinstance(target.get("symbol"), str)):
+            raise CaseError("invalid_record", source, line)
+        if any(not _portable(name) for name in files) or not _portable(target["file"]):
+            raise CaseError("invalid_path", source, line)
+        if target["file"] not in files:
+            raise CaseError("unlisted_target", source, line)
+        cases[ident] = (line, language, tuple(dict.fromkeys(files)))
+    if not cases:
+        raise CaseError("empty_cases", source)
+    return cases
+
+
+def _oracle_records(folder: Path):
+    source = "gabarito.jsonl"
+    oracles = {}
+    for line, record in _records(folder, source):
+        ident = record.get("id")
+        if not isinstance(ident, str) or not ident.strip():
+            raise CaseError("invalid_record", source, line)
+        if not _portable(ident, component=True):
+            raise CaseError("invalid_path", source, line)
+        if ident in oracles:
+            raise CaseError("duplicate_id", source, line)
+        oracles[ident] = (line, record.get("essenciais"), record.get("relevantes", {}))
+    return oracles
+
+
+def _line_count(path: Path, line: int) -> int:
+    try:
+        with regular_file(path, single_link=True) as binary:
+            with io.TextIOWrapper(binary, encoding="utf-8", newline=None) as stream:
+                total, last = 0, ""
+                while chunk := stream.read(64 * 1024):
+                    total += chunk.count("\n")
+                    last = chunk[-1]
+                return total + int(bool(last) and last != "\n")
+    except (OSError, UnicodeError):
+        raise CaseError("file_unreadable", "casos.jsonl", line) from None
+
+
+def _line_pairs(mapping, counts: dict[str, int], line: int) -> set[tuple[str, int]]:
+    source = "gabarito.jsonl"
+    if not isinstance(mapping, dict):
+        raise CaseError("invalid_record", source, line)
+    pairs = set()
+    for name, values in mapping.items():
+        if not _portable(name):
+            raise CaseError("invalid_path", source, line)
+        if name not in counts:
+            raise CaseError("unlisted_source", source, line)
+        if not isinstance(values, list):
+            raise CaseError("invalid_record", source, line)
+        for value in values:
+            if type(value) is int:
+                number = value
+            elif isinstance(value, str) and value.isdecimal():
+                try:
+                    number = int(value)
+                except ValueError:
+                    raise CaseError("invalid_line", source, line) from None
+            else:
+                raise CaseError("invalid_line", source, line)
+            if number < 1 or number > counts[name]:
+                raise CaseError("invalid_line", source, line)
+            pairs.add((name, number))
+    return pairs
+
+
+def check_cases(folder: Path) -> dict[str, int]:
+    """Check A/B inputs locally, returning counts and no case-specific values."""
+    folder = Path(folder)
+    try:
+        validate_dataset_root(folder)
+    except IntegrityViolation:
+        raise CaseError("invalid_root") from None
+    cases = _case_records(folder)
+    oracles = _oracle_records(folder)
+    languages = set()
+    file_count = essential_count = relevant_count = 0
+    for ident, (case_line, language, files) in cases.items():
+        if ident not in oracles:
+            raise CaseError("missing_oracle", "casos.jsonl", case_line)
+        oracle_line, raw_essentials, raw_relevant = oracles[ident]
+        if raw_essentials is None or raw_essentials == {}:
+            raise CaseError("empty_essentials", "gabarito.jsonl", oracle_line)
+        counts = {name: _line_count(folder / "casos" / ident / name, case_line) for name in files}
+        essential = _line_pairs(raw_essentials, counts, oracle_line)
+        if not essential:
+            raise CaseError("empty_essentials", "gabarito.jsonl", oracle_line)
+        relevant = _line_pairs(raw_relevant, counts, oracle_line)
+        languages.add(language)
+        file_count += len(files)
+        essential_count += len(essential)
+        relevant_count += len(essential | relevant)
+    for ident, (oracle_line, _, _) in oracles.items():
+        if ident not in cases:
+            raise CaseError("orphan_oracle", "gabarito.jsonl", oracle_line)
+    return {"cases": len(cases), "files": file_count, "languages": len(languages),
+            "essential_lines": essential_count, "relevant_lines": relevant_count}

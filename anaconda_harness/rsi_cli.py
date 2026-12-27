@@ -51,16 +51,20 @@ def _sequence(value: str) -> int:
 def parse_args(argv, *, max_output, usd_per_mtok):
     parser = PlainParser(prog="anaconda rsi", description=tr("Preview and review changes to ANACONDA under a fixed budget."))
     sub = parser.add_subparsers(dest="action", required=True)
-    for name, alias, help_text in (("seal", "selar", "seal a local development dataset"),
+    for name, alias, help_text in (("init", "exemplo", "create an editable A/B example in a new directory"),
+                                   ("check-cases", "validar-casos", "validate A/B cases and line numbers offline"),
+                                   ("seal", "selar", "seal a local development dataset"),
                                    ("verify", "verificar", "check a dataset against its manifest")):
         command = sub.add_parser(name, aliases=[alias], help=tr(help_text), allow_abbrev=False)
+        command.set_defaults(action=name)
         command.add_argument("--dev-set", required=True, type=Path, help=tr("development dataset directory"))
-        command.add_argument("--repo", type=Path, help=tr("check that the dataset and repository are separate"))
+        command.add_argument("--repo", required=name == "init", type=Path,
+                             help=tr("check that the dataset and repository are separate"))
         command.add_argument("--format", choices=("text", "json"), default="text")
         if name == "seal":
             command.add_argument("--replace", "--substituir", action="store_true",
                                  help=tr("replace the manifest after reviewing dataset changes"))
-        else:
+        elif name == "verify":
             command.add_argument("--changes", "--mudancas", action="store_true",
                                  help=tr("count added, removed and modified files without showing paths"))
 
@@ -86,6 +90,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
     cycle.add_argument("--dev-set", type=Path)
     cycle.add_argument("--manifest-sha256", type=_sha256, metavar="SHA256",
                        help=tr("require the exact manifest digest shown by the preview"))
+    cycle.add_argument("--check-cases", "--validar-casos", action="store_true",
+                       help=tr("validate A/B cases before opening the profile"))
     cycle.add_argument("--scope")
     cycle.add_argument("--preview", "--previa", dest="preview", action="store_true",
                        help=tr("preview locally without submitting requests or running the project"))
@@ -114,6 +120,45 @@ def invalid_options(args, message: str) -> int:
     else:
         say(message, file=sys.stderr)
     return 2
+
+
+_CASE_ERRORS = {
+    "invalid_root": "Use a dataset directory without links or junctions.",
+    "document_unreadable": "The metadata file is missing or unreadable. Use a regular UTF-8 file.",
+    "invalid_record": "Check the JSON object and required fields on this line.",
+    "duplicate_id": "Each case ID must appear only once in this file.",
+    "empty_cases": "Add at least one case to casos.jsonl.",
+    "missing_oracle": "Add a matching record to gabarito.jsonl.",
+    "orphan_oracle": "This record has no matching case in casos.jsonl.",
+    "invalid_path": "Use a single folder name for the ID and relative paths within each case.",
+    "unlisted_target": "Include the target file in the case file list.",
+    "file_unreadable": "Check that every listed source is a regular UTF-8 file inside the case directory.",
+    "empty_essentials": "Provide at least one essential line for this case.",
+    "unlisted_source": "The answer key refers to a file outside the case file list.",
+    "invalid_line": "Use whole line numbers from 1 through the last line of the source file.",
+}
+
+
+def show_case_error(error, output_format: str) -> int:
+    message = tr(_CASE_ERRORS[error.code])
+    if output_format == "json":
+        print(json.dumps({"status": "invalid", "reason": error.code, "source": error.source,
+                          "line": error.line, "message": message}))
+    else:
+        location = error.source or ""
+        if error.line is not None:
+            location += f":{error.line}"
+        print(f"{location} · {message}" if location else message, file=sys.stderr)
+    return 1
+
+
+def show_cases(data: dict, output_format: str) -> None:
+    if output_format == "json":
+        print(json.dumps({"status": "valid", **data}))
+    else:
+        say(f"A/B cases {data['cases']} · Files {data['files']} · Languages {data['languages']}")
+        say(f"Essential lines {data['essential_lines']} · Relevant lines {data['relevant_lines']}")
+        say("Case format checked. Use verify to check the manifest.")
 
 
 def _budget_number(value: float, places: int = 2) -> str:

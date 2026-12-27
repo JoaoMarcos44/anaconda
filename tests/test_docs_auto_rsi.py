@@ -20,7 +20,8 @@ def test_guide_explains_dataset_and_journal_verification():
     for term in ("anaconda rsi selar", "anaconda rsi verificar", "--substituir", "--manifest-sha256",
                  "--format json", "reservation", "projection", "--run latest", "--execucao ultima",
                  "--limit", "--checkpoint", "last_sha256", "checkpoint_mismatch", "recorded_cycles",
-                 "--runs", "--before", "next_before", "--changes", "--compare", "reference_mismatch"):
+                 "--runs", "--before", "next_before", "--changes", "--compare", "reference_mismatch",
+                 "anaconda rsi exemplo", "anaconda rsi validar-casos", "casos.jsonl", "gabarito.jsonl"):
         assert term in text, term
 
 

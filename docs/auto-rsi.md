@@ -39,6 +39,29 @@ Na execução real, o ANACONDA confere o nível no catálogo do Codex antes de e
 - O conjunto precisa estar selado com um arquivo `MANIFESTO.sha256` na raiz da pasta. Cada arquivo, exceto o próprio manifesto, ocupa uma única linha no formato `<sha256>  <caminho relativo>`, com dois espaços. Um caminho repetido invalida o selo, mesmo que os valores sejam iguais. O formato não representa CR ou LF nos nomes, por isso a selagem recusa esses caminhos antes de gravar o manifesto. Qualquer arquivo novo, removido ou alterado quebra o selo e aborta o ciclo.
 - Um provedor autenticado: `claude-code` (padrão) ou `codex`. O ciclo envia pedidos de patch ao provedor escolhido.
 
+### Criar e validar casos A/B
+
+Na raiz do projeto, escolha uma pasta nova fora do repositório. O diretório pai precisa existir. Para experimentar o formato sem perfil, sem provedor e sem executar o código dos casos, use
+
+```shell
+anaconda rsi exemplo --repo . --dev-set ../dev
+anaconda rsi validar-casos --dev-set ../dev --format json
+```
+
+`exemplo` (`init`) cria um caso Python com dois arquivos. O comando exige `--repo`, recusa um destino já existente, mesmo vazio, e deixa o conjunto sem selo para você editar. Um único exemplo ajuda a entender o formato. Para avaliar uma mudança real, inclua casos representativos e reserve outros para conferir se o resultado se mantém em exemplos novos.
+
+| Arquivo | Conteúdo |
+| --- | --- |
+| `casos.jsonl` | Um objeto JSON por caso, com `id`, `language`, `files`, `query` e `target`. O alvo contém `file` e `symbol`. |
+| `casos/ID/` | Os arquivos UTF-8 listados em `files`, com caminhos relativos a essa pasta. Use a mesma grafia no alvo e no gabarito. |
+| `gabarito.jsonl` | Um objeto para cada `id`, com o mapa `essenciais` de caminhos para números de linha. `relevantes` e `defeito` são opcionais. |
+
+As linhas começam em 1. Uma quebra LF, CRLF ou CR separa duas linhas físicas. Se uma linha essencial também aparece em `relevantes`, ela entra uma única vez na contagem de relevantes. Cada caso precisa de pelo menos uma linha essencial.
+
+`validar-casos` (`check-cases`) confere o formato de um rascunho ou de um conjunto selado. Em caso de sucesso, o JSON traz `status` igual a `valid` e as contagens de casos, arquivos, linguagens e linhas. Se houver um erro, o comando retorna código 1 e identifica o primeiro problema em `reason`. Quando disponíveis, `source` e `line` apontam para um registro de metadados. Por exemplo, `invalid_line` em `gabarito.jsonl`, linha 3, pede que você confira as coordenadas do terceiro registro físico do gabarito. A saída omite nomes de arquivos de código, perguntas e respostas.
+
+Use `verificar` para conferir se os arquivos ainda correspondem ao selo. Um conjunto pode ter todos os hashes corretos e faltar um gabarito. No ciclo padrão A/B, acrescente `--validar-casos` (`--check-cases`) à prévia e à execução para conferir o formato antes de abrir o perfil. A opção exige `--dev-set` e fixa o manifesto conferido até a preparação do pedido. Outros avaliadores podem usar um formato próprio, por isso a validação A/B é opcional no ciclo.
+
 ### Selar e verificar o conjunto
 
 Prepare os arquivos em uma pasta separada. Na raiz do repositório, substitua `../dev` pela pasta do conjunto e execute os comandos no terminal.
@@ -47,7 +70,7 @@ Prepare os arquivos em uma pasta separada. Na raiz do repositório, substitua `.
 anaconda rsi selar --dev-set ../dev --repo .
 anaconda rsi verificar --dev-set ../dev --repo . --format json
 anaconda rsi verificar --dev-set ../dev --mudancas
-anaconda rsi ciclo --previa --repo . --scope anaconda_harness --dev-set ../dev --format json
+anaconda rsi ciclo --previa --repo . --scope anaconda_harness --dev-set ../dev --validar-casos --format json
 ```
 
 `selar` (`seal`) cria `MANIFESTO.sha256` e confere o resultado. Por padrão, o comando preserva um manifesto válido existente. Se você alterar os arquivos de propósito, revise as mudanças antes de executar `anaconda rsi selar --dev-set ../dev --repo . --substituir` (`--replace`). Guarde o novo hash e refaça a prévia. `verificar` (`verify`) apenas confere o conjunto. Ambos funcionam sem perfil ou provedor e aceitam `--repo` para rejeitar pastas que se sobrepõem ao repositório.
@@ -81,6 +104,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--previa` ou `--preview` | desligada | Preparar apenas o plano local. |
 | `--format text` ou `--format json` | `text` | Gerar texto ou JSON. JSON só está disponível na prévia do ciclo. |
 | `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
+| `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
 | `--alvo CAMINHO` ou `--target CAMINHO` | seleção do escopo | Restringir a edição a um arquivo de produção existente. Repita para selecionar outros arquivos. |
 | `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
 | `--max-tokens N` | `200000` | Teto de tokens somados de todos os ciclos. |

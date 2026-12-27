@@ -178,7 +178,9 @@ anaconda rsi cycle --preview --repo . --scope anaconda_harness --target anaconda
 
 The preview shows the selected sources, model and estimated request size. It uses the current commit. It makes no model request, runs no tests and writes no patch. A real evaluation cycle requires a separate sealed development set and explicit approval. An accepted proposal still needs a human review before application.
 
-To prepare an existing development set outside the checkout, run `anaconda rsi seal --dev-set ../dev --repo .`. Check it with `anaconda rsi verify --dev-set ../dev --repo . --format json`. Pass its `manifest_sha256` as `--manifest-sha256` along with `--dev-set ../dev` to require that same set in the preview or the real cycle.
+For an editable example, run `anaconda rsi init --dev-set ../dev --repo .` from the checkout. Choose a new directory. Edit the cases and run `anaconda rsi check-cases --dev-set ../dev` to validate the metadata, source files and line numbers. Neither command uses a provider.
+
+To prepare the development set outside the checkout, run `anaconda rsi seal --dev-set ../dev --repo .`. Check it with `anaconda rsi verify --dev-set ../dev --repo . --format json`. Pass its `manifest_sha256` as `--manifest-sha256` along with `--dev-set ../dev` to require that same set in the preview or the real cycle. Add `--check-cases` to validate A/B cases before opening the profile.
 
 Use `anaconda rsi verify --dev-set ../dev --changes` to count additions, modifications and removals before replacing the manifest. File names stay private.
 
