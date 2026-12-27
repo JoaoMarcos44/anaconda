@@ -47,8 +47,8 @@ if TYPE_CHECKING:
     from .terminal import Session
 
 
-def initial_command(state: Session, command: tuple[str, str], console, *, authorized: bool) -> bool:
-    """Use the same consent reader as the next turn, keeping script exit codes intact."""
+def initial_command(state: Session, command: tuple[str, str], console, *, authorized: bool) -> bool | None:
+    """Return whether to exit, or None when the interactive console handled a failed first command."""
     reader = nullcontext()
     interactive = False
     if not state.one_shot:
@@ -75,7 +75,7 @@ def initial_command(state: Session, command: tuple[str, str], console, *, author
         state.reviewed = None  # --yes-i-reviewed applies only to the initial /testar or /aplicar.
         if authorized:
             state.chat.approved = False
-    return False
+    return None
 
 
 def _initial_failure(session: Session, command: tuple[str, str], console, exc: BaseException) -> None:

@@ -741,6 +741,8 @@ def test_console_resume_uses_the_checkpoint_model_before_choosing_effort(
     (["--model", "other-model"], ("other-model", None, "code-review")),
     (["--effort", "persistent"], ("gpt-6.3-astra", "persistent", "code-review")),
     (["--skill", "context-builder"], ("gpt-6.3-astra", "high", "context-builder")),
+    (["--model", "other-model", "--effort", "low", "--skill", "context-builder"],
+     ("other-model", "low", "context-builder")),
 ])
 def test_console_without_a_checkpoint_falls_back_to_the_normal_startup_choices(
         tmp_path, monkeypatch, options, expected):
@@ -760,7 +762,10 @@ def test_console_without_a_checkpoint_falls_back_to_the_normal_startup_choices(
     for view in (ui.welcome, ui.read):
         call = view.call_args
         assert (call.args[2], call.kwargs["effort"], call.kwargs["skill"]) == expected
-    load.assert_called_once_with(profile, "codex")
+    if all(flag in options for flag in ("--model", "--effort", "--skill")):
+        load.assert_not_called()
+    else:
+        load.assert_called_once_with(profile, "codex")
     assert not profile.exists()
 
 
