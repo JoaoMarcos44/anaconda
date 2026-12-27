@@ -183,6 +183,61 @@ def test_draft_only_renders_recent_numbered_rows_from_the_latest_file(waiting):
     assert "cart.py" not in waiting.frames[-1]
 
 
+@pytest.mark.parametrize("wire", ["json", "block"])
+@pytest.mark.parametrize("delayed", [False, True])
+def test_next_file_heading_replaces_old_code_before_its_first_line(monkeypatch, wire, delayed):
+    from types import SimpleNamespace
+
+    from anaconda_harness import live_code
+    from tests.test_waiting_preview import Screen, waiting
+
+    path = "shop/" + "nested/" * 8 + "discount.py"
+    header = {**HEADER, "arquivos_tocados": ["cart.py", path]}
+    second = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -4 +4 @@\n"
+
+    def partial(diff):
+        if wire == "block":
+            return json.dumps(header) + "\n<<<PATCH\n" + diff
+        return json.dumps({**header, "patch": diff})[:-2]
+
+    clock = 1.0
+    monkeypatch.setattr(live_code, "time", SimpleNamespace(monotonic=lambda: clock))
+    screen = Screen(columns=36)
+    with waiting(screen) as progress, live_code.showing(progress, patch=True) as preview:
+        preview.update(partial(DIFF), complete=False)
+        assert "return sum(items)" in "".join(screen.visible())
+        clock += 0.02 if delayed else 1
+        preview.update(partial(DIFF + second + "-return pr"), complete=False)
+        progress.tick()
+        shown = "\n".join(screen.visible())
+        assert "discount.py" in shown and "Draft" in shown
+        assert all(value not in shown for value in ("cart.py", "sum(items)", "return pr", "@@", "---", "+++"))
+        clock += 1
+        preview.update(partial(DIFF + second + "-return price\n+return price - rebate\n"), complete=False)
+        text = "\n".join(screen.visible())
+        assert "discount.py" in text and "+1 -1" in text and "+return price - rebate" in text
+    assert not screen.visible() and screen.cursor_visible
+
+
+def test_an_inconsistent_pending_filename_drops_the_previous_draft(waiting):
+    from anaconda_harness import live_code
+
+    with live_code.showing(waiting, patch=True) as preview:
+        preview.update(json.dumps({**HEADER, "patch": DIFF}))
+        assert "cart.py" in waiting.frames[-1]
+        preview.update(json.dumps({**HEADER, "patch": DIFF + "diff --git a/file.py b/not-the-same.py\n"}))
+        assert waiting.frames[-1] == ""
+
+
+def test_the_initial_file_keeps_its_source_while_only_metadata_is_available(waiting):
+    from anaconda_harness import live_code
+
+    first = json.dumps(HEADER) + "\n<<<PATCH\n" + DIFF.partition("@@")[0]
+    with live_code.showing(waiting, patch=True, source=("cart.py", ((2, "return 0"),))) as preview:
+        preview.update(first, complete=False)
+        assert "Current code" in waiting.frames[-1] and "return 0" in waiting.frames[-1]
+
+
 def test_preview_counts_code_lines_across_hunks_without_counting_metadata(waiting):
     from anaconda_harness import live_code
 

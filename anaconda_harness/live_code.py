@@ -118,6 +118,13 @@ class Preview:
                 _, sep, tail = diff.rpartition("\ndiff --git ")
                 section = "diff --git " + tail if sep else diff
                 fragments = _diff_fragments(section, self.waiting.m, preview=True)
+                if sep and not fragments:
+                    # The next file has started. Retire the previous lines before the new hunk arrives.
+                    heading = tail.partition("\n")[0].removesuffix("\r")
+                    path = heading.rpartition(" b/")[2]
+                    if not path or heading != f"a/{path} b/{path}":
+                        return []
+                    fragments = [("class:title", safe_text(path)), ("", "\n")]
                 return [("class:brand", tr("Draft") + "  ")] + fragments if fragments else None
             from .answer_ui import CodeBlock, sections
             if not complete:
