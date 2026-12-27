@@ -228,7 +228,7 @@ def _read_events(stream, reply, *, stream_reply=False, file_reply=False, preview
         raise codex_failures.of_message(failure, _FAILED)
     if completed and file_reply and final_text is not None and not final_text.strip():
         raise ProviderError("incomplete_response", "Resposta final do Codex ausente, inválida ou grande demais.")
-    if stream_reply and completed:
+    if completed and (stream_reply or file_reply):
         reply.text = final_text or ""
     return completed
 
@@ -335,11 +335,16 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
                 except (FileNotFoundError, ValueError):
                     raise ProviderError("incomplete_response", "Resposta final do Codex ausente, inválida ou grande demais.") from None
                 try:
-                    reply.text = raw.decode("utf-8")
+                    output = raw.decode("utf-8")
                 except UnicodeDecodeError:
                     raise ProviderError("invalid_response", "A resposta final do Codex contém UTF-8 inválido.") from None
-                if not reply.text.strip():
+                if not output.strip():
                     raise ProviderError("incomplete_response", "Resposta final do Codex vazia.")
+                # Codex writes the last message bytes verbatim, including whitespace in code and diffs.
+                if reply.text and output != reply.text:
+                    raise ProviderError("integrity_mismatch",
+                                        "The Codex output file differs from the final message. The answer was discarded.")
+                reply.text = output
                 # The documented exec stream has no serving model ID.
                 return finish(reply, model)
     except OSError:

@@ -161,3 +161,58 @@ def test_a_fresh_final_message_or_a_legacy_file_can_still_complete(monkeypatch, 
     reply = codex.native("Question", _MODEL, False)
     assert reply.text == _FINAL and reply.usage == _COUNTS
     assert reply.execution["response_sha256"] == sha256(_FINAL.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("reported, written", [
+    (_FINAL, _DRAFT),
+    ('{"patch":"new"}', '{"patch":"old"}'),
+    ("first\n  indented", "first\nindented"),
+    ("trailing  ", "trailing"),
+    ("line\n", "line"),
+    ("first\nsecond", "first\r\nsecond"),
+    ("caf\u00e9", "cafe\u0301"),
+], ids=["old-draft", "patch", "indentation", "spaces", "newline", "crlf", "unicode"])
+def test_public_file_must_match_the_final_message_exactly(monkeypatch, reported, written):
+    _public_turn(monkeypatch, [_message(_DRAFT), _message(reported, phase="final_answer")], written)
+    with pytest.raises(ProviderError) as error:
+        codex.native("Check this change.", _MODEL, False)
+    assert error.value.kind == "integrity_mismatch"
+    assert error.value.usage == _COUNTS
+    assert not error.value.execution.get("response_sha256")
+    assert "obsolete draft" not in str(error.value) + repr(vars(error.value))
+
+
+@pytest.mark.parametrize("text", [
+    "first\r\nsecond\r\n", "  export example   \n", "🐍 e\u0301\n", '{"patch":"a\\nb"}',
+])
+def test_public_receipt_hashes_the_unchanged_final_bytes(monkeypatch, text):
+    _public_turn(monkeypatch, [_message(_DRAFT), _message(text)], text)
+    answer = codex.native("Check this change.", _MODEL, False)
+    assert answer.text == text
+    assert answer.execution["response_sha256"] == sha256(text.encode()).hexdigest()
+
+
+def test_a_mismatched_file_does_not_replace_the_last_completed_answer(tmp_path, monkeypatch, capsys):
+    from anaconda_harness import terminal
+
+    monkeypatch.setattr(terminal, "client_present", lambda _: True)
+    state = terminal.Session(repo=tmp_path, data_dir=tmp_path / "profile", model=_MODEL)
+    _public_turn(monkeypatch, [_message("Earlier answer")], "Earlier answer")
+    state.ask("First question.", authorized=True)
+    transcript = state.transcript.copy()
+    history = state.chat.history.copy()
+    assert history and transcript and state.last_answer == "Earlier answer"
+
+    _public_turn(monkeypatch, [_message(_DRAFT), _message(_FINAL)], _DRAFT)
+    with pytest.raises(ProviderError) as refused:
+        state.ask("Second question.", authorized=True)
+    assert refused.value.kind == "integrity_mismatch"
+    assert state.transcript == transcript and state.chat.history == history
+    assert state.last_answer == "Earlier answer"
+    output = "".join(capsys.readouterr())
+    assert "obsolete draft" not in output and "corrected version" not in output
+    rows = ledger.recent_attempts(state.data_dir)
+    assert sorted(r["state"] for r in rows) == ["completed", "failed"]
+    failed, = [r["provider_execution"] for r in rows if r["state"] == "failed"]
+    assert failed["outcome"] == "integrity_mismatch" and failed["usage"] == _COUNTS
+    assert not failed.get("response_sha256")

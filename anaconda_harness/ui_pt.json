@@ -1089,6 +1089,7 @@
  "The Codex login status exceeded the output limit.": "O estado do login do Codex passou do limite de saída.",
  "The Codex model catalog exceeded the output limit.": "O catálogo de modelos do Codex passou do limite de saída.",
  "The Codex model catalog request timed out.": "O catálogo de modelos do Codex demorou demais.",
+ "The Codex output file differs from the final message. The answer was discarded.": "O arquivo de saída do Codex difere da mensagem final. A resposta foi descartada.",
  "The RSI deadline expired before baseline evaluation finished. No proposal was requested.": "O prazo do RSI terminou antes da conclusão da avaliação da base. Nenhuma proposta foi solicitada.",
  "The answer key refers to a file outside the case file list.": "O gabarito aponta para um arquivo que não consta na lista do caso.",
  "The baseline deadline expired.": "O prazo para medir a base terminou.",
