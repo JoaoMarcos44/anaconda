@@ -75,10 +75,12 @@ def fixture_repository(repo: Path, files: dict[str, str], message: str) -> str:
         GIT_COMMITTER_DATE="2025-01-01T00:00:00Z",
     )
 
+    executable = _git_executable()
+
     def git(*args):
         try:
             return subprocess.check_output(
-                [_git_executable(), "-C", str(repo), *args], env=env, encoding="utf-8", timeout=30,
+                [executable, "-C", str(repo), *args], env=env, encoding="utf-8", timeout=30,
                 stderr=subprocess.DEVNULL
             ).strip()
         except subprocess.SubprocessError:

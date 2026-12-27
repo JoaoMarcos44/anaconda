@@ -34,6 +34,19 @@ def test_fixture_repository_preserves_regular_hidden_and_nested_files(tmp_path):
     assert (repo / ".github/config.yml").read_text(encoding="utf-8") == "name: fixture\n"
 
 
+def test_each_fixture_selects_git_once_without_sharing_it_between_cases(tmp_path, monkeypatch):
+    from anaconda_harness import experiment_data
+
+    resolve = Mock(wraps=experiment_data._git_executable)
+    monkeypatch.setattr(experiment_data, "_git_executable", resolve)
+    files = {"src/app.py": "def total(): return 42\n"}
+    first = fixture_repository(tmp_path / "first", files, "fixture")
+    assert resolve.call_count == 1
+    second = fixture_repository(tmp_path / "second", files, "fixture")
+    assert resolve.call_count == 2
+    assert first == second and len(first) == 40
+
+
 @pytest.fixture
 def catalog(tmp_path):
     native = json_file(
