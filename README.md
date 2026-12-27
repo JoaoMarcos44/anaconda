@@ -143,7 +143,7 @@ ANACONDA accepts the `persistent` reasoning level only for `gpt-6.3-astra` and c
 anaconda --console --model gpt-6.3-astra --effort persistent
 ```
 
-This level can consume more tokens. Use **`/effort auto`** to restore the Codex default. The default model in ANACONDA is `gpt-6.2-astra`. [Model selection and limits](docs/skills.md#choose-a-codex-model)
+This level can consume more tokens. Use **`/effort auto`** to let Codex use its own settings without restarting the chat. The default model in ANACONDA is `gpt-6.2-astra`. [Model selection and limits](docs/skills.md#choose-a-codex-model)
 
 ## Develop software with tests
 
