@@ -172,6 +172,8 @@ def _legacy_matches(conn, finding_id: str, identity: str, observation: str) -> b
 
 def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict:
     """Record one audit while sharing stable evidence identities across runs."""
+    from .policy import require_current_project
+
     metadata, findings = _prepare(report)
     execution = metadata.get("provider_execution")
     if isinstance(execution, dict) and execution.get("invocation_id"):
@@ -203,6 +205,7 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
     stored_findings = []
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
+        require_current_project(conn, metadata["repository"])
         _create_tables(conn)
         conn.execute("INSERT INTO anaconda_audits VALUES (?, ?)", (audit_id, metadata_json))
         conn.executemany("""INSERT INTO anaconda_coverage VALUES (?, ?, ?)

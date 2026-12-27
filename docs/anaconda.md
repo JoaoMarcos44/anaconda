@@ -744,9 +744,17 @@ O histórico em `.anaconda` pertence à pasta em que foi criado. Quando o projet
 
 Se o novo caminho contiver dados sensíveis, o histórico usa o resumo SHA-256 para identificar a pasta. O console mantém o perfil intacto se já houver outra política para o destino ou se não for possível localizar uma raiz oculta entre vários projetos. Confira as regras no perfil original antes de tentar outra vez.
 
+Para uma raiz oculta, o perfil também registra um resumo que confirma sua posição dentro do projeto. Se o perfil estiver fora do projeto ou for antigo e não contiver essa confirmação, o console recusa a transferência para outra raiz. Para atualizar um perfil antigo que fica dentro do projeto, devolva ambos à posição original e grave novamente as regras com `--set-policy`.
+
+Um projeto pode voltar ao nome anterior. Para abrir outro projeto que reutilize esse nome, escolha um perfil separado. Depois de uma mudança confirmada, `/comparar` e `--compare` consultam o commit da pasta atual e respeitam a política vigente. Os relatórios originais conservam seus selos e caminhos.
+
 No Windows, ao gravar um histórico, o ANACONDA registra também um resumo da identidade da pasta com a mesma normalização de maiúsculas e minúsculas das políticas. O registro preserva a identificação original do histórico. Se vários projetos compartilharem o perfil e o console não conseguir confirmar a pasta de origem, a mudança será recusada.
 
+Ao abrir no Linux um perfil vindo do Windows, o console procura uma única pasta para cada projeto dentro da pasta movida. Se o Windows registrou `loja` e houver tanto `Loja` quanto `loja` no destino, o console cancela a mudança. Projetos criados no Linux continuam distintos pela grafia original.
+
 Em um perfil compartilhado, os projetos dentro da pasta movida mantêm a posição relativa. Os projetos externos conservam seus caminhos. Se outro projeto já tiver registros no destino, o console cancela a mudança e preserva os checkpoints, as políticas e os relatórios de ambos. O console também cancela a mudança se o mapa de pastas estiver danificado ou se outro terminal já tiver aceitado a mudança.
+
+Mover apenas o perfil externo para dentro de outro projeto não transfere as regras do projeto original. Se você reutilizar a pasta antiga para um projeto novo, escolha outro perfil com `--ledger-dir`. Os relatórios anteriores continuam associados à pasta adotada, mesmo que o caminho antigo se torne um link para outro repositório.
 
 ## Executar uma auditoria
 

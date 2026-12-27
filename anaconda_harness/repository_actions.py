@@ -14,12 +14,13 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from . import providers, review_answer, review_excerpt, review_order, scope_lookup
+from .inspection import _current_key
 from .ledger import audit_attempt, load, save
 from .ledger_store import patiently
 from .languages import language_for
 from .locking import audit_lock
 from .planning import inventory_order, plan
-from .policy import ScopePolicy, policy_for, set_policy
+from .policy import ScopePolicy, policy_for, repository_key, set_policy
 from .privacy import SENSITIVE_PATH_RULE, display_path, privacy_flags, public_preview
 from .prompt_privacy import SensitivePrompt
 from .provenance import digest, require_identity
@@ -168,7 +169,8 @@ def _context(request, root, policy, lookup_cache) -> _Context:
             budget = min(budget, prompt_budget["remaining"] or 0)
     if request.action == "compare":
         original = load(request.profile, request.audit_id)
-        if root != Path(original["repository"]) or (scope is not None and _scope(scope) != original["scope"]):
+        if (_current_key(request.profile, original["repository"]) != repository_key(str(root))
+                or (scope is not None and _scope(scope) != original["scope"])):
             raise ValueError("A comparação usa o repositório e o escopo registrados na auditoria.")
         scope = original["scope"]
     if not scope:
@@ -246,9 +248,14 @@ def _compare(request, context):
         index, _ = composite_inventory(request.repo, index, configs, request.profile, missing_ok=True)
     recorded = source_digests(original)
     if explicit_source(index) and (recorded is None or index.scope in recorded):
-        return compare_evidence(original, read_explicit(index))
-    paths = [p for p in index.entries if recorded is None or p in recorded]
-    return compare_evidence(original, read_inventory(index, sorted(paths, key=lambda p: p not in cited)))
+        snapshot = read_explicit(index)
+    else:
+        paths = [p for p in index.entries if recorded is None or p in recorded]
+        snapshot = read_inventory(index, sorted(paths, key=lambda p: p not in cited))
+    # Only the local comparison uses the confirmed project location. The sealed report keeps its origin.
+    compared = compare_evidence({**original, "repository": str(context.root)}, snapshot)
+    compared["repository"] = display_path(compared["repository"])
+    return compared
 
 
 # Review: one selection answers the plan, the privacy preview and the audit.

@@ -795,6 +795,7 @@
  "The privacy check blocked compaction. Use /clear to discard the chat.": "A conferência de privacidade bloqueou a compactação. Use /limpar para descartar a conversa.",
  "The project changed during creation. Review with /implement --preview. Nothing was sent.": "O projeto mudou durante a criação. Confira com /implementar --previa. Nada foi enviado.",
  "The project destination already exists: {}": "O destino do projeto já existe: {0}",
+ "This repository differs from the project adopted in this profile. Open the moved folder or use a separate profile.": "Este repositório é diferente do projeto adotado neste perfil. Abra a pasta movida ou use outro perfil.",
  "The project will have its own Git repository with an initial commit.": "O projeto terá um repositório Git próprio com um commit inicial.",
  "The question names another repository: {}. Use /repo PATH to switch, or /ask TEXT to ask it here.": "A pergunta fala de outro repositório: {0}. Use /repo CAMINHO para trocar ou /perguntar TEXTO para perguntar aqui mesmo.",
  "The repository changed during discovery. Please retry.": "O repositório mudou durante a busca. Tente novamente.",

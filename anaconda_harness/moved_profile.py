@@ -28,7 +28,6 @@ from .snapshot import repository_root
 
 _MOVES = "anaconda_moved_from"
 _BY_FOLDER = ("anaconda_scope_policy", "anaconda_session_state", "anaconda_coverage", "anaconda_git_blobs")
-_READ = 200  # saved reports that can name the old folder
 
 
 class Origin(NamedTuple):
@@ -54,30 +53,37 @@ def _valid_folder(path) -> bool:
 
 def _repositories(conn) -> tuple[str, ...]:
     """The project folders in the history, the ones with their own spelling first."""
-    found: dict[str, None] = {}
+    found: dict[str, str] = {}
     current = moves(conn)
+
+    def keep(path):
+        if not _valid_folder(path):
+            raise _DamagedHistory
+        # Prefer the actual spelling in a report over a lowercase Windows policy key.
+        found.setdefault(_flavor(path).normcase(path), path)
 
     def original(path):
         # Reports and cases keep the original name even when the next move starts at a hidden root.
         if isinstance(path, str):
-            found[current.get(os.path.normcase(path), path)] = None
+            keep(current.get(_flavor(path).normcase(path), path))
 
     if _has_table(conn, "anaconda_audits"):
-        for (raw,) in conn.execute("SELECT report_json FROM anaconda_audits ORDER BY rowid DESC LIMIT ?", (_READ,)):
+        # A project might have only an older sealed report, without policy, checkpoint or coverage.
+        rows = conn.execute("SELECT report_json FROM anaconda_audits ORDER BY rowid DESC")
+        for (raw,) in rows:
             try:
-                original(json.loads(raw)["repository"])
+                path = json.loads(raw)["repository"]
             except (ValueError, TypeError, KeyError, RecursionError):
                 continue
-    # A cap on report samples must not truncate the list of projects with their own state.
+            original(path)
     if _has_table(conn, "anaconda_investigations"):
         for (path,) in conn.execute("SELECT DISTINCT repository FROM anaconda_investigations"):
             original(path)
     for table in _BY_FOLDER:
         if _has_table(conn, table):
-            found.update(dict.fromkeys(row[0] for row in conn.execute(f"SELECT DISTINCT repository FROM {table}")))
-    if not all(map(_valid_folder, found)):
-        raise _DamagedHistory
-    return tuple(found)
+            for (path,) in conn.execute(f"SELECT DISTINCT repository FROM {table}"):
+                keep(path)
+    return tuple(found.values())
 
 
 def _flavor(path: str):
@@ -135,16 +141,17 @@ def _origin(conn, store) -> Origin | None:
 def _destination(path: str, base: str, here: str) -> str:
     """The folder where the project is now. The history and the project keep their relative position."""
     flavor = _flavor(path)
+    if flavor is not _flavor(base):
+        return ""
     if path == base or flavor.normcase(path) == flavor.normcase(base):
         return here
-    inside = flavor.normcase(path).removeprefix(flavor.normcase(base).rstrip("\\/") + flavor.sep)
-    if inside != flavor.normcase(path):  # a project inside the folder of the history
-        return os.path.join(here, *path[len(path) - len(inside):].split(flavor.sep))
     try:
-        above = flavor.relpath(path, base).split(flavor.sep)  # the history inside a folder of the project
+        parts = flavor.relpath(path, base).split(flavor.sep)
     except ValueError:  # another drive of Windows
         return ""
-    return os.path.normpath(os.path.join(here, *above)) if set(above) == {".."} else ""
+    if ".." not in parts:  # a project inside the folder of the history
+        return os.path.join(here, *parts)
+    return os.path.normpath(os.path.join(here, *parts)) if set(parts) == {".."} else ""
 
 
 class _PolicyConflict(ValueError):
@@ -153,6 +160,28 @@ class _PolicyConflict(ValueError):
 
 class _ProjectConflict(ValueError):
     """A different project already has records under the requested destination."""
+
+
+def _windows_children(here: str, destinations: dict[str, str]) -> None:
+    """Recover the spelling of Windows child folders on a case-sensitive filesystem."""
+    directories = {}
+    for old, new in destinations.items():
+        if _flavor(old) is not ntpath or not Path(new).is_relative_to(here):
+            continue
+        parent = Path(here)
+        for part in Path(new).relative_to(here).parts:
+            if parent not in directories:
+                names = {}
+                with os.scandir(parent) as children:
+                    for child in children:
+                        key = ntpath.normcase(child.name)
+                        names[key] = child.name if key not in names and child.is_dir(follow_symlinks=False) else None
+                directories[parent] = names
+            name = directories[parent].get(ntpath.normcase(part))
+            if name is None:
+                raise _ProjectConflict
+            parent /= name
+        destinations[old] = str(parent)
 
 
 def _move_policy(conn, old: str, destination: str, key: str) -> None:
@@ -175,18 +204,24 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
     """Make the history belong to this folder, with the policy and the session. Return each old project folder and its place now."""
     store = _store(data_dir)
     here, base = str(store.data_dir.resolve().parent), came.base
-    if not base and len({os.path.normcase(path) for path in came.repositories}) == 1:
+    if not base and len(came.repositories) == 1:
         base = came.repositories[0]
         with suppress(ValueError):
             here = str(repository_root(Path(here)))
+        # Renaming a profile in place does not move its project. An unrelated profile cannot
+        # transfer a public project's policy solely because it happens to name just one project.
+        if not base.startswith("sha256:") and _stored(base) != _stored(here):
+            raise _ProjectConflict
     if any(path.startswith("sha256:") and path != base for path in came.repositories):
         # A public sibling can identify the common parent, but not a hidden project's relative path.
         raise _PolicyConflict
     if not base and came.repositories:
         # No common origin was established. Never rebind the profile and leave its projects behind.
         raise _ProjectConflict
-    destinations = {os.path.normcase(path): new for path in came.repositories
+    destinations = {_flavor(path).normcase(path): new for path in came.repositories
                     if base and (new := _destination(path, base, here))}
+    if os.name != "nt":
+        _windows_children(here, destinations)
     moves = {old: policy.repository_key(new) for old, new in destinations.items()}
     existing = {_stored(path) for path in came.repositories}
     if len(set(moves.values())) != len(moves) or any(new != _stored(old) and new in existing for old, new in moves.items()):
@@ -203,14 +238,23 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
                 raise LedgerError("profile_changed", "O perfil mudou durante a confirmação. Abra o console de novo.")
             previous = conn.execute("SELECT value FROM ledger_meta WHERE key='profile_key'").fetchone()[0]
             Store(store.data_dir, previous)._checked_version(conn)
+            if (base.startswith("sha256:") and base != _stored(here)
+                    and not store.matches_private_project(conn, previous, here, base)):
+                raise _ProjectConflict
             if _has_table(conn, "anaconda_schema_versions"):
                 for group in ("audits", "session", "policy", "investigations"):
                     ledger_schema.writable_version(conn, group)
             earlier = _read_moves(conn)
+            # A project can return to its own former name, but not to an alias of another project.
+            for old, destination in destinations.items():
+                if any(name in earlier and earlier[name] != _stored(old) for name in policy.repository_keys(destination)):
+                    raise _ProjectConflict
             known = {old: moves.get(new, new) for old, new in earlier.items()} | moves
             known = {_stored(old): _stored(new) for old, new in known.items()}
             conn.execute("UPDATE ledger_meta SET value=? WHERE key='profile_key'", (store.profile_key,))
             store.record_windows_folder(conn)
+            for old, new in moves.items():
+                store.remember_private_project(conn, destinations[old], new)
             conn.execute("INSERT INTO ledger_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                          (_MOVES, json.dumps(known, ensure_ascii=False)))
             for table in _BY_FOLDER:

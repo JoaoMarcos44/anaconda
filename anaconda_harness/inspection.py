@@ -36,7 +36,8 @@ def _repository_key(repository) -> str:
 
 def _current_key(data_dir: Path, repository) -> str:
     """The folder of a saved report, or the one where that project is now."""
-    key = _repository_key(repository)
+    # Stored roots were resolved at creation. Their former names can now point elsewhere.
+    key = policy.repository_key(repository)
     return moved_profile.moves_of(data_dir).get(key, key)
 
 
@@ -132,7 +133,7 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
                 if not row["audit_id"].startswith(audit_prefix):
                     continue
                 metadata = _audit_metadata(row["report_json"])
-                key = _repository_key(metadata["repository"])
+                key = policy.repository_key(metadata["repository"])
                 if moved.get(key, key) != repository:
                     continue
                 report = _verified_report(conn, row["audit_id"], metadata)

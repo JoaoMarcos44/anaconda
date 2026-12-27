@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import ntpath
 import os
 from pathlib import Path
 import subprocess
@@ -154,12 +155,29 @@ def _hidden_root(root: str) -> str:
     return "sha256:" + _fingerprint(root)
 
 
+def repository_keys(resolved: str) -> tuple[str, str]:
+    """Check both recorded forms even when Windows case normalization obscures a sensitive name."""
+    # A sealed report can still name its original Windows folder on a Linux machine, or vice versa.
+    root = ntpath.normcase(resolved) if ntpath.splitdrive(resolved)[0] else resolved
+    return root, _hidden_root(root)
+
+
 def repository_key(resolved: str) -> str:
     """The on-disk identity of a resolved folder, including after a profile move."""
-    root = os.path.normcase(resolved)
+    root, hidden = repository_keys(resolved)
     if _private(resolved) or resolved != root and _private(root):
-        return _hidden_root(root)
+        return hidden
     return root
+
+
+def require_current_project(conn, resolved: str) -> None:
+    """An adopted history still references its former name in sealed reports."""
+    from .moved_profile import moves
+    names = repository_keys(resolved)
+    aliases = moves(conn)
+    if any(aliases.get(name, name) not in names for name in names):
+        raise ValueError("This repository differs from the project adopted in this profile. "
+                         "Open the moved folder or use a separate profile.")
 
 
 def _record(conn, root: str):
@@ -311,6 +329,7 @@ def policy_for(data_dir: Path, repository: Path) -> ScopePolicy:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
+            require_current_project(conn, root)
             table = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'anaconda_scope_policy'"
             ).fetchone()
@@ -353,6 +372,7 @@ def set_policy(
     _ensure_untracked(store, root)
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
+        require_current_project(conn, resolved)
         ledger_schema.migrate(conn, "policy")
         hidden, existing = _record(conn, root)
         # An older profile can still use the original absolute path. Migrate on write only.
@@ -360,6 +380,7 @@ def set_policy(
             key = hidden
         elif existing and key == hidden:
             conn.execute("UPDATE anaconda_scope_policy SET repository = ? WHERE repository = ?", (hidden, root))
+        store.remember_private_project(conn, resolved, key)
         conn.execute("""INSERT INTO anaconda_scope_policy VALUES (?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET allow_json = excluded.allow_json,
                 deny_json = excluded.deny_json, allow_send = excluded.allow_send""",

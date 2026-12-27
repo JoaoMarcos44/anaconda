@@ -20,6 +20,7 @@ from .privacy import display_path
 
 
 WINDOWS_FOLDER = "anaconda_windows_folder"
+_PRIVATE_PROJECT = "anaconda_private_project"
 _PATIENCE = 4  # each attempt already waits two seconds
 
 
@@ -64,6 +65,24 @@ def valid_profile_key(value) -> bool:
 
 class _Store(Store):
     """The Ledger store; opening it in the default ``.anaconda/`` folder also keeps that folder out of Git."""
+
+    def _private_project(self, owner, project, key):
+        """Bind an opaque project to the relative position of a profile inside it."""
+        try:
+            relative = self.data_dir.resolve().parent.relative_to(project).as_posix()
+        except ValueError:
+            return None
+        return profile_key("\0".join((owner, key, relative)))
+
+    def remember_private_project(self, conn, project, key):
+        if key.startswith("sha256:") and (value := self._private_project(self.profile_key, project, key)):
+            conn.execute("INSERT INTO ledger_meta(key, value) VALUES (?, ?) ON CONFLICT(key) "
+                         "DO UPDATE SET value=excluded.value WHERE value<>excluded.value", (_PRIVATE_PROJECT, value))
+
+    def matches_private_project(self, conn, owner, project, key):
+        expected = self._private_project(owner, project, key)
+        row = conn.execute("SELECT value FROM ledger_meta WHERE key=?", (_PRIVATE_PROJECT,)).fetchone()
+        return expected is not None and row is not None and row[0] == expected
 
     def record_windows_folder(self, conn):
         """Keep the normalized identity used by policies without storing a second copy of the path."""
