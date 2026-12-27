@@ -5,6 +5,7 @@ import ast
 import io
 import re
 import tokenize
+from collections import Counter
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import chain
@@ -115,6 +116,32 @@ def _python_caller(source, caller):
     function = next((node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                      and node.name == caller.leaf and node.end_lineno == caller.last), None)
     return tree, function
+
+
+def only_parameter_mentions(source, caller, lines, uses, words):
+    """Every matching token must be a parameter or a read of that parameter inside the body."""
+    if min(uses) > caller.signature_end:
+        return False
+    _, function = _python_caller(source, caller)
+    if function is None:
+        return False
+    args = function.args
+    params = [a for a in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+              if a and a.arg in words]
+    if not params:
+        return False
+    local = {p.arg for p in params}
+    known = Counter((p.lineno, p.arg) for p in params)
+    for statement in function.body:
+        for node in ast.walk(statement):
+            if isinstance(node, (ast.Import, ast.ImportFrom, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                return False
+            if isinstance(node, ast.Name) and node.id in local:
+                if not isinstance(node.ctx, ast.Load):
+                    return False
+                known[node.lineno, node.id] += 1
+    # Keep uncertain uses, including attributes, keyword labels, defaults or a different alias on the same line.
+    return known == Counter((n, word) for n in uses for word in re.findall(r"\w+", lines[n - 1]) if word in words)
 
 
 def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targets, direct=None):

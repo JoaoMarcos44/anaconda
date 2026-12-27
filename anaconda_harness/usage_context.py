@@ -14,6 +14,7 @@ from typing import NamedTuple
 from . import lazy_re as re
 from . import chat_context, cross_file, indirect_tests, question_focus, scope_lookup, snapshot as snapshots
 from .architecture import _aliases, _module
+from .caller_evidence import only_parameter_mentions
 from .chat_context import SourceContext
 from .context_callers import (
     _HOMONYM_LINES, _INFERENCE_MAX_BYTES, _INFERENCE_MAX_FILES, _MAX_HOMONYMS, _batches, _definition_alone,
@@ -138,7 +139,10 @@ def _sites(index, files, found, name, targets, deadline, alternatives=(), *, wit
                 source, definition, target.name, target_path=target.path, targets=links,
                 with_direct_imports=with_direct_imports))), None)
             proven = rows is not None or linked
-            # A single call proven to reach another Python definition is not coverage of this one.
+            if (not proven and reached and with_direct_imports and path.casefold().endswith(".py")
+                    and only_parameter_mentions(source, definition, lines, uses, words)):
+                continue
+            # A single call proven to reach another Python definition belongs to that one.
             if (not proven and alternatives and len(uses) == 1 and path.casefold().endswith(".py")
                     and sum(word in words for word in re.findall(r"\w+", lines[min(uses) - 1])) == 1
                     and any(question_focus.call_rows(source, definition, other.name, target_path=other.path, targets=links)
@@ -221,7 +225,8 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     if len(targets) > _MAX_HOMONYMS:
         targets = []
     alternatives = []
-    if tests and targets:
+    specific = explain == "function" and len(here) == 1 and here[0].path.casefold().endswith(".py")
+    if (tests or specific) and targets:
         alternatives = [d for d in definitions if d.leaf == lookup and d not in targets and d.path.casefold().endswith(".py")]
         if len(alternatives) > _MAX_HOMONYMS:
             alternatives = []
