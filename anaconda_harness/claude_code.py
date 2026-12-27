@@ -244,6 +244,7 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
                 if not isinstance(message, dict) or message.get("role") != "assistant":
                     raise ProviderError("invalid_response", "Mensagem inválida do Claude Code.")
                 _model(reply, message.get("model"), requested, observed=False)
+                preview.start_message()
                 in_message = True
             elif step == "content_block_start":
                 block = part.get("content_block")

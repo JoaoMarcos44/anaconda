@@ -86,6 +86,12 @@ class Preview:
             self.waiting.preview([])
             self._next = 0.0
 
+    def start_message(self) -> None:
+        """Discard a previous snapshot and let the new message draw immediately."""
+        if not self.closed and self._next:
+            self.waiting.preview(self.source)
+            self._next = 0.0
+
     def update(self, text: str, *, complete: bool = True) -> None:
         if self.closed:
             return
@@ -95,7 +101,7 @@ class Preview:
             return
         if self.patch and not complete and "diff --git " not in text:
             # A replacement snapshot may have withdrawn the previous draft.
-            self.waiting.preview(self.source)
+            self.start_message()
             return
         now = time.monotonic()
         if not complete and self._next > now:
