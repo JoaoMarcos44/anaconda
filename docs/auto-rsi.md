@@ -108,6 +108,10 @@ Quem usa `execute_cycle` em Python deve passar o comando de testes sem dados sen
 
 ## Estados do patch
 
+Na API Python, `approve_patch(diff, sha256)` deve retornar `True` para autorizar o teste daquele diff ou `False` para recusá-lo. Qualquer outro valor rejeita a proposta e interrompe a execução com `ValueError` antes de testar o candidato ou pedir outra proposta.
+
+A guarda exige melhora estrita. Para o recall essencial e a precisão, a média informada e a média recalculada a partir dos casos precisam coincidir nas nove casas decimais usadas na comparação. Se divergirem, o RSI rejeita o candidato ou, se a divergência estiver na base, interrompe a execução antes da primeira proposta.
+
 Se a verificação de privacidade detectar dados sensíveis na proposta, o ciclo a rejeita antes de mostrá-la ao revisor. O registro mantém o motivo e o consumo da chamada. O diff e a explicação ficam de fora.
 
 Cada candidato passa pela mesma máquina de estados do modo implementação:

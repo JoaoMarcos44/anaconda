@@ -118,6 +118,16 @@ def _valid_case(line) -> bool:
             and line.get("completo") is (line["recall_essenciais"] == 1))
 
 
+def _score(value: float) -> float:
+    return round(value, 9)
+
+
+def _consistent_mean(reported, measured: float) -> bool:
+    # A difference within the tolerance must not change the guard's decision.
+    return (_fraction(reported) and math.isclose(reported, measured, abs_tol=1e-9)
+            and _score(reported) == _score(measured))
+
+
 def _consistent(overall: dict, lines: list) -> bool:
     """Recompute arm aggregates from individual cases and check counts and ranges."""
     if not lines or not all(_valid_case(line) for line in lines):
@@ -127,8 +137,8 @@ def _consistent(overall: dict, lines: list) -> bool:
                 "bytes_total": sum(line["bytes"] for line in lines)}
     averages = {"recall_essenciais_medio": "recall_essenciais", "precisao_relevantes_media": "precisao_relevantes"}
     return (all(_integer(overall.get(k)) and overall[k] == v for k, v in integers.items())
-            and all(_fraction(overall.get(k)) and math.isclose(overall[k], statistics.fmean(line[c] for line in lines),
-                                                           abs_tol=1e-9) for k, c in averages.items()))
+            and all(_consistent_mean(overall.get(k), statistics.fmean(line[c] for line in lines))
+                    for k, c in averages.items()))
 
 
 @dataclass(frozen=True)
@@ -159,7 +169,7 @@ class Metrics:
         return metrics
 
     def key(self) -> tuple:
-        return self.complete, round(self.essential_recall, 9), round(self.precision, 9), -self.bytes
+        return self.complete, _score(self.essential_recall), _score(self.precision), -self.bytes
 
 
 @dataclass(frozen=True)
@@ -500,7 +510,10 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
     # Keep validation pure until the operator reviews the exact diff and confirms its digest.
     # Only then may the proposed changes reach a worktree or a process.
     _remaining()
-    if not approve_patch(diff, validation.sha256):
+    approved = approve_patch(diff, validation.sha256)
+    if type(approved) is not bool:
+        raise ValueError("approve_patch deve retornar True ou False.")
+    if not approved:
         return [REVIEW_REJECTED], None
     _check_manifest(ctx)
     _remaining()

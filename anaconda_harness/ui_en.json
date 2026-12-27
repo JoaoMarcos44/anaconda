@@ -1313,6 +1313,7 @@
  "anaconda implementar --previa --repo . --scope src --alvo src/loja.py \"Corrija o total\"": "anaconda implement --preview --repo . --scope src --target src/loja.py \"Fix the total\"",
  "anaconda orcamento prever \"Como funciona a soma?\"": "anaconda budget preview \"How does the sum work?\"",
  "análise sem enviar nada": "analysis without sending anything",
+ "approve_patch deve retornar True ou False.": "approve_patch must return True or False.",
  "arquivo .py não parseia: {}": "the .py file does not parse: {0}",
  "arquivo binário": "binary file",
  "arquivo citado não encontrado no escopo: {}": "cited file not found in the scope: {0}",

@@ -1,0 +1,193 @@
+"""Offline RSI decisions with a synthetic evaluator, generator and worktrees."""
+from contextlib import nullcontext
+from hashlib import sha256
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from anaconda_harness import i18n, ledger, rsi
+from anaconda_harness.implementation import validated_diff
+from anaconda_harness.policy import ScopePolicy
+from tests.test_rsi import ab, diff_level, journal
+
+
+@pytest.fixture
+def trial(tmp_path, monkeypatch):
+    repo, profile, dev = tmp_path / "repo", tmp_path / "profile", tmp_path / "dev"
+    repo.mkdir()
+    dev.mkdir()
+    (dev / "case.txt").write_bytes(b"sample")
+    rsi.seal_dataset(dev)
+    evaluator = tmp_path / "evaluator.py"
+    evaluator.write_bytes(b"# synthetic")
+    monkeypatch.setattr(rsi, "repository_root", lambda _: repo)
+    monkeypatch.setattr(rsi, "_head", lambda _: "a" * 40)
+    monkeypatch.setattr(rsi, "freeze_evaluator", lambda *_: (evaluator, sha256(evaluator.read_bytes()).hexdigest()))
+    monkeypatch.setattr(rsi, "_inventory", lambda *_: {"nivel.json"})
+    monkeypatch.setattr(rsi, "policy_for", lambda *_: ScopePolicy())
+    worktree = Mock(side_effect=lambda *_: nullcontext(tmp_path))
+    apply = Mock(return_value=[])
+    suite = Mock(return_value=SimpleNamespace(code=0, timed_out=False))
+    monkeypatch.setattr(rsi, "with_worktree", worktree)
+    monkeypatch.setattr(rsi, "_apply_checked", apply)
+    monkeypatch.setattr(rsi, "execute", suite)
+    diff = diff_level(complete=6)
+    generate = Mock(return_value=rsi.Proposal(diff, 17, 0.01))
+    evaluate = Mock(return_value=ab(5, 0.8, 0.5, 1000))
+    review = Mock(return_value=True)
+
+    def run(cycles):
+        return rsi.execute_cycle(repo, dev, generate_patch=generate, evaluate=evaluate, approve_patch=review,
+                                 budget=rsi.Budget(cycles, 10_000, 1.0, 60), data_dir=profile)
+
+    return SimpleNamespace(run=run, profile=profile, diff=diff, generate=generate, evaluate=evaluate,
+                           review=review, worktree=worktree, apply=apply, suite=suite)
+
+
+def transitions(row):
+    return [event["estado"] for event in row["transicoes"]]
+
+
+@pytest.mark.parametrize("answer", [None, 0, 1, "false", (False,), {"approved": False}])
+def test_non_boolean_review_aborts_before_candidate_work_or_another_request(trial, answer):
+    trial.review.return_value = answer
+    trial.evaluate.side_effect = [ab(5, 0.8, 0.5, 1000)] + [ab(6, 0.8, 0.5, 1000)] * 3
+
+    with pytest.raises(ValueError, match="approve_patch") as caught:
+        trial.run(3)
+
+    with i18n.using("en"):
+        assert i18n.tr(str(caught.value)) == "approve_patch must return True or False."
+    with i18n.using("pt"):
+        assert i18n.tr(str(caught.value)) == "approve_patch deve retornar True ou False."
+    trial.review.assert_called_once_with(trial.diff, sha256(trial.diff.encode()).hexdigest())
+    trial.generate.assert_called_once()
+    trial.worktree.assert_called_once()  # Only the baseline.
+    trial.evaluate.assert_called_once()
+    trial.apply.assert_not_called()
+    trial.suite.assert_not_called()
+    row, = ledger.patches(trial.profile)
+    assert transitions(row) == ["PROPOSTO", "REJEITADO"]
+    assert row["estado"] == "REJEITADO"
+    with pytest.raises(ValueError, match="rejeitado"):
+        validated_diff(trial.profile, row["id"])
+    entries = journal(trial.profile)
+    assert [e["tipo"] for e in entries] == ["inicio", "base", "abortado"]
+    assert entries[-1]["dados"] == {"erro": "ValueError", "ciclos": 0, "tokens": 17, "custo_usd": 0.01}
+
+
+@pytest.mark.parametrize("field", ["recall_essenciais_medio", "precisao_relevantes_media"])
+@pytest.mark.parametrize("offset, expected", [
+    (0.0, "tie"),
+    (4e-10, "tie"),
+    (9e-10, "inconsistent"),
+    (-9e-10, "inconsistent"),
+])
+def test_reporting_noise_alone_cannot_break_a_tie(trial, field, offset, expected):
+    candidate = ab(5, 0.8, 0.5, 1000)
+    candidate["agregados"]["geral"][rsi.ARM][field] += offset
+    trial.evaluate.side_effect = [ab(5, 0.8, 0.5, 1000), candidate]
+
+    report = trial.run(1)
+
+    result, = report.cycles
+    row, = ledger.patches(trial.profile)
+    assert result.state == row["estado"] == "REJEITADO"
+    assert transitions(row) == ["PROPOSTO", "REJEITADO"]
+    assert journal(trial.profile)[-2]["dados"]["estado"] == "REJEITADO"
+    if expected == "tie":
+        assert result.candidate.key() == report.base.key()
+        assert result.reasons == ("sem melhora estrita em (completos, recall essencial, precisão, -bytes)",)
+    else:
+        assert result.candidate is None
+        assert result.reasons == (rsi.METRICS_INCONSISTENT,)
+
+
+def test_decline_tie_real_gain_and_regression_are_independent_decisions(trial):
+    proposals = [rsi.Proposal(diff_level(precision=p), 17, 0.01) for p in (0.6, 0.5, 0.5000000009, 0.4999999991)]
+    trial.generate.side_effect = proposals
+    trial.review.side_effect = [False, True, True, True]
+    trial.evaluate.side_effect = [
+        ab(5, 0.8, 0.5, 1000), ab(5, 0.8, 0.5, 1000),
+        ab(5, 0.8, 0.5000000009, 1000), ab(5, 0.8, 0.4999999991, 999),
+    ]
+
+    report = trial.run(4)
+
+    assert report.stop == "max_ciclos"
+    assert (report.tokens, report.cost_usd) == (68, 0.04)
+    assert trial.generate.call_count == trial.review.call_count == 4
+    assert trial.apply.call_count == 6 and trial.suite.call_count == 3 and trial.evaluate.call_count == 4
+    declined, tie, gain, loss = report.cycles
+    assert declined.candidate is None and declined.reasons == (rsi.REVIEW_REJECTED,)
+    assert tie.candidate == report.base and tie.reasons == loss.reasons
+    assert gain.candidate.key() > report.base.key() > loss.candidate.key()
+    assert gain.reasons == ()
+    assert validated_diff(trial.profile, gain.patch_id)[1] == proposals[2].diff
+    rows = ledger.patches(trial.profile)[::-1]
+    entries = journal(trial.profile)
+    assert rsi.verify_journal(rsi.journal_path(trial.profile)) == len(entries) == 7
+    assert [e["tipo"] for e in entries] == ["inicio", "base", "ciclo", "ciclo", "ciclo", "ciclo", "fim"]
+    states = ["REJEITADO", "REJEITADO", "VALIDADO", "REJEITADO"]
+    for result, row, entry, state in zip(report.cycles, rows, entries[2:-1], states, strict=True):
+        assert row["id"] == result.patch_id == entry["dados"]["patch_id"]
+        assert transitions(row) == ["PROPOSTO", state]
+        assert row["estado"] == result.state == entry["dados"]["estado"] == state
+        assert row["desfechos"]["motivos"] == list(result.reasons) == entry["dados"]["motivos"]
+
+
+@pytest.mark.parametrize("stage", ["review", "suite", "evaluation"])
+def test_interrupt_ends_only_the_pending_attempt_and_keeps_the_first_validation(trial, stage):
+    trial.review.side_effect = [True, KeyboardInterrupt if stage == "review" else True]
+    if stage == "suite":
+        trial.suite.side_effect = [SimpleNamespace(code=0, timed_out=False), KeyboardInterrupt]
+    trial.evaluate.side_effect = [ab(5, 0.8, 0.5, 1000), ab(6, 0.8, 0.5, 1000), KeyboardInterrupt]
+
+    with pytest.raises(KeyboardInterrupt):
+        trial.run(3)
+
+    assert trial.generate.call_count == trial.review.call_count == 2
+    assert trial.apply.call_count == {"review": 2, "suite": 3, "evaluation": 4}[stage]
+    assert trial.suite.call_count == (1 if stage == "review" else 2)
+    assert trial.evaluate.call_count == (3 if stage == "evaluation" else 2)
+    pending, first = ledger.patches(trial.profile)
+    assert transitions(first) == ["PROPOSTO", "VALIDADO"]
+    assert transitions(pending) == ["PROPOSTO", "REJEITADO"]
+    assert validated_diff(trial.profile, first["id"])[1] == trial.diff
+    assert pending["motivo"] == "erro: KeyboardInterrupt"
+    entries = journal(trial.profile)
+    assert rsi.verify_journal(rsi.journal_path(trial.profile)) == len(entries) == 4
+    assert [e["tipo"] for e in entries] == ["inicio", "base", "ciclo", "abortado"]
+    assert entries[-2]["dados"]["patch_id"] == first["id"]
+    assert entries[-1]["dados"] == {"erro": "KeyboardInterrupt", "ciclos": 1, "tokens": 34, "custo_usd": 0.02}
+
+
+def test_lower_recall_cannot_be_hidden_by_rounding_the_report_or_gaining_complete_cases(trial):
+    candidate = ab(6, 0.7999999991, 0.5, 999)
+    candidate["agregados"]["geral"][rsi.ARM]["recall_essenciais_medio"] = 0.8
+    trial.evaluate.side_effect = [ab(5, 0.8, 0.5, 1000), candidate]
+
+    result, = trial.run(1).cycles
+
+    assert result.state == "REJEITADO" and result.reasons == (rsi.METRICS_INCONSISTENT,)
+    row, = ledger.patches(trial.profile)
+    assert transitions(row) == ["PROPOSTO", "REJEITADO"]
+
+
+def test_an_inconsistent_baseline_aborts_before_any_proposal(trial):
+    baseline = ab(5, 0.8, 0.50000000049, 1000)
+    baseline["agregados"]["geral"][rsi.ARM]["precisao_relevantes_media"] = 0.50000000051
+    trial.evaluate.return_value = baseline
+
+    with pytest.raises(rsi.InconsistentMetrics):
+        trial.run(2)
+
+    assert ledger.patches(trial.profile) == []
+    trial.generate.assert_not_called()
+    trial.review.assert_not_called()
+    trial.apply.assert_not_called()
+    trial.suite.assert_not_called()
+    entries = journal(trial.profile)
+    assert [e["tipo"] for e in entries] == ["inicio", "abortado"]
+    assert entries[-1]["dados"] == {"erro": "InconsistentMetrics", "ciclos": 0, "tokens": 0, "custo_usd": 0.0}
