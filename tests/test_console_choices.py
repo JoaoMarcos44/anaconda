@@ -1304,6 +1304,55 @@ def test_arrows_in_the_second_word_keep_the_model_and_move_between_its_levels(
     session.ask.assert_not_called()
 
 
+@pytest.mark.parametrize("kind,typed,warning", [
+    ("model", "gpt-missing", "No matching model"),
+    ("effort-model", "gpt-missing", "No matching model"),
+    ("effort-model", "hgh", "No matching model"),
+    ("effort-model", "high", "No matching level"),
+    ("effort-model", "1 high", "No matching level"),
+    ("effort-model", "2 low", "No matching level"),
+])
+def test_unavailable_choices_never_offer_confirmation_or_promise_a_chat_change(session, catalog, kind, typed, warning):
+    before = _prefix_regression_open(session, catalog, kind)
+    line, samples = _prefix_regression_read(session, typed, "enter")
+    _, _, view, toolbar = samples[0]
+    assert warning in toolbar and "Enter" not in toolbar and "Esc" in toolbar
+    assert "Changing effort" not in view and "Changing models" not in view
+    with pytest.raises(ValueError):
+        session.execute(line)
+    assert session.picker.kind == kind and not session.data_dir.exists()
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("typed", ["2", "2 ", "gpt-6.3"])
+def test_first_step_explains_that_enter_opens_the_effort_list(session, catalog, typed):
+    before = _prefix_regression_open(session, catalog, "effort-model")
+    line, samples = _prefix_regression_read(session, typed, "enter")
+    toolbar = samples[0][3]
+    assert "Enter Choose effort" in toolbar and "Esc" in toolbar and theme.cells(toolbar) <= 40
+    session.execute(line)
+    assert session.picker.kind == "effort" and session.picker.model == "gpt-6.3-astra"
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("typed", ["medium", "AUTO"])
+def test_effort_shortcut_describes_the_level_for_the_current_model(session, catalog, typed):
+    from anaconda_harness.model_ui import EFFORT_HINTS
+
+    _prefix_regression_open(session, catalog, "effort-model")
+    line, samples = _prefix_regression_read(session, typed, "enter")
+    _, _, view, toolbar = samples[0]
+    assert "Enter Select" in toolbar and "Esc" in toolbar
+    assert EFFORT_HINTS[typed.casefold()] in " ".join(view.split())
+    assert "Changing effort keeps this chat." in view
+    session.execute(line)
+    assert session.model == "gpt-small" and (session.effort or "auto") == typed.casefold()
+    assert session.chat.history and session.picker is None
+    session.ask.assert_not_called()
+
+
 def test_unknown_combined_level_keeps_the_menu_open_and_does_not_offer_confirmation(session, catalog):
     _prefix_regression_open(session, catalog, "effort-model")
     line, samples = _prefix_regression_read(session, "2 low", "enter")
