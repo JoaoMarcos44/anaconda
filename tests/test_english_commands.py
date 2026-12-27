@@ -91,15 +91,49 @@ def test_typo_matching_a_portuguese_alias_suggests_the_english_command(typo, exp
             assert f"Did you mean anaconda {expected}?" in capsys.readouterr().err
 
 
-def test_create_help_examples_follow_the_interface_even_for_an_alias(capsys):
+@pytest.mark.parametrize("rich", [False, True])
+def test_create_help_examples_follow_the_interface_even_for_an_alias(capsys, request, rich):
+    if rich:
+        request.getfixturevalue("rich_tty")
     with i18n.using("en"):
         terminal.Session().execute("/ajuda criar")
         help_text = capsys.readouterr().out
         assert "/create --preview --new-file=adder/calc.py adder Add integers" in help_text
-        assert 'anaconda create --preview adder --new-file adder/calc.py "Add integers"' in help_text
+        assert "Somar inteiros" not in help_text and i18n.tr("Somar inteiros") == "Somar inteiros"
+        shell = 'anaconda create --preview adder --new-file adder/calc.py "Add integers"'
+        assert shell in help_text
+        if rich:
+            assert any(line.strip().startswith("Console") and "/create --preview" in line for line in help_text.splitlines())
+            assert any(line.strip().startswith("Shell") and line.endswith(shell) for line in help_text.splitlines())
+            terminal.Session().execute("/help create")
+            english = capsys.readouterr().out
+            assert english.count(shell) == 1 and english.count("/create --preview --new-file=adder/calc.py") == 1
     with i18n.using("pt"):
         terminal.Session().execute("/ajuda criar")
-        assert "Somar inteiros" in capsys.readouterr().out
+        portuguese = capsys.readouterr().out
+        assert "Somar inteiros" in portuguese and "adder/calc.py" not in portuguese
+        if rich:
+            assert "Terminal" in portuguese and "anaconda criar --previa" in portuguese
+
+
+@pytest.mark.parametrize("rich", [False, True])
+def test_english_resume_labels_the_old_destination_without_changing_saved_text(
+        monkeypatch, tmp_path, capsys, request, rich):
+    from anaconda_harness import terminal_dispatch
+
+    if rich:
+        request.getfixturevalue("rich_tty")
+    saved = {"provider": "claude", "model": "old-model", "scope": ".", "budget_tokens": 5000,
+             "audit_id": None, "blue": False, "skill": None, "use_sources": False, "stale": False,
+             "objective": "Somar inteiros"}
+    monkeypatch.setattr(terminal_dispatch, "resume", lambda *args: saved)
+    with i18n.using("en"):
+        session = terminal.Session(repo=tmp_path, data_dir=tmp_path / "profile")
+        session.execute("/resume")
+        output = " ".join(capsys.readouterr().out.split())
+        assert "Destination: Claude (retired API)" in output and "API retirada" not in output
+        assert "Somar inteiros" in output and session.provider == "claude"
+        assert "/provider claude-code" in output and "/provider codex" in output
 
 
 def test_rsi_cycle_alias_requires_the_same_explicit_authorization(tmp_path, capsys):

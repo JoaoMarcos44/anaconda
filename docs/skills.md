@@ -1,10 +1,10 @@
 # Skills and context guide
 
-ANACONDA's skills are built-in review focuses. A focus adds guidance for your next questions and reviews. Type **`/skill`** or **`/skills`** to see the active focus and a short explanation of each choice. On a narrow screen the explanation follows the highlighted row. **`/help skills`** opens the full tutorial.
+ANACONDA's skills are built-in review focuses. A focus adds guidance for your next questions and reviews. Type **`/skill`** or **`/skills`** to see the active focus and a short explanation of each choice. On a narrow screen the explanation follows the highlighted row. **`/help skills`** compares all 13 choices without opening the picker. Use **`/help skills all`** for the full tutorial.
 
 In **`/skill`**, **`/models`** and **`/effort`**, use the arrow keys, type a number or start typing a name. For example, type **`code-r`** for **`code-review`**. If several choices match, press **Tab** for the next match or **Shift+Tab** for the previous one. Press **Enter** to confirm, or **Esc** to cancel. An empty line also cancels.
 
-Choose a focus with **`/skill NAME`** or its shortcut from the table. Use **`/help NAME`** to read its full instruction without activating it. The active focus appears beside the model when space allows. You can always check it with **`/skill`** or **`/context-window`**.
+Choose a focus with **`/skill NAME`** or its shortcut from the table. Use **`/help NAME`** to see an example or **`/help NAME all`** to read the full instructions. Both leave the current focus unchanged. The active focus appears beside the model when space allows. You can always check it with **`/skill`** or **`/context-window`**.
 
 Changing the active focus, including turning it off, starts a new chat and clears the previous turns and cached context. Keep any details you need before changing focus.
 
@@ -28,7 +28,7 @@ Type **`/`** and press Tab to see commands in English. The tutorial and context 
 
 For example, use this sequence in the interactive console.
 
-1. Enter **`/help code-review`** to read the instruction and see a sample question. Each focus has its own example.
+1. Enter **`/help code-review`** to see a sample question. For the full instructions, type **`/help code-review all`**. You can complete `all` with Tab.
 2. Enter **`/code-review`**, or **`/skill code-review`**, to select the focus.
 3. Enter **`/ask Which tests should cover the empty input case?`** to send the question to the selected provider. Opening the tutorial and selecting the focus are local. If prompted, check the destination, model and selected sources. Type **`yes`** to approve or press Enter to cancel. Git source approval covers later questions with that selection. Use **`/context off`** to turn off Git sources and start a new chat.
 4. Enter **`/skill off`** to return to general assistance and start a new chat.

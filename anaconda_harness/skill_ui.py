@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from . import theme
-from .commands import (COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS,
-                       command_name, shown_description, shown_english_help, shown_param)
-from .i18n import language, tr
+from .commands import (COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS, SKILL_SUMMARIES,
+                       command_name, full_skill_topic, shown_description, shown_english_help, shown_param)
+from .i18n import language, tr, tr_field, usage as tr_usage
 from .review import SKILLS
-from .theme import Block, Field, Line, Spans, Title, emit
+from .theme import Block, Commands, Field, Line, Spans, Title, emit
 
 
 _EXAMPLES = {
@@ -42,9 +42,33 @@ def show_catalog(active: str | None = None) -> None:
           for number, name in enumerate(SKILLS, 1)),
         Line("Type a number and press Enter. Press Enter alone to cancel."),
         Line("Or use /skill N or a shortcut. Use /help NAME for details."),
-        Line("/skill off returns to general. /help skills opens the full guide."),
+        Line("/skill off returns to general. /help skills all opens the full guide."),
         Line("Changing focus starts a new chat.", "muted"),
     )
+
+
+def _skill_guide(active: str | None) -> None:
+    """Keep every focus and the next actions above the prompt on a 24-row screen."""
+    note = "  ".join(tr_field("Active focus", active or "general"))
+    example = f"/help {active or 'code-review'}"
+    column = max(len(tr_usage(example)), max(map(len, FOCUS_COMMANDS)))
+    if theme.mode().width < column + 4 + max(theme.cells(tr(text)) for text in SKILL_HINTS.values()):
+        actions = (("Example", example), ("Off", "/skill off"), ("Guide", "/help skills all"))
+        # Continue at the left edge so long focus names still fit on a narrow screen.
+        emit(Title("Review skills", lead=False), Line(note, "muted"),
+             Commands(tuple((command, SKILL_SUMMARIES[name]) for command, name in FOCUS_COMMANDS.items()),
+                      indent="", compact=True),
+             Line("Changing focus starts a new chat.", "muted"),
+             *(Spans((("label", f"{tr(label):<9}"), ("brand", command))) for label, command in actions))
+        return
+    emit(Title("Review skills", note=note, lead=False),
+         Line("Choose a focus with /skill. Changing it starts a new chat."),
+         Commands(tuple((command, SKILL_HINTS[name]) for command, name in FOCUS_COMMANDS.items()),
+                  column=column, fixed=True),
+         Line(""),
+         Commands(((example, "See an example without switching."),
+                   ("/skill off", "Return to general assistance."),
+                   ("/help skills all", "Open the full tutorial.")), column=column, fixed=True))
 
 
 def show_tutorial(active: str | None = None) -> None:
@@ -100,12 +124,29 @@ def show_tutorial(active: str | None = None) -> None:
     )
 
 
-def show_focus(name: str) -> None:
-    emit(Title("Review focus"), _entry(f"/{name}", SKILLS[name]),
-         Line(f"Activate with /{name} or /skill {name}. Use /skill off to return to general assistance."),
-         Title("Example question", level=2),
+def show_focus(name: str, active: str | None = None, *, full: bool = False) -> None:
+    mode = theme.mode()
+    compact = False
+    if mode.rich:
+        actions = [("Use", f"/skill {name}", "Keep using this focus." if active == name else "Use this focus."),
+                   ("Off", "/skill off", "Return to general assistance.")]
+        if not full:
+            actions.append(("More", f"/help {name} all", "Read the full instructions."))
+        column = max(len(tr_usage(command)) for _, command, _ in actions)
+        compact = mode.width < column + 4 + theme.MIN_DESCRIPTION
+        if compact:
+            controls = [Field(label, tr_usage(command), data=True) for label, command, _ in actions]
+        else:
+            controls = [Line(""), Commands(tuple((command, hint) for _, command, hint in actions), column=column)]
+        emit(Title(f"/{name}", note="Active focus" if active == name else "Review focus", lead=False),
+             Line(SKILLS[name] if full else SKILL_HINTS[name]), *controls,
+             Line("Changing the focus starts a new chat. Selecting a focus sends nothing.", "muted"))
+    else:
+        emit(Title("Review focus"), _entry(f"/{name}", SKILLS[name]),
+             Line(f"Activate with /{name} or /skill {name}. Use /skill off to return to general assistance."))
+    emit(Title("Example question", level=2, lead=not compact),
          Spans((("brand", "/ask"), ("", " " + tr(_EXAMPLES[name]))), hang=2),
-         Line("Opening help is local. Running /ask sends your question to the selected provider.", "muted"))
+         Line("Help stays local. /ask sends your question to the selected provider.", "muted"))
 
 
 _HEADINGS = {
@@ -128,13 +169,17 @@ def _usage(key: str) -> Spans:
 
 
 def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
-    key = "/" + topic.strip().removeprefix("/").casefold()
+    full = full_skill_topic(topic)
+    key = full or "/" + topic.strip().removeprefix("/").casefold()
     if key == "/all":
         key, short = "/", False
     if key in FOCUS_COMMANDS:
-        show_focus(FOCUS_COMMANDS[key])
+        show_focus(FOCUS_COMMANDS[key], active, full=bool(full))
     elif key in {"/skill", "/skills"}:
-        show_tutorial(active)
+        if short and not full and theme.mode().rich:
+            _skill_guide(active)
+        else:
+            show_tutorial(active)
     elif key == "/keys":
         emit(Title("Keyboard shortcuts and accessibility"),
              _entry("Tab", "Complete a command or cycle through matching choices."),
@@ -175,10 +220,16 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             key = next((alias for alias in ENGLISH_HELP if command_name(alias) == command_name(key)), "")
         if not key:
             raise ValueError("Unknown help topic. Use /help for commands or /skill for review focuses.")
-        emit(_usage(key))
+        interactive_effort = key == "/effort" and theme.mode().rich
+        if not interactive_effort or original != key:
+            emit(_usage(key))
         if original in COMMANDS and original != key:
             alias = original if language() == "en" else f"{original} {shown_param(original)}".rstrip()
             emit(Line(f"Also accepted as {alias}", "muted"))
+        if interactive_effort:
+            from .model_ui import interactive_effort_guide
+            emit(*interactive_effort_guide())
+            return
         if key == "/compact":
             emit(_entry("/compact preview keep 2", "Check the savings without changing the chat."),
                  _entry("/compact keep 2", "Keep two recent turns in full. Older excerpts can omit details."),
@@ -209,14 +260,14 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  _entry("/context-window", "See the selected model's window when the catalog reports it."),
                  Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
         if key == "/effort":
-            from .model_ui import effort_guide
+            from .model_ui import AUTO_GUIDE, effort_guide
             emit(*effort_guide(),
                  Line("The terminal remembers your confirmed model, effort and skill for this profile.", "muted"),
                  _entry("/effort gpt-6.3-astra", "Go straight to this model's reasoning levels."),
                  _entry("/effort 2 high", "Set the second listed model and its level in one step."),
                  _entry("/effort high", "Change just the level and keep your chat."),
                  _entry("/model gpt-6.3-astra persistent", "Use persistent only if the Codex catalog lists it for this model."),
-                 _entry("/effort auto", "Return to the Codex default without starting a new chat."),
+                 _entry("/effort auto", AUTO_GUIDE),
                  Line("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "muted"))
         if key == "/repo":
             emit(_entry("List local repositories", "Look in nearby development folders."),
@@ -255,6 +306,9 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  _entry("/implement --preview --target=shop/app.py Sum integer arguments",
                         "Check the first change locally."),
                  Line("Choose a new folder name. Existing projects cannot be overwritten.", "muted"))
+            if theme.mode().rich:
+                from .terminal_views import command_examples
+                emit(*command_examples("/criar"))
         if key == "/implement":
             emit(_entry("Fix src/cart.py", "Find matching files and tests, then confirm before sending."),
                  _entry("/ask TEXT", "Ask a question even if it sounds like an edit."),

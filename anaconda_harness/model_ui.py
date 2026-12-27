@@ -32,9 +32,31 @@ EFFORT_SUMMARIES = {
     "ultra": "Multi-step tasks",
     "persistent": "Up to 24 hours",
 }
+AUTO_GUIDE = "Use Codex settings and keep this chat."
 _EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and tokens."
 _NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
 _UNLISTED = "Choose a listed model with /effort, or use /model ID for a custom model."
+
+
+def interactive_effort_guide():
+    """Keep the shortcuts and all level descriptions together on a 24-row console."""
+    from .codex_models import ASTRA
+
+    levels = tuple((level, tr(hint) + ("  " + tr(f"{ASTRA} only") if level == "persistent" else ""))
+                   for level, hint in EFFORT_HINTS.items())
+    return [
+        Title("Model and effort", note="Confirmed choices are saved for this profile.", lead=False),
+        Line(_EFFORT_GUIDE),
+        Commands((
+            ("/effort", tr("Model, then level.") + " " + tr("Changing models starts a new chat.")),
+            (f"/effort {ASTRA}", "Go straight to this model's reasoning levels."),
+            ("/effort 2 high", "Use high effort with the second model."),
+            ("/effort high", "Change just the level and keep your chat."),
+            ("/effort auto", AUTO_GUIDE),
+        )),
+        Title("Reasoning levels", note="Available levels depend on the Codex catalog.", level=2),
+        Commands(levels, data=True),
+    ]
 
 
 def effort_guide(*, one_shot=False):
@@ -45,7 +67,7 @@ def effort_guide(*, one_shot=False):
 
 
 def effort_blocks(effort, *, show_value=True):
-    blocks = [Field("Requested effort", effort or "Codex default")] if show_value else []
+    blocks = [Field("Requested effort", effort or "auto", data=True)] if show_value else []
     if effort == "persistent":
         blocks.append(Note("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "warn"))
     return blocks
@@ -220,6 +242,9 @@ def configure_model(session, command, arg):
             if not session.model_ids:
                 raise ValueError(_NO_MODELS)
         model = resolve_model(session, words[0])
+        if paired and words[0].isdecimal() and session.failed_line:
+            # Login can reorder the catalog. Replay the resolved ID and check its levels again.
+            session.failed_line = f"/effort {model} {words[1]}"
         if effort_menu and session.model_ids and model not in session.model_ids:
             raise ValueError(_UNLISTED)
         validate_settings(session.provider, model, session.blue, session.skill)

@@ -11,7 +11,7 @@ from . import motion, theme
 from .commands import (
     COMMANDS, COMMAND_EXAMPLES, COMMAND_GROUPS, ENGLISH_COMMANDS, ENGLISH_HELP, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP,
     KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, english_name, portuguese_name,
-    shown_description, shown_english_help, shown_param, unknown_command,
+    full_skill_topic, shown_description, shown_english_help, shown_param, unknown_command,
 )
 from .display import Cancelled, ErrorContext, human_error, readable, safe_text as _safe, source_error
 from .i18n import language, tr, usage as tr_usage, using, word
@@ -258,6 +258,13 @@ def command_index(names) -> Spans:
     return Spans(tuple(parts), hang=2)
 
 
+def command_examples(name: str) -> tuple[Field, Field]:
+    """Keep each example copyable without a closing parenthesis or a second command."""
+    console, shell = COMMAND_EXAMPLES[name]
+    return (Field("Console", tr_usage(tr(console)), data=True),
+            Field("Shell", tr_usage(tr(shell)), data=True))
+
+
 def _help(topic: str | None = None, *, active_skill: str | None = None, short: bool = False, one_shot: bool = False) -> None:
     """``short``: the console shows an index first, because a long list pushes its own start off the screen."""
     if topic and topic.casefold() in _WHOLE_HELP:
@@ -265,7 +272,7 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
     first, _, subtopic = (topic or "").partition(" ")
     # /repo has the same spelling in both languages and /search predates the English aliases.
     discovery = language() == "pt" and (topic or "").casefold().removeprefix("/") in {"repo", "search"}
-    if first.casefold() == "english" or discovery or (topic and english_alias(topic)):
+    if first.casefold() == "english" or discovery or (topic and (english_alias(topic) or full_skill_topic(topic))):
         from .skill_ui import show_help
         # "/ajuda english" asks for that language. "/help read" in a Portuguese console does not.
         with using("en") if first.casefold() == "english" else nullcontext():
@@ -292,8 +299,11 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
             else:
                 print(f"{tr_usage(usage)} — {tr(description)}")
             if name in COMMAND_EXAMPLES:
-                console, shell = COMMAND_EXAMPLES[name]
-                emit(Line(f"  Exemplo: {tr_usage(tr(console))} (no terminal: {tr_usage(tr(shell))})", "muted"))
+                if rich:
+                    emit(*command_examples(name))
+                else:
+                    console, shell = COMMAND_EXAMPLES[name]
+                    emit(Line(f"  Exemplo: {tr_usage(tr(console))} (no terminal: {tr_usage(tr(shell))})", "muted"))
         return
     rich = _rich()
     blocks = [Title("Comandos da sessão")]

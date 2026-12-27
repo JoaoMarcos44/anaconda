@@ -1,6 +1,6 @@
 # ANACONDA
 
-The interface defaults to English. Use **`/effort`** to choose a Codex model and reasoning level, **`/skill`** to choose a focus, or **`/help skills`** to read the tutorial. See the [skills and context guide](skills.md). The model answers in the language of the question. Use **`/language pt`** for Portuguese or **`/language auto`** to follow the system language.
+The interface defaults to English. Use **`/effort`** to choose a Codex model and reasoning level, **`/skill`** to choose a focus, or **`/help skills`** to compare the available skills. See the [skills and context guide](skills.md). The model answers in the language of the question. Use **`/language pt`** for Portuguese or **`/language auto`** to follow the system language.
 
 O ANACONDA ajuda a desenvolver software e revisar código defensivamente em repositórios Git autorizados. O operador escolhe o escopo, o provedor e o foco. O programa permite planejar mudanças, pedir patches com testes e revisar um commit. O Hermes Review Ledger guarda o commit, o modelo solicitado, as citações, as decisões humanas e a cobertura.
 
@@ -157,10 +157,10 @@ Em um computador novo, `/doctor` mostra o que falta e o comando para instalar. N
 | `/login dispositivo` ou `/login codex dispositivo` | Iniciar o login ChatGPT do Codex por código, útil quando o terminal e o navegador estão em máquinas diferentes. |
 | `/modelos` ou `/modelo` | Consultar os modelos da OpenAI listados pelo Codex para o login ChatGPT. Mostra os níveis de raciocínio e o padrão informado. A resposta pode vir do cache e não confirma o acesso a cada modelo. |
 | `/modelo N [NÍVEL]` ou `/modelo ID [NÍVEL]` | Selecionar pelo número da lista desta sessão ou pelo identificador. Tab completa IDs e níveis já consultados. Mudar o modelo reinicia a conversa. No shell, use `anaconda --console modelos` ou `anaconda --console --model ID`. |
-| `/esforco` ou `/effort` | Escolher o modelo e o nível de raciocínio do Codex. `/effort high` muda só o nível e preserva a conversa. `/effort auto` restaura o padrão do modelo. [Esforço e limites](identidade.md#esforço-de-raciocínio) |
+| **`/effort`** or **`/esforco`** | Choose a Codex model and reasoning level. **`/effort high`** changes only the level. **`/effort auto`** uses Codex settings. Both keep the current chat. [Model selection and limits](skills.md#choose-a-codex-model) |
 | `/repo CAMINHO` e `/escopo CAMINHO` | Selecionar repositório e escopo relativo à raiz Git. O escopo deve permanecer dentro do diretório escolhido em `/repo`. Ao repetir o escopo de um caso selecionado, você preserva a página e a auditoria. Em uma sessão sem caso, esse comando reinicia a navegação e limpa a seleção de auditoria. Sem um caminho, `/repo` e `/escopo` mostram o repositório, o escopo e o commit atuais. |
 | `/provedor [codex\|claude-code]` | Consultar o destino ou trocar de provedor. A troca inicia uma conversa sem histórico nem aprovação das fontes, seleciona o modelo padrão do novo provedor e desativa o Daybreak. |
-| **`/skill`** or **`/skills`** | Choose a focus by number or name. Use **`/help skills`** for the tutorial or **`/help code-review`** for the full instructions. |
+| **`/skill`** or **`/skills`** | Choose a focus by number or name. Use **`/help skills all`** for the tutorial. Try **`/help code-review`** for an example or **`/help code-review all`** for the full instructions. |
 | **`/skill NAME`** or **`/code-review`** | Select one review focus. Changing it or using **`/skill off`** starts a new chat. |
 | **`/compact [preview] [keep N]`** | Replace older turns with bounded excerpts while retaining N full turns. The default is one. [Managing history](skills.md#manage-chat-history) |
 | **`/context-window`** or **`/window`** | Show local bytes and estimated tokens. Use **`/models`** to load any reported capacity. [Reading the window](skills.md#read-the-context-window) |

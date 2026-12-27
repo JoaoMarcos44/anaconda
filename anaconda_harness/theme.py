@@ -64,7 +64,8 @@ data is never truncated, it wraps):
   default colour. Column 1 is ``min(column, longest usage)``, or exactly
   ``column`` with ``fixed=True`` (one column for several tables); a usage that
   does not fit prints alone and its description goes below, at column 2. Below
-  24 cells of description everything stacks.
+  24 cells of description everything stacks, unless ``compact=True`` and every
+  short description fits its column.
 * ``Meter``: ``▕███░░░░░░░▏ 7%``, placed at the value column of the last Field
   before it (else at its ``indent``); the fill is accent, warn from 80% and error
   from 100%. Omitted when the bar does not fit the width.
@@ -293,6 +294,7 @@ class Commands:
     stack: bool = False  # plain: a usage that fills the column no longer glues to its description
     fixed: bool = False  # rich: column 1 is exactly ``column`` (align several tables)
     data: bool = False  # numbered model IDs in the first column are not command syntax
+    compact: bool = False  # allow a narrower column when all descriptions fit
 
 
 @dataclass(frozen=True)
@@ -596,7 +598,8 @@ def _rich_commands(block: Commands, m: Mode) -> Fragments:
     indent = block.indent
     column = block.column if block.fixed else min(block.column, max(cells(usage) for usage, _ in rows))
     desc_x = len(indent) + column + 2
-    stacked = m.width - desc_x < MIN_DESCRIPTION
+    room = m.width - desc_x
+    stacked = room < MIN_DESCRIPTION and (not block.compact or any(cells(text) > room for _, text in rows))
     out: Fragments = []
     for usage, description in rows:
         fits = cells(usage) <= column and cells(indent) + cells(usage) <= m.width
@@ -743,6 +746,8 @@ def emit_fragments(fragments: Fragments, stream: TextIO | None = None, flush: bo
     stream = sys.stdout if stream is None else stream
     if not fragments:
         return
+    from .motion import finish_pending
+    finish_pending(stream)
     m = mode(stream)
     if m.color:
         output = _color_output(stream, m)

@@ -151,6 +151,146 @@ def test_each_focus_has_a_copyable_example_without_changing_the_chat(name, capsy
     assert session.skill == "context-builder" and session.chat.history == [("previous", "answer")]
 
 
+@pytest.mark.parametrize("name", SKILLS)
+@pytest.mark.parametrize("width", [39, 40, 79])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_interactive_skill_help_is_short_local_and_shows_the_active_focus(
+        name, width, language, rich_tty, capsys, tmp_path):
+    from anaconda_harness import i18n, skill_ui
+    from anaconda_harness.commands import SKILL_HINTS
+
+    rich_tty(width=width)
+    state = terminal.Session(skill="code-review", data_dir=tmp_path / "profile")
+    state.chat.history = [("previous", "answer")]
+    with i18n.using(language):
+        state.execute(f"/help {name}")
+        text = capsys.readouterr().out
+        lines = text.splitlines()
+        heading = i18n.tr("Active focus" if name == state.skill else "Review focus")
+        assert "/" + name in lines[0] and heading in " ".join(lines[:2])
+        assert all(get_cwidth(line) <= width for line in lines)
+        assert " --- " not in text and "Input:" not in text
+        flat = " ".join(text.split())
+        assert i18n.tr(SKILL_HINTS[name]) in flat
+        assert f"/skill {name}" in flat and "/skill off" in flat
+        assert i18n.tr("Changing the focus starts a new chat. Selecting a focus sends nothing.") in flat
+        example = i18n.usage("/ask") + " " + i18n.tr(skill_ui._EXAMPLES[name])
+        assert example in flat and i18n.tr("Example question") in flat
+        if width >= 79:
+            assert len(lines) <= 11
+            assert any(line.strip() == example for line in lines)
+        else:
+            assert len(lines) <= 13  # Leave five rows for input on a 40x18 terminal.
+            for command in (f"/skill {name}", "/skill off", i18n.usage(f"/help {name} all")):
+                assert any(line.strip().endswith(command) for line in lines)
+            assert i18n.tr("Help stays local. /ask sends your question to the selected provider.") in flat
+        assert state.skill == "code-review" and state.chat.history == [("previous", "answer")]
+        assert not state.data_dir.exists()
+
+
+@pytest.mark.parametrize("width", [38, 39, 40, 48, 79, 80, 120])
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("active", [None, "code-review", "responsible-disclosure"])
+def test_skill_guide_keeps_the_whole_catalog_next_to_its_actions(
+        width, language, active, rich_tty, tmp_path, capsys):
+    from anaconda_harness import i18n
+    from anaconda_harness.commands import SKILL_HINTS, SKILL_SUMMARIES
+
+    rich_tty(width=width)
+    state = terminal.Session(skill=active, data_dir=tmp_path / "profile")
+    state.chat.history = [("keep", "this")]
+    with i18n.using(language):
+        state.execute("/help skills")
+        text = capsys.readouterr().out
+        lines = text.splitlines()
+        flat = " ".join(text.split())
+        assert all(get_cwidth(line) <= width for line in lines)
+        assert " --- " not in text and "/patches" not in text
+        assert " ".join(i18n.tr_field("Active focus", active or "general")) in flat
+        assert i18n.tr("Review skills") in lines[0]
+        assert len(lines) <= 19
+        for name in SKILL_HINTS:
+            hint = SKILL_SUMMARIES[name] if width <= 48 else SKILL_HINTS[name]
+            assert any(" ".join(row.split()) == f"/{name} {i18n.tr(hint)}" for row in lines)
+        assert "/skill off" in flat and i18n.usage("/help " + (active or "code-review")) in flat
+        full = i18n.usage("/help skills all")
+        assert any(full in line for line in lines)
+        if width <= 48:
+            assert i18n.tr("Changing focus starts a new chat.") in flat
+        else:
+            assert any(line.strip().startswith(full) for line in lines)
+        state.execute(full)
+        tutorial = " ".join(capsys.readouterr().out.split())
+        assert i18n.tr("Skill tutorial") in tutorial
+        assert all(i18n.tr(hint) in tutorial for hint in SKILL_HINTS.values())
+        assert i18n.usage("/compact preview") in tutorial and i18n.usage("/help effort") in tutorial
+        assert i18n.usage("/implement --preview TEXT") in tutorial
+        assert state.skill == active and state.chat.history == [("keep", "this")]
+        assert not state.data_dir.exists()
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("active", [None, "responsible-disclosure"])
+def test_skill_index_still_fits_when_switching_to_full_descriptions(language, active, rich_tty, capsys):
+    from anaconda_harness import i18n
+
+    state = terminal.Session(skill=active)
+    with i18n.using(language):
+        for width in range(38, 81):
+            rich_tty(width=width)
+            state.execute("/help skills")
+            lines = capsys.readouterr().out.splitlines()
+            assert len(lines) <= 19 and all(get_cwidth(line) <= width for line in lines), width
+
+
+@pytest.mark.parametrize("width", [23, 31, 36, 37, 38])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_very_narrow_skill_index_keeps_each_summary_together(width, language, rich_tty, capsys):
+    from anaconda_harness import i18n
+    from anaconda_harness.commands import SKILL_SUMMARIES
+
+    rich_tty(width=width)
+    with i18n.using(language):
+        terminal.Session(skill="responsible-disclosure").execute("/help skills")
+        lines = capsys.readouterr().out.splitlines()
+        assert all(get_cwidth(line) <= width for line in lines)
+        flat = " ".join(" ".join(lines).split())
+        assert i18n.usage("/help responsible-disclosure") in flat
+        assert i18n.tr("Active focus") + " responsible-disclosure" in flat
+        for name, hint in SKILL_SUMMARIES.items():
+            start = next(i for i, row in enumerate(lines) if row.strip().startswith("/" + name))
+            assert any(i18n.tr(hint) in row for row in lines[start:start + 2])
+
+
+@pytest.mark.parametrize("name", SKILLS)
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_expanded_skill_help_keeps_the_full_instruction_available(name, language, rich_tty, capsys):
+    from anaconda_harness import i18n
+
+    rich_tty(width=79)
+    state = terminal.Session(skill="code-review")
+    with i18n.using(language):
+        state.execute(f"/help {name}")
+        guide = capsys.readouterr().out
+        full = i18n.usage(f"/help {name} all")
+        assert any(line.strip().startswith(full) for line in guide.splitlines())
+        state.execute(full)
+        text = capsys.readouterr().out
+        assert i18n.tr(SKILLS[name]) in " ".join(text.split())
+        assert i18n.tr("Example question") in text and " --- " not in text
+        assert state.skill == "code-review" and not state.chat.history
+
+
+@pytest.mark.parametrize("prefix", ["/help skills ", "/help skill a", "/help /code-review al", "/ajuda evidence-review "])
+def test_tab_opens_the_full_guide_only_for_skill_topics(prefix):
+    completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+    event = CompleteEvent(completion_requested=True)
+    choice, = completer.get_completions(Document(prefix), event)
+    assert prefix[:len(prefix) + choice.start_position] + choice.text == prefix.rpartition(" ")[0] + " all"
+    for invalid in ("/help provider a", "/help missing a", "/help code-review all extra"):
+        assert not list(completer.get_completions(Document(invalid), event))
+
+
 def test_repository_help_distinguishes_static_sources_from_running_tests(capsys):
     session = terminal.Session()
     session.execute("/help forensics")
@@ -196,6 +336,38 @@ def test_portuguese_help_keeps_its_portuguese_syntax(command, monkeypatch, capsy
     text = capsys.readouterr().out
     assert "/ler CAMINHO[:LINHA]" in text and "ler o arquivo em HEAD" in text
     assert "Also accepted as" not in text
+
+
+@pytest.mark.parametrize("width", [40, 64, 79, 80, 120])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_interactive_effort_help_groups_shortcuts_above_comparable_levels(
+        width, language, monkeypatch, rich_tty, capsys):
+    from anaconda_harness import codex_models, i18n, model_ui, theme
+
+    monkeypatch.setattr(codex_models, "catalog", lambda: pytest.fail("local help opened the catalog"))
+    rich_tty(width=width)
+    state = terminal.Session(skill="code-review", effort="low")
+    before = state.chat_settings()
+    with i18n.using(language):
+        state.execute("/help effort")
+        text = capsys.readouterr().out
+        lines = text.splitlines()
+        assert " --- " not in text and all(theme.cells(line) <= width for line in lines)
+        command = i18n.usage("/effort")
+        shortcuts = [command + suffix for suffix in (" gpt-6.3-astra", " 2 high", " high", " auto")]
+        heading = next(i for i, line in enumerate(lines) if i18n.tr("Reasoning levels") in line)
+        for shortcut in shortcuts:
+            assert any(line.strip().startswith(shortcut) for line in lines[:heading])
+        assert i18n.tr("Changing models starts a new chat.") in " ".join(text.split())
+        levels = " ".join(" ".join(lines[heading + 1:]).split())
+        for level, hint in model_ui.EFFORT_HINTS.items():
+            assert f"{level} {i18n.tr(hint)}" in levels
+        assert "gpt-6.3-astra" in levels and "Ctrl+C" in levels
+        assert state.chat_settings() == before and not state.model_ids
+        if language == "en" and width >= 79:
+            assert len(lines) <= 19  # A 24-row screen still has room for the prompt and toolbar.
+            assert "saved" in text.lower() and "time and tokens" in text
+            assert "catalog" in text.lower()
 
 
 def test_model_help_explains_effort_without_checking_login_or_changing_settings(monkeypatch, capsys):

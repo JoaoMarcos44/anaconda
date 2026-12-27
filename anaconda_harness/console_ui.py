@@ -453,7 +453,11 @@ class _ConsoleUI:
                     return bar([(1, [(key, arrows)]), (4, [(key, "N+Enter")]),
                                 (3, back), (2, [(key, "Esc")])], width)
                 controls.append((1, back))
-            return bar(controls, width)
+            shortcuts = bar(controls, width)
+            if (text or self._picker.kind != "effort") and (key, move[0]) not in shortcuts:
+                # On narrow terminals keep the keys together before dropping navigation.
+                return bar([(priority, parts[:1]) for priority, parts in controls], width)
+            return shortcuts
         if (self._repository_choices or self._choosing_model) and (number := text.rstrip()).isdecimal():
             if self._repository_choices or number.isascii():
                 return choice_toolbar(width, number, self._repository_choices, self._completer.model_ids)
@@ -551,7 +555,11 @@ class _ConsoleUI:
             return question_toolbar(width, self._destination, self._sources, self._context_indicator)
         return fit_fragments(parts, width)
 
+    def _claim_terminal(self) -> None:
+        motion.finish_pending(getattr(self._output, "stdout", None))
+
     def _print(self, text, end="\n"):
+        self._claim_terminal()
         print_formatted_text(text, end=end, output=self._output, style=self._style,
                              color_depth=self._color_depth,
                              include_default_pygments_style=False)
@@ -705,6 +713,7 @@ class _ConsoleUI:
              context_indicator: str = "", skill: str | None = None, choosing_model: bool = False,
              repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None, menu=None,
              picker: Picker | None = None) -> str:
+        self._claim_terminal()
         label = f"{model} · {effort}" if effort else model
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
@@ -762,6 +771,7 @@ class _ConsoleUI:
         def _(event):
             event.app.exit(exception=KeyboardInterrupt())
 
+        self._claim_terminal()
         session = ProtectedSession(key_bindings=bindings, history=DummyHistory(), input=self._session.input,
                                    output=self._output, style=self._style, color_depth=self._color_depth)
         _drop_typed_ahead(self._session.input)

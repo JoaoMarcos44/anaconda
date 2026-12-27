@@ -773,6 +773,24 @@ def test_empty_picker_shows_navigation_and_accepts_numbers_or_names(session, cat
             assert "Effort low" in "".join(text for _, text in ui._message()).splitlines()[0]
 
 
+@pytest.mark.parametrize("kind", ["skill", "model", "effort-model"])
+@pytest.mark.parametrize("width", [24, 28, 32])
+def test_compact_picker_keeps_the_arrow_keys_visible(session, catalog, kind, width):
+    from prompt_toolkit.data_structures import Size
+
+    _prefix_regression_open(session, catalog, kind)
+    output = DummyOutput()
+    output.get_size = lambda: Size(rows=12, columns=width)
+    with create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=output)
+        ui._picker = session.picker
+        for text in ("", "1"):
+            ui._session.default_buffer.reset(Document(text))
+            bar = "".join(text for _, text in ui._toolbar())
+            assert all(key in bar for key in ("↑↓", "Enter", "Esc")), bar
+            assert "…" not in bar and theme.cells(bar) <= width
+
+
 def test_keyboard_help_explains_forward_and_reverse_menu_completion(session, capsys):
     session.execute("/help keys")
     guide = capsys.readouterr().out

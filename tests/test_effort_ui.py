@@ -74,6 +74,35 @@ def test_auto_defers_to_codex_and_distinguishes_the_listed_default(listing, defa
     listing.assert_called_once_with()
 
 
+@pytest.mark.parametrize("rich", [False, True])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_auto_uses_codex_settings_in_help_and_confirmation(
+        rich, language, request, monkeypatch, tmp_path, capsys):
+    from anaconda_harness import i18n
+
+    if rich:
+        request.getfixturevalue("rich_tty")(width=79)
+    state = terminal.Session(model=ASTRA, effort="low", data_dir=tmp_path / "profile")
+    state.chat.history = [("previous", "answer")]
+    catalog = Mock(side_effect=AssertionError("unexpected catalog lookup"))
+    monkeypatch.setattr(codex_models, "catalog", catalog)
+    with i18n.using(language):
+        state.execute("/help effort")
+        guide = capsys.readouterr().out
+        shortcut = i18n.usage("/effort") + " auto"
+        line, = [line.strip() for line in guide.splitlines() if line.strip().startswith(shortcut)]
+        assert ("Codex settings" if language == "en" else "configurações do Codex") in line
+        assert state.effort == "low"
+        state.execute("/effort auto")
+        confirmation = capsys.readouterr().out
+        assert i18n.tr("Follow Codex settings.") in confirmation
+        assert "auto" in confirmation
+        assert state.chat_settings().effort is None and state.model == ASTRA
+        assert state.chat.history == [("previous", "answer")]
+        assert not state.data_dir.exists()
+        catalog.assert_not_called()
+
+
 def test_direct_level_explains_when_support_will_be_checked_without_a_lookup(listing, capsys):
     state = terminal.Session(model=OTHER)
     state.execute("/effort high")

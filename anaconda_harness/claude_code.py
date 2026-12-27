@@ -278,6 +278,8 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
                 raise ProviderError("integrity_mismatch", "O texto final diverge da última mensagem textual do Claude Code.")
             if not event.get("modelUsage"):
                 reply.execution["reported_model"] = last_model if last_text is not None else None
+            if preview and last_text is None:
+                preview.update(reply.text)
             completed = True
         elif kind == "assistant":
             motion.reconnecting("Claude Code")
@@ -311,8 +313,12 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
                 raise ProviderError("invalid_response", "Bloco textual inválido do Claude Code.")
             last_text = texts[0] if len(texts) == 1 else None
             last_model = message.get("model")
-            if preview and last_text:
-                preview.update(last_text)
+            if preview and texts:
+                if last_text:
+                    preview.update(last_text)
+                else:
+                    # Never join separate blocks into code. Wait for the validated public result.
+                    preview.clear()
         elif kind == "system" and event.get("subtype") == "init":
             _model(reply, event.get("model"), requested, observed=False)
             mode = event.get("permissionMode")
