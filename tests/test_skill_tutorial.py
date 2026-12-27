@@ -370,6 +370,38 @@ def test_interactive_effort_help_groups_shortcuts_above_comparable_levels(
             assert "catalog" in text.lower()
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width", [38, 39, 48, 64, 79, 120])
+def test_keyboard_guide_keeps_menu_controls_and_display_settings_together(
+        language, width, rich_tty, tmp_path, capsys):
+    from anaconda_harness import i18n
+
+    rich_tty(width=width)
+    state = terminal.Session(data_dir=tmp_path / "profile", skill="code-review")
+    state.chat.history = [("keep", "this")]
+    with i18n.using(language):
+        state.execute("/help keys")
+        text = capsys.readouterr().out
+        lines = text.splitlines()
+        assert i18n.tr("Keyboard shortcuts") in lines[0] and " --- " not in text
+        assert len(lines) <= (13 if width < 68 else 19)
+        assert all(get_cwidth(line) <= width for line in lines)
+        divider = next(i for i, row in enumerate(lines) if i18n.tr("Accessibility") in row)
+        keys = ("Tab", "Shift+Tab", "Up / Down", "Enter", "Backspace", "Esc", "Ctrl+C", "Ctrl+D", "Ctrl+L")
+        for key in keys:
+            assert any(line.strip().startswith(i18n.tr(key) + "  ") for line in lines[:divider]), key
+        for setting in ("NO_COLOR=1", "ANACONDA_REDUCED_MOTION=1"):
+            assert any(line.strip().startswith(setting + "  ") for line in lines[divider + 1:]), setting
+        if language == "en":
+            back = next(row.casefold() for row in lines if row.strip().startswith("Backspace"))
+            assert all(word in back for word in ("model", "effort", "empty"))
+            assert any("Ctrl+L" in line and "chat" in line for line in lines)
+            if width >= 79:
+                assert "empty effort prompt" in text and "Ctrl+C twice" in text
+        assert state.skill == "code-review" and state.chat.history == [("keep", "this")]
+        assert not state.data_dir.exists()
+
+
 @pytest.mark.parametrize("topic", ["model", "models"])
 @pytest.mark.parametrize("width", [38, 39, 48, 64, 79, 100])
 @pytest.mark.parametrize("language", ["en", "pt"])
