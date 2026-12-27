@@ -713,7 +713,17 @@ class Session:
         self.repository_choices = ()
         self.repository_query = ""
         parsed = None if " " in line and asked_actions.find(line) else parse_command(line)
-        choice = self.picker.command(line) if self.picker and not parsed else None
+        choice = None
+        if self.picker and not parsed:
+            try:
+                choice = self.picker.command(line)
+            except ValueError:
+                # A prefix cannot be replayed safely once the user has left this menu.
+                self.failed_line = {
+                    "model": "/models", "effort-model": "/effort",
+                    "effort": f"/effort {self.picker.model}", "skill": "/skill",
+                }[self.picker.kind]
+                raise
         if choice:
             line = self.failed_line = choice
             parsed = parse_command(line)

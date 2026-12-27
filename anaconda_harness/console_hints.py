@@ -157,9 +157,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
 
     values = picker.values
     answer = text.partition(" ")[0]
-    if picker.kind in {"effort", "skill"}:
-        answer = answer.casefold()
-    choice = numbered_choice(values, answer) or (answer if answer in values else None)
+    matches = picker.matches(answer)
+    choice = matches[0] if matches else None
     focus = choice or (picker.current if picker.current in values else values[0])
     index = values.index(focus)
     step = {"effort-model": "1/2  ", "effort": "2/2  "}.get(picker.kind, "")

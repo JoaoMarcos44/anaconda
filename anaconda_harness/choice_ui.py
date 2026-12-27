@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from .commands import numbered_choice
+from .commands import effort_model_ref, numbered_choice
 
 
 @dataclass(frozen=True)
@@ -20,13 +20,48 @@ class Picker:
     defaults: tuple[str | None, ...] = ()
     windows: tuple[tuple[str, str], ...] = ()
 
+    def matches(self, text: str) -> tuple[str, ...]:
+        """Resolve a visible number or exact name before matching a typed prefix."""
+        if not text:
+            return ()
+        if text.isdecimal():
+            choice = numbered_choice(self.values, text)
+            return (choice,) if choice else ()
+        prefix = text.casefold()
+        matches = tuple(value for value in self.values if value.casefold().startswith(prefix))
+        for value in matches:
+            if value.casefold() == prefix:
+                return (value,)
+        return matches
+
+    def accepts(self, text: str) -> bool:
+        """A question can follow /models, even if its opening word matches a model."""
+        text = text.strip()
+        if text.startswith(("/", "-")):
+            return False
+        if self.kind != "model" or not text:
+            return True
+        first, *rest = text.split(maxsplit=1)
+        if first.isdecimal():
+            return True
+        if rest and (text.endswith("?") or (" " in rest[0] and not effort_model_ref(first))):
+            return False
+        return bool(self.matches(first)) or effort_model_ref(first)
+
     def command(self, line: str) -> str | None:
         """Make a menu answer a repeatable local command, even on a failed selection."""
-        if not line or line.startswith(("/", "-")):
+        if not line or not self.accepts(line):
             return None
+        first, *rest = line.split(maxsplit=1)
+        matches = self.matches(first)
+        if len(matches) > 1:
+            raise ValueError("Several options match. Use Tab or the arrow keys to choose one.")
+        if matches and not first.isdecimal():
+            line = " ".join((matches[0], *rest))
         if self.kind == "model":
-            first = line.split(maxsplit=1)[0]
-            return f"/model {line}" if first.isdecimal() or first in self.values else None
+            if matches or first.isdecimal():
+                return f"/model {line}"
+            raise ValueError("Choose a listed model with /effort, or use /model ID for a custom model.")
         if self.kind == "skill":
             return f"/skill {line}"
         if self.kind == "effort-model":
