@@ -75,6 +75,8 @@ Every metric below comes from files in `benchmarks/` and [docs/experimentos.md](
 | **`/compact`** | Keep the latest turn intact and replace older turns with short local excerpts. |
 | **`/help keys`** | Keyboard shortcuts and accessibility settings. |
 
+Press **F1** at the interactive prompt to check shortcuts while writing. **Esc**, **F1** or **Enter** closes the guide and keeps the draft and cursor in place. Typing resumes editing. The guide stays out of menus, confirmations and masked input.
+
 The status bar tracks the local UTF-8 byte budget (estimating 4 bytes per token). `/compact` keeps the latest turn intact by default (`keep 0`–`8`) and runs locally without contacting a provider, though excerpts can drop details.
 
 ## Privacy, governance, and deep dives
@@ -260,6 +262,8 @@ anaconda --version
 Os comandos da sessão também funcionam diretamente no shell. Use `anaconda ajuda ler` para ver a sintaxe de leitura e `anaconda ler src/main.py --repo .` para ler as linhas do commit. `anaconda daybreak status` consulta a seleção local. Para manter um ajuste ao continuar conversando, abra a sessão com o comando inicial, por exemplo `anaconda --console daybreak on`. No Git Bash, escreva o comando sem a barra (o Git Bash converte `/ajuda` em um caminho). Quando a saída do Git Bash não é um terminal (pipe ou arquivo), o texto sai em UTF-8 para preservar os acentos; JSON e SARIF não mudam, pois já são ASCII. Se você definiu `PYTHONIOENCODING`, ela prevalece. Em scripts, cada invocação avulsa devolve seu próprio código de saída. Quando o leitor fecha a saída antes do fim, como em `anaconda historico | head`, o comando termina em silêncio com o código 141. As opções como `anaconda --doctor` continuam fornecendo JSON.
 
 Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. As setas recuperam até 64 comandos recentes. Comandos de leitura e análise, como `/analisar`, `/escopo`, `/ler` e `/investigar`, voltam com seus argumentos (até 120 caracteres); perguntas, `/buscar`, `/perguntar`, `/implementar`, `/decidir` e `/login` ficam fora dessa lista. Veja os atalhos com `/ajuda teclas`.
+
+Use **F1** para consultar os atalhos enquanto escreve no console interativo. **Esc**, **F1** ou **Enter** fecha a ajuda e preserva o rascunho e a posição do cursor. Você também pode continuar digitando. A ajuda rápida fica desativada nos menus, nas confirmações e durante a entrada protegida.
 
 ## Fazer uma pergunta
 

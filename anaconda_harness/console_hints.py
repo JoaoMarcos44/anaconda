@@ -508,7 +508,38 @@ def question_toolbar(width: int, destination: str, sources: bool, indicator: str
     return fit_fragments(parts, width)
 
 
-def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) -> list[tuple[str, str]]:
+def quick_help_lines(width: int, rows: int, *, unicode: bool) -> theme.Fragments:
+    """Keep shortcuts above the draft. Never truncate a command or a key's explanation."""
+    inset = frame_inset(width)
+    room = width - len(inset)
+    topic = shown_usage("/help keys")
+    title = tr("Quick help")
+    parts: theme.Fragments = [("", inset)]
+    if get_cwidth(title + "  " + topic) <= room:
+        parts.extend([("class:title", title), ("", "  "), ("class:accent", topic)])
+    elif get_cwidth(topic) <= room:
+        parts.append(("class:accent", topic))
+    elif room >= 2:
+        parts.append(("class:accent", "F1"))
+    parts.append(("", "\n" + inset))
+    keys = (
+        ("Tab", tr("Complete or cycle matches"), tr("Complete")),
+        ("\u2191\u2193" if unicode else "Up/Down", tr("History"), ""),
+        ("Ctrl+C", tr("Clear the line or cancel"), tr("Clear line")),
+        ("Ctrl+L", tr("Clear screen, keep chat"), tr("Clear screen")),
+        ("Ctrl+D", tr("Exit on an empty line"), ""),
+    )
+    column = 8 if unicode else 9
+    for key, hint, short in keys[:max(0, rows - 6)]:
+        if column + get_cwidth(hint) > room:
+            hint = short
+        if hint and column + get_cwidth(hint) <= room:
+            parts.extend([("class:info", key), ("", " " * (column - get_cwidth(key)) + hint),
+                          ("", "\n" + inset)])
+    return parts
+
+
+def idle_toolbar(width: int, destination: str, sources: bool, indicator: str, *, quick_help: bool = False) -> list[tuple[str, str]]:
     """Keep the Git status on the left and complete shortcuts on the right."""
     sep = ("class:bottom-toolbar.muted", " · ")
     key = "class:bottom-toolbar.key"
@@ -550,6 +581,9 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
     ]
     for status, keys in layouts:
         room = width - sum(get_cwidth(text) for _, text in status + keys)
+        if quick_help and keys and room >= 9:
+            keys = [(key, "F1"), sep, *keys]
+            room -= 5
         if room == 2 and indicator and keys:
             return [*status, ("", "  "), *keys]
         if room >= 3:
