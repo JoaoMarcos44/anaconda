@@ -71,9 +71,18 @@ Every metric below comes from files in `benchmarks/` and [docs/experimentos.md](
 
 The status bar tracks the local UTF-8 byte budget (estimating 4 bytes per token). `/compact` keeps the latest turn intact by default (`keep 0`–`8`) and runs locally without contacting a provider, though excerpts can drop details.
 
+## Accessibility & environment options
+
+- **No API key required to start:** `--analyze`, `--forensics`, `--search`, `/context-window`, `/budget preview`, and `anaconda-experiment purple-team` run 100% locally.
+- **Screen readers, low motion & plain text:** set `ANACONDA_REDUCED_MOTION=1` (disable snake animations), `NO_COLOR=1` (disable ANSI colors), or `TERM=dumb` (plain linear output). Use `/help keys` for keyboard shortcuts and `/language en|pt|auto` (or `ANACONDA_LANG`) to switch language.
+- **Conda users:** use `anaconda-audit` everywhere to avoid `PATH` shadowing with the Anaconda distribution.
+
+See [Accessibility, onboarding, and 3-step privacy guide](docs/accessibility-and-onboarding.md).
+
 ## Privacy, governance, and deep dives
 
 - [Full skill tutorial and context guide](docs/skills.md)
+- [Accessibility, onboarding, and 3-step privacy guide](docs/accessibility-and-onboarding.md)
 - [Privacy, profile encryption (`--encrypt-profile`), and `/vault`](docs/privacy-and-encryption.md) · [Detalhes em português](docs/anaconda.md#criptografia-do-perfil)
 - [Heuristic DLP rules, trade-offs, and limitations](docs/dlp-rules-and-limits.md)
 - [Benchmarks results & reproducible protocol](docs/benchmarks.md)

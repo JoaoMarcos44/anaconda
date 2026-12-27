@@ -1,0 +1,32 @@
+name: Docs & Readiness
+
+on:
+  pull_request:
+    paths:
+      - "README.md"
+      - "SECURITY.md"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
+      - "pyproject.toml"
+      - "docs/**"
+      - "tools/check_repo_readiness.py"
+      - ".github/workflows/docs-readiness.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check docs links, README focus, and metadata
+        run: python tools/check_repo_readiness.py --allow-pending-license .
+      - name: Compile-check readiness script
+        run: python -m py_compile tools/check_repo_readiness.py

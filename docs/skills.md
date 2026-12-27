@@ -6,7 +6,7 @@ Choose a focus with **`/skill NAME`** or its shortcut from the table. Use **`/he
 
 Changing the active focus, including turning it off, starts a new chat and clears the previous turns and cached context. Keep any details you need before changing focus.
 
-Type **`/`** and press Tab to see commands in English. The tutorial and context tools appear first. Try **`/mod`** and press Tab to see **`/model`** and **`/models`**. For a legacy spelling, keep typing until the prefix is unique to that language. Use **`/help keys`** for keyboard shortcuts and accessibility settings.
+Type **`/`** and press Tab to see commands in English. The tutorial and context tools appear first. Try **`/mod`** and press Tab to see **`/model`** and **`/models`**. For a legacy spelling, keep typing until the prefix is unique to that language. Use **`/help keys`** for keyboard shortcuts and accessibility settings (`NO_COLOR=1`, `ANACONDA_REDUCED_MOTION=1`, `TERM=dumb`). From the shell, **`anaconda-audit`** is a collision-free alias for `anaconda`.
 
 | Shortcut | Review focus |
 | --- | --- |

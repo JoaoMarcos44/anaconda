@@ -92,17 +92,22 @@ def _check_pyproject(root: Path) -> tuple[list[str], list[str]]:
 
 
 def main(argv: list[str]) -> int:
-    root = Path(argv[1] if len(argv) > 1 else ".").resolve()
+    allow_pending_license = "--allow-pending-license" in argv[1:]
+    positional = [arg for arg in argv[1:] if not arg.startswith("--")]
+    root = Path(positional[0] if positional else ".").resolve()
     errors: list[str] = []
     notes: list[str] = []
 
     print(f"Checking repository readiness: {root}")
     for rel in REQUIRED_FILES:
         exists = (root / rel).exists()
-        status = "OK" if exists else "MISSING"
+        status = "OK" if exists else ("PENDING" if rel == "LICENSE" and allow_pending_license else "MISSING")
         print(f"  [{status}] {rel}")
         if not exists:
-            errors.append(f"Missing required root file: {rel}")
+            if rel == "LICENSE" and allow_pending_license:
+                notes.append("Pending root LICENSE (allowed by --allow-pending-license).")
+            else:
+                errors.append(f"Missing required root file: {rel}")
 
     readme = root / "README.md"
     if readme.exists():
@@ -135,6 +140,8 @@ def main(argv: list[str]) -> int:
         print(f"  [OK] Verified relative links across {len(md_files)} Markdown files")
 
     py_errors, py_notes = _check_pyproject(root)
+    if allow_pending_license:
+        py_errors = [err for err in py_errors if "missing [project] license" not in err]
     errors.extend(py_errors)
     notes.extend(py_notes)
 
