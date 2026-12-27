@@ -331,7 +331,7 @@ class _ConsoleUI:
         if self._picker and not self._session.masked and self._picker.accepts(self._session.default_buffer.text):
             lines = picker_lines(self._picker, self._session.default_buffer.text.strip(), mode,
                                  max(1, min(theme.MAX_WIDTH, self._width() - 4)), self._output.get_size().rows,
-                                 model_label=self._context[2])
+                                 model_label=self._context[2], framed=True)
             return [*lines, *self._prompt_fragments(mode)]
         ellipsis = "…" if mode.unicode else "."
         width = max(1, self._width() - 4)
