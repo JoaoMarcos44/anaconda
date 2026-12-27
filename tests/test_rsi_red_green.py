@@ -98,6 +98,7 @@ def test_default_suite_runs_unchanged_after_targeted_green(environment, monkeypa
     assert red["complete"] == BASE["completos"] and green["complete"] == 6
     assert red["command"] == green["command"] == [*DEFAULT_SUITE[:-1], NEW_TEST]
     assert suite["command"] == DEFAULT_SUITE
+    assert suite["kwargs"] == {"require_complete": True}
     assert len(fake.evaluations) == 2
     assert all("RED" in request and "GREEN" in request for request in fake.requests)
     assert journal(environment[2])[0]["dados"]["exigir_red_green"] is True
