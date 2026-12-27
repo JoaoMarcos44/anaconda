@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from . import theme
-from .commands import (COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS,
+from .commands import (COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS, SKILL_SUMMARIES,
                        command_name, full_skill_topic, shown_description, shown_english_help, shown_param)
 from .i18n import language, tr, tr_field, usage as tr_usage
 from .review import SKILLS
@@ -52,8 +52,17 @@ def _skill_guide(active: str | None) -> None:
     note = "  ".join(tr_field("Active focus", active or "general"))
     example = f"/help {active or 'code-review'}"
     column = max(len(tr_usage(example)), max(map(len, FOCUS_COMMANDS)))
+    if theme.mode().width < column + 4 + max(theme.cells(tr(text)) for text in SKILL_HINTS.values()):
+        actions = (("Example", example), ("Off", "/skill off"), ("Guide", "/help skills all"))
+        # Continue at the left edge so long focus names still fit on a narrow screen.
+        emit(Title("Review skills", lead=False), Line(note, "muted"),
+             Commands(tuple((command, SKILL_SUMMARIES[name]) for command, name in FOCUS_COMMANDS.items()),
+                      indent="", compact=True),
+             Line("Changing focus starts a new chat.", "muted"),
+             *(Spans((("label", f"{tr(label):<9}"), ("brand", command))) for label, command in actions))
+        return
     emit(Title("Review skills", note=note, lead=False),
-         Line("Use /skill for questions and reviews. Changing focus starts a new chat."),
+         Line("Choose a focus with /skill. Changing it starts a new chat."),
          Commands(tuple((command, SKILL_HINTS[name]) for command, name in FOCUS_COMMANDS.items()),
                   column=column, fixed=True),
          Line(""),

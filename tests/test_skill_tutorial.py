@@ -188,13 +188,13 @@ def test_interactive_skill_help_is_short_local_and_shows_the_active_focus(
         assert not state.data_dir.exists()
 
 
-@pytest.mark.parametrize("width", [40, 79, 80, 120])
+@pytest.mark.parametrize("width", [38, 39, 40, 48, 79, 80, 120])
 @pytest.mark.parametrize("language", ["en", "pt"])
 @pytest.mark.parametrize("active", [None, "code-review", "responsible-disclosure"])
 def test_skill_guide_keeps_the_whole_catalog_next_to_its_actions(
         width, language, active, rich_tty, tmp_path, capsys):
     from anaconda_harness import i18n
-    from anaconda_harness.commands import SKILL_HINTS
+    from anaconda_harness.commands import SKILL_HINTS, SKILL_SUMMARIES
 
     rich_tty(width=width)
     state = terminal.Session(skill=active, data_dir=tmp_path / "profile")
@@ -208,21 +208,58 @@ def test_skill_guide_keeps_the_whole_catalog_next_to_its_actions(
         assert " --- " not in text and "/patches" not in text
         assert " ".join(i18n.tr_field("Active focus", active or "general")) in flat
         assert i18n.tr("Review skills") in lines[0]
-        for name, hint in SKILL_HINTS.items():
-            assert f"/{name} {i18n.tr(hint)}" in flat
+        assert len(lines) <= 19
+        for name in SKILL_HINTS:
+            hint = SKILL_SUMMARIES[name] if width <= 48 else SKILL_HINTS[name]
+            assert any(" ".join(row.split()) == f"/{name} {i18n.tr(hint)}" for row in lines)
         assert "/skill off" in flat and i18n.usage("/help " + (active or "code-review")) in flat
         full = i18n.usage("/help skills all")
-        assert full in flat
-        if width >= 79:
-            assert len(lines) <= 19
+        assert any(full in line for line in lines)
+        if width <= 48:
+            assert i18n.tr("Changing focus starts a new chat.") in flat
+        else:
             assert any(line.strip().startswith(full) for line in lines)
         state.execute(full)
         tutorial = " ".join(capsys.readouterr().out.split())
         assert i18n.tr("Skill tutorial") in tutorial
+        assert all(i18n.tr(hint) in tutorial for hint in SKILL_HINTS.values())
         assert i18n.usage("/compact preview") in tutorial and i18n.usage("/help effort") in tutorial
         assert i18n.usage("/implement --preview TEXT") in tutorial
         assert state.skill == active and state.chat.history == [("keep", "this")]
         assert not state.data_dir.exists()
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("active", [None, "responsible-disclosure"])
+def test_skill_index_still_fits_when_switching_to_full_descriptions(language, active, rich_tty, capsys):
+    from anaconda_harness import i18n
+
+    state = terminal.Session(skill=active)
+    with i18n.using(language):
+        for width in range(38, 81):
+            rich_tty(width=width)
+            state.execute("/help skills")
+            lines = capsys.readouterr().out.splitlines()
+            assert len(lines) <= 19 and all(get_cwidth(line) <= width for line in lines), width
+
+
+@pytest.mark.parametrize("width", [23, 31, 36, 37, 38])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_very_narrow_skill_index_keeps_each_summary_together(width, language, rich_tty, capsys):
+    from anaconda_harness import i18n
+    from anaconda_harness.commands import SKILL_SUMMARIES
+
+    rich_tty(width=width)
+    with i18n.using(language):
+        terminal.Session(skill="responsible-disclosure").execute("/help skills")
+        lines = capsys.readouterr().out.splitlines()
+        assert all(get_cwidth(line) <= width for line in lines)
+        flat = " ".join(" ".join(lines).split())
+        assert i18n.usage("/help responsible-disclosure") in flat
+        assert i18n.tr("Active focus") + " responsible-disclosure" in flat
+        for name, hint in SKILL_SUMMARIES.items():
+            start = next(i for i, row in enumerate(lines) if row.strip().startswith("/" + name))
+            assert any(i18n.tr(hint) in row for row in lines[start:start + 2])
 
 
 @pytest.mark.parametrize("name", SKILLS)
