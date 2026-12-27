@@ -1034,6 +1034,102 @@ def test_model_question_after_listing_stays_a_question(session, catalog, line):
     assert session.picker is None and session.model == "gpt-small" and session.chat.history
 
 
+@pytest.mark.parametrize("keys,expected", [("\x1b[A\r", "1"), ("\x1b[B\r", "3")])
+def test_back_from_effort_keeps_the_provisional_row_and_moves_from_it(session, catalog, keys, expected):
+    from anaconda_harness import console_hints
+
+    session.inline_choices = True
+    catalog.return_value["models"].append({"id": "gpt-third", "reasoning_efforts": ["low"]})
+    session.execute("/effort")
+    session.execute("2")
+    session.execute("back")
+    menu = session.picker
+    assert menu.kind == "effort-model" and menu.current == "gpt-small"
+    mode = theme.Mode(rich=True)
+    lines = "".join(s for _, s in console_hints.picker_lines(menu, "", mode, 36, 16))
+    assert "* 1. gpt-small" in lines and "▸ 2. gpt-6.3-astra" in lines
+    assert "128,000 tokens" in lines
+    with create_pipe_input() as source, _prompt_timeout(source):
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=DummyOutput())
+        source.send_text(keys)
+        assert ui.read("shop", ".", session.model, picker=menu, model_ids=session.model_ids) == expected
+    assert session.chat.history and not session.data_dir.exists()
+    session.execute("")
+    assert session.picker is None and (session.model, session.effort) == ("gpt-small", "low")
+    session.execute("/effort")
+    fresh = "".join(s for _, s in console_hints.picker_lines(session.picker, "", mode, 36, 16))
+    assert "* 1. gpt-small" in fresh and "▸ 2." not in fresh
+    catalog.assert_called_once_with()
+
+
+def test_going_back_to_a_distant_model_keeps_it_visible_but_only_confirmation_saves(session, catalog):
+    from anaconda_harness import console_hints, console_preferences
+
+    session.inline_choices = True
+    catalog.return_value["models"].extend(
+        {"id": f"gpt-{n}", "reasoning_efforts": ["low", "high"]} for n in range(3, 22)
+    )
+    session.execute("/effort 19")
+    session.execute("back")
+    for width, height in ((36, 12), (76, 22)):
+        parts = console_hints.picker_lines(session.picker, "", theme.Mode(rich=True), width, height)
+        assert "▸ 19. gpt-19" in "".join(s for _, s in parts)
+    assert session.chat.history and not session.data_dir.exists()
+    session.execute("19")
+    session.execute("high")
+    assert console_preferences.load(session.data_dir, "codex") == {"model": "gpt-19", "effort": "high"}
+    assert not session.chat.history and session.picker is None
+    catalog.assert_called_once_with()
+
+
+@pytest.mark.parametrize("width", [40, 48, 56, 72, 80, 120])
+def test_keyboard_can_discover_backspace_even_in_a_narrow_effort_menu(session, catalog, width):
+    from prompt_toolkit.data_structures import Size
+
+    session.inline_choices = True
+    session.execute("/effort 2")
+    output = DummyOutput()
+    output.get_size = lambda: Size(rows=16, columns=width)
+    with create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=output)
+        ui._picker = session.picker
+        bar = "".join(text for _, text in ui._toolbar())
+        assert all(key in bar for key in ("Backspace", "Enter", "Esc"))
+        assert theme.cells(bar) <= width
+        ui._session.default_buffer.reset(Document("hi"))
+        assert "Backspace" not in "".join(text for _, text in ui._toolbar())
+
+
+@pytest.mark.parametrize("kind", ["skill", "model", "effort-model", "effort"])
+@pytest.mark.parametrize("width", [40, 72, 80])
+def test_empty_picker_shows_navigation_and_accepts_numbers_or_names(session, catalog, kind, width):
+    from prompt_toolkit.data_structures import Size
+
+    _prefix_regression_open(session, catalog, kind)
+    output = DummyOutput()
+    output.get_size = lambda: Size(rows=16, columns=width)
+    with create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=output)
+        ui._picker = session.picker
+        placeholder = "".join(text for _, text in ui._placeholder())
+        bar = "".join(text for _, text in ui._toolbar())
+        assert "name" in placeholder.lower() and "number" in placeholder.lower()
+        assert all(key in bar for key in ("↑↓", "Enter", "Esc"))
+        assert theme.cells(bar) <= width
+        if width >= 72:
+            assert "Tab" in bar
+        if kind == "effort-model" and width == 40:
+            assert "Effort low" in "".join(text for _, text in ui._message()).splitlines()[0]
+
+
+def test_keyboard_help_explains_forward_and_reverse_menu_completion(session, capsys):
+    session.execute("/help keys")
+    guide = capsys.readouterr().out
+    assert "Tab" in guide and "Shift+Tab" in guide and "previous match" in guide
+    assert "Backspace" in guide and "empty effort prompt" in guide
+    session.ask.assert_not_called()
+
+
 @pytest.mark.parametrize("line,expected", [
     ("skills code-r", ["code-review"]), ("skill code-r", ["code-review"]),
     ("effort hig", ["high"]), ("effort 2 x", ["xhigh"]),

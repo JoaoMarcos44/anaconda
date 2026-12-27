@@ -74,6 +74,8 @@ def show_models(session, *, with_effort=False):
                   "or select a model manually with /model ID.", "info"))
         return
 
+    previous = session.picker
+    returning = previous.model if with_effort and previous and previous.kind == "effort" else ""
     if not with_effort or not session.model_ids:
         _load_models(session)
     models = session.model_ids
@@ -83,7 +85,7 @@ def show_models(session, *, with_effort=False):
     if choosing:
         session.picker = Picker("effort-model" if with_effort else "model", "Choose a model",
                                 _EFFORT_GUIDE if with_effort else "Choose a model for this chat.",
-                                models, levels, session.model, effort=session.effort or "auto",
+                                models, levels, session.model, model=returning, effort=session.effort or "auto",
                                 defaults=tuple(session.model_defaults.get(model) for model in models),
                                 windows=windows)
         if session.inline_choices:

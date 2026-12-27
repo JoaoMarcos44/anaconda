@@ -20,6 +20,13 @@ class Picker:
     defaults: tuple[str | None, ...] = ()
     windows: tuple[tuple[str, str], ...] = ()
 
+    @property
+    def pending_model(self) -> str | None:
+        """Highlight the last unconfirmed model when returning from its effort list."""
+        if self.kind == "effort-model" and self.model != self.current and self.model in self.values:
+            return self.model
+        return None
+
     def matches(self, text: str) -> tuple[str, ...]:
         """Resolve a visible number or exact name before matching a typed prefix."""
         if not text:
