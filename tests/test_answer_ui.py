@@ -124,6 +124,34 @@ def test_a_quote_keeps_its_bar_on_every_line():
     assert shown("> a", PLAIN).strip() == "> a"
 
 
+@pytest.mark.parametrize("mode,bar", [(COLOUR, "│ "), (PLAIN, "> ")])
+def test_quoted_code_keeps_its_margin_and_number_without_formatting_the_source(mode, bar):
+    answer = ("Intro\r\n> > ~~~python\r\n>> if ready:\r\n> > \tprint('**literal**')\r\n"
+              ">> ~~~\r\nThen\r\n```go\r\nfunc done() {}\r\n```")
+    text = theme.render_text(answer_blocks(answer, mode, copy_command="/copy"), mode)
+    assert text.count("/copy 1") == text.count("/copy 2") == 1
+    assert bar * 2 + "  if ready:" in text and "print('**literal**')" in text
+    assert codes(answer) == ["if ready:\n\tprint('**literal**')\n", "func done() {}\n"]
+    if not mode.color:
+        assert "> > ~~~python" in text and "> > ~~~\n" in text
+
+
+def test_a_quote_can_end_before_its_fence_without_swallowing_the_next_proposal():
+    from anaconda_harness import apply_answer
+
+    answer = "> src/old.go\n> ```go\n> func old() {}\nUse src/new.ts\n~~~ts\nconst x = 1\n~~~"
+    assert codes(answer) == ["func old() {}\n", "const x = 1\n"]
+    assert apply_answer._blocks(answer, complete=True) == [
+        (".go", "", "src/old.go"), (".ts", "const x = 1\n", "src/new.ts"),
+    ]
+    assert "  Use src/new.ts" in shown(answer).splitlines()
+
+
+def test_quote_markers_inside_code_and_shorter_fences_are_literal():
+    answer = "> ````md\n> > quoted\n> ```\n>\n> ````\n~~~sh\n> output.txt\n~~~"
+    assert codes(answer) == ["> quoted\n```\n\n", "> output.txt\n"]
+
+
 def test_emphasis_and_links():
     assert styles("um *termo* novo")["termo"] == "class:emphasis" and shown("um *termo* novo").strip() == "um termo novo"
     assert shown("[a doc](https://x.dev/y)").strip() == "a doc (https://x.dev/y)" and shown("[https://x.dev](https://x.dev)").strip() == "https://x.dev"
