@@ -186,6 +186,8 @@ def _read_events(stream, reply, *, stream_reply=False, file_reply=False, preview
             motion.reconnecting("Codex")
         if final_text is not None and kind in ("turn.started", "error"):
             final_text = ""
+            if kind == "turn.started" and preview and not stream_reply:
+                preview.start_message()
         if kind == "thread.started":
             session(reply.execution, event.get("thread_id"))
         elif kind in {"turn.failed", "error"}:
@@ -206,20 +208,22 @@ def _read_events(stream, reply, *, stream_reply=False, file_reply=False, preview
                                                    or item.get("type") == "tool_call" and item.get("tool") == "update_plan")
             if not harmless:
                 raise ProviderError("unexpected_output", "O Codex registrou uma ação fora da revisão textual.")
-            if (preview and not stream_reply and item["type"] == "agent_message"
-                    and item.get("phase") in (None, "final_answer")):
-                if item.get("status") not in (None, "in_progress", "completed"):
-                    preview.clear()
-                else:
-                    if kind == "item.started":
-                        preview.start_message()
-                    if isinstance(item.get("text"), str):
-                        preview.update(item["text"], complete=kind == "item.completed")
             if item["type"] == "agent_message":
+                complete = kind == "item.completed"
+                status, text = item.get("status"), item.get("text")
+                visible = (item.get("phase") in (None, "final_answer")
+                           and (status in (None, "completed") or not complete and status == "in_progress"))
                 # A later draft or partial update invalidates any earlier message.
-                final = (kind == "item.completed" and item.get("phase") in (None, "final_answer")
-                         and item.get("status") in (None, "completed") and isinstance(item.get("text"), str))
-                final_text = item["text"] if final else ""
+                final_text = text if complete and visible and isinstance(text, str) else ""
+                if preview and not stream_reply:
+                    has_text = isinstance(text, str) and bool(text) and not text.isspace()
+                    if not visible or (kind != "item.started" and not has_text):
+                        preview.clear()
+                    else:
+                        if kind == "item.started":
+                            preview.start_message()
+                        if has_text:
+                            preview.update(text, complete=complete)
         elif kind == "turn.completed":
             completed = True
         elif kind != "turn.started":

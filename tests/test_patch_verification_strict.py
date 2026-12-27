@@ -382,8 +382,8 @@ def test_collection_or_fixture_planning_cannot_count_as_executing_a_requested_te
     target = "tests/test_existing.py"
     files = {target: _OK, "pytest.ini": f"[pytest]\naddopts = {mode}\n"}
     reasons, codes = _review(tmp_path, existing=files, tests=(target,))
-    # A generic pytest invocation is still allowed to collect or inspect fixtures.
-    assert _run(tmp_path / "repo", target, required=()) == 0
+    # Collecting or inspecting fixtures does not prove a generic suite passed either.
+    assert _run(tmp_path / "repo", target, required=()) == _UNPROVEN
     assert codes == {"testes": _UNPROVEN}
     assert len(reasons) == 1 and "sem GREEN" in reasons[0]
 

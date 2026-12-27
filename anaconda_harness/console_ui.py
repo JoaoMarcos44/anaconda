@@ -33,8 +33,8 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
                        shown_description, shown_english_help, shown_param)
 from .console_completion import _ConsoleCompleter, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION, _PATH_COMMANDS
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
-                            fit_model_label, frame_inset, idle_toolbar, picker_lines, question_toolbar, shell_toolbar,
-                            welcome_actions, welcome_links, welcome_path)
+                            fit_model_label, frame_inset, idle_toolbar, picker_lines, question_toolbar, quick_help_lines,
+                            shell_toolbar, welcome_actions, welcome_links, welcome_path)
 from .i18n import language, tr, tr_field, usage as shown_usage, word
 from .choice_ui import Picker
 from .model_ui import EFFORT_HINTS, model_by_number
@@ -181,6 +181,8 @@ class _ConsoleUI:
             output=self._output,
         )
         menu.watch(self._session)
+        self._quick_help = False
+        self._help_bindings(bindings, menu)
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         editor = self._session.app.layout.current_window
         editor.dont_extend_height = to_filter(True)
@@ -191,6 +193,37 @@ class _ConsoleUI:
         self._session.app.on_reset += self._watch_first_resize
         self._session.app.before_render += self._finish_choice
         self._session.app.before_render += self._update_snake
+
+    def _can_show_help(self) -> bool:
+        buffer = self._session.default_buffer
+        return (not self._session.masked and self._picker is None and not self._choosing_model
+                and not self._repository_choices and self._session.app.current_buffer is buffer
+                and buffer.complete_state is None)
+
+    def _hide_help(self, _) -> None:
+        self._quick_help = False
+
+    def _help_bindings(self, bindings: KeyBindings, menu: MenuGuard) -> None:
+        @bindings.add("f1", filter=Condition(self._can_show_help))
+        def toggle(event):
+            if not menu.cancelled:
+                self._ctrl_c.disarm()
+                self._quick_help = not self._quick_help
+
+        # A queued Enter must never submit the draft when the guide is open.
+        active = Condition(lambda: self._quick_help and self._can_show_help())
+        for key in ("escape", "enter", "c-j"):
+            bindings.add(key, filter=active, eager=key == "escape")(self._hide_help)
+
+        def after_key(_):
+            if self._quick_help and (self._ctrl_c.armed_at is not None or not self._can_show_help()):
+                self._quick_help = False
+
+        session = self._session
+        session.app.key_processor.after_key_press += after_key
+        session.default_buffer.on_text_changed += self._hide_help
+        session.default_buffer.on_cursor_position_changed += self._hide_help
+        session.app.on_reset += self._hide_help
 
     def _watch_first_resize(self, app) -> None:
         """Catch an idle resize before prompt_toolkit establishes its polling baseline."""
@@ -341,23 +374,31 @@ class _ConsoleUI:
         return "" if is_done() else frame_inset(self._width() - 4)
 
     def _message(self):
-        """One context line above the prompt: ``repo · scope · model`` and the active focus if it fits.
-
-        When it does not fit, the model is cut first, then the scope (from the left); the repository
-        name stays whole unless it alone is wider than the line.
-        """
+        """Keep the active context above the editor, or replace it with the open picker."""
         mode = self._mode()
         if is_done():  # Keep only the submitted line in terminal scrollback.
             return self._prompt_fragments(mode)
+        if self._quick_help and self._can_show_help():
+            lines = quick_help_lines(max(1, self._width() - 4), self._output.get_size().rows, unicode=mode.unicode)
+            return [*lines, *self._prompt_fragments(mode)]
         if self._picker and not self._session.masked and self._picker.accepts(self._session.default_buffer.text):
             lines = picker_lines(self._picker, self._session.default_buffer.text.strip(), mode,
                                  max(1, min(theme.MAX_WIDTH, self._width() - 4)), self._output.get_size().rows,
                                  model_label=self._context[2], framed=True)
             return [*lines, *self._prompt_fragments(mode)]
+        return [*self._context_header(mode, self._context, self._skill), *self._prompt_fragments(mode)]
+
+    def _context_values(self, repo, scope, model, effort):
+        label = f"{model} {theme.glyph('dot', self._mode())} {effort}" if effort else model
+        return display_path(str(repo)), display_path(str(scope)), label
+
+    def _context_header(self, mode, context, skill):
+        """Keep the model and level together. Put the focus below them if the line is full."""
         ellipsis = "…" if mode.unicode else "."
         inset = self._inset()
         width = max(1, self._width() - 4 - len(inset))
-        repo, scope, model = self._context
+        repo, scope, model = context
+        focus = tr(f"Focus {skill}") if skill else ""
         root_scope = scope == "."
         scope, model = tr_field("Scope", "root")[1] if root_scope else _safe(scope), _safe(model)
         separator = ("class:muted", " " + theme.glyph("dot", mode) + " ")
@@ -370,13 +411,22 @@ class _ConsoleUI:
             room -= get_cwidth(scope) + 3
         if room >= 2 or room >= get_cwidth(model):
             line += [separator, ("class:muted", fit_model_label(model, room, separator[1], ellipsis))]
-            if self._skill:
-                focus = tr(f"Focus {self._skill}")
-                if room >= get_cwidth(model) + 3 + get_cwidth(focus):
-                    line += [separator, ("class:accent", focus)]
-        mark = [("class:accent", inset + theme.glyph("diamond", mode) + " ")]
-        return [*mark, *fit_left(line, max(1, width - 2), ellipsis=ellipsis),
-                ("", "\n" + inset), *self._prompt_fragments(mode)]
+            if focus and room >= get_cwidth(model) + 3 + get_cwidth(focus):
+                line += [separator, ("class:accent", focus)]
+                focus = ""
+        mark = ("class:accent", inset + theme.glyph("diamond", mode) + " ")
+        header = [mark, *fit_left(line, avail, ellipsis=ellipsis)]
+        if focus and (rows := self._output.get_size().rows) >= 10:
+            label = next((text for text in (focus, f"/{skill}", skill) if get_cwidth(text) <= avail), None)
+            parts = [label] if label else []
+            if not parts and rows >= 12:
+                start, dash, end = skill.rpartition("-")
+                split = [f"/{start}-", f" {end}"]
+                if dash and all(get_cwidth(text) <= avail for text in split):
+                    parts = split
+            for part in parts:
+                header += [("", "\n" + inset + "  "), ("class:accent", part)]
+        return [*header, ("", "\n" + inset)]
 
     def _placeholder(self):
         """Fit the hint after the prompt, keeping the frame within the terminal width."""
@@ -405,6 +455,9 @@ class _ConsoleUI:
         if self._session.masked:
             return bar([(1, [("class:warn", tr("Possible sensitive data. Press Ctrl+C to clear this line."))])], width)
         sep = ("class:bottom-toolbar.muted", " · ")
+        if self._quick_help and self._can_show_help():
+            close = "Esc / Enter" if width >= 20 else "Esc"
+            return bar([(2, [("class:bottom-toolbar.key", close)]), (1, [("", tr("Back"))])], width)
         text = self._session.default_buffer.text.lstrip()
         if self._picker and self._picker.accepts(text):
             paired = bool(self._picker.model_levels) and " " in text
@@ -468,7 +521,8 @@ class _ConsoleUI:
             choose_provider = bar([(2, [("", word("Escolha") + " "), ("class:bottom-toolbar.key", shown_usage("/provedor"))]),
                                     (1, [("", tr("codex ou claude-code"))])], width)
         if not text:
-            return choose_provider or idle_toolbar(width, self._destination, self._sources, self._context_indicator)
+            return choose_provider or idle_toolbar(width, self._destination, self._sources, self._context_indicator,
+                                                   quick_help=self._can_show_help())
         words = text.split(maxsplit=2)
         name = command_name(words[0])
         alias = english_alias(words[0])
@@ -598,7 +652,10 @@ class _ConsoleUI:
         def intro_room():
             # The session prints these localized notices immediately above the prompt.
             notice_lines = theme.render_text(notices, theme.mode()).count("\n") if notices else 0
-            return self._output.get_size().rows - 6 - notice_lines  # gap, frame, context, input and toolbar
+            context = self._context_values(repo, scope, model, effort)
+            header = self._context_header(self._mode(), context, skill if skill in SKILLS else None)
+            header_rows = sum(text.count("\n") for _, text in header)
+            return self._output.get_size().rows - 5 - header_rows - notice_lines  # gap, frame, input and toolbar
 
         mode = self._mode()
         room_for_intro = intro_room()
@@ -661,6 +718,10 @@ class _ConsoleUI:
         fields = theme.render(blocks, mode)
         used = sum(value.count("\n") for _, value in wordmark)
         field_rows = sum(value.count("\n") for _, value in fields)
+        if len(wordmark) > 2 and used + field_rows == room_for_intro:
+            # Give the last row to the shortcuts instead of the decorative rule.
+            wordmark = wordmark[:-2]
+            used -= 1
         if used + field_rows > room_for_intro:
             fields = []
         else:
@@ -714,8 +775,7 @@ class _ConsoleUI:
              repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None, menu=None,
              picker: Picker | None = None) -> str:
         self._claim_terminal()
-        label = f"{model} {theme.glyph('dot', self._mode())} {effort}" if effort else model
-        self._context = (display_path(str(repo)), display_path(str(scope)), label)
+        self._context = self._context_values(repo, scope, model, effort)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources
         self._context_indicator = tr(context_indicator)
@@ -743,6 +803,7 @@ class _ConsoleUI:
             accepted = True
             return line
         finally:
+            self._quick_help = False
             self._session.history.again = ""
             if self._session.forget_sensitive_input():
                 # Typeahead belongs to the terminal. Drop a rejected or interrupted

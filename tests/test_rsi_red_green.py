@@ -246,6 +246,24 @@ def test_default_mode_keeps_existing_behavior_without_a_new_test(environment, mo
     assert len(fake.evaluations) == 2
 
 
+@pytest.mark.parametrize("require_red_green", [False, True], ids=["suite-only", "after-red-green"])
+def test_a_skipped_pytest_suite_does_not_validate_a_candidate(environment, require_red_green):
+    repo, dev, profile = environment
+    (repo / "tests/test_base.py").write_text(
+        "import pytest\n@pytest.mark.skip(reason='not run')\ndef test_base():\n    pass\n", encoding="utf-8")
+    git(repo, "add", "tests/test_base.py")
+    git(repo, "-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "Skip suite")
+    proposal = PROPOSAL if require_red_green else diff_level(complete=6)
+    fake = Fakes(proposal)
+    suite = (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_base.py")
+    report = rsi.execute_cycle(repo, dev, generate_patch=fake.generate, evaluate=fake.evaluate,
+                               approve_patch=lambda *_: True, budget=GENEROUS_BUDGET, data_dir=profile,
+                               command_suite=suite, require_red_green=require_red_green)
+    cycle, = report.cycles
+    assert cycle.state == "REJEITADO" and cycle.reasons == (rsi.SUITE_FAILED,)
+    assert len(fake.evaluations) == 1
+
+
 @pytest.mark.parametrize(("language", "flag"), [("en", "--require-red-green"), ("pt", "--exigir-red-green")])
 def test_cli_flags_enable_the_same_option(environment, language, flag):
     report = rsi.Report(rsi.Metrics(5, 0.8, 0.5, 1000), (), "max_ciclos", 0, 0.0)

@@ -624,6 +624,98 @@ def test_reviewed_pytest_keeps_its_documented_exit_codes(suite, targets, code):
     assert (result.code, result.timed_out) == (code, False), result.output
 
 
+@pytest.mark.parametrize("flags, source", [
+    (("--collect-only",), "def test_case():\n    assert True\n"),
+    (("--setup-only",), "def test_case():\n    assert True\n"),
+    (("--setup-plan",), "def test_case():\n    assert True\n"),
+    (("-s",), "import pytest\nprint('1 passed in 0.01s')\n"
+              "@pytest.mark.skip(reason='not executed')\ndef test_case():\n    pass\n"),
+    ((), "import pytest\n@pytest.mark.xfail(reason='expected failure')\n"
+         "def test_case():\n    assert False\n"),
+    ((), "import pytest\n@pytest.mark.xfail(reason='unexpected pass')\n"
+         "def test_case():\n    assert True\n"),
+    ((), "import pytest\n@pytest.fixture\ndef resource():\n    yield\n    pytest.skip('teardown')\n"
+         "def test_case(resource):\n    assert True\n"),
+], ids=["collect-only", "setup-only", "setup-plan", "skipped", "xfail", "xpass", "teardown-skipped"])
+def test_reviewed_pytest_without_required_targets_needs_an_executed_pass(tmp_path, flags, source):
+    (tmp_path / "test_suite.py").write_text(source, encoding="utf-8")
+    result = _reviewed_pytest(tmp_path, *flags, "test_suite.py")
+    assert (result.code, result.timed_out) == (sandbox_git.UNPROVEN_CODE, False), result.output
+
+
+def test_reviewed_pytest_without_required_targets_allows_a_pass_and_skips(tmp_path):
+    source = ("import pytest\ndef test_pass():\n    assert True\n"
+              "@pytest.mark.skip(reason='not run')\ndef test_skip():\n    pass\n"
+              "@pytest.mark.xfail(reason='expected failure')\ndef test_xfail():\n    assert False\n"
+              "@pytest.mark.xfail(reason='unexpected pass')\ndef test_xpass():\n    assert True\n")
+    (tmp_path / "test_suite.py").write_text(source, encoding="utf-8")
+    result = _reviewed_pytest(tmp_path, "test_suite.py")
+    assert (result.code, result.timed_out) == (0, False), result.output
+
+
+@pytest.mark.parametrize("source", [
+    pytest.param("def test_case(subtests):\n    with subtests.test(value=1):\n        assert True\n",
+                 marks=pytest.mark.skipif(pytest.version_tuple[0] < 9, reason="pytest 9 subtests"), id="pytest"),
+    pytest.param("import unittest\nclass TestCase(unittest.TestCase):\n"
+                 "    def test_case(self):\n        with self.subTest(value=1):\n            self.assertTrue(True)\n",
+                 id="unittest"),
+])
+def test_reviewed_pytest_without_required_targets_accepts_passing_subtests(tmp_path, source):
+    (tmp_path / "test_suite.py").write_text(source, encoding="utf-8")
+    result = _reviewed_pytest(tmp_path, "test_suite.py")
+    assert (result.code, result.timed_out) == (0, False), result.output
+
+
+@pytest.mark.skipif(pytest.version_tuple[0] < 9, reason="pytest 9 subtests")
+def test_a_passing_subtest_does_not_replace_a_skipped_parent(tmp_path):
+    source = ("import pytest\ndef test_case(subtests):\n    with subtests.test(value=1):\n"
+              "        assert True\n    pytest.skip('parent not completed')\n")
+    (tmp_path / "test_suite.py").write_text(source, encoding="utf-8")
+    result = _reviewed_pytest(tmp_path, "test_suite.py")
+    assert (result.code, result.timed_out) == (sandbox_git.UNPROVEN_CODE, False), result.output
+
+
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
+def test_reviewed_pytest_without_required_targets_rejects_a_rewritten_failure(tmp_path, phase):
+    hook = ("import pytest\n@pytest.hookimpl(wrapper=True)\n"
+            "def pytest_runtest_makereport(item, call):\n    report = yield\n"
+            f"    if call.when == '{phase}':\n        report.outcome = 'passed'\n    return report\n")
+    source = {"setup": "def setup_module():\n    assert False\ndef test_case():\n    pass\n",
+              "call": "def test_case():\n    assert False\n",
+              "teardown": "def test_case():\n    pass\ndef teardown_module():\n    assert False\n"}[phase]
+    (tmp_path / "conftest.py").write_text(hook, encoding="utf-8")
+    (tmp_path / "test_suite.py").write_text(source, encoding="utf-8")
+    result = _reviewed_pytest(tmp_path, "test_suite.py")
+    assert (result.code, result.timed_out) == (sandbox_git.UNPROVEN_CODE, False), result.output
+
+
+@pytest.mark.parametrize("stage", ["makereport", "logreport"])
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
+def test_passing_sibling_cannot_hide_an_exception_reported_as_a_pass(tmp_path, stage, phase):
+    hook = ("import pytest\n@pytest.hookimpl(wrapper=True)\n"
+            "def pytest_runtest_makereport(item, call):\n    report = yield\n"
+            "    if report.failed:\n        report.outcome = 'passed'\n    return report\n"
+            if stage == "makereport" else
+            "import pytest\n@pytest.hookimpl(wrapper=True)\n"
+            "def pytest_runtest_logreport(report):\n    if report.failed:\n        report.outcome = 'passed'\n"
+            "    return (yield)\n")
+    test = ("import pytest\n"
+            "def test_genuine_pass():\n    assert True\n"
+            "@pytest.fixture\ndef resource():\n"
+            f"    assert '{phase}' != 'setup'\n    yield\n    assert '{phase}' != 'teardown'\n"
+            f"def test_other(resource):\n    assert '{phase}' != 'call'\n")
+    (tmp_path / "conftest.py").write_text(hook, encoding="utf-8")
+    (tmp_path / "test_suite.py").write_text(test, encoding="utf-8")
+    result = _reviewed_pytest(tmp_path, "test_suite.py")
+    assert (result.code, result.timed_out) == (sandbox_git.UNPROVEN_CODE, False), result.output
+
+
+@pytest.mark.parametrize("code", [0, 7])
+def test_reviewed_non_pytest_command_keeps_its_exit_code(tmp_path, code):
+    result = sandbox_git.execute_reviewed([sys.executable, "-c", f"raise SystemExit({code})"], tmp_path, 60)
+    assert (result.code, result.timed_out) == (code, False), result.output
+
+
 @pytest.mark.parametrize("code", [0, 1, 2, 5, 137])
 def test_reviewed_pytest_rejects_a_process_that_ends_early(suite, code):
     path = suite / "test_exit.py"

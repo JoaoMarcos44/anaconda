@@ -36,6 +36,7 @@ _SNAKE_SMALL_ASCII = ("#o*", " #o", "*o#", "o# ")
 _RUN_CELLS = 16
 DELAY = 0.3  # a quick operation draws nothing
 INTERVAL = 0.1  # 10 fps
+_HANDOFF_TIMEOUT = 1.0
 HINT = "Ctrl+C cancels"
 _MOTION_ENV = ("ANACONDA_REDUCED_MOTION", "ANACONDA_NO_ANIMATION")
 _CANCEL_SUFFIX = " · " + HINT
@@ -46,8 +47,15 @@ _unfinished: WeakValueDictionary[int, Waiting] = WeakValueDictionary()
 def finish_pending(stream=None) -> None:
     """Take back a stalled frame before reusing its terminal for a message or prompt."""
     target = sys.stdout if stream is None else stream
-    if previous := _unfinished.pop(id(target), None):
-        previous._restore_cursor(closing=True)
+    if previous := _unfinished.get(id(target)):
+        if not previous._screen_lock.acquire(timeout=_HANDOFF_TIMEOUT):
+            raise TimeoutError(tr("The terminal is still drawing the previous preview. Wait for it to respond and retry."))
+        try:
+            previous._restore_cursor(closing=True)
+            if _unfinished.get(id(target)) is previous:
+                _unfinished.pop(id(target), None)
+        finally:
+            previous._screen_lock.release()
 
 
 def announce(message: str) -> bool:
@@ -394,7 +402,8 @@ class Waiting:
             self.output = theme._color_output(stream, self.m)
         self.static = reduced_motion()
         self._lock = threading.Lock()  # State updates must not wait for a stalled terminal.
-        self._output_lock = threading.Lock()
+        self._output_lock = threading.Lock()  # Serialize whole frames, including slow flushes.
+        self._screen_lock = threading.Lock()  # Keep cursor operations and their row counts together.
         self._stop = threading.Event()
         self._refresh = threading.Event()
         self._wait = wait or self._stop.wait
@@ -526,7 +535,8 @@ class Waiting:
             _unfinished[id(self._stream)] = self
             return
         try:
-            self._restore_cursor(closing=closing)
+            with self._screen_lock:
+                self._restore_cursor(closing=closing)
         finally:
             self._output_lock.release()
 
@@ -583,33 +593,37 @@ class Waiting:
             lines = [] if keep_preview else _preview_lines(preview, size.columns, size.rows, self.m)
         except Exception:  # noqa: BLE001 - a terminal without a size still gets its indicator
             lines = []
-        if self._stop.is_set():
-            return
-        self._t += 1
-        self._erase(keep_preview=keep_preview)
-        self.output.hide_cursor()
-        self._drawn = True
+        with self._screen_lock:
+            if self._stop.is_set():
+                return
+            self._t += 1
+            self._erase(keep_preview=keep_preview)
+            self._drawn = True
+            if self._stop.is_set():
+                return
+            self.output.hide_cursor()
         for line in lines:
-            if self._stop.is_set():
-                return
             self._write(line)
-            if self._stop.is_set():
-                return
-            self.output.write("\r\n")
-            # A successful newline write must be counted even if its flush fails.
-            self._drawn_lines += 1
+            with self._screen_lock:
+                if self._stop.is_set():
+                    return
+                self.output.write("\r\n")
+                # Account for the newline before a slow or interrupted flush.
+                self._drawn_lines += 1
             self.output.flush()
-        if not self._stop.is_set():
-            self._write(fragments)
+        self._write(fragments)
 
     def _write(self, fragments) -> None:
-        if self.m.color:
-            from prompt_toolkit.formatted_text import FormattedText
-            from prompt_toolkit.shortcuts import print_formatted_text
-            print_formatted_text(FormattedText(fragments), end="", output=self.output, style=theme.STYLE,
-                                 include_default_pygments_style=False)
-        else:
-            self.output.write("".join(text for _, text in fragments).replace("\n", "\r\n"))
+        with self._screen_lock:
+            if self._stop.is_set():
+                return
+            if self.m.color:
+                from prompt_toolkit.formatted_text import FormattedText
+                from prompt_toolkit.shortcuts import print_formatted_text
+                print_formatted_text(FormattedText(fragments), end="", output=self.output, style=theme.STYLE,
+                                     include_default_pygments_style=False)
+            else:
+                self.output.write("".join(text for _, text in fragments).replace("\n", "\r\n"))
         self.output.flush()
 
     def _erase(self, *, keep_preview: bool = False) -> None:

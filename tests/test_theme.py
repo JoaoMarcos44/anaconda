@@ -432,6 +432,10 @@ class LineAndCommandTests(unittest.TestCase):
         self.assertEqual(theme.wrap("• src/main/java/loja/Pedido.java linha 3", 24), ["• src/main/java/loja/", "Pedido.java linha 3"])
         self.assertEqual(theme.wrap("veja src/main/java/loja/Pedido.java", 24), ["veja", "src/main/java/loja/", "Pedido.java"])
         self.assertEqual(theme.wrap("a/" + "b" * 12, 8), ["a/bbbbbb", "bbbbbb"])
+        self.assertEqual(theme.wrap("responsible-disclosure", 16), ["responsible-", "disclosure"])
+        self.assertEqual(theme.wrap("responsible-disclosure", 16, hard=True), ["responsible-disc", "losure"])
+        self.assertEqual(theme.wrap("a-longword", 8), ["a-longwo", "rd"])
+        self.assertEqual(theme.wrap("folder/one-two.txt", 12), ["folder/", "one-two.txt"])
 
 
 FUZZ = (

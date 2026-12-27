@@ -1,0 +1,421 @@
+"""Pytest evidence collector passed as source to the isolated interpreter."""
+
+from .rsi_suite_evidence import MAX_SUITE_CASES, NO_COLLECTION, UNKNOWN_INPUT
+
+
+UNPROVEN_CODE = 6  # The reported pytest outcome lacks the required evidence.
+PYTEST_RUNNER = """
+import sys
+if sys.path[:1] == [""]:
+    del sys.path[0]
+import dataclasses, enum, hashlib, inspect, json, os, pathlib, pytest, struct, types
+sys.path.insert(0, os.getcwd())
+(offset, required, case_files, receipt, require_red, require_each_red,
+ require_complete, collect_suite, added_tests) = json.loads(sys.argv.pop(1))
+
+def active_skips(item):
+    for marker in item.iter_markers("skipif"):
+        reason = marker.kwargs.get("reason")
+        conditions = (marker.kwargs["condition"],) if "condition" in marker.kwargs else marker.args
+        if type(reason) is str and reason.strip() and any(value is True for value in conditions):
+            yield reason
+
+def canonical(path):
+    return os.path.normcase(os.path.realpath(path))
+
+required = [(canonical(path), name) for path, _, name in (spec.partition("::") for spec in required)]
+case_files = list(map(canonical, case_files))
+added_tests = {canonical(path) for path in added_tests if not os.path.lexists(path)}
+checkout = pathlib.Path.cwd()
+native_paths = (type(checkout), type(pathlib.PurePath()))
+if receipt:
+    receipt = os.path.abspath(receipt)
+
+def covers(path, target):
+    return path == target or path.startswith(target + os.sep)
+
+def matches(node, selector):
+    name = node.partition("::")[2]
+    return not selector or name == selector or ("[" not in selector and name.startswith((selector + "::", selector + "[")))
+
+def parameter_digest(params):
+    # Only encode bounded data with a known representation. No user formatters or lookups.
+    remaining = 65536
+    references = {}
+
+    def track(value, digest):
+        # For mutable inputs, observing the same object twice differs from two equal
+        # copies. Keep the object alive and compare positions, never process-local IDs.
+        key = id(value)
+        if key not in references:
+            references[key] = (len(references), value)
+            return digest
+        return hashlib.sha256(b"shared" + references[key][0].to_bytes(4, "big") + digest).digest()
+
+    def encode(value, depth=0):
+        nonlocal remaining
+        remaining -= 8
+        if depth > 16 or remaining < 0:
+            raise ValueError
+        kind = type(value)
+        if value is None or kind is bool:
+            data = bytes([value is True])
+        elif kind is int and value.bit_length() <= remaining * 8:
+            data = value.to_bytes((value.bit_length() + 8) // 8, "big", signed=True)
+        elif kind is float:
+            data = struct.pack("!d", value)
+        elif kind is complex:
+            data = struct.pack("!dd", value.real, value.imag)
+        elif kind is str and len(value) <= remaining:
+            data = value.encode("utf8", "surrogatepass")
+        elif kind is bytes:
+            data = value
+        elif kind is dict:
+            # Unlike sets, a dict exposes insertion order to the test.
+            pairs = [encode(k, depth + 1) + encode(v, depth + 1) for k, v in value.items()]
+            return track(value, hashlib.sha256(b"dict" + b"".join(pairs)).digest())
+        elif kind is tuple or kind is list or kind is set or kind is frozenset:
+            children = [encode(v, depth + 1) for v in value]
+            if kind is set or kind is frozenset:
+                children.sort()
+            digest = hashlib.sha256(kind.__name__.encode() + b"".join(children)).digest()
+            return track(value, digest) if kind is list or kind is set else digest
+        elif kind is range:
+            return hashlib.sha256(b"range" + encode((value.start, value.stop, value.step), depth + 1)).digest()
+        elif any(kind is cls for cls in (pathlib.PosixPath, pathlib.WindowsPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)):
+            # Worktrees have different temporary names on Windows and macOS.
+            if (kind in native_paths and value.parts[:len(checkout.parts)] == checkout.parts
+                    and ".." not in value.parts):
+                local = value.parts[len(checkout.parts):]
+                return hashlib.sha256(b"checkout-" + kind.__name__.encode() + encode(local, depth + 1)).digest()
+            return hashlib.sha256(kind.__name__.encode() + encode(value.parts, depth + 1)).digest()
+        elif type(kind) is enum.EnumType:
+            descriptor = inspect.getattr_static(value, "__dict__", None)
+            if type(descriptor) is not types.GetSetDescriptorType:
+                raise ValueError
+            attrs = descriptor.__get__(value, kind)
+            if (type(attrs) is not dict or len(attrs) > 4
+                    or any(type(k) is not str or k not in ("_value_", "_name_", "__objclass__", "_sort_order_") for k in attrs)
+                    or any(type(attr) is types.MemberDescriptorType for base in kind.__mro__ for attr in vars(base).values())):
+                raise ValueError
+            member = (kind.__module__, kind.__qualname__, inspect.getattr_static(value, "_name_"),
+                      inspect.getattr_static(value, "_value_"))
+            return hashlib.sha256(b"enum" + encode(member, depth + 1)).digest()
+        elif type(kind) is type:
+            fields = inspect.getattr_static(kind, "__dataclass_fields__", None)
+            if (type(fields) is not dict or len(fields) > remaining // 16
+                    or inspect.getattr_static(kind, "__getattribute__") is not object.__getattribute__
+                    or inspect.getattr_static(kind, "__getattr__", None) is not None):
+                raise ValueError
+            state = {}
+            for name, field in fields.items():
+                if type(name) is not str or type(field) is not dataclasses.Field:
+                    raise ValueError
+                raw = inspect.getattr_static(value, name)
+                state[name] = raw.__get__(value, kind) if type(raw) is types.MemberDescriptorType else raw
+            # Dataclasses can carry extra state outside the declared fields. Do not
+            # claim equivalence if any such attribute could affect the result.
+            descriptor = inspect.getattr_static(value, "__dict__", None)
+            if descriptor is not None:
+                if type(descriptor) is not types.GetSetDescriptorType:
+                    raise ValueError
+                attributes = descriptor.__get__(value, kind)
+                if (type(attributes) is not dict or len(attributes) > len(fields)
+                        or any(type(name) is not str or name not in fields for name in attributes)):
+                    raise ValueError
+            for base in kind.__mro__:
+                if any(type(attr) is types.MemberDescriptorType and name not in fields
+                       for name, attr in vars(base).items()):
+                    raise ValueError
+            record = (kind.__module__, kind.__qualname__, state)
+            return track(value, hashlib.sha256(b"record" + encode(record, depth + 1)).digest())
+        else:
+            raise ValueError
+        remaining -= len(data)
+        if remaining < 0:
+            raise ValueError
+        return hashlib.sha256(kind.__name__.encode() + b":" + data).digest()
+
+    try:
+        return encode(params)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+
+
+class Results:
+    def __init__(self):
+        self.files, self.parameters = {}, {}
+        self.subtests, self.subreports = {}, {}
+        self.selected = None
+        self.started = False
+        self.errors, self.skips = set(), set()
+        self.conditional_skips = set()
+        self.skip_reasons = {}
+        self.invalid, self.failed, self.subfailures = set(), set(), set()
+        self.phases = {when: set() for when in ("setup", "call", "teardown")}
+        self.calls = {}
+        self.interrupted = False
+        self.false_pass = False
+        self.finished = None
+
+    def pytest_configure(self, config):
+        # A project's tryfirst wrapper can run outside our own wrappers. Observe the whole chain.
+        undo = config.pluginmanager.add_hookcall_monitoring(self.before, self.after)
+        config.add_cleanup(undo)
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_collection(self, session):
+        # Only drop explicit selectors for files proven new by the patch. Preserve
+        # option values, config.args and missing selectors for existing files.
+        if added_tests:
+            args = session.config.args
+            targets = [arg for arg in args if canonical(arg.partition("::")[0]) not in added_tests]
+            if len(targets) != len(args):
+                session.perform_collect(targets)
+                return True
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtestloop(self, session):
+        # --collect-only changes which parameters some projects generate.
+        if collect_suite:
+            return True
+
+    def before(self, name, methods, args):
+        if name == "pytest_runtest_protocol":
+            self.started = True
+        elif name == "pytest_runtest_makereport":
+            item, call = args["item"], args["call"]
+            self.calls[item.nodeid, call.when] = call.excinfo is not None
+
+    def after(self, outcome, name, methods, args):
+        if outcome.exception is not None:
+            return
+        if name == "pytest_collection":
+            # After filters, before fixtures or tests can mutate the parameter values.
+            self.selected = set()
+            # An ancestor pytest configuration puts the random checkout path in every node ID.
+            root = args["session"].config.rootpath
+            self.prefix = checkout.relative_to(root).as_posix() + "/" if root in checkout.parents else ""
+            for item in args["session"].items:
+                node = item.nodeid
+                if node in self.selected:
+                    self.invalid.add(node)
+                self.selected.add(node)
+                if require_complete and (reasons := tuple(active_skips(item))):
+                    if collect_suite:
+                        self.conditional_skips.add(node)
+                    else:
+                        self.skip_reasons[node] = reasons
+                if (require_complete or self.files.get(node) in case_files) and isinstance(item, pytest.Function):
+                    callspec = getattr(item, "callspec", None)
+                    if callspec is not None:
+                        self.parameters[node] = parameter_digest(callspec.params)
+                        if require_complete and self.parameters[node] is None:
+                            self.invalid.add(node)
+        elif name == "pytest_sessionfinish":
+            self.finished = args["exitstatus"]
+        elif name == "pytest_runtest_makereport":
+            self.check_report(args["item"], args["call"], outcome.get_result())
+        elif name == "pytest_runtest_logreport":
+            self.record(args["report"])
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_make_collect_report(self, collector):
+        report = yield
+        if report.skipped:
+            self.skips.add(canonical(collector.path))
+        if (require_red or require_complete) and report.failed:
+            self.errors.add(canonical(collector.path))
+        return report
+
+    def pytest_exception_interact(self, node, call):
+        # During collection even pytest.exit can become a failed report instead of an interrupt.
+        if isinstance(call.excinfo.value, (KeyboardInterrupt, SystemExit, pytest.exit.Exception, pytest.xfail.Exception)):
+            self.interrupted = True
+        elif call.when == "collect":
+            self.errors.add(canonical(node.path))
+
+    def pytest_keyboard_interrupt(self, excinfo):
+        # pytest also uses Interrupted when collection fails before the first test.
+        if not (self.errors and self.selected is not None and not self.started
+                and isinstance(excinfo.value, pytest.Session.Interrupted)):
+            self.interrupted = True
+
+    def pytest_itemcollected(self, item):
+        if item.nodeid in self.files:
+            self.invalid.add(item.nodeid)
+        self.files[item.nodeid] = canonical(item.path)
+
+    def pytest_deselected(self, items):
+        self.invalid.update(item.nodeid for item in items)
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_call(self, item):
+        if self.files.get(item.nodeid) not in case_files:
+            return (yield)
+        import unittest
+        from contextlib import contextmanager
+
+        # Capture typed arguments before pytest turns them into display strings.
+        # Two inputs can have the same (possibly truncated) representation.
+        def capture(label, params):
+            identity = parameter_digest((label, params))
+            self.subtests.setdefault(item.nodeid, []).append(identity)
+
+        @contextmanager
+        def measured(instance, msg=None, **kwargs):
+            with native_test(instance, msg, **kwargs) as value:
+                capture(msg, kwargs)
+                yield value
+
+        # On pytest 8 the item itself is unittest's result. Without addSubTest, unittest
+        # omits the parameters and stops at the first failure instead of running every row.
+        previous = getattr(item, "addSubTest", None)
+        failures = []
+
+        def add_subtest(test, subtest, error):
+            message = subtest._message
+            label = () if message is unittest.case._subtest_msg_sentinel else (message,)
+            capture(label, dict(subtest.params))
+            if previous is not None:
+                return previous(test, subtest, error)
+            if error is not None:
+                exc = error[1]
+                if isinstance(exc, (SystemExit, KeyboardInterrupt, pytest.exit.Exception,
+                                    pytest.skip.Exception, pytest.xfail.Exception)):
+                    self.invalid.add(item.nodeid)
+                failures.append(exc)
+
+        with pytest.MonkeyPatch.context() as patch:
+            if isinstance(getattr(item, "instance", None), unittest.TestCase):
+                patch.setattr(item, "addSubTest", add_subtest, raising=False)
+                if not hasattr(item, "failfast"):
+                    patch.setattr(item, "failfast", False, raising=False)
+            if hasattr(pytest, "Subtests"):
+                native_test = pytest.Subtests.test
+                patch.setattr(pytest.Subtests, "test", measured)
+            result = yield
+        if failures:
+            # pytest 8 consumes one unittest exception per phase. Keep every failure in the call.
+            raise BaseExceptionGroup("unittest subtests failed", failures)
+        return result
+
+    def check_report(self, item, call, report):
+        key = item.nodeid, call.when
+        # A fixture cannot turn a runtime skip into a skipif by adding a marker after collection.
+        if (require_complete and call.when == "setup" and report.skipped and call.excinfo is not None
+                and call.excinfo.errisinstance(pytest.skip.Exception)
+                and call.excinfo.value.msg in self.skip_reasons.get(item.nodeid, ())
+                and call.excinfo.value.msg in active_skips(item)):
+            self.conditional_skips.add(item.nodeid)
+            return
+        if not self.calls[key] and call.excinfo is not None:
+            # The unittest adapter attaches exceptions here, including unexpected successes.
+            self.calls[key] = True
+            subjects = (getattr(item, "obj", None), getattr(item, "cls", None))
+            if any(getattr(obj, "__unittest_expecting_failure__", False) for obj in subjects):
+                self.invalid.add(item.nodeid)
+        # A hook can hide an exception. Conversely a strict XPASS reports failure without one.
+        if self.calls[key] and report.passed:
+            self.false_pass = True
+        if report.failed != self.calls[key] or hasattr(report, "wasxfail"):
+            self.invalid.add(item.nodeid)
+
+    def record(self, report):
+        node = report.nodeid
+        subtest = isinstance(report, getattr(pytest, "SubtestReport", ()))
+        if not subtest:
+            self.phases[report.when].add(node)
+        elif self.files.get(node) in case_files:
+            self.subreports[node] = self.subreports.get(node, 0) + 1
+        raised = self.calls.pop((node, report.when), None)
+        if raised and report.passed:
+            self.false_pass = True
+        if hasattr(report, "wasxfail"):
+            self.invalid.add(node)
+        elif report.when == "setup" and node in self.conditional_skips and report.skipped and raised:
+            return
+        elif report.failed and report.when == "call":
+            # pytest 9 can mark a passing parent as failed when it reports a failed subtest.
+            if raised:
+                self.failed.add(node)
+                if subtest:
+                    self.subfailures.add(node)
+            elif raised is None or subtest or node not in self.subfailures:
+                self.invalid.add(node)
+        elif not report.passed or raised is not False:
+            self.invalid.add(node)
+
+    def proven(self, code):
+        if require_red and (code != 1 or self.errors):
+            return False
+        if self.interrupted or self.finished != code or self.selected is None or (code == 2 and not self.errors):
+            return False
+        self.invalid.update(node for node, phase in self.calls)
+        if require_complete:
+            if (self.invalid or self.errors or self.skips or self.failed or self.selected != self.files.keys()
+                    or len(self.selected) > %d):
+                return False
+            if collect_suite:
+                return code == (0 if self.selected else 5) and not self.started and not any(self.phases.values())
+            ran = self.selected - self.conditional_skips
+            return (code == 0 and bool(ran)
+                    and self.phases["setup"] == self.phases["teardown"] == self.selected
+                    and self.phases["call"] == ran)
+        completed = set.intersection(*self.phases.values())
+        if not required:
+            return not self.false_pass and bool(completed - self.invalid - self.failed)
+        red = False
+        for target, selector in required:
+            nodes = {node for node, path in self.files.items() if covers(path, target) and matches(node, selector)}
+            error = any(covers(path, target) for path in self.errors)
+            if (not nodes and not error) or nodes & self.invalid or any(covers(path, target) for path in self.skips):
+                return False
+            if not nodes <= self.selected or code != 2 and not nodes <= completed:
+                return False
+            if require_each_red and not nodes & self.failed:
+                return False
+            if error or nodes & self.failed:
+                red = True
+        return red == (code != 0)
+
+    def signature(self, path):
+        # A new module may not yet exist on the base. Only that file can lack a case list.
+        nodes = [node for node, file in self.files.items() if file == path]
+        if not nodes and (require_red or collect_suite or path in self.errors):
+            return %r
+        digest = hashlib.sha256()
+        for node in sorted(nodes):
+            params = self.parameters.get(node, bytes(32))
+            subtests = self.subtests.get(node, ())
+            # A missing or unobserved row makes the comparison inconclusive.
+            missing = hasattr(pytest, "SubtestReport") and self.subreports.get(node, 0) != len(subtests)
+            if missing or params is None or None in subtests:
+                return %r
+            if subtests:
+                # Sort fixed-size digests to ignore order while retaining every occurrence.
+                params = hashlib.sha256(b"subtests" + params + b"".join(sorted(subtests))).digest()
+            digest.update(hashlib.sha256(node.partition("::")[2].encode("utf8", "surrogatepass")).digest())
+            digest.update(params)
+        return digest.digest()
+
+results = Results()
+code = int(pytest.main(sys.argv[1:], plugins=[results]))
+if code == 0 or ((required or require_complete) and code in (1, 2)) or (collect_suite and code == 5):
+    if not results.proven(code):
+        code = %d
+    elif receipt:
+        with open(receipt, "r+b") as stream:
+            if require_complete and not case_files:
+                stream.write(len(results.selected).to_bytes(4, "big"))
+                for node in results.selected:
+                    params = results.parameters.get(node, bytes(32))
+                    identity = node.removeprefix(results.prefix)
+                    digest = hashlib.sha256(identity.encode("utf8", "surrogatepass") + params).digest()
+                    stream.write(bytes([node in results.conditional_skips]) + digest)
+            if collect_suite:
+                code = 0
+            for path in case_files:
+                stream.write(results.signature(path))
+raise SystemExit(offset + code)
+""" % (MAX_SUITE_CASES, NO_COLLECTION, UNKNOWN_INPUT, UNPROVEN_CODE)
