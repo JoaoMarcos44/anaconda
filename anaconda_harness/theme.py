@@ -330,6 +330,8 @@ def _char_cells(char: str) -> int:
 
 def cells(text: str) -> int:
     """Terminal cells taken by ``text`` (the same count as ``prompt_toolkit.utils.get_cwidth``)."""
+    if text.isascii() and text.isprintable():
+        return len(text)
     return sum(_char_cells(char) for char in text)
 
 
@@ -353,6 +355,10 @@ def _hard_wrap(text: str, width: int) -> list[str]:
     for para in text.split("\n"):
         if not para:
             lines.append("")
+            continue
+        if para.isascii() and para.isprintable():
+            lines.extend(para[i:i + width] for i in range(0, len(para), width))
+            continue
         start = 0
         while start < len(para):
             end = _cell_end(para, start, width)
@@ -374,28 +380,36 @@ def _word_wrap(text: str, width: int) -> list[str]:
     lines: list[str] = []
     for para in text.split("\n"):
         start = len(lines)
-        current: str | None = None
+        parts: list[str] = []
+        used = 0
         for word in para.split(" "):
-            candidate = word if current is None else f"{current} {word}"
-            if cells(candidate) <= width:
-                current = candidate
+            # Measure only the new word. Empty parts represent literal spaces.
+            size = cells(word)
+            needed = used + (1 if parts else 0) + size
+            if needed <= width:
+                parts.append(word)
+                used = needed
                 continue
-            if current is not None and current.strip():
-                if cells(word) > width and cells(current.strip()) == 1 and width - cells(current) > 8:
+            current = " ".join(parts)
+            if trimmed := current.strip():
+                if size > width and width - used > 8 and cells(trimmed) == 1:
                     # A bullet keeps the beginning of a word that no line can hold.
-                    end = _word_end(word, 0, width - cells(current) - 1)
+                    end = _word_end(word, 0, width - used - 1)
                     current = f"{current} {word[:end]}"
                     word = word[end:]
                 lines.append(current.rstrip())
-            offset = 0
-            while (end := _word_end(word, offset, width)) < len(word):
-                lines.append(word[offset:end])
-                offset = end
-            current = word[offset:]
-        if current is not None and (current.strip() or len(lines) == start):
+            if size > width:
+                offset = 0
+                while (end := _word_end(word, offset, width)) < len(word):
+                    lines.append(word[offset:end])
+                    offset = end
+                word = word[offset:]
+                size = cells(word)
+            parts = [word]
+            used = size
+        current = " ".join(parts)
+        if current.strip() or len(lines) == start:
             lines.append(current)
-        elif len(lines) == start:
-            lines.append("")
     return lines
 
 

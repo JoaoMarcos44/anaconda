@@ -39,3 +39,46 @@ def test_mixed_break_spaces_do_not_hide_the_rest_of_a_line(count):
     assert theme.render_text([block], mode) == "A\nB\n"
     block = theme.Line(" " * count + "abcdefghi", data=True)
     assert theme.render_text([block], mode) == "abcdefgh\n    i\n"
+
+
+@pytest.mark.parametrize("width", [40, 80, 100, 512, 2048])
+def test_a_paragraph_of_short_words_has_linear_measurement_cost(monkeypatch, width):
+    words = ["na", "a\u0301", "\u754c", "na\u00e7\u00e3o", "de", "e", "do"] * 2000
+    paragraph = " ".join(words)
+    char_cells = theme._char_cells
+    visits = 0
+
+    def count(char):
+        nonlocal visits
+        visits += 1
+        assert visits <= 3 * len(paragraph)
+        return char_cells(char)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(theme, "_char_cells", count)
+        lines = theme.wrap(paragraph, width)
+    assert " ".join(lines) == paragraph
+    assert all(0 < theme.cells(line) <= width for line in lines)
+    for current, following in zip(lines, lines[1:]):
+        assert theme.cells(current + " " + following.split()[0]) > width
+
+
+def test_ascii_cells_match_the_terminal_including_controls():
+    from prompt_toolkit.utils import get_cwidth
+
+    for code in range(128):
+        text = "a" + chr(code) + "b"
+        assert theme.cells(text) == get_cwidth(text), code
+    assert theme.cells("") == 0
+
+
+@pytest.mark.parametrize("text,width,expected", [
+    ("a  b   c", 5, ["a  b", " c"]),
+    ("  a b  \n  c", 5, ["  a b", "  c"]),
+    ("tag x y z  ", 9, ["tag x y z"]),
+    ("  paragraph\n\n   ", 40, ["  paragraph", "", "   "]),
+    ("\u2022 one/two/three/four last", 12, ["\u2022 one/two/", "three/four", "last"]),
+    ("\u2022 " + "a\u0301" * 15 + " end", 12, ["\u2022 " + "a\u0301" * 10, "a\u0301" * 5 + " end"]),
+])
+def test_short_words_preserve_indentation_and_long_bullets(text, width, expected):
+    assert theme.wrap(text, width) == expected
