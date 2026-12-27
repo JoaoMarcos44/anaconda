@@ -86,6 +86,26 @@ def test_model_id_completion_is_unchanged(completer):
     assert texts(completer, "/model gpt-b") == ["gpt-beta"]
 
 
+@pytest.mark.parametrize("command", ["model", "effort"])
+def test_bare_model_completions_only_offer_ids_that_will_stay_local(completer, command):
+    from anaconda_harness import commands
+
+    completer.model_ids += ("custom-beta",)
+    completer.model_efforts["custom-beta"] = ("high",)
+    for prefix in ("gpt-", "2 h", "gpt-beta h"):
+        line = f"{command} {prefix}"
+        options = choices(completer, line)
+        assert options
+        for option in options:
+            result = line[:len(line) + option.start_position] + option.text
+            assert commands.parse_command(result) == commands.parse_command("/" + result)
+    assert texts(completer, command + " custom") == []
+    assert texts(completer, command + " custom-beta ") == []
+    assert texts(completer, "/" + command + " custom") == ["custom-beta"]
+    assert "high" in texts(completer, "/" + command + " custom-beta ")
+    assert texts(completer, command + " 4 h") == ["high"]
+
+
 def test_completion_never_reads_disk_or_calls_a_provider(completer):
     with patch("builtins.open", side_effect=AssertionError("disk")), \
          patch("os.listdir", side_effect=AssertionError("disk")), \

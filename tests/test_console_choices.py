@@ -257,6 +257,11 @@ def test_compact_menu_keyboard_and_width(session, catalog, width, monkeypatch):
     (("/models",), "gpt-s\t", "gpt-small"),
     (("/effort",), "2 hi\t", "2 high"),
     (("/models",), "gpt-small med\t", "gpt-small medium"),
+    (("/models",), "model gpt-s\t", "model gpt-small"),
+    (("/models",), "model 2 x\t", "model 2 xhigh"),
+    (("/effort",), "model 2 p\t", "model 2 persistent"),
+    (("/effort",), "effort 1 med\t", "effort 1 medium"),
+    (("/effort", "2"), "effort 2 hi\t", "effort 2 high"),
     (("/skill",), "/his\t", "/history"),
 ])
 def test_picker_keys_use_the_visible_options(session, catalog, commands, keys, expected):
@@ -802,6 +807,7 @@ def test_keyboard_help_explains_forward_and_reverse_menu_completion(session, cap
 @pytest.mark.parametrize("line,expected", [
     ("skills code-r", ["code-review"]), ("skill code-r", ["code-review"]),
     ("effort hig", ["high"]), ("effort 2 x", ["xhigh"]),
+    ("model gpt-s", ["gpt-small"]), ("model 2 x", ["xhigh"]), ("model selection tutorial", []),
     ("effort needed for this", []), ("skills needed for this", []), ("read this", []),
 ])
 def test_bare_menu_completions_stay_narrow(session, catalog, line, expected):
