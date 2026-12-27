@@ -89,16 +89,32 @@ def how_to(text: str, match) -> bool:
 _SESSION = re.compile(
     r"(?<![\w-])(?:jsessionid|phpsessid|asp\.net[_-]?sessionid|connect\.sid|x[-_]session[-_](?:id|key)|"
     r"code[_-]?verifier|x[-_]goog[-_]signature)" + commands.ASSIGN, re.I)
-_CALL = re.compile(r"[\w.]+\s*+\(")
+_CALL = re.compile(r"(?:(?:await|new|yield)\s++)*+[\w.]+\s*+\(")
 _ATTRIBUTE = re.compile(r"[^\W\d]\w*+(?:\.[^\W\d]\w*+)++(?=\s|[;,)]|$)")
+# `code_verifier: str | None = None`, `code_verifier=self._verifier` and `"JSESSIONID=" + session` name a variable or a type.
+_VARIABLE = re.compile(
+    r"""[^\W\d][^\W\d]*+(?:\??\.[^\W\d]++|(?:\?\.)?\[["']?[^\W\d][^\W\d.]*+["']?\])*+(?=\s*(?:[,;)\]}|=:?]|$))|"""
+    r"""["']\s*\+\s*[^\W\d]|(?:\?\.)?\[|={1,2}\s*[^\W\d]""")
 _PROSE_TYPES = (".md", ".mdx", ".rst", ".txt", ".adoc", ".log", ".http")
-_COMMENT = re.compile(r'#|//|--|/\*|"""|^\s*+[;*]')
+# `*args` and `**kwargs` on a line by themselves do not open a comment.
+_STAR = r"^\s*+\*(?=[\s/*]|$|[\w ]{1,60}:)(?!\*\w+(?:[,)(]|$))"
+_COMMENT = re.compile(rf'#|//|--(?=\s)|/\*|"""|^\s*+;|{_STAR}')
+# In these languages a number sign, two hyphens and a semicolon are code: `#expect(token == nil)`, `"--server.address=127.0.0.1"`.
+BRACES = (".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".cs", ".java", ".kt", ".kts", ".scala", ".swift", ".go", ".rs", ".dart",
+           ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
+# In these files, a word without quotes is a variable or a type. The files of settings are not among them.
+# A whole proposal (`proposta.diff`) is among them because each of its files is also checked with its own name.
+PROGRAMS = (*BRACES, ".py", ".pyi", ".rb", ".php", ".diff")
+_DASHES = (".sql", ".lua", ".hs", ".elm", ".adb", ".ads")
+_DASHES_COMMENT = re.compile(rf'--|#|/\*|{_STAR}')
+_BRACES_COMMENT = re.compile(rf'//|/\*|"""|{_STAR}')
 _DESCRIPTION = re.compile(r"(?:an? |uma? )(?:secret|segredo|password|senha|token)(?=$|[.,?!](?:\s|$))", re.I)
 _STOP = re.compile(r"""[.?!]["'\x60]*+(?:\s|$)""")
 
 
 _CLOSED = re.compile(r"""[,.;!?\x60"'\]\)}]*+(?:\s|$)""")
-_CODE_HOLE = re.compile(r"""(?:["']?\.{3}["']?|<\w+(?:\|\w+)++>|["']\s*\+\s*[\w.]+\s*\+\s*["'])""")
+_CODE_HOLE = re.compile(r"""(?:["']?\.{3}["']?|<\w+(?:\|\w+)++>|["']\s*\+\s*[\w.]+\s*\+\s*["']|<br\s*/?>|([nx])(?:\.\1){2,}|"""
+                        r"""\{\{?\s*[^\W\d][\w.]*(?:![rsa])?\s*\}\}?|(?:self|this)(?:\.[^\W\d]++)++(?:\[\w*\])?|process\.env\.\w+|\)[)\x60"'.,;:]*(?=\s|$))""")
 _QUOTED = re.compile(r"""(["'])([^"'\r\n]{4,300})\1""")
 _GRAMMAR = re.compile(r"\b(?:before|after|following) (?:a |the )?$", re.I)
 _CLAUSE = re.compile(r"(?:[^\W\d_]{1,24} +){2}[^\W\d_]{1,24}\b")
@@ -150,14 +166,45 @@ _CONSTRAINT = r'(?:"type"\s*:\s*"string"|"(?:min|max)Length"\s*:\s*\d++)'
 _STRING_SCHEMA = re.compile(rf'\{{\s*{_CONSTRAINT}(?:\s*,\s*{_CONSTRAINT})*\s*\}}(?=\s*[,}}\]]|\s*$)')
 
 
+_OWN = re.compile(r"\b(?:my|our|minhas?|meus?|noss[ao]s?) (?:[\w-]+ )?$", re.I)
+_COMPARISON = re.compile(r"={1,2}\s*(?:nil|null|none|undefined|true|false)\b", re.I)
+_SCOPE = re.compile(r"(?<=\w:):[^\W\d]+\b")  # `Token::Class`
+_ARGUMENT = re.compile(r"""[^\s&"'\x60#;,)\]}]+""")
+# `{token: string}`, `(token: InjectionToken) => any` and `{username: username, password: password}` in the example of a comment.
+_IN_CODE = re.compile(r"(?:<?(?:string|number|boolean|bigint|any|unknown|object|buffer|null|undefined|str|bytes|int|bool|true|false)>?(?:\[\])?|(?P<same>\w+))\s*(?=[,;)}\]|\x60]|=>)|[A-Z]\w*\)\s*=>")
+_BREAK = re.compile(r"(?:\*{1,2}\s*)?")
+_CREDENTIAL = re.compile(r"(?:pass(?:word|wd|phrase|code)|secret|token|credentials?|key|senha|segredo|chave|credencia(?:l|is))\Z", re.I)
+
+
+def _talks_about(text: str, match) -> bool:
+    """`the token is not a number`, `- token: The token to read` and `no token -> ask again` are sentences, and supply nothing."""
+    end = match.end()
+    operator = match[0].rstrip()[-1:]
+    if operator == ":":
+        named = _IN_CODE.match(text, end)
+        if _SCOPE.match(text, end) or named and (named["same"] is None or named["same"].casefold() == match["field"].casefold()):
+            return True
+    if operator == "=":
+        return _COMPARISON.match(text, end) is not None
+    if match["verb"] and not match["operator"] or operator in "—–→>" and match[0][-1:].isspace():
+        return not _OWN.search(text, max(0, match.start() - 40), match.start()) and credential_text.continues(text, end, match["verb"] or "")
+    return operator == ":" and _CREDENTIAL.search(match["field"]) is not None and credential_text.explains(text, _BREAK.match(text, end).end())
+
+
 def supplied_in_source(line: str, path: str) -> bool:
     """Locate values in prose without reinterpreting ordinary code assignments as user input."""
-    prose = path.lower().endswith(_PROSE_TYPES)
-    comment = None if prose else _COMMENT.search(line)
+    form = path.lower()
+    prose = form.endswith(_PROSE_TYPES)
+    opening = _BRACES_COMMENT if form.endswith(BRACES) else _DASHES_COMMENT if form.endswith(_DASHES) else _COMMENT
+    comment = None if prose else opening.search(line)
     for match in _SESSION.finditer(line):
         if not prose and (not comment or comment.start() > match.start()) and match[0].rstrip().endswith("="):
             if match[0][-1].isspace() and _ATTRIBUTE.match(line, match.end()):
                 continue
+        if form.endswith(PROGRAMS) and (not comment or comment.start() > match.start()) and _VARIABLE.match(line, match.end()):
+            continue
+        if match[0].rstrip().endswith(":") and credential_text.explains(line, match.end()):
+            continue
         if _written(line, match.end()) and not _CALL.match(line, match.end()):
             return True
 
@@ -171,6 +218,8 @@ def supplied_in_source(line: str, path: str) -> bool:
         end = match.end()
         if match["verb"] and not match["operator"] and (_STOP.match(text, end) or _DESCRIPTION.match(text, end)):
             continue
+        if _talks_about(text, match):
+            continue
         if match[0].rstrip().endswith("=") and _CALL.match(text, end):
             continue
         if (match["field"].lower() == "token" and _GRAMMAR.search(text, max(0, match.start() - 24), match.start())
@@ -178,6 +227,8 @@ def supplied_in_source(line: str, path: str) -> bool:
             continue
         if prose and match[0].rstrip().endswith(":") and _STRING_SCHEMA.match(text, end):
             continue
+        if match[0][-1] == "=" and (argument := _ARGUMENT.match(text, end)) and credential_text.in_a_test(path, argument[0].lower()):
+            continue  # `"/thing/#view=edit&token=hunter2"` in a test
         if _written(text, end) and not inline_example(text, match, match["field"]):
             return True
     return False
