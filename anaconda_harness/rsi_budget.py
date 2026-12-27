@@ -17,6 +17,15 @@ def _count(value) -> bool:
     return type(value) is int and _amount(value)
 
 
+PROMPT_BUDGET_ERROR = "Use an A/B prompt budget from 1 to 2147483647 bytes."
+
+
+def valid_prompt_budget(value) -> bool:
+    """A positive UTF-8 prompt limit, independent of the provider's token allowance."""
+    # Stay within ten digits so the CLI never mistakes a limit for a private identifier.
+    return type(value) is int and 0 < value < 2**31
+
+
 def validate_spending(tokens: int, cost: float) -> None:
     if not _count(tokens) or not _amount(cost):
         raise ValueError("O consumo exige tokens inteiros e custo finito, ambos não negativos.")

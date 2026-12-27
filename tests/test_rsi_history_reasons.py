@@ -21,6 +21,7 @@ KNOWN_REASONS = [
     (rsi.TEST_CASES_CHANGED, "test_cases_changed"),
     (rsi.SUITE_FAILED, "suite_failed"),
     (rsi.SCALE_CHANGED, "scale_changed"),
+    (rsi.PROMPT_BUDGET_MISMATCH, "budget_mismatch"),
     (rsi.EVALUATOR_FAILED, "evaluator_failed"),
     (rsi.METRICS_INCONSISTENT, "inconsistent_metrics"),
     (rsi.OUTSIDE_WORKTREE, "outside_worktree"),

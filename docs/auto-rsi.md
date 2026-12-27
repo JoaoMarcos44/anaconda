@@ -95,6 +95,16 @@ A CLI guarda o SHA-256 da estimativa até medir a base, inclusive enquanto esper
 
 Para repetir uma prévia, passe o valor de `commit` como `--commit-esperado` (`--expected-commit`) e o de `manifest_sha256` como `--manifest-sha256`. As opções funcionam em `base`, `ciclo` e `avaliar-diff`. Use o identificador Git completo, com 40 ou 64 dígitos hexadecimais. Se a revisão divergir, a operação para antes da confirmação. O comando mantém o checkout atual.
 
+### Fixar o limite de cada prompt A/B
+
+Use `--orcamento-bytes N` ou `--budget-bytes N` em `base`, `avaliar-diff` e `ciclo` para medir o contexto com um limite específico. Informe um inteiro de 1 a 2147483647, com até dez dígitos. O limite inclui o texto da pergunta e as instruções do prompt, em UTF-8. Se for pequeno demais, a conversa pode ficar sem espaço para as fontes. O orçamento de tokens e custo do provedor continua separado.
+
+```shell
+anaconda rsi base --repo . --dev-set ../dev --orcamento-bytes 5400 --mostrar-casos 5 --format json
+```
+
+Com a opção ativa, as prévias, o resultado da base e o relatório do diff local informam `budget_bytes`. O RSI exige que a base e o candidato confirmem o mesmo valor inteiro em `orcamento_bytes`. A ausência do campo ou um valor diferente impede a comparação e produz `budget_mismatch`. Sem a opção, o avaliador recebe os argumentos habituais e usa seu próprio limite. O avaliador A/B deste repositório usa 32.000 bytes por padrão.
+
 ## Medir a base sem provedor
 
 Para saber em quantos casos o contexto selecionado pelo commit atual inclui todas as linhas essenciais, use o conjunto já selado.

@@ -25,13 +25,20 @@ from .rsi_reasons import NEW_TEST_REQUIRED
 from .sandbox_git import DeadlineReached as _DeadlineReached, SandboxError
 
 
-def _evaluator_for(checked: rsi_cases.CheckedCases | None, comparison: rsi_cases.CaseComparison | None = None):
-    if checked is None:
+def _evaluator_for(checked: rsi_cases.CheckedCases | None, budget_bytes: int | None,
+                   comparison: rsi_cases.CaseComparison | None = None):
+    if checked is None and budget_bytes is None:
         return rsi.evaluate_with_ab
 
     def evaluate(evaluator, worktree, dev_set):
-        data = rsi.evaluate_with_ab(evaluator, worktree, dev_set)
-        if not checked.matches(data):
+        if budget_bytes is None:
+            data = rsi.evaluate_with_ab(evaluator, worktree, dev_set)
+        else:
+            data = rsi.evaluate_with_ab(evaluator, worktree, dev_set, budget_bytes=budget_bytes)
+            reported = data.get("orcamento_bytes") if isinstance(data, dict) else None
+            if type(reported) is not int or reported != budget_bytes:
+                raise rsi.PromptBudgetMismatch
+        if checked is not None and not checked.matches(data):
             raise rsi.CaseMismatch
         if comparison is not None:
             comparison.add(checked, data)
@@ -54,12 +61,13 @@ def baseline(args) -> int:
         return status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
     require_commit(commit, args.expected_commit)
     checked = rsi_cases.inspect_cases(args.dev_set) if args.check_cases or args.show_cases else None
-    if not _confirm_baseline(commit, digest, duration):
+    if not _confirm_baseline(commit, digest, duration, args.budget_bytes):
         return status_error(args.format, "cancelled", "Baseline cancelled. No project code ran.")
     try:
         with rsi._cycle_time(duration, rsi.time.monotonic, None), temporary_workdir(prefix="anaconda-rsi-base-") as folder:
             rsi._remaining()
-            ctx = rsi._prepare(repo, args.dev_set, Path(folder), _evaluator_for(checked), (), digest, commit)
+            evaluate = _evaluator_for(checked, args.budget_bytes)
+            ctx = rsi._prepare(repo, args.dev_set, Path(folder), evaluate, (), digest, commit)
             ctx, data, metrics = rsi._measure_base(ctx)
             if args.show_cases:
                 details = checked.details(data, args.show_cases)
@@ -74,6 +82,8 @@ def baseline(args) -> int:
         return status_error(args.format, "failed", "Could not confirm the local execution environment.")
     except rsi.CaseMismatch as exc:
         return status_error(args.format, "failed", str(exc), reason="case_mismatch")
+    except rsi.PromptBudgetMismatch as exc:
+        return status_error(args.format, "failed", str(exc), reason="budget_mismatch")
     except InconsistentMetrics:
         return status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
                             reason="inconsistent_metrics")
@@ -84,6 +94,7 @@ def baseline(args) -> int:
         "status": "measured", "schema_version": 1, "source": "local_baseline", "commit": ctx.commit,
         "manifest_sha256": ctx.manifest_sha, "evaluator_sha256": ctx.evaluator_sha,
         "reference_sha256": ctx.reference_sha, "metrics": metrics.to_record(),
+        **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
     }
     if args.show_cases:
         report["case_details"] = details
@@ -91,9 +102,9 @@ def baseline(args) -> int:
     return 0
 
 
-def _confirm_baseline(commit: str, digest: str, duration: float) -> bool:
+def _confirm_baseline(commit: str, digest: str, duration: float, budget_bytes: int | None) -> bool:
     expected = f"MEDIR {commit[:12]}"
-    rsi_cli.baseline_notice(commit, digest, duration, rsi._ISOLATION)
+    rsi_cli.baseline_notice(commit, digest, duration, rsi._ISOLATION, budget_bytes)
     say(f"Type {expected} to measure this baseline: ", end="", flush=True, file=sys.stderr)
     try:
         return rsi.prompt_privacy.read_line("") == expected
@@ -294,13 +305,16 @@ def evaluate_diff(args) -> int:
         rsi._verify_dev_set(root, args.dev_set, manifest)
         comparison = rsi_cases.CaseComparison(args.show_cases) if args.show_cases else None
         try:
-            report = rsi.execute_cycle(root, args.dev_set, generate_patch=local, evaluate=_evaluator_for(checked, comparison),
+            evaluate = _evaluator_for(checked, args.budget_bytes, comparison)
+            report = rsi.execute_cycle(root, args.dev_set, generate_patch=local, evaluate=evaluate,
                                        approve_patch=confirmed, budget=None, data_dir=args.ledger_dir,
                                        target_paths=local.targets, expected_commit=local.commit, expected_manifest=manifest,
                                        preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
                                        no_new_failures=args.no_new_failures)
         except rsi.CaseMismatch as exc:
             return status_error(args.format, "failed", str(exc), reason="case_mismatch")
+        except rsi.PromptBudgetMismatch as exc:
+            return status_error(args.format, "failed", str(exc), reason="budget_mismatch")
         except Exception as exc:
             if comparison is not None and isinstance(exc, InconsistentMetrics):
                 return status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
@@ -390,7 +404,8 @@ def _run_cycle(args, checked: rsi_cases.CheckedCases | None) -> int:
                                             target_paths=preparation.targets if target_paths else (),
                                             expected_commit=preparation.commit, expected_targets=preparation.targets,
                                             effort=args.effort, deadline=deadline)
-    report = rsi.execute_cycle(args.repo, args.dev_set, generate_patch=generate, evaluate=_evaluator_for(checked),
+    report = rsi.execute_cycle(args.repo, args.dev_set, generate_patch=generate,
+                               evaluate=_evaluator_for(checked, args.budget_bytes),
                                approve_patch=rsi._approve_patch_cli, budget=budget,
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
                                target_paths=preparation.targets if target_paths else (),

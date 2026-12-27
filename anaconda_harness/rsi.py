@@ -32,14 +32,16 @@ from .policy import policy_for
 from .processes import temporary_workdir
 from .provenance import billing_metrics, measured_usage
 from .review import ProviderError
-from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_estimates, validate_spending
+from .rsi_budget import (PROMPT_BUDGET_ERROR, Budget, Proposal, estimated_cost, spending, valid_prompt_budget,
+                         validate_estimates, validate_spending)
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .rsi_local import LocalDiff
 from .rsi_metrics import ARM, CaseOutcomes, InconsistentMetrics, Metrics, case_transitions, check_breakdown
 from .rsi_reasons import (CASE_COUNT_CHANGED, COMPLETE_CASE_LOST, EVALUATOR_FAILED, FEWER_COMPLETE,
                           GREEN_UNPROVEN, LOWER_RECALL, METRICS_INCONSISTENT, MORE_FAILURES, NEW_CASE_FAILURE,
                           NEW_TEST_REQUIRED, NO_IMPROVEMENT, OUTSIDE_WORKTREE, RED_UNPROVEN, REJECTION_CODES,
-                          REVIEW_REJECTED, SCALE_CHANGED, SUITE_FAILED, TEST_CASES_CHANGED, TIME_EXPIRED)
+                          PROMPT_BUDGET_MISMATCH, REVIEW_REJECTED, SCALE_CHANGED, SUITE_FAILED, TEST_CASES_CHANGED,
+                          TIME_EXPIRED)
 from .sandbox_git import (DeadlineReached as _DeadlineReached, SandboxError, _git, apply_patch,
                           execute_reviewed as execute, git_time_budget, with_worktree)
 from .snapshot import repository_root, tree_paths
@@ -85,7 +87,8 @@ _EVALUATOR_CODE = (
     "if not Path(anaconda_harness.__file__).resolve().is_relative_to(Path.cwd().resolve()):\n"
     f"    sys.exit({OUTSIDE_WORKTREE_CODE})\n"
     "import runpy\n"
-    "sys.argv = sys.argv[1:]\n"
+    # The sandbox appends the three paths, mapping them inside the Linux namespace.
+    "sys.argv = sys.argv[-3:] + sys.argv[1:-3]\n"
     "runpy.run_path(sys.argv[0], run_name='__main__')\n"
 )
 
@@ -321,14 +324,19 @@ def _run_timed(command, worktree, limit, **kwargs):
     return result
 
 
-def evaluate_with_ab(evaluator: Path, worktree: Path, dev_set: Path) -> dict:
+def evaluate_with_ab(evaluator: Path, worktree: Path, dev_set: Path, *, budget_bytes: int | None = None) -> dict:
     """Run the frozen evaluator against the worktree with a minimal environment and a timeout."""
+    command = [sys.executable, "-P", "-c", _EVALUATOR_CODE]
+    if budget_bytes is not None:
+        if not valid_prompt_budget(budget_bytes):
+            raise ValueError(PROMPT_BUDGET_ERROR)
+        command.extend(("--budget-bytes", str(budget_bytes)))
     # Use a fresh output directory outside the worktree parent to avoid preexisting suite output.
     with temporary_workdir(prefix="anaconda-rsi-ab-") as folder:
         output = Path(folder).resolve() / "ab-saida.json"
         if output.exists():
             raise ValueError("Saída do avaliador já existia antes da execução.")
-        done = _run_timed([sys.executable, "-P", "-c", _EVALUATOR_CODE], worktree, EVALUATOR_TIMEOUT_S,
+        done = _run_timed(command, worktree, EVALUATOR_TIMEOUT_S,
                           evaluation=(evaluator.resolve(), dev_set.resolve(), output))
         if done.code == OUTSIDE_WORKTREE_CODE and not done.timed_out:
             raise OutsideWorktree("avaliador importaria anaconda_harness de fora do worktree")
@@ -554,6 +562,8 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             return [OUTSIDE_WORKTREE], None
         except (IntegrityViolation, SandboxError, _DeadlineReached):
             raise
+        except PromptBudgetMismatch:
+            return [PROMPT_BUDGET_MISMATCH], None
         except InconsistentMetrics:
             return [METRICS_INCONSISTENT], None
         except Exception:  # Use a fixed rejection reason when a candidate breaks evaluation.
@@ -862,6 +872,13 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
             diff = ""
         return Proposal(diff, tokens, cost, source)
     return _ImplementationGenerator(prepare, send, max_output, usd_per_mtok, provider)
+
+
+class PromptBudgetMismatch(InconsistentMetrics):
+    """An explicit prompt limit must be confirmed by the evaluator."""
+
+    def __str__(self):
+        return PROMPT_BUDGET_MISMATCH
 
 
 class CaseMismatch(InconsistentMetrics):

@@ -11,6 +11,7 @@ from .display import safe_text
 from .engineering_context import is_test_path
 from .i18n import say, tr
 from .privacy import display_path
+from .rsi_budget import PROMPT_BUDGET_ERROR, valid_prompt_budget
 from .rsi_dataset import MANIFEST
 from .rsi_history import metric_delta
 
@@ -40,6 +41,12 @@ def _run(value: str) -> str | int:
     if re.fullmatch(r"[0-9]{1,20}", value):
         return int(value)
     raise argparse.ArgumentTypeError(tr("Use latest or the sequence number of a run's first entry."))
+
+
+def prompt_budget(value: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,10}", value) or not valid_prompt_budget(int(value)):
+        raise argparse.ArgumentTypeError(tr(PROMPT_BUDGET_ERROR))
+    return int(value)
 
 
 def _limit(value: str) -> int:
@@ -117,6 +124,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
                        help=tr("validate the dataset and compare up to N changed cases, regressions first"))
     cycle = sub.add_parser("cycle", aliases=["ciclo"], help=tr("preview or run a budgeted cycle"))
     for command in (baseline, local, cycle):
+        command.add_argument("--budget-bytes", "--orcamento-bytes", type=prompt_budget, metavar="N",
+                             help=tr("limit each A/B evaluation prompt to N UTF-8 bytes"))
         command.add_argument("--expected-commit", "--commit-esperado", type=_commit, metavar="COMMIT",
                              help=tr("require the full commit ID shown by the preview"))
     for command in (local, cycle):
@@ -224,10 +233,16 @@ def _show_rules(preserve_complete, no_new_failures, require_red_green):
         say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
 
 
+def _show_prompt_budget(budget_bytes: int | None, *, file=None) -> None:
+    if budget_bytes is not None:
+        say(f"A/B prompts are limited to {budget_bytes} UTF-8 bytes.", file=file)
+
+
 def local_plan(args, local, digest, manifest, new_tests) -> dict:
     return {
         "schema_version": 1, "source": "local_diff", "commit": local.commit,
         "diff_sha256": digest, "manifest_sha256": manifest, "deadline_s": local.timeout_s,
+        **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
         "targets": [display_path(path) for path in local.targets],
         "new_tests": [display_path(path) for path in new_tests],
         "preserve_complete": args.preserve_complete, "require_red_green": args.require_red_green,
@@ -242,6 +257,7 @@ def show_local_plan(plan: dict, *, preview: bool) -> None:
     print(f"{MANIFEST}: {plan['manifest_sha256']}")
     say(f"Diff SHA-256: {plan['diff_sha256']}")
     say(f"Time limit: {_budget_number(plan['deadline_s'], 0)} s.")
+    _show_prompt_budget(plan.get("budget_bytes"))
     for title, key in (("Selected production files:", "targets"), ("New tests:", "new_tests")):
         if plan[key]:
             say(title)
@@ -285,6 +301,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
         if args.format == "json":
             print(json.dumps({
                 "status": "preview", "commit": preparation.commit, "manifest_sha256": manifest,
+                **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
                 **({"preserve_complete": True} if args.preserve_complete else {}),
                 **({"no_new_failures": True} if args.no_new_failures else {}),
                 **({"require_red_green": True} if args.require_red_green else {}),
@@ -310,6 +327,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
                     print(f"  - {safe_text(path)}")
         say("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
     _show_budget(budget.max_cycles, budget.max_tokens, budget.max_cost_usd, budget.timeout_s)
+    _show_prompt_budget(args.budget_bytes)
     _show_rules(args.preserve_complete, args.no_new_failures, args.require_red_green)
     if args.effort is not None:
         say(f"Requested effort: {safe_text(args.effort)}.")
@@ -363,12 +381,13 @@ def _points(value: float) -> str:
     return sign + tr(f"{magnitude} pp")
 
 
-def baseline_notice(commit: str, digest: str, duration: float, isolation: str) -> None:
+def baseline_notice(commit: str, digest: str, duration: float, isolation: str, budget_bytes: int | None = None) -> None:
     say("This runs code from the selected commit in a disposable worktree. No provider is used.", file=sys.stderr)
     say(isolation, file=sys.stderr)
     say(f"Commit: {commit}", file=sys.stderr)
     print(f"{MANIFEST}: {digest}", file=sys.stderr)
     say(f"Baseline deadline: {_budget_number(duration, 0)} s.", file=sys.stderr)
+    _show_prompt_budget(budget_bytes, file=sys.stderr)
 
 
 def _case_metrics(case: dict, label: str = "") -> None:

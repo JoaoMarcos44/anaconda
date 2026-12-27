@@ -2,6 +2,7 @@
 
 # Rejection reasons enter the next request. Keep them fixed and independent of candidate output.
 SCALE_CHANGED = "régua do avaliador alterada pelo candidato (braços de referência divergiram)"
+PROMPT_BUDGET_MISMATCH = "The evaluator did not confirm the requested A/B prompt budget."
 EVALUATOR_FAILED = "avaliador falhou no candidato"
 METRICS_INCONSISTENT = "métricas do candidato incoerentes com os casos (agregados ou faixas)"
 OUTSIDE_WORKTREE = "avaliador recusou o candidato: anaconda_harness fora do worktree ou código reservado"
@@ -25,6 +26,7 @@ REJECTION_CODES = {
     NEW_TEST_REQUIRED: "new_test_required", RED_UNPROVEN: "red_unproven",
     GREEN_UNPROVEN: "green_unproven", TEST_CASES_CHANGED: "test_cases_changed",
     SUITE_FAILED: "suite_failed", SCALE_CHANGED: "scale_changed", EVALUATOR_FAILED: "evaluator_failed",
+    PROMPT_BUDGET_MISMATCH: "budget_mismatch",
     METRICS_INCONSISTENT: "inconsistent_metrics", OUTSIDE_WORKTREE: "outside_worktree",
     COMPLETE_CASE_LOST: "complete_case_lost", NEW_CASE_FAILURE: "new_case_failure",
     REVIEW_REJECTED: "review_rejected", TIME_EXPIRED: "deadline",
