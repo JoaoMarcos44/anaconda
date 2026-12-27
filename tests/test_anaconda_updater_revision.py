@@ -22,7 +22,16 @@ def common(monkeypatch):
 
 
 @pytest.mark.parametrize("needs_update", [False, True], ids=["already-current", "same-version-update"])
-def test_vcs_success_identifies_official_revision(common, monkeypatch, capsys, needs_update):
+@pytest.mark.parametrize("language, message", [
+    (None, "Official revision verified"), ("pt", "Revisão oficial verificada"),
+])
+def test_vcs_success_identifies_official_revision(common, monkeypatch, capsys, needs_update, language, message):
+    if language is None:
+        monkeypatch.delenv("ANACONDA_LANG", raising=False)
+        monkeypatch.setenv("LANG", "pt_BR.UTF-8")
+    else:
+        monkeypatch.setenv("ANACONDA_LANG", language)
+
     def distribution(commit):
         return {"url": updater.OFFICIAL_REPOSITORY, "vcs_info": {"vcs": "git", "commit_id": commit}}
 
@@ -36,7 +45,7 @@ def test_vcs_success_identifies_official_revision(common, monkeypatch, capsys, n
 
     assert updater.update_package() == 0
     output = capsys.readouterr()
-    assert f"Revisão oficial verificada: {OFFICIAL}" in output.out.splitlines()
+    assert f"{message}: {OFFICIAL}" in output.out.splitlines()
     assert output.err == ""
     assert common.call_count == 1
     assert install.call_count == int(needs_update)
