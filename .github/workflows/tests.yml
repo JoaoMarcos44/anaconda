@@ -186,6 +186,7 @@ jobs:
           PYTHONUTF8: "1"
           PYTHONIOENCODING: utf-8
           GIT_TERMINAL_PROMPT: "0"
+          ANACONDA_LANG: en
         run: |
           import hashlib
           import json
@@ -228,7 +229,7 @@ jobs:
                       stamp = exe.stat().st_mtime_ns
                       cmd, line = (["update"], None) if mode == "terminal" else (["--console"], "anaconda update\n")
                       output = subprocess.check_output([exe, *cmd], cwd=root, input=line, encoding="utf-8", timeout=900)
-                      if f"Revisão oficial verificada: {expected}" not in output or (turn and exe.stat().st_mtime_ns != stamp):
+                      if f"Official revision verified: {expected}" not in output or (turn and exe.stat().st_mtime_ns != stamp):
                           raise SystemExit(f"Unexpected revision or redundant installation for {kind} via {mode}")
                       origin = json.loads(subprocess.check_output([python, "-I", "-c", read], cwd=root))
                       if origin["url"].rstrip("/").casefold() != repo.casefold() or origin["vcs_info"]["commit_id"] != expected:
