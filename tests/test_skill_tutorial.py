@@ -470,6 +470,39 @@ def test_model_help_explains_effort_without_checking_login_or_changing_settings(
     assert state.chat_settings() == initial and state.effort is None and not state.model_ids
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width", [38, 39, 48, 64, 79, 120])
+def test_provider_help_distinguishes_saved_choices_from_the_current_session(
+        language, width, rich_tty, tmp_path, capsys, monkeypatch):
+    from anaconda_harness import console_preferences, i18n
+
+    monkeypatch.setattr(console_preferences, "load", lambda *args: pytest.fail("help read the profile"))
+    rich_tty(width=width)
+    state = terminal.Session(data_dir=tmp_path / "profile", skill="code-review", effort="low")
+    state.inline_choices = True
+    state.chat.history = [("keep", "this")]
+    before = state.chat_settings()
+    with i18n.using(language):
+        state.execute("/help provider")
+        text = capsys.readouterr().out
+        rows = text.splitlines()
+        flat = " ".join(text.split())
+        assert " --- " not in text and all(get_cwidth(row) <= width for row in rows)
+        assert len(rows) <= (13 if language == "en" and width < 64 else 19)
+        for action in ("/provider", "/provider codex", "/provider claude-code"):
+            assert any(row.strip().startswith(i18n.usage(action) + "  ") for row in rows)
+        assert i18n.usage("/effort") in text
+        assert i18n.tr("Switching providers starts a new chat.") in flat
+        assert i18n.tr("The console first loads saved choices or defaults for each provider.") in flat
+        assert i18n.tr("Switching back restores the last choices used in this session.") in flat
+        if language == "en":
+            assert "model identity" in flat and "Claude Code" in flat and "Codex" in flat
+            if width >= 64:
+                assert "startup options" in flat
+        assert state.chat_settings() == before and state.chat.history == [("keep", "this")]
+        assert not state.provider_choices and not state.data_dir.exists()
+
+
 def test_provider_guide_explains_review_limits_without_changing_the_session(capsys):
     state = terminal.Session(skill="code-review")
     state.chat.history = [("keep", "this")]
@@ -478,6 +511,8 @@ def test_provider_guide_explains_review_limits_without_changing_the_session(caps
         guide = capsys.readouterr().out
         assert "/provider ---" in guide and "Codex" in guide and "Claude Code" in guide
         assert "model identity" in guide
+        assert "saved choices or defaults" in guide and "last choices used in this session" in guide
+        assert "startup options" in guide
     state.execute("/provider")
     report = capsys.readouterr().out
     assert "Destination: Codex CLI" in report and "Chat: available" in report

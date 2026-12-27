@@ -71,9 +71,9 @@ def _skill_guide(active: str | None) -> None:
                    ("/help skills all", "Open the full tutorial.")), column=column, fixed=True))
 
 
-def _guide_rows(rows: tuple[tuple[str, str], ...]) -> tuple[Block, ...]:
+def _guide_rows(rows: tuple[tuple[str, str], ...], *, compact: bool = False) -> tuple[Block, ...]:
     if theme.mode().rich:
-        return (Commands(rows),)
+        return (Commands(rows, indent="" if compact else "  ", compact=compact),)
     return tuple(_entry(command, hint) for command, hint in rows)
 
 
@@ -185,6 +185,26 @@ def _usage(key: str) -> Spans:
     return _entry(f"{key} {syntax}".rstrip(), purpose)
 
 
+def _provider_guide(mode: theme.Mode) -> None:
+    compact = mode.rich and mode.width < 64
+    emit(Title("Providers", note="Both support chat and patches.", lead=False),
+         *_guide_rows((
+             ("/provider", "Check locally" if compact else "Check support locally."),
+             ("/provider codex", "Use /effort" if compact else "Set the model and level with /effort."),
+             ("/provider claude-code", "Formal review" if compact else "Select Claude Code for formal reviews."),
+         ), compact=compact),
+         Line("Switching providers starts a new chat."),
+         Line("The console first loads saved choices or defaults for each provider."),
+         Line("Switching back restores the last choices used in this session."))
+    if compact:
+        emit(Line("Formal reviews require verified model identity. Claude Code reports it. Codex omits it.", "muted"))
+    else:
+        emit(Line("This includes any startup options still in effect.", "muted"),
+             Title("Formal review", note="Requires verified model identity.", level=2),
+             Commands((("Codex", "Unavailable. The client omits the model ID."),
+                       ("Claude Code", "The reply must confirm the requested model.")), data=True))
+
+
 def show_keys() -> None:
     mode = theme.mode()
     compact = mode.rich and mode.width < 68
@@ -252,15 +272,19 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             key = next((alias for alias in ENGLISH_HELP if command_name(alias) == command_name(key)), "")
         if not key:
             raise ValueError("Unknown help topic. Use /help for commands or /skill for review focuses.")
-        interactive_model = key in {"/model", "/models", "/effort"} and theme.mode().rich
-        if not interactive_model or original != key:
+        mode = theme.mode()
+        rich_guide = mode.rich and key in {"/model", "/models", "/effort", "/provider"}
+        if original != key or not rich_guide:
             emit(_usage(key))
         if original in COMMANDS and original != key:
             alias = original if language() == "en" else f"{original} {shown_param(original)}".rstrip()
             emit(Line(f"Also accepted as {alias}", "muted"))
-        if interactive_model:
+        if key in {"/provider", "/audit"}:
+            _provider_guide(mode)
+            return
+        if rich_guide:
             from .model_ui import interactive_effort_guide, interactive_model_guide
-            emit(*(interactive_effort_guide() if key == "/effort" else interactive_model_guide(theme.mode().width)))
+            emit(*(interactive_effort_guide() if key == "/effort" else interactive_model_guide(mode.width)))
             return
         if key == "/compact":
             emit(_entry("/compact preview keep 2", "Check the savings without changing the chat."),
@@ -280,12 +304,6 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             emit(_entry("/clear keep 2", "Keep the two latest full turns and the Git context."),
                  _entry("/clear keep 0", "Remove all turns and excerpts but keep the Git context."),
                  Line("Use keep in the interactive console. It always discards compacted excerpts.", "muted"))
-        if key in {"/provider", "/audit"}:
-            emit(_entry("/provider", "Check chat and formal review support without contacting a provider."),
-                 Line("Formal reviews require verified model identity. Codex supports chat and patch requests, "
-                      "but its current output cannot confirm the model used for a formal review."),
-                 Line("Claude Code supports formal reviews when the response confirms the requested model."),
-                 Line("Switching providers starts a new chat. The terminal restores saved choices for that provider.", "muted"))
         if key in {"/model", "/models"}:
             emit(Line("After /models, type a number and press Enter. Press Enter alone to cancel."),
                  _entry("/effort 2 high", "Set the second listed model and its level in one step."),
