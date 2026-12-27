@@ -393,6 +393,29 @@ def _unambiguous_import_spans(
     yield from (span for span in candidates if ambiguous_lines.isdisjoint(span))
 
 
+def _shared_import_spans(body, bindings):
+    """Keep a whole run of imports and literal bindings sharing physical lines."""
+    spans = {}
+    first = 0
+    for last, node in enumerate(body):
+        if last + 1 < len(body) and body[last + 1].lineno == node.end_lineno:
+            continue
+        if first < last:
+            group = body[first:last + 1]
+            imports = (ast.Import, ast.ImportFrom)
+            if (any(isinstance(item, imports) for item in group)
+                    and all(isinstance(item, imports) or (
+                        isinstance(item, ast.Assign) and len(item.targets) == 1
+                        and isinstance(item.targets[0], ast.Name) and isinstance(item.value, ast.Constant)
+                    ) for item in group)):
+                names, _ = _scope_binding_counts(group, [])
+                if "*" not in names and all(bindings[name] == 1 for name in names):
+                    lines = range(group[0].lineno, node.end_lineno + 1)
+                    spans.update(dict.fromkeys(range(first, last + 1), lines))
+        first = last + 1
+    return spans
+
+
 def _standalone_span(statements, index):
     statement = statements[index]
     following = statements[index + 1:index + 2]
