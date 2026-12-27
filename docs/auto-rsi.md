@@ -233,7 +233,11 @@ Em outra cópia, o RSI aplica o diff inteiro e roda os mesmos arquivos explicita
 
 A suíte completa roda em uma cópia limpa após a prova dirigida. Uma suíte personalizada na API Python segue a mesma regra. Se o comando for idêntico ao da prova, o RSI aproveita o resultado do GREEN. Todas as etapas compartilham o prazo do ciclo. O diário e o pedido seguinte recebem apenas motivos fixos, sem a saída do pytest.
 
-Na suíte padrão e nos comandos personalizados `python -m pytest`, o RSI confere a coleta, a execução e a finalização da sessão. Exige pelo menos um teste aprovado e rejeita casos excluídos, interrupções com saída zero, falhas ocultas, `xfail`, `xpass` e pulos durante a chamada. Na suíte completa, um `skipif` com condição booleana verdadeira e motivo declarado permite omitir a chamada de um teste de outra plataforma. Essa exceção não vale para os testes obrigatórios da prova RED/GREEN. Outros comandos personalizados continuam sujeitos ao código de saída e ao prazo.
+Na suíte padrão e nos comandos personalizados `python -m pytest`, o RSI confere a coleta, a execução e a finalização da sessão. Exige pelo menos um teste aprovado e rejeita casos excluídos, interrupções com saída zero, falhas ocultas, `xfail`, `xpass` e pulos durante a chamada. Outros comandos personalizados continuam sujeitos ao código de saída e ao prazo.
+
+Depois de executar a suíte do candidato, o RSI coleta os casos do commit original com as mesmas opções e para antes de executá-los. Assim, uma correção pode fazer um teste antigo voltar a passar. Cada caso da base precisa permanecer na suíte do candidato com o mesmo identificador e os mesmos parâmetros. Alterar o valor de um parâmetro mantendo o nome exibido, substituir um teste por outro ou passar a ignorá-lo reprova a proposta. Ao listar arquivos explicitamente, só os seletores de testes comprovadamente novos ficam fora da coleta da base.
+
+Na suíte completa, um `skipif` com condição booleana verdadeira e motivo preenchido pode omitir uma chamada já dispensada na base. Essa exceção não vale para os testes obrigatórios da prova RED/GREEN. Os recibos temporários comparam os casos por resumos de tamanho fixo. Os nomes e parâmetros coletados não são copiados para o diário.
 
 Antes de enviar qualquer coisa, o comando confere o selo do conjunto e mostra o orçamento, a estimativa de tokens e custo por ciclo, o provedor e uma limitação. Em seguida, pede a confirmação literal:
 

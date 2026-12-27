@@ -9,6 +9,7 @@ import pytest
 from anaconda_harness import i18n, ledger, rsi
 from anaconda_harness.implementation import validated_diff
 from anaconda_harness.policy import ScopePolicy
+from tests.rsi_suite_support import PASSED_SUITE
 from tests.test_rsi import ab, diff_level, journal
 
 
@@ -28,7 +29,7 @@ def trial(tmp_path, monkeypatch):
     monkeypatch.setattr(rsi, "policy_for", lambda *_: ScopePolicy())
     worktree = Mock(side_effect=lambda *_: nullcontext(tmp_path))
     apply = Mock(return_value=[])
-    suite = Mock(return_value=SimpleNamespace(code=0, timed_out=False))
+    suite = Mock(return_value=PASSED_SUITE)
     monkeypatch.setattr(rsi, "with_worktree", worktree)
     monkeypatch.setattr(rsi, "_apply_checked", apply)
     monkeypatch.setattr(rsi, "execute", suite)
@@ -118,7 +119,10 @@ def test_decline_tie_real_gain_and_regression_are_independent_decisions(trial):
     assert report.stop == "max_ciclos"
     assert (report.tokens, report.cost_usd) == (68, 0.04)
     assert trial.generate.call_count == trial.review.call_count == 4
-    assert trial.apply.call_count == 6 and trial.suite.call_count == 3 and trial.evaluate.call_count == 4
+    assert trial.apply.call_count == 6 and trial.suite.call_count == 6 and trial.evaluate.call_count == 4
+    assert [call.kwargs for call in trial.suite.call_args_list] == [
+        {"require_complete": True}, {"require_complete": True, "collect_suite": True},
+    ] * 3
     declined, tie, gain, loss = report.cycles
     assert declined.candidate is None and declined.reasons == (rsi.REVIEW_REJECTED,)
     assert tie.candidate == report.base and tie.reasons == (rsi.NO_IMPROVEMENT,)
@@ -138,19 +142,21 @@ def test_decline_tie_real_gain_and_regression_are_independent_decisions(trial):
         assert row["desfechos"]["motivos"] == list(result.reasons) == entry["dados"]["motivos"]
 
 
-@pytest.mark.parametrize("stage", ["review", "suite", "evaluation"])
+@pytest.mark.parametrize("stage", ["review", "suite", "collection", "evaluation"])
 def test_interrupt_ends_only_the_pending_attempt_and_keeps_the_first_validation(trial, stage):
     trial.review.side_effect = [True, KeyboardInterrupt if stage == "review" else True]
-    if stage == "suite":
-        trial.suite.side_effect = [SimpleNamespace(code=0, timed_out=False), KeyboardInterrupt]
+    if stage in ("suite", "collection"):
+        trial.suite.side_effect = [PASSED_SUITE] * (2 if stage == "suite" else 3) + [KeyboardInterrupt]
     trial.evaluate.side_effect = [ab(5, 0.8, 0.5, 1000), ab(6, 0.85, 0.5, 1000), KeyboardInterrupt]
 
     with pytest.raises(KeyboardInterrupt):
         trial.run(3)
 
     assert trial.generate.call_count == trial.review.call_count == 2
-    assert trial.apply.call_count == {"review": 2, "suite": 3, "evaluation": 4}[stage]
-    assert trial.suite.call_count == (1 if stage == "review" else 2)
+    assert trial.apply.call_count == {"review": 2, "suite": 3, "collection": 3, "evaluation": 4}[stage]
+    assert trial.suite.call_count == {"review": 2, "suite": 3, "collection": 4, "evaluation": 4}[stage]
+    assert [call.kwargs.get("collect_suite", False) for call in trial.suite.call_args_list] == (
+        [False, True] * 2)[:trial.suite.call_count]
     assert trial.evaluate.call_count == (3 if stage == "evaluation" else 2)
     pending, first = ledger.patches(trial.profile)
     assert transitions(first) == ["PROPOSTO", "VALIDADO"]
@@ -230,7 +236,9 @@ def test_comparison_preserves_case_identity_and_the_same_reference_for_each_case
     outcome, = report.cycles
     row, = ledger.patches(trial.profile)
     assert report.tokens == 17 and report.cost_usd == 0.01
-    assert trial.evaluate.call_count == 2 and trial.suite.call_count == 1
+    assert trial.evaluate.call_count == 2 and trial.suite.call_count == 2
+    assert trial.suite.call_args_list[0].kwargs == {"require_complete": True}
+    assert trial.suite.call_args_list[1].kwargs == {"require_complete": True, "collect_suite": True}
     if change in {"reordered", "unchanged"}:
         assert outcome.state == "VALIDADO" and outcome.candidate.complete == 6
         assert not outcome.reasons

@@ -166,14 +166,14 @@ def test_requesting_a_baseline_is_distinct_from_running_the_suite(tmp_path, kwar
     (2**32 - 1, b""),
 ])
 def test_unreadable_duplicate_or_truncated_receipts_do_not_prove_the_suite(count, records):
-    from anaconda_harness.suite_evidence import read_suite
+    from anaconda_harness.rsi_suite_evidence import read_suite
 
     header = count.to_bytes(4, "big") if count is not None else b""
     assert read_suite(BytesIO(header + records)) is None
 
 
 def test_receipts_are_bounded_digests_with_a_distinct_skip_status():
-    from anaconda_harness.suite_evidence import read_suite
+    from anaconda_harness.rsi_suite_evidence import read_suite
 
     first, second = b"a" * 32, b"b" * 32
     suite = read_suite(BytesIO((2).to_bytes(4, "big") + b"\0" + first + b"\1" + second))

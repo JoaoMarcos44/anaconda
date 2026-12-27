@@ -10,6 +10,7 @@ import pytest
 
 from anaconda_harness import i18n, ledger, rsi, sandbox_git
 from anaconda_harness.provenance import Reply
+from tests.rsi_suite_support import PASSED_SUITE
 from tests.test_rsi import Fakes, args_cycle, call, diff_level, environment, journal
 
 
@@ -20,7 +21,7 @@ def run(environment, fakes, timer, review, *, evaluate=None, duration=60):
                              clock=lambda: timer[0])
 
 
-@pytest.mark.parametrize("stage", ["reply", "review", "suite", "evaluation"])
+@pytest.mark.parametrize("stage", ["reply", "review", "suite", "collection", "evaluation"])
 def test_no_later_stage_or_validation_after_expiration(environment, monkeypatch, stage):
     repo, _, profile = environment
     now = [1000.0]
@@ -40,10 +41,10 @@ def test_no_later_stage_or_validation_after_expiration(environment, monkeypatch,
         finish("review")
         return True
 
-    def execute(*args, require_complete):
+    def execute(*args, require_complete, collect_suite=False):
         assert require_complete is True
-        finish("suite")
-        return SimpleNamespace(code=0, timed_out=False)
+        finish("collection" if collect_suite else "suite")
+        return PASSED_SUITE
 
     def evaluate(*args):
         if fake.evaluations:
@@ -53,7 +54,7 @@ def test_no_later_stage_or_validation_after_expiration(environment, monkeypatch,
     monkeypatch.setattr(rsi, "execute", execute)
     fake.generate = send
     report = run(environment, fake, now, approve, evaluate=evaluate)
-    expected = ["reply", "review", "suite", "evaluation"]
+    expected = ["reply", "review", "suite", "collection", "evaluation"]
     assert steps == expected[:expected.index(stage) + 1]
     assert report.stop == "prazo"
     result, = report.cycles
@@ -70,14 +71,15 @@ def test_review_and_checks_share_the_remaining_time(environment, monkeypatch):
     times = []
     fake = Fakes(diff_level(complete=6, recall=0.85))
 
-    def execute(command, worktree, timeout_s, *, evaluation=None, require_complete=False):
+    def execute(command, worktree, timeout_s, *, evaluation=None, require_complete=False, collect_suite=False):
         assert require_complete is (evaluation is None)
+        assert collect_suite is (len(times) == 2)
         times.append(timeout_s)
         now[0] += 4
         if evaluation:
             script, dev, output = evaluation
             output.write_text(json.dumps(fake.evaluate(script, worktree, dev)))
-        return SimpleNamespace(code=0, timed_out=False)
+        return PASSED_SUITE
 
     def approve(*args):
         now[0] += 30
@@ -88,7 +90,7 @@ def test_review_and_checks_share_the_remaining_time(environment, monkeypatch):
     report = rsi.execute_cycle(repo, dev, generate_patch=fake.generate, evaluate=rsi.evaluate_with_ab, approve_patch=approve,
                                budget=rsi.Budget(1, 10000, 1.0, 60), data_dir=profile, clock=lambda: now[0])
     assert [r.state for r in report.cycles] == ["VALIDADO"]
-    assert times == [60, 26, 22]
+    assert times == [60, 26, 22, 18]
 
 
 def test_expired_baseline_stops_without_a_proposal(environment, monkeypatch):
