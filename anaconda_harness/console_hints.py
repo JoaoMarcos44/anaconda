@@ -120,7 +120,7 @@ def _model_rows(picker: Picker, index: int, room: int, width: int) -> tuple[list
     hints = [f"{word('default')} {safe_text(level)}" if level else "" for level in picker.defaults]
     offset = max(map(get_cwidth, hints)) + 3
     detail = safe_text(picker.hints[index])
-    if picker.defaults[index]:
+    if picker.defaults[index] and get_cwidth(hints[index]) <= room:
         detail = detail.replace(f" ({word('default')})", "")
     if detail != tr("No levels reported"):
         detail = tr("Levels") + "  " + detail
@@ -174,11 +174,14 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     room = width - column - digits - 6
     compact = max(map(get_cwidth, hints)) > room or any(size for size, _ in picker.windows)
     available = max(1, rows - 5)
+    # Attach a wrapped explanation to its own row, even before the user starts typing.
+    indent = " " * (digits + 4 if width >= 32 else 2 if width >= 20 else 0)
+    detail_width = width - len(indent)
     description = []
     if compact and picker.defaults:
-        hints, description = _model_rows(picker, index, room, width)
+        hints, description = _model_rows(picker, index, room, detail_width)
     elif compact:
-        description = theme.wrap(hints[index], width)
+        description = theme.wrap(hints[index], detail_width)
         hints = [""] * len(values)
     guide = theme.wrap(tr(picker.guide), width) if available >= 8 else []
     if len(guide) > 2:
@@ -229,8 +232,9 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         padding = " " * (column - get_cwidth(labels[i]) + 2)
         hint = padding + hints[i] if hints[i] and get_cwidth(hints[i]) <= room else ""
         line((style, f"{marker} {i + 1:>{digits}}. {labels[i]}"), ("class:muted", hint))
-    for part in description:
-        line(("class:info", part))
+        if i == index:
+            for part in description:
+                line(("class:info", indent + part))
     if show_footer:
         line(("class:muted", footer))
     return fragments
