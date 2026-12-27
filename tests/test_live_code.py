@@ -439,6 +439,42 @@ def test_sensitive_and_invalid_output_cannot_be_previewed(waiting, patch):
     assert not any(waiting.frames)
 
 
+@pytest.mark.parametrize("result", ["No changes.", "~~~python\nprint(202)\n~~~"], ids=["prose", "replacement"])
+@pytest.mark.parametrize("blocks", [False, True], ids=["result-only", "multi-text"])
+def test_claude_final_text_replaces_a_superseded_draft(waiting, blocks, result):
+    from anaconda_harness import live_code
+
+    def part(kind, **details):
+        return {"type": "stream_event", "event": {"type": kind, "index": 0, **details}}
+
+    content = [{"type": "text", "text": result[:4]}, {"type": "thinking", "thinking": "not public"},
+               {"type": "text", "text": result[4:]}]
+    assistant = {"type": "assistant", "message": {"model": MODEL, "content": content}}
+    events = stream(
+        part("message_start", message={"role": "assistant", "model": MODEL}),
+        part("content_block_start", content_block={"type": "text"}),
+        part("content_block_delta", delta={"type": "text_delta", "text": "~~~python\nprint(101)\n"}),
+        part("content_block_stop"), part("message_stop"),
+        *([assistant] if blocks else []),
+        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "stop_reason": "end_turn",
+         "result": result, "modelUsage": {MODEL: {}}})
+
+    class Observe:
+        def readline(self, size):
+            line = events.readline(size)
+            if blocks and b'"type": "result"' in line:
+                assert "print(101)" not in waiting.frames[-1]
+            return line
+
+    reply = Reply()
+    with live_code.showing(waiting) as preview:
+        claude_code._read_events(Observe(), MODEL, reply, preview=preview)
+        assert reply.text == result and "print(101)" in waiting.frames[0]
+        assert "print(101)" not in waiting.frames[-1]
+        assert ("print(202)" in waiting.frames[-1]) == ("print(202)" in result)
+        assert "not public" not in "".join(waiting.frames) and "No changes." not in "".join(waiting.frames)
+
+
 def test_claude_code_text_deltas_preview_only_finished_lines(waiting):
     from anaconda_harness import live_code
 
