@@ -284,6 +284,22 @@ SKILL_HINTS = {
     "regression-review": "Identify behavior to keep and test.",
     "responsible-disclosure": "Draft a report for maintainers.",
 }
+
+SKILL_SUMMARIES = {
+    "context-builder": "Find files",
+    "threat-modeling": "Map threats",
+    "security-invariants": "Verify rules",
+    "code-review": "Spot bugs",
+    "permission-audit": "Check access",
+    "data-isolation": "Separate data",
+    "path-validation": "Check paths",
+    "redirect-credentials": "Check headers",
+    "evidence-review": "Verify claims",
+    "paired-evidence": "Compare cases",
+    "false-positive-check": "Recheck flags",
+    "regression-review": "Plan tests",
+    "responsible-disclosure": "Draft reports",
+}
 FOCUS_COMMANDS = {f"/{name}": name for name in SKILLS}
 
 # Keep shortcuts separate from the canonical names used by the dispatcher.

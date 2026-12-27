@@ -16,14 +16,15 @@ def configure(session, command: str, arg: str) -> None:
     """Run one of the options. The chat starts again when an option that it depends on changes."""
     if command == "/skill" and not arg:
         from .choice_ui import Picker
-        from .commands import SKILL_HINTS
+        from .commands import SKILL_HINTS, SKILL_SUMMARIES
         from .skill_ui import show_catalog, show_tutorial
         if session.one_shot:
             show_tutorial(session.skill)
             return
         guide = "Changing focus starts a new chat." if session.chat.history else "Choose a focus for questions and reviews."
         session.picker = Picker("skill", "Review skills", guide,
-                                tuple(SKILLS), tuple(tr(SKILL_HINTS[name]) for name in SKILLS), session.skill)
+                                tuple(SKILLS), tuple(tr(SKILL_HINTS[name]) for name in SKILLS), session.skill,
+                                summaries=tuple(tr(SKILL_SUMMARIES[name]) for name in SKILLS))
         if not session.inline_choices:
             show_catalog(session.skill)
         return
