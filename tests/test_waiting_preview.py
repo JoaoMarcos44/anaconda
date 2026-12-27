@@ -544,6 +544,7 @@ def test_late_preview_cleanup_does_not_erase_new_output(monkeypatch, next_output
             start.set()
             assert blocked.wait(3)
             raise KeyboardInterrupt
+        assert old._thread.is_alive()
         if next_output == "preview":
             with motion.Waiting("Next", stream=screen, output=screen, m=mode, delay=60) as new:
                 new.preview(draft(("", "+ new\n")))
@@ -565,3 +566,51 @@ def test_late_preview_cleanup_does_not_erase_new_output(monkeypatch, next_output
         assert screen.visible() == ["previous user line"] and screen.cursor_visible
     finally:
         finish()
+
+
+@pytest.mark.parametrize("operation", ["read", "write", "confirm"])
+def test_a_late_flush_leaves_the_next_console_screen_untouched(monkeypatch, operation):
+    from prompt_toolkit.input import create_pipe_input
+    from anaconda_harness import console_ui
+
+    start, blocked, release = threading.Event(), threading.Event(), threading.Event()
+
+    class SlowBuffer(io.StringIO):
+        def flush(self):
+            super().flush()
+            if "+ old" in self.getvalue() and not blocked.is_set():
+                blocked.set()
+                assert release.wait(5)
+
+    stream = SlowBuffer()
+
+    def output():
+        return Vt100_Output(stream, lambda: Size(rows=24, columns=80))
+
+    monkeypatch.setattr(motion, "_hide_typed_keys", lambda: None)
+    monkeypatch.setattr(motion, "_show_typed_keys", lambda: None)
+    monkeypatch.setattr(console_ui, "_drop_typed_ahead", lambda _: None)
+    old = motion.Waiting("Old", stream=stream, output=output(), m=theme.Mode(rich=True),
+                         wait=lambda _: not start.wait(3))
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI({}, input=pipe, output=output())
+        try:
+            with old:
+                old.defer_preview(lambda: draft(("", "+ old\n")))
+                start.set()
+                assert blocked.wait(3)
+            if operation == "read":
+                pipe.send_text("/exit\r")
+                assert ui.read("repo", ".", "model") == "/exit"
+            elif operation == "confirm":
+                pipe.send_text("no\r")
+                assert ui.confirm("New question?") == "no"
+            else:
+                ui.write("Cancelled.")
+            before_release = stream.getvalue()
+            assert old._thread.is_alive()
+        finally:
+            release.set()
+            old._thread.join(timeout=3)
+        assert not old._thread.is_alive()
+        assert stream.getvalue() == before_release  # No old cursor commands after the new prompt.
