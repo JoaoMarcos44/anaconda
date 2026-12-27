@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import nullcontext
 from functools import lru_cache, partial
+from itertools import tee
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -16,7 +17,7 @@ from .privacy import display_path
 if TYPE_CHECKING:
     from .policy import ScopePolicy
 
-_LAST_WORD = re.compile(r"(?:^|[\s\"'`(\[,;])([\w@.][\w@./\\+-]+)$")
+_LAST_WORD = re.compile(r"(?:^|[\s\"'`(\[,;])([\w@.][\w@./\\+-]+)\Z")
 _LIMIT = 100
 
 
@@ -24,12 +25,66 @@ def _shown(text: str) -> bool:
     return display_path(text) == text and safe_text(text) == text
 
 
+class PathIndex:
+    """One immutable listing and the last ordered set of file-name matches."""
+
+    def __init__(self, paths: Iterable[str]):
+        self.paths = tuple(paths)
+        self._last: tuple[str, tuple[str, ...]] = ("", ())
+        self._initials: frozenset[str] | None = None
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.paths)
+
+    def refined(self, prefix: str) -> Iterable[str] | None:
+        if self._initials is not None and prefix[:1] not in self._initials:
+            return ()
+        miss, names = self._last
+        if not miss or not prefix.startswith(miss):
+            return None
+        if prefix == miss:
+            return names
+        return (path for path in names if path.rpartition("/")[2].casefold().startswith(prefix))
+
+    def ranked(self, prefix: str, *, remember: bool) -> tuple[str, ...]:
+        # Sort by shortest file name, then path, without allocating a key per path.
+        lengths: dict[int, list[str]] = {}
+        for path in self.paths:
+            name = path.rpartition("/")[2]
+            if name.casefold().startswith(prefix):
+                lengths.setdefault(len(name), []).append(path)
+        for group in lengths.values():
+            group.sort()
+        names = tuple(path for size in sorted(lengths) for path in lengths[size])
+        if remember and names and len(prefix) <= 512:
+            # Only retain inventory text. A miss can be a word from a private question.
+            self._last = names[0].rpartition("/")[2].casefold()[:len(prefix)], names
+        elif remember and not names and self._initials is None:
+            self._initials = frozenset(part[0].casefold()[0] for path in self.paths
+                                       for part in (path, path.rpartition("/")[2]) if part)
+        return names
+
+
 def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str = ".") -> Iterator[tuple[str, str]]:
-    """(path, kind) of the files, and the folders for /escopo, that start with the typed text or have such a file name."""
-    folders, listed = set(), False
+    """(path, kind) for matching paths and folders, falling back to the file name."""
+    by_name = command in {"ler", "fatiar", "analisar", "escopo", ""} and len(prefix) >= 2 and "/" not in prefix
+    fallback = paths if by_name else None
+    if by_name and isinstance(paths, PathIndex):
+        cached = paths.refined(prefix)
+        if cached is not None:
+            yield from _named(cached, command)
+            return
+    elif by_name and isinstance(paths, Iterator):
+        # Preserve the fallback for one-shot inputs without delaying the first direct result.
+        paths, fallback = tee(paths)
+
+    folders, matched = set(), False
     for path in paths:
         if not path.replace("\\", "/").casefold().startswith(prefix):
             continue
+        matched = True
+        if not command and any(char.isspace() for char in path):
+            continue  # A question does not quote paths.
         if command == "fatiar" and not language_for(path):
             continue
         if command == "buscar" and not path.casefold().endswith(".py"):
@@ -40,6 +95,7 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
             continue
         if not _shown(path):
             continue
+        fallback = None
         if command == "escopo":
             for parent in reversed(PurePosixPath(path).parents[:-1]):
                 folder = str(parent)
@@ -47,16 +103,20 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
                     continue
                 if _shown(folder):
                     folders.add(folder)
-                    listed = True
                     yield folder, "pasta"
-        listed = True
         yield path, ""
-    if listed or command not in {"ler", "fatiar", "analisar", "escopo", ""} or len(prefix) < 2 or "/" in prefix:
-        return
-    # In a large project the person knows the file name, not its folder.
-    named = [path for path in paths if path[path.rfind("/") + 1:].casefold().startswith(prefix)
-             and (command != "fatiar" or language_for(path))]
-    for path in sorted(named, key=lambda path: (len(path) - path.rfind("/"), path)):  # the closest name first
+    if fallback is not None:
+        # Only a raw prefix miss stays a miss across commands and visibility changes.
+        index = fallback if isinstance(fallback, PathIndex) else PathIndex(fallback)
+        yield from _named(index.ranked(prefix, remember=not matched), command)
+
+
+def _named(paths: Iterable[str], command: str) -> Iterator[tuple[str, str]]:
+    for path in paths:
+        if command == "fatiar" and not language_for(path):
+            continue
+        if not command and any(char.isspace() for char in path):
+            continue
         if _shown(path):
             yield path, ""
 
@@ -79,18 +139,20 @@ def of_a_file(paths: Iterable[str], argument: str, names) -> Iterator[tuple[str,
             yield name, -len(argument.rpartition(":")[2])
 
 
-def in_question(paths: Iterable[str], text: str) -> Iterator[tuple[str, int]]:
+def in_question(paths: Iterable[str] | Callable[[], Iterable[str]], text: str) -> Iterator[tuple[str, int]]:
     """(path, how far back it starts) for the last word of a question."""
-    if (word := _LAST_WORD.search(text[-512:])) is None:
+    # Start one character earlier so a truncated word cannot look like a new token.
+    word = _LAST_WORD.search(text, max(0, len(text) - 513))
+    if word is None or len(word[1]) > 512:
         return
     typed = word[1].removeprefix("@")
     if len(typed) < 2:
         return
     prefix = typed.replace("\\", "/").removeprefix("./").casefold()
+    if callable(paths):
+        paths = paths()
     count = 0
     for path, _ in candidates(paths, "", prefix):
-        if any(char.isspace() for char in path):
-            continue  # A question does not quote paths.
         yield path, -len(word[1])
         count += 1
         if count == _LIMIT:

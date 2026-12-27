@@ -386,6 +386,25 @@ def bar(segments: list[tuple[int, list[tuple[str, str]]]], width: int) -> list[t
     return fit_fragments(join(segments), width)
 
 
+def shell_toolbar(width: int, action: str) -> list[tuple[str, str]]:
+    """Show only complete RSI commands. Arguments can contain private paths."""
+    key = "class:bottom-toolbar.key"
+    command = f"anaconda rsi {action}"
+    if get_cwidth(command) > width:
+        if width >= len("RSI · terminal"):
+            return [(key, "RSI"), ("", " · terminal")]
+        return [(key, "terminal" if width >= 8 else _fit("RSI", width))]
+    parts = [(key, command)]
+    space = width - get_cwidth(command)
+    for hint in (tr("execute no terminal"), "terminal"):
+        needed = get_cwidth(" · " + hint)
+        if needed <= space:
+            parts.extend([("class:bottom-toolbar.muted", " · "), ("", hint)])
+            space -= needed
+            break
+    return [("", " "), *parts, ("", " ")] if space >= 2 else parts
+
+
 def choice_toolbar(width: int, number: str, repositories, models) -> list[tuple[str, str]]:
     """Preview the exact numbered entry without accessing the filesystem."""
     choice = numbered_choice(repositories or models, number)
@@ -423,13 +442,28 @@ def _git_status(sources: bool) -> str:
     return tr("fontes Git ativas" if sources else "fontes Git desativadas")
 
 
+def _compact_destination(destination: str) -> str:
+    return destination.replace(" · Daybreak Blue", " · Blue")
+
+
 def question_toolbar(width: int, destination: str, sources: bool, indicator: str) -> list[tuple[str, str]]:
     """Keep the destination and Git state together when a question replaces the idle hints."""
     value = "class:bottom-toolbar.value"
     sep = ("class:bottom-toolbar.muted", " · ")
     git = word("Git on" if sources else "Git off")
     if indicator:
-        return bar([(1, [(value, destination)]), (1, [("", git)]), (2, [(value, indicator)])], width)
+        # Keep the destination and source state together while typing. Reclaim
+        # padding, then the token estimate, before dropping the local meter.
+        compact = _compact_destination(destination)
+        for meter in (indicator, indicator.partition(" | ")[0]):
+            for target in (destination, compact):
+                spare = width - get_cwidth(f"{target} {git} {meter}")
+                if spare < 0:
+                    continue
+                gap = sep if spare >= 2 else ("", " ")
+                space = "   " if spare >= 4 else " "
+                pad = " " if spare >= 6 else ""
+                return [("", pad), (value, target), gap, ("", git), ("", space), (value, meter), ("", pad)]
     full = [("", f" {word('Pergunta para')} "), (value, destination), sep, ("", f"{_git_status(sources)} ")]
     if sum(get_cwidth(text) for _, text in full) <= width:
         return full
@@ -437,7 +471,9 @@ def question_toolbar(width: int, destination: str, sources: bool, indicator: str
     if get_cwidth(destination + sep[1] + status) > width:
         status = git
     if get_cwidth(destination + sep[1] + status) > width:
-        destination = destination.replace(" · Daybreak Blue", " · Blue")
+        destination = _compact_destination(destination)
+    if get_cwidth(destination + sep[1] + status) > width:
+        sep = ("", " ")
     parts = [(value, destination), sep, ("", status)]
     spare = width - sum(get_cwidth(text) for _, text in parts)
     if spare >= 1:
@@ -453,22 +489,27 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
     key = "class:bottom-toolbar.key"
     shortcuts = [(key, "Tab"), sep, (key, shown_usage("/ajuda"))]
     expanded = [shortcuts[0], ("", " " + word("completar")), *shortcuts[1:]]
-    provider = [("class:bottom-toolbar.value", destination), sep]
+    value = "class:bottom-toolbar.value"
+    provider = [(value, destination), sep]
     git = [("", word("Git on" if sources else "Git off"))]
     layouts = []
     if indicator:
-        status = [("class:bottom-toolbar.value", indicator)]
-        small = [("class:bottom-toolbar.value", indicator.partition(" | ")[0])]
+        status = [(value, indicator)]
+        small = [(value, indicator.partition(" | ")[0])]
         choices = [(key, "/skill")]
         if destination.startswith("codex"):
             choices += [sep, (key, shown_usage("/effort"))]
         help_keys = choices + [sep, (key, shown_usage("/context-window"))]
+        compact_provider = [(value, _compact_destination(destination)), sep]
         layouts = [
             (provider + git + [sep] + status, help_keys),
             (git + [sep] + status, help_keys),
             (provider + git + [sep] + status, choices),
             (git + [sep] + status, choices),
+            (provider + git + [sep] + small, choices),
+            (compact_provider + git + [sep] + small, choices),
             (git + [sep] + small, choices),
+            (git + [("", " ")] + small, choices),
             (small, choices),
             (small, choices[:1]),
             (small, []),

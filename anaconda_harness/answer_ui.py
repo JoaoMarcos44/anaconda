@@ -243,7 +243,7 @@ def sections(answer: str) -> Iterator[str | CodeBlock]:
                 break  # Outside the quote. Reconsider this line as prose or another block.
             index += 1
             end = _FENCE.fullmatch(readable(code))
-            if end and end[2].startswith(fence) and not end[3].strip():
+            if end and len(end[1]) <= indent + 3 and end[2].startswith(fence) and not end[3].strip():
                 closing = end[2]
                 break
             rows.append(_without_indent(code, indent))

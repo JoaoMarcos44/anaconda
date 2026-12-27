@@ -202,7 +202,7 @@ def _show_place(session: Session, command: str) -> None:
     if _rich():
         hint = ("Use /repo PATH to change it, or type “List local repositories”." if command == "/repo" else
                 "Use /scope PATH to choose a folder or a file, or /scope . for the whole repository.")
-    emit(Field("Repository", _path_label(root)), Field("Commit", repository_revision(root)[1][:12]),
+    emit(Field("Repository", _path_label(root), data=True, hard=True), Field("Commit", repository_revision(root)[1][:12]),
          _scope_field(session.scope),
          Field("Git sources in chat", "on" if session.use_sources else "off", tone="ok" if session.use_sources else "muted"),
          Line(hint, "muted"))

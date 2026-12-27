@@ -33,7 +33,7 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
                        shown_description, shown_english_help, shown_param)
 from .console_completion import _ConsoleCompleter, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION, _PATH_COMMANDS
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
-                            fit_model_label, frame_inset, idle_toolbar, picker_lines, question_toolbar,
+                            fit_model_label, frame_inset, idle_toolbar, picker_lines, question_toolbar, shell_toolbar,
                             welcome_actions, welcome_links, welcome_path)
 from .i18n import language, tr, tr_field, usage as shown_usage, word
 from .choice_ui import Picker
@@ -539,8 +539,7 @@ class _ConsoleUI:
             parts = [("", " "), ("class:bottom-toolbar.key", "codex login"), ("", " [status]"), sep,
                      ("", tr("sign in or check login status") + " ")]
         elif name and (action := rsi_shell_action(name, text[len(words[0]):])):
-            parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
-                     ("", tr("execute no terminal") + " ")]
+            return shell_toolbar(width, action)
         elif name and text.startswith(("/", "-")):
             matches = self._completer.matching_commands(name)
             if matches:

@@ -491,13 +491,14 @@ def effort_model_ref(value: str) -> bool:
     return bool(re.fullmatch(r"[0-9]+|(?:(?:gpt|chatgpt|codex)-[a-z0-9]|o[1-9])[a-z0-9._-]*", value.casefold()))
 
 
-def _effort_shortcut(value: str) -> bool:
+def _model_shortcut(command: str, value: str) -> bool:
+    """A bare model command needs a number or ID. Only effort accepts a level by itself."""
     from .codex_models import EFFORTS
 
-    parts = value.casefold().split()
+    parts = value.casefold().split(maxsplit=2)
     level = parts[-1] == "auto" or parts[-1] in EFFORTS
     if len(parts) == 1:
-        return level or effort_model_ref(parts[0])
+        return effort_model_ref(parts[0]) or (command == "/esforco" and level)
     return len(parts) == 2 and level and effort_model_ref(parts[0])
 
 
@@ -589,13 +590,18 @@ def rsi_shell_action(name: str, value: str) -> str | None:
     return None
 
 
-def numbered_choice[T](items: tuple[T, ...], number: str) -> T | None:
-    """Resolve a displayed one-based choice without parsing unbounded pasted numbers."""
+def choice_number(number: str, count: int) -> int | None:
+    """Validate a one-based choice without converting an unbounded pasted number."""
     digits = number.lstrip("0")
-    if not digits.isascii() or not digits.isdecimal() or len(digits) > len(str(len(items))):
+    if not digits.isascii() or not digits.isdecimal() or len(digits) > len(str(count)):
         return None
-    index = int(digits) - 1
-    return items[index] if index < len(items) else None
+    selected = int(digits)
+    return selected if selected <= count else None
+
+
+def numbered_choice[T](items: tuple[T, ...], number: str) -> T | None:
+    selected = choice_number(number, len(items))
+    return items[selected - 1] if selected else None
 
 
 def _review_range(name: str, value: str) -> bool:
@@ -647,7 +653,7 @@ def parse_command(line: str) -> tuple[str, str] | None:
         if language() == "pt":  # /ajuda english still opens the English list
             return "/ajuda", value
         return "/ajuda", "english" if not value else f"english {value}"
-    if name == "/esforco" and value and not parts[0].startswith("/") and _effort_shortcut(value):
+    if name in {"/modelo", "/esforco"} and value and not parts[0].startswith("/") and _model_shortcut(name, value):
         return name, value
     if key == "/skills" and value:
         # A focus ID or isolated number stays local. "skills available?" is a question.

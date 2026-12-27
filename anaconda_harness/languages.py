@@ -185,6 +185,16 @@ def starts_with_filter(value: str) -> bool:
     return bool(_FILTER.match(value))
 
 
+def split_completed_filters(value: str) -> tuple[str, str]:
+    """Leave the option under the cursor intact, using the parser's quoting rules."""
+    pos = 0
+    while (option := _FILTER.match(value, pos)) and option.end() < len(value):
+        pos = option.end()
+        while pos < len(value) and value[pos].isspace():
+            pos += 1
+    return value[:pos], value[pos:]
+
+
 def filter_argument(value):
     """Separate the leading `languages` and `batch` filters from the console path or query."""
     tokens, batch = [], None

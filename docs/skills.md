@@ -88,15 +88,17 @@ Use **`/effort`** to choose both settings. Effort controls how much reasoning th
 
 To jump to the levels for one model, type **`/effort gpt-6.3-astra`** or **`/effort 2`**. To choose both at once, type **`/effort 2 high`** or **`2 high`** at the model step. The console loads the catalog if needed and checks the combination before saving. Numbers refer to the order in the current catalog. Use the ID if you want a specific model across sessions.
 
+At the model step of **`/effort`** or **`/models`**, you can also enter both numbers together. For example, **`2 3`** chooses the second model and the third option in its level list. The list starts with **`1`** for **`auto`**, and the remaining options depend on the model. Check the preview before pressing **Enter**. Outside the menu, use the level name as in **`/effort 2 high`**.
+
 In the model menu, type a number and a space to browse just that model’s levels with **↑** and **↓**. Type **`2 hig`** to preview **`high`** when available. **Enter** confirms a unique match. If several levels match, **Tab** cycles through them. **Esc** leaves both settings unchanged.
 
 Changing the model starts a new chat after confirmation. **`/effort high`** changes only the level and keeps the chat. This shortcut uses the current list if available. Otherwise, Codex checks support before sending the next request. **`/effort auto`** lets Codex use its own settings. The menu shows the catalog default for reference.
 
-Inside a menu, **Tab** completes the visible options. Start with **`/`** to complete a different command.
+Inside a menu, **Tab** completes the visible options. It also completes **`model 2 h`** or **`effort 2 h`** using the levels listed for that model. For a custom model ID, use **`/model`** with the slash or choose its list number. Start with **`/`** to complete a different command.
 
 In a terminal, **`anaconda effort`** opens the model list. **`anaconda effort 2`** opens the levels for the second model. To start a chat with both settings already chosen, use **`anaconda --console --model gpt-6.3-astra --effort high`**. Redirect the output or add **`--format text`** to read the choices without opening a chat. In the chat, shortcuts such as **`effort high`** and **`effort 2 high`** also work without the slash.
 
-To change only the model, open **`/models`**, type its number and press **Enter**. Use **`/model 1`** later to select the first entry from the latest list. If the catalog is empty or your ID is missing, check **`/login`**, refresh **`/models`** or use **`/model ID`** with a known identifier.
+To change only the model, open **`/models`**, type its number and press **Enter**. Use **`/model 1`** later to select the first entry from the latest list. In chat, **`model 1`** and **`model 1 high`** also work without the slash. If the catalog is empty or your ID is missing, check **`/login`**, refresh **`/models`** or use **`/model ID`** with a known identifier.
 
 **`/model gpt-6.3-astra persistent`** requests the `persistent` reasoning level. ANACONDA accepts it only for that exact model and checks the Codex catalog before sending. It can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel. **`/help effort`** explains each level without checking your account. On a small screen, it shows a short comparison. Use **`/help effort all`** for the full descriptions and examples.
 
@@ -120,7 +122,7 @@ Use **`/help forensics`** for Java and Rust examples. Static inspection reads co
 
 After you confirm a patch request, **Current code** shows an excerpt from the selected source when available. **Draft** shows the proposed changes as code arrives. Some providers return complete blocks only near the end. The preview is temporary and can change before validation. The final diff shows the path, addition and removal totals, and old and new line numbers. Review the proposal before **`/test`** or **`/apply`**.
 
-For chat answers, **Draft code** shows recent lines, the block number and the language when recognized. For example, **Draft code  #2 · Python** corresponds to **`/copy 2`** after the answer arrives. In a diff, **`+`** marks additions and **`-`** marks removals. Private turns and redirected output skip live previews.
+For chat answers, **Draft code** shows recent lines, the block number and the language when recognized. After the answer arrives, **`/copy 2`** or **`/copy #2`** copies the block shown as **Draft code  #2 · Python**. Use **`/copy 2 example.py`** to save that block to a new file. In a diff, **`+`** marks additions and **`-`** marks removals. Private turns and redirected output skip live previews.
 
 You can describe an edit directly in English or Portuguese. Use a project you are authorized to inspect. Each line below is a separate example for the console.
 

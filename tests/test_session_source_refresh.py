@@ -327,3 +327,35 @@ def test_changed_language_filter_also_invalidates_function_names_of_a_live_menu(
     shop.execute("/index --language=JavaScript")
     assert menu.paths() == (PUBLIC,)
     assert menu.names(CALLER) == ()
+
+
+def test_language_tab_tracks_filter_commit_and_policy_in_one_menu(shop):
+    shop.execute("/index --language=Python")
+    ui = console_ui._ConsoleUI(terminal.completion_commands(), input=DummyInput(), output=DummyOutput())
+    completer = ui._completer
+    completer.menu = path_completion.Menu(shop)
+    completer.paths = completer.menu.paths()
+    event = CompleteEvent(completion_requested=True)
+
+    def languages():
+        return [item.text for item in completer.get_completions(Document("/search --language="), event)]
+
+    assert languages() == ["Python"]
+    shop.execute("/index --language=JavaScript")
+    assert languages() == ["JavaScript"]
+    shop.execute("/index")
+    assert languages() == ["JavaScript", "Python"]
+
+    # Rename the same blob without changing the number of files.
+    web = "src/web.ts"
+    git(shop.repo, "mv", PUBLIC, web)
+    git(shop.repo, "commit", "-qm", "Rename source")
+    assert completer.stale_paths()
+    assert languages() == ["Python", "TypeScript"]
+    assert not completer.stale_paths()
+
+    # Replace an allowed file with a previously hidden one at the same HEAD.
+    policy.set_policy(shop.data_dir, shop.repo, ["src"], [web], False)
+    assert completer.stale_paths()
+    assert languages() == ["Python"]
+    assert not completer.stale_paths()

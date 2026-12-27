@@ -84,6 +84,85 @@ def test_transient_chat_retry_can_still_succeed(fields):
     assert reply.execution["usage_source"] == "assistant_message"
 
 
+@pytest.mark.parametrize("text", [ANSWER, "a different synthetic answer"])
+@pytest.mark.parametrize("model_usage", ["missing", "empty", "null"])
+def test_retry_does_not_attribute_previous_message_to_final_result(text, model_usage):
+    result = RESULT | {"result": text}
+    if model_usage == "missing":
+        del result["modelUsage"]
+    else:
+        result["modelUsage"] = {} if model_usage == "empty" else None
+    reply = cc.Reply()
+    cc._read_events(stream(ASSISTANT, RETRY | {"error_status": 503}, result), MODEL, reply,
+                    retries=cc.CHAT_RETRIES)
+    cc.finish(reply, MODEL)
+    assert reply.text == text
+    assert reply.execution["reported_model"] is None
+    assert reply.execution["identity_status"] == "unreported"
+    assert reply.execution["evaluation_status"] == "inconclusive"
+
+
+@pytest.mark.parametrize("reported, status", [(MODEL, "verified"), (None, "inconclusive")])
+def test_retry_uses_the_new_assistant_message_for_identity(reported, status):
+    text = "new synthetic answer"
+    message = ASSISTANT["message"] | {"model": reported, "content": [{"type": "text", "text": text}]}
+    result = RESULT | {"result": text, "modelUsage": {}}
+    reply = cc.Reply()
+    cc._read_events(stream(ASSISTANT, RETRY | {"error_status": 503},
+                           {"type": "assistant", "message": message}, result), MODEL, reply,
+                    retries=cc.CHAT_RETRIES)
+    cc.finish(reply, MODEL)
+    assert reply.text == text and reply.execution["reported_model"] == reported
+    assert reply.execution["evaluation_status"] == status
+
+
+@pytest.mark.parametrize("reported", [MODEL, "another-model"])
+def test_retry_accepts_only_matching_authoritative_model_usage(reported):
+    result = RESULT | {"result": "new synthetic answer", "modelUsage": {reported: {}}}
+    reply = cc.Reply()
+    events = stream(ASSISTANT, RETRY | {"error_status": 503}, result)
+    if reported != MODEL:
+        with pytest.raises(ProviderError) as error:
+            cc._read_events(events, MODEL, reply, retries=cc.CHAT_RETRIES)
+        assert error.value.kind == "model_mismatch"
+        return
+    cc._read_events(events, MODEL, reply, retries=cc.CHAT_RETRIES)
+    cc.finish(reply, MODEL)
+    assert reply.text == result["result"]
+    assert reply.execution["reported_model"] == MODEL
+    assert reply.execution["identity_status"] == "matched"
+    assert reply.execution["evaluation_status"] == "verified"
+
+
+def test_different_result_without_retry_still_fails_integrity_check():
+    events = stream(ASSISTANT, RESULT | {"result": "different", "modelUsage": {}})
+    with pytest.raises(ProviderError) as error:
+        cc._read_events(events, MODEL, cc.Reply(), retries=cc.CHAT_RETRIES)
+    assert error.value.kind == "integrity_mismatch"
+
+
+def test_conversation_records_retry_without_current_model_evidence(tmp_path, monkeypatch):
+    events = stream(ASSISTANT, RETRY | {"error_status": 503}, RESULT | {"modelUsage": {}})
+
+    def capture(args, cwd, data, reader, deadline, **kwargs):
+        if "--version" in args:
+            return "2.1.300"
+        return reader(events)
+
+    monkeypatch.setattr(cc, "_BREAKER", cc.CircuitBreaker())
+    monkeypatch.setattr(cc, "verified_binary", lambda: (["fixture"], "a" * 64))
+    monkeypatch.setattr(cc, "_check_auth", lambda *args: None)
+    monkeypatch.setattr(cc, "_capture", capture)
+    profile = tmp_path / "profile"
+    answer = Conversation().ask(QUESTION, ChatSettings(provider="claude-code", model=MODEL),
+                                confirm=lambda _: True, data_dir=profile)
+    row, = ledger.recent_attempts(profile)
+    for execution in (answer["provider_execution"], row["provider_execution"]):
+        assert execution["reported_model"] is None
+        assert execution["identity_status"] == "unreported"
+        assert execution["evaluation_status"] == "inconclusive"
+
+
 @pytest.mark.parametrize("during_retry", [False, True])
 def test_interrupted_chat_preserves_measurements_without_publishing_an_answer(tmp_path, monkeypatch, during_retry):
     events = (stream(ASSISTANT, RETRY | {"terminal_reason": "canceled"}, RESULT) if during_retry

@@ -17,8 +17,13 @@ def whole_characters(line: str, *, strict: bool = False) -> str:
 
 
 def safe_text(value: object, *, keep_newlines: bool = False) -> str:
+    text = str(value)
+    # Printable strings cannot contain any of the controls escaped below.
+    # Keep the precise existing policy for other whitespace and private-use characters.
+    if type(text) is str and text.isprintable():
+        return text
     result = []
-    for char in str(value):
+    for char in text:
         code = ord(char)
         if keep_newlines and char == "\n":
             result.append(char)

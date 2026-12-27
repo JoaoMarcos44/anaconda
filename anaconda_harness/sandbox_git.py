@@ -646,7 +646,7 @@ def parameter_digest(params):
 class Results:
     def __init__(self):
         self.files, self.parameters = {}, {}
-        self.subtests = {}
+        self.subtests, self.subreports = {}, {}
         self.selected = None
         self.started = False
         self.errors, self.skips = set(), set()
@@ -744,11 +744,22 @@ class Results:
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_call(self, item):
-        if hasattr(pytest, "SubtestReport") or self.files.get(item.nodeid) not in case_files:
+        if self.files.get(item.nodeid) not in case_files:
             return (yield)
         import unittest
-        if not isinstance(getattr(item, "instance", None), unittest.TestCase):
-            return (yield)
+        from contextlib import contextmanager
+
+        # Capture typed arguments before pytest turns them into display strings.
+        # Two inputs can have the same (possibly truncated) representation.
+        def capture(label, params):
+            identity = parameter_digest((label, params))
+            self.subtests.setdefault(item.nodeid, []).append(identity)
+
+        @contextmanager
+        def measured(instance, msg=None, **kwargs):
+            with native_test(instance, msg, **kwargs) as value:
+                capture(msg, kwargs)
+                yield value
 
         # On pytest 8 the item itself is unittest's result. Without addSubTest, unittest
         # omits the parameters and stops at the first failure instead of running every row.
@@ -758,8 +769,7 @@ class Results:
         def add_subtest(test, subtest, error):
             message = subtest._message
             label = () if message is unittest.case._subtest_msg_sentinel else (message,)
-            identity = parameter_digest((label, dict(subtest.params)))
-            self.subtests.setdefault(item.nodeid, []).append(identity)
+            capture(label, dict(subtest.params))
             if previous is not None:
                 return previous(test, subtest, error)
             if error is not None:
@@ -770,9 +780,13 @@ class Results:
                 failures.append(exc)
 
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(item, "addSubTest", add_subtest, raising=False)
-            if not hasattr(item, "failfast"):
-                patch.setattr(item, "failfast", False, raising=False)
+            if isinstance(getattr(item, "instance", None), unittest.TestCase):
+                patch.setattr(item, "addSubTest", add_subtest, raising=False)
+                if not hasattr(item, "failfast"):
+                    patch.setattr(item, "failfast", False, raising=False)
+            if hasattr(pytest, "Subtests"):
+                native_test = pytest.Subtests.test
+                patch.setattr(pytest.Subtests, "test", measured)
             result = yield
         if failures:
             # pytest 8 consumes one unittest exception per phase. Keep every failure in the call.
@@ -803,9 +817,7 @@ class Results:
         if not subtest:
             self.phases[report.when].add(node)
         elif self.files.get(node) in case_files:
-            # A passing parent is not evidence that it ran the same subtests.
-            identity = parameter_digest((report.context.msg, report.context.kwargs))
-            self.subtests.setdefault(node, []).append(identity)
+            self.subreports[node] = self.subreports.get(node, 0) + 1
         raised = self.calls.pop((node, report.when), None)
         if hasattr(report, "wasxfail"):
             self.invalid.add(node)
@@ -860,7 +872,9 @@ class Results:
         for node in sorted(nodes):
             params = self.parameters.get(node, bytes(32))
             subtests = self.subtests.get(node, ())
-            if params is None or None in subtests:
+            # A missing or unobserved row makes the comparison inconclusive.
+            missing = hasattr(pytest, "SubtestReport") and self.subreports.get(node, 0) != len(subtests)
+            if missing or params is None or None in subtests:
                 return %r
             if subtests:
                 # Sort fixed-size digests to ignore order while retaining every occurrence.

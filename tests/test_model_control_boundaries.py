@@ -52,6 +52,8 @@ def test_retry_of_invalid_model_number_never_becomes_a_question(transport, lang,
 @pytest.mark.parametrize("inline", [False, True], ids=["line", "tui"])
 @pytest.mark.parametrize("menu, mistake, correction, expected", [
     ("/models", "09", "1", ("gpt-alpha", None, None)),
+    ("/models", "model 99", "model 1", ("gpt-alpha", None, None)),
+    ("/models", "model 1 medium", "model 1 high", ("gpt-alpha", "high", None)),
     ("/models", "1 turbo", "1 high", ("gpt-alpha", "high", None)),
     ("/effort", "09", "1 high", ("gpt-alpha", "high", None)),
     ("/effort 1", "09", "2", ("gpt-alpha", "low", None)),
@@ -76,6 +78,31 @@ def test_retry_of_an_invalid_choice_leaves_the_menu_available_for_correction(
     state.execute(correction)
     assert state.picker is None and not state.failed_line
     assert (state.model, state.effort, state.skill) == expected
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize("shortcut, expected", [
+    ("model 1", ("gpt-alpha", None)),
+    ("MODEL 01 HIGH", ("gpt-alpha", "high")),
+    ("model gpt-alpha", ("gpt-alpha", None)),
+    ("model gpt-alpha high", ("gpt-alpha", "high")),
+    ("model 1 auto", ("gpt-alpha", None)),
+])
+@pytest.mark.parametrize("menu", [("/models",), ("/effort",), ("/effort 1",), ("/models", "")])
+def test_bare_model_shortcuts_use_the_loaded_choices_without_sending_a_prompt(
+        transport, tmp_path, shortcut, expected, menu):
+    from anaconda_harness import console_preferences
+
+    state = terminal.Session(model="gpt-current", effort="low", data_dir=tmp_path / "profile")
+    state.inline_choices = True
+    state.chat.history = [("previous", "answer")]
+    for command in menu:
+        state.execute(command)
+    state.execute(shortcut)
+    assert state.picker is None and not state.failed_line
+    assert (state.model, state.effort) == expected
+    assert not state.chat.history
+    assert console_preferences.load(state.data_dir, "codex") == {"model": expected[0], "effort": expected[1]}
     transport.assert_not_called()
 
 
@@ -129,6 +156,8 @@ def test_accented_effort_is_local_in_shell_and_console(transport, form, level, s
 @pytest.mark.parametrize("line", [
     "esforço high vale a pena?", "esforço estimado?", "model selection tutorial", "effort estimates for testing",
     "provider options?", "models available today?", "modelos disponíveis hoje",
+    "model high", "model 2 is slow", "model gpt-alpha high?", "model training costs",
+    "model gpt-alpha compared with beta?", "model 3 performance", "model accuracy",
 ])
 def test_ordinary_questions_still_reach_the_conversation(transport, line):
     terminal.Session().execute(line)

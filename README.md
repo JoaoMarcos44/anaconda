@@ -129,6 +129,8 @@ anaconda models
 
 Open **`/effort`** to choose a model and its reasoning level. **`*`** marks your current choice. Use **↑** and **↓**, type a number, or complete a name with **Tab**. Press **Enter** to see the available levels and an example for each. Press **Backspace** on an empty level prompt to revisit models, or **Esc** to cancel. A model change starts a new chat only after you confirm the level.
 
+With the **`/effort`** or **`/models`** menu open, type **`2 3`** to preview the second model and its third reasoning option. Press **Tab** to expand the level name or **Enter** to confirm. The first level is always **`auto`**.
+
 Already know the model? **`/effort gpt-6.3-astra`** opens its levels directly. **`/effort 2 high`** selects the second model and requests high effort if supported. The console loads the catalog on first use. **`/effort high`** changes only the level and keeps the chat. To select a model alone, use **`/model 1`** after **`/models`** or type **`/model `** and press Tab to complete an ID.
 
 The interactive terminal remembers your confirmed model, effort and skill in the local profile for each provider. Startup flags override saved choices for that session. One-shot commands leave them unchanged.
@@ -414,6 +416,15 @@ Use `--require-all-passed` quando todos os casos precisarem passar. Por exemplo,
 
 ```sh
 python tools/run_local_tests.py --require-all-passed --batch-size 2 test_private_prompt.py test_prompt_disclosures.py
+```
+
+Para conferir os menus, a barra de contexto, o Tab, a quebra de linhas e a recuperação de preferências, use o mesmo modo estrito. Os testes usam perfis e repositórios temporários e não precisam de login.
+
+```sh
+python tools/run_local_tests.py --require-all-passed --batch-size 3 \
+  test_choice_regression.py test_effort_shortcut_help.py test_numeric_model_retry.py \
+  test_completion_regression.py test_session_source_refresh.py test_theme_scale.py \
+  test_console_history_regression.py test_preferences_regression.py test_hints_regression.py
 ```
 
 No JSON, `batches[].pytest` separa aprovações, falhas, erros, pulos, falhas esperadas e resultados de subtestes. Um encerramento sem relatório deixa esse campo nulo. `batches[].accepted` indica se o lote satisfez a política escolhida. O modo estrito recusa até um único módulo, caso ou subteste pulado ou com falha esperada. Os dois modos recusam uma execução incompleta, um módulo sem casos, casos excluídos da seleção e aprovações inesperadas de testes marcados com `xfail`.

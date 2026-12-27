@@ -611,8 +611,10 @@ def test_record_fields_have_portuguese_labels(monkeypatch):
 def test_repo_and_scope_without_a_path_show_where_the_session_is(project, tmp_path, monkeypatch, capsys):
     from anaconda_harness import theme
     monkeypatch.setenv("ANACONDA_LANG", "pt")
-    monkeypatch.setattr(theme, "mode", lambda stream=None: theme.Mode(rich=True, color=False, unicode=True, width=120))
     repo, profile = project
+    # Reserve the label column and the entire absolute path, including a long temporary root.
+    width = max(120, theme.cells("Fontes Git na conversa  " + str(repo)))
+    monkeypatch.setattr(theme, "mode", lambda stream=None: theme.Mode(rich=True, color=False, unicode=True, width=width))
     session = terminal.Session(repo=repo, data_dir=profile)
     session.execute("/repo")
     out = capsys.readouterr().out

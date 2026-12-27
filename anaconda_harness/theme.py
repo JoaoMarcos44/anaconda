@@ -262,6 +262,7 @@ class Field:
     indent: str = ""
     tone: str = ""  # rich only: ok/warn/error/info add a coloured glyph; muted dims the value
     data: bool = False  # a value from a record or a file: only the label follows the interface language
+    hard: bool = False  # wrap literal values by cell so spaces inside a path survive a line break
 
 
 @dataclass(frozen=True)
@@ -332,14 +333,19 @@ def cells(text: str) -> int:
     return sum(_char_cells(char) for char in text)
 
 
-def _split_cells(text: str, limit: int) -> tuple[str, str]:
+def _cell_end(text: str, start: int, limit: int) -> int:
+    """Advance by cells without copying the remaining suffix on each line."""
     used = 0
-    for index, char in enumerate(text):
-        width = cells(char)
-        if used + width > limit and index > 0:
-            return text[:index], text[index:]
-        used += width
-    return text, ""
+    for index in range(start, len(text)):
+        used += _char_cells(text[index])
+        if used > limit and index > start:
+            return index
+    return len(text)
+
+
+def _split_cells(text: str, limit: int) -> tuple[str, str]:
+    end = _cell_end(text, 0, limit)
+    return text[:end], text[end:]
 
 
 def _hard_wrap(text: str, width: int) -> list[str]:
@@ -347,17 +353,21 @@ def _hard_wrap(text: str, width: int) -> list[str]:
     for para in text.split("\n"):
         if not para:
             lines.append("")
-        while para:
-            head, para = _split_cells(para, width)
-            lines.append(head)
+        start = 0
+        while start < len(para):
+            end = _cell_end(para, start, width)
+            lines.append(para[start:end])
+            start = end
     return lines
 
 
-def _split_word(word: str, width: int) -> tuple[str, str]:
-    """Break a word that no line can hold, after a `/` or the `\\` of Windows when the line stays at least half full."""
-    head, rest = _split_cells(word, width)
-    slash = max(head.rfind("/"), head.rfind("\\")) + 1
-    return (word[:slash], word[slash:]) if rest and cells(head[:slash]) * 2 >= width else (head, rest)
+def _word_end(word: str, start: int, width: int) -> int:
+    """Prefer a path separator if the resulting line is at least half full."""
+    end = _cell_end(word, start, width)
+    if end == len(word):
+        return end
+    slash = max(word.rfind("/", start, end), word.rfind("\\", start, end)) + 1
+    return slash if slash > start and cells(word[start:slash]) * 2 >= width else end
 
 
 def _word_wrap(text: str, width: int) -> list[str]:
@@ -373,13 +383,15 @@ def _word_wrap(text: str, width: int) -> list[str]:
             if current is not None and current.strip():
                 if cells(word) > width and cells(current.strip()) == 1 and width - cells(current) > 8:
                     # A bullet keeps the beginning of a word that no line can hold.
-                    head, word = _split_word(word, width - cells(current) - 1)
-                    current = f"{current} {head}"
+                    end = _word_end(word, 0, width - cells(current) - 1)
+                    current = f"{current} {word[:end]}"
+                    word = word[end:]
                 lines.append(current.rstrip())
-            while cells(word) > width:
-                head, word = _split_word(word, width)
-                lines.append(head)
-            current = word
+            offset = 0
+            while (end := _word_end(word, offset, width)) < len(word):
+                lines.append(word[offset:end])
+                offset = end
+            current = word[offset:]
         if current is not None and (current.strip() or len(lines) == start):
             lines.append(current)
         elif len(lines) == start:
@@ -403,12 +415,13 @@ def _pad(text: str, width: int) -> str:
 
 def _runs(styles: list[str], text: str, start: int) -> Fragments:
     out: Fragments = []
-    for offset, char in enumerate(text):
-        style = styles[start + offset]
-        if out and out[-1][0] == style:
-            out[-1] = (style, out[-1][1] + char)
-        else:
-            out.append((style, char))
+    run = 0
+    for offset in range(1, len(text)):
+        if styles[start + offset] != styles[start + run]:
+            out.append((styles[start + run], text[run:offset]))
+            run = offset
+    if text:
+        out.append((styles[start + run], text[run:]))
     return out
 
 
@@ -428,18 +441,22 @@ def _lines(parts: Fragments, first: int, cont: int, *, para: int | None = None,
         cursor, kind = 0, "first" if index == 0 else "para"
         while True:
             avail = max(1, widths[kind])
-            rest = paragraph[cursor:]
             if hard:
-                line, start = _split_cells(rest, avail)[0], cursor
+                line, start = paragraph[cursor:_cell_end(paragraph, cursor, avail)], cursor
             else:
-                # Greedy wrapping: the first line of a window equals the first line of the rest.
-                line = _word_wrap(rest[:avail * 4 + 8], avail)[0]
+                # A bullet may need to look ahead one more line to decide
+                # whether a word fits. Count cells, including zero-width marks.
+                visible = cursor
+                while visible < len(paragraph) and paragraph[visible] == " ":
+                    visible += 1
+                end = _cell_end(paragraph, visible, 2 * avail + 2)
+                line = _word_wrap(paragraph[cursor:end], avail)[0]
                 start = paragraph.find(line, cursor) if line else cursor
             if kind == "cont" and not line:
                 break
             out.append((kind, _runs(styles, line, offset + start)))
             cursor = start + len(line)
-            while not hard and cursor < len(paragraph) and paragraph[cursor] == " ":
+            while not hard and cursor < len(paragraph) and paragraph[cursor].isspace():
                 cursor += 1
             if cursor >= len(paragraph):
                 break
@@ -548,7 +565,7 @@ def _rich_field(field: Field, column: int, m: Mode) -> Fragments:
         value_x = min(value_x, max(0, m.width - MIN_VALUE))
         first = False
     avail = m.width - value_x
-    for index, (_, frags) in enumerate(_lines(parts, avail, avail)):
+    for index, (_, frags) in enumerate(_lines(parts, avail, avail, hard=field.hard)):
         if index or not first:
             out.append(("", " " * value_x))
         out += [(style, text.replace(_GLUE, " ") if style == mark_style else text) for style, text in frags]

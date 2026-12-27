@@ -10,12 +10,23 @@ from .ledger_store import _json, _missing, _store
 from .review import validate_settings
 
 
+_MAX_CHARS = 1024
+
+
+def _preference_text(raw: bytes) -> str | None:
+    """An unreadable selection must not discard the other row in the snapshot."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 def _key(provider: str, kind: str) -> str:
     return f"anaconda_console_preferences:{provider}:{kind}"
 
 
 def _read_value(raw, keys: set[str]) -> dict | None:
-    if not isinstance(raw, str) or len(raw) > 1024:
+    if not isinstance(raw, str) or len(raw) > _MAX_CHARS:
         return None
     try:
         value = json.loads(raw, object_pairs_hook=unique_object)
@@ -32,11 +43,19 @@ def load(data_dir: Path, provider: str) -> dict:
         return {}
     model_key, skill_key = _key(provider, "model"), _key(provider, "skill")
     with store.read_only() as conn:
+        original_factory = conn.text_factory
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
-            rows = dict(conn.execute("SELECT key, value FROM ledger_meta WHERE key IN (?, ?)", (model_key, skill_key)))
+            # Limit bytes before materializing values in Python, including any
+            # bytes after NUL. The character limit still applies after decoding.
+            conn.text_factory = _preference_text
+            rows = dict(conn.execute("""
+                SELECT key, value FROM ledger_meta
+                WHERE key IN (?, ?) AND length(CAST(value AS BLOB)) <= ?
+            """, (model_key, skill_key, 4 * _MAX_CHARS)))
         finally:
+            conn.text_factory = original_factory
             conn.rollback()
 
     result = {}

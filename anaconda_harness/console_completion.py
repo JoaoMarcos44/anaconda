@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from itertools import islice
 
 from prompt_toolkit.completion import Completer, Completion
@@ -10,12 +10,12 @@ from prompt_toolkit.completion import Completer, Completion
 from . import path_completion, prompt_privacy
 from .choice_ui import Picker
 from .commands import (ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS, SKILL_HINTS,
-                       SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command,
+                       SOURCE_PATH_COMMANDS, command_name, effort_model_ref, english_alias, explicit_command,
                        full_help_topic, portuguese_name, search_selector)
 from .display import safe_text as _safe
 from .engineering_context import is_test_path, valid_test_target
 from .i18n import CHOICES, language, tr, word
-from .languages import LANGUAGES, language_for
+from .languages import LANGUAGES, filter_argument, language_for, language_selection, split_completed_filters
 from .model_ui import EFFORT_HINTS, model_by_number
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -32,7 +32,8 @@ class _ConsoleCompleter(Completer):
     def __init__(self, commands: dict[str, str]):
         self.commands = {"/" + name.lstrip("/"): description
                          for name, description in commands.items()}
-        self.paths: tuple[str, ...] = ()
+        self._path_index = path_completion.PathIndex(())
+        self._path_languages: frozenset[str] | None = None
         self.load_paths = None  # reads the committed paths when a Tab needs them
         self.menu: path_completion.Menu | None = None
         self._listed_state: path_completion.Listing | None = None
@@ -58,8 +59,10 @@ class _ConsoleCompleter(Completer):
         if prompt_privacy.sensitive_entry(document.text):
             return
         text = document.text_before_cursor
-        if self.picker and not text.lstrip().startswith("/"):
-            yield from self._picker_completions(self.picker, text.lstrip())
+        stripped = text.lstrip()
+        bare_model = re.match(r"(?:model|effort)\s", stripped, re.I)
+        if self.picker and not (stripped.startswith("/") or bare_model):
+            yield from self._picker_completions(self.picker, stripped)
             return
         if re.fullmatch(r"\s*/?[^\s/]*", text):
             token = text.lstrip()
@@ -84,22 +87,27 @@ class _ConsoleCompleter(Completer):
         match = re.fullmatch(r"\s*/?(\w+)\s+(.*)", text)
         if not match or command_name(match.group(1)) not in self.commands:
             if complete_event.completion_requested and not text.lstrip().startswith("/"):
-                for path, start in path_completion.in_question(self.known_paths(), text):
+                for path, start in path_completion.in_question(self._indexed_paths, text):
                     yield Completion(path, start_position=start, display=_safe(path))
             return
         alias = english_alias(match.group(1))
-        if alias and alias not in {"/effort", "/skills"} and not text.lstrip().startswith("/"):
+        if alias and alias != "/skills" and not (stripped.startswith("/") or bare_model):
             return
         command = command_name(match.group(1))[1:]
         argument = match.group(2).lstrip()
         if command in {"analisar", "buscar", "indexar"}:
-            argument = re.sub(r"^(?:--(?:lote|batch|linguagem|language)(?:=| +)\S+ +)+", "", argument)
-            if named := re.fullmatch(r"--(?:linguagem|language)(?:=| +)([^ ]*)", argument):
-                prefix = named.group(1).rsplit(",", 1)[-1]
-                labels = LANGUAGES
-                if self.paths and command != "indexar":
-                    labels = {language_for(path) for path in self.known_paths()} - {None}
-                for label in sorted(labels):
+            filters, argument = split_completed_filters(argument)
+            if named := re.fullmatch(r"--(?:linguagem|language)(?:=|\s+)(\S*)", argument):
+                previous, comma, prefix = named.group(1).rpartition(",")
+                try:
+                    selected = set(filter_argument(filters)[0].get("languages", ()))
+                    if comma:
+                        selected.update(language_selection([previous]))
+                except ValueError:
+                    return
+                indexed = self.paths or (self.menu is not None and self.menu.listing is not None)
+                labels = self._indexed_languages() if command != "indexar" and indexed else LANGUAGES
+                for label in sorted(labels - selected):
                     value = label.replace(" ", "_")
                     if value.casefold().startswith(prefix.casefold()):
                         yield Completion(value, start_position=-len(prefix), display=label)
@@ -147,17 +155,20 @@ class _ConsoleCompleter(Completer):
             return
         if command == "investigar" and re.fullmatch(r"\S+\s+\S*", argument):  # after CLASSE
             command, argument = "investigar CLASSE", argument.split(maxsplit=1)[1] if len(argument.split()) > 1 else ""
+        # A custom ID needs the slash or a list number to distinguish it from a question.
+        models = tuple(filter(effort_model_ref, self.model_ids)) if bare_model else self.model_ids
         if command == "esforco" and not re.search(r"\s", argument):
             for effort in ("auto", *self._model_effort_candidates(self.current_model)):
                 if effort.startswith(argument.casefold()):
                     yield Completion(effort, start_position=-len(argument), display_meta=tr(EFFORT_HINTS[effort]))
             if argument:
-                for model in self.model_ids:
+                for model in models:
                     if model.casefold().startswith(argument.casefold()):
                         yield Completion(model, start_position=-len(argument), display_meta=tr("Choose effort"))
             return
         if command in {"modelo", "esforco"} and (model_option := re.fullmatch(r"(\S+)\s+(\S*)", argument)):
-            yield from self._paired_efforts(*model_option.groups(), include_auto=command == "esforco")
+            if not bare_model or effort_model_ref(model_option[1]):
+                yield from self._paired_efforts(*model_option.groups(), include_auto=command == "esforco")
             return
         if command == "compact" and (count := re.fullmatch(r"(?:(?:preview|pr[eé]via)\s+)?(?:keep|manter)\s+([0-9]*)",
                                                            argument, re.I)):
@@ -176,7 +187,7 @@ class _ConsoleCompleter(Completer):
             command = "compact preview"
         choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off"),
                    "compact": ("preview", "keep"), "compact preview": ("keep",),
-                   "modelo": self.model_ids,
+                   "modelo": models,
                    "contexto": ("on", "off"), "config": ("on", "off"), "lentes": ("auto", "off", "cobertura"),
                    "orcamento": ("prever", "tokens"), "limpar": ("manter",),
                    "checkpoint": ("objective", "clear-objective", "objetivo", "sem-objetivo"),
@@ -211,7 +222,7 @@ class _ConsoleCompleter(Completer):
             return
         if "/" + command not in _PATH_COMMANDS:
             return
-        paths = self.known_paths()
+        paths = self._indexed_paths()
         if ":" in argument and (command == "ler" or command == "fatiar" and ".py" not in argument):
             for name, start in path_completion.of_a_file(paths, argument, self.load_names):
                 yield Completion(name, start_position=start, display=_safe(name))
@@ -262,7 +273,8 @@ class _ConsoleCompleter(Completer):
             choices.append((action[0], tr(action[1])))
         for value, hint in choices:
             if value.casefold().startswith(text.casefold()):
-                yield Completion(value, start_position=-len(text), display=_safe(value), display_meta=_safe(hint))
+                yield Completion(picker.completion_text(value), start_position=-len(text),
+                                 display=_safe(value), display_meta=_safe(hint))
 
     def _development_completions(self, argument: str, *, english: bool, creating: bool) -> Iterator[Completion]:
         position = 0
@@ -357,6 +369,27 @@ class _ConsoleCompleter(Completer):
 
     def _path_candidates(self, command: str, prefix: str) -> Iterator[tuple[str, str]]:
         return path_completion.candidates(self.known_paths(), command, prefix, self.scope_root)
+
+    def _indexed_paths(self) -> path_completion.PathIndex:
+        self.known_paths()  # Revalidate HEAD and policy before consulting a previous file-name order.
+        return self._path_index
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        return self._path_index.paths
+
+    @paths.setter
+    def paths(self, paths: Iterable[str]) -> None:
+        if paths is not self.paths:
+            self._path_index = path_completion.PathIndex(paths)
+            self._path_languages = None
+
+    def _indexed_languages(self) -> frozenset[str]:
+        # Revalidate the menu on every Tab, but classify each immutable inventory only once.
+        paths = self.known_paths()
+        if self._path_languages is None:
+            self._path_languages = frozenset(label for path in paths if (label := language_for(path)))
+        return self._path_languages
 
     def known_paths(self) -> tuple[str, ...]:
         """The paths of the last index. The first Tab reads them when no index was made."""
