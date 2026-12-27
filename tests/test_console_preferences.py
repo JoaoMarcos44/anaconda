@@ -17,6 +17,55 @@ def preferences():
     return console_preferences
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width", [38, 39, 62, 79, 120])
+@pytest.mark.parametrize("effort", [None, "xhigh", "persistent"])
+def test_provider_status_shows_the_active_choices_after_switching_back(
+        preferences, tmp_path, monkeypatch, rich_tty, language, width, effort, capsys):
+    from anaconda_harness import codex_models, i18n, terminal, theme
+
+    profile = tmp_path / "profile"
+    preferences.save_model(profile, "codex", "saved-model", "low")
+    preferences.save_skill(profile, "codex", "evidence-review")
+    preferences.save_model(profile, "claude-code", "claude-sonnet-4-6", None)
+    preferences.save_skill(profile, "claude-code", "regression-review")
+    monkeypatch.setattr(codex_models, "catalog", lambda: pytest.fail("provider status opened the catalog"))
+    rich_tty(width=width)
+    state = terminal.Session(data_dir=profile, model="gpt-6.3-astra", effort=effort, skill="responsible-disclosure")
+    state.inline_choices = True
+    state.chat.history = [("question", "answer")]
+    with i18n.using(language):
+        for cmd in ("/provider", "/provider claude-code", "/provider codex"):
+            state.execute(cmd)
+            rows = capsys.readouterr().out.splitlines()
+            report = " ".join(" ".join(rows).split())
+            assert all(theme.cells(row) <= width for row in rows)
+            assert len(rows) <= 13
+            assert any(i18n.tr("Model") in row and state.model in row for row in rows)
+            assert any(i18n.tr("Active focus") in row and state.skill in row for row in rows)
+            assert i18n.tr("Formal review") in report
+            if state.provider == "codex":
+                assert state.skill == "responsible-disclosure" and "saved-model" not in report
+                assert any(i18n.tr("Effort") in row and row.split()[-1] == (effort or "auto") for row in rows)
+                assert ("Ctrl+C" in report) == (effort == "persistent")
+            else:
+                assert state.skill == "regression-review"
+                assert i18n.tr("Effort") not in report and "Ctrl+C" not in report
+            assert bool(state.chat.history) == (cmd == "/provider")
+    assert preferences.load(profile, "codex") == {"model": "saved-model", "effort": "low", "skill": "evidence-review"}
+
+
+def test_plain_provider_summary_includes_general_focus_and_auto_without_creating_a_profile(tmp_path, capsys):
+    from anaconda_harness import terminal
+
+    state = terminal.Session(data_dir=tmp_path / "profile")
+    state.execute("/provider")
+    text = capsys.readouterr().out
+    assert "Effort: auto" in text and "Active focus: general" in text
+    assert "Chat: available" in text and "Formal review: unavailable" in text
+    assert not state.data_dir.exists()
+
+
 def test_load_missing_profile_never_creates_it(tmp_path, preferences):
     profile = tmp_path / "missing"
     assert preferences.load(profile, "codex") == {}
