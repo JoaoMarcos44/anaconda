@@ -67,8 +67,14 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
     initial_question = console is not None and keep_open and command is not None and command[0] == "/perguntar"
     if initial_question:
         from .model_ui import effort_blocks
-        choices = effort_blocks(state.effort) if state.effort else []
-        choices.append(t.Field("Active focus", state.skill or "general"))
+        mode = t.theme.mode()
+        compact = mode.rich and mode.width < 50
+        choices = effort_blocks(state.effort, compact=compact) if state.effort else []
+        if compact and choices:
+            # Give each field its own label column so longer focus names can fit.
+            t.emit(*choices)
+            choices = []
+        choices.append(t.Field("Focus" if compact else "Active focus", state.skill or "general"))
         t.emit(*choices)
     finished = None
     if command is not None:
