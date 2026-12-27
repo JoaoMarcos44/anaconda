@@ -144,6 +144,12 @@ def declarations(text: str):
             yield match
 
 
+# A type and length constraints in a documented JSON schema do not supply a value.
+# Inspect the entire object so that e.g. "default" or "value" still requires review.
+_CONSTRAINT = r'(?:"type"\s*:\s*"string"|"(?:min|max)Length"\s*:\s*\d++)'
+_STRING_SCHEMA = re.compile(rf'\{{\s*{_CONSTRAINT}(?:\s*,\s*{_CONSTRAINT})*\s*\}}(?=\s*[,}}\]]|\s*$)')
+
+
 def supplied_in_source(line: str, path: str) -> bool:
     """Locate values in prose without reinterpreting ordinary code assignments as user input."""
     prose = path.lower().endswith(_PROSE_TYPES)
@@ -169,6 +175,8 @@ def supplied_in_source(line: str, path: str) -> bool:
             continue
         if (match["field"].lower() == "token" and _GRAMMAR.search(text, max(0, match.start() - 24), match.start())
                 and _CLAUSE.match(text, end)):
+            continue
+        if prose and match[0].rstrip().endswith(":") and _STRING_SCHEMA.match(text, end):
             continue
         if _written(text, end) and not inline_example(text, match, match["field"]):
             return True

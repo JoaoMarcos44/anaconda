@@ -16,6 +16,7 @@ _COMMA = re.compile(r"\s*+,")
 _SCALAR = re.compile(rf"""\s*+[:=]\s*+(?P<item>{_STRING}|[^\s,{{}}\[\]"']++)""")
 _ENTRY = re.compile(rf"""(?P<indent>[ \t]*+)(?P<list>-[ \t]++)?["']?(?P<key>[\w.-]{{1,128}})["']?[ \t]*+[:=][ \t]*+""", re.I)
 _COMMENTED = re.compile(rf"({_STRING})[ \t]++#")
+_SEQUENCE_ITEM = re.compile(rf"""[ \t]*+(?P<item>{_STRING}|[^\[\],\r\n]++)[ \t]*+(?P<end>[,\]])""")
 _BLOCK = re.compile(r"[|>][+\d-]{0,2}$")
 
 
@@ -112,6 +113,13 @@ def _rows(text, sensitive):
             raw = raw.partition(" #")[0]
         if key in _VALUES and (not raw or _BLOCK.fullmatch(raw)):
             block = indent, bool(raw)
+        elif key in _VALUES and raw.startswith("["):
+            position = 1
+            while item := _SEQUENCE_ITEM.match(raw, position):
+                records[indent].add(key, item["item"].strip(), offset + entry.end() + item.start("item"))
+                if item["end"] == "]":
+                    break
+                position = item.end()
         elif raw and not raw.startswith(("#", "{", "[")):
             records[indent].add(key, raw, offset + entry.end())
     for record in records.values():

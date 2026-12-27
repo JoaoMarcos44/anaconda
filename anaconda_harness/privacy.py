@@ -128,6 +128,7 @@ _EMBEDDED_ENV = re.compile(
     + _PAIR + r"(?P<equals>\s*+=\s*+)(?![=>])")
 _ENV_EXPANSION = r"(?:\$?\{\{" + commands.ENV_BODY + r"\}\}|\$\{" + commands.ENV_BODY + r"\})"
 _ENV_FALLBACK = commands.ENV_FALLBACK
+_MIN_CODE_DIGITS = 4
 _EMBEDDED_VALUE = re.compile(
     r"""<[^<>\r\n]++>(?=$|[\s,'"\x60;)\]])|(?:""" + _ENV_EXPANSION + r"""|[^\s,'"=$\x60;\\&|()\[\]]++|\$)++""")
 _YAML_ASSIGNMENT = re.compile(
@@ -400,7 +401,19 @@ def setting_name(name: str) -> bool:
     return credential_name("".join(unaccented(name).split()), extra=_SETTING_NAMES)
 
 
-def configured_positions(text: str, *, operator: bool = False):
+_TEMPLATE_VARIABLE = re.compile(r"\$\{\{\s*+(?:secrets|vars|env)\.[A-Za-z_]\w*+\s*+\}\}")
+
+
+def _record_reference(value: str) -> bool:
+    """Only a complete variable or an indirect fallback can stand in for a supplied record."""
+    if fallback := _ENV_FALLBACK.fullmatch(value):
+        value = fallback["value"].strip()
+        if not value or commands.HIDDEN.fullmatch(value):
+            return True
+    return bool(commands.VARIABLE.fullmatch(value) or _TEMPLATE_VARIABLE.fullmatch(value))
+
+
+def configured_positions(text: str, *, operator: bool = False, json_file: bool = False):
     """Identify literal settings by position. Never put the value in a finding."""
     for names, value, position in commands.configuration_values(text):
         if not value or commands.HIDDEN.fullmatch(value):
@@ -410,15 +423,18 @@ def configured_positions(text: str, *, operator: bool = False):
         if any(map(setting_name, names)):
             yield position
     for value, position in credential_records.values(text, setting_name):
+        # Only bare JSON booleans are switches. In a quoted string, position points at the opening quote.
+        if json_file and value in {"false", "true"} and text.startswith(value, position):
+            continue
         # A literal in an explicit record may be a short password or even a word such as "test".
-        if value and not commands.HIDDEN.fullmatch(value) and (operator or not commands.VARIABLE.fullmatch(value)):
+        if value and not commands.HIDDEN.fullmatch(value) and (operator or not _record_reference(value)):
             yield position
 
 
-def _value_lines(source: str) -> set[int]:
+def _value_lines(source: str, *, json_file: bool = False) -> set[int]:
     """Report the line with the value, including multiline calls and shell continuations."""
     positions = set(_command_arguments(source))
-    positions.update(configured_positions(source))
+    positions.update(configured_positions(source, json_file=json_file))
     if "[" in source and "," in source:
         for start, command in commands.argument_lines(source):
             if any(_command_arguments(command)) or _command_field(command):
@@ -506,7 +522,7 @@ def _embedded_environment(line: str, path: str, language: str | None) -> bool:
         if field["command"] or ((script or in_text) and field["equals"] == "="):
             return True
         # Outside a command, a bare identifier often denotes a variable or an attribute in code.
-        if value.isdecimal() and len(value) >= 4:
+        if value.isdecimal() and len(value) >= _MIN_CODE_DIGITS:
             return True
         if len(value) >= 8 and any(c.isdecimal() for c in value) and not _attribute(value):
             return True
@@ -568,17 +584,8 @@ def _config_flag(path, source):
         root = json.loads(source, object_pairs_hook=unique_object) if path.casefold().endswith(".json") else tomllib.loads(source)
     except (ValueError, RecursionError, OverflowError):
         return INVALID_CONFIGURATION_RULE
-    pending = [(root, None)]
-    while pending:
-        item, sensitive = pending.pop()  # the name of the item, when it is that of a credential
-        if isinstance(item, list):
-            pending.extend((value, sensitive) for value in item)
-        elif isinstance(item, dict):
-            for name, value in item.items():
-                pending.append((value, name if credential_name(name) else None))
-        elif isinstance(item, str) and sensitive and not (_placeholder(item) or _label(sensitive, item) or _renamed(sensitive, item) or credential_text.describes(sensitive, item)):
-            return SENSITIVE_ASSIGNMENT_RULE
-    return None
+    from .structured_privacy import contains_value
+    return SENSITIVE_ASSIGNMENT_RULE if contains_value(root) else None
 
 
 def path_token(path: str) -> bool:
@@ -660,7 +667,10 @@ def _content_flags(path: str, source: str) -> list[dict]:
     # Look for the literals that each rule needs in the whole text, then only in the lines that have them.
     keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
     names, urls = _name_lines(source), "@" in source
-    value_lines = _value_lines(source)
+    value_lines = _value_lines(source, json_file=path.lower().endswith(".json"))
+    if path.lower().endswith((".md", ".mdx", ".csv", ".tsv", ".yml", ".yaml", ".properties")):
+        from .structured_privacy import value_lines as structured_lines
+        value_lines.update(structured_lines(path.lower(), source))
     marked = _line_numbers(source, _marked_positions(source))
     lines = _source_segments(source) if keys or tokens or names or urls or value_lines or marked else ()
     for number, line in lines:
@@ -676,8 +686,10 @@ def _content_flags(path: str, source: str) -> list[dict]:
             flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
         if urls and _has_credential_url(line):
             flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})
-    if not flags and (rule := _config_flag(path, source)):
-        flags.append({"path": path, "line": None, "rule": rule})
+    if not flags:
+        rule = SENSITIVE_ASSIGNMENT_RULE if None in value_lines else _config_flag(path, source)
+        if rule:
+            flags.append({"path": path, "line": None, "rule": rule})
     return flags
 
 
