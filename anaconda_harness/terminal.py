@@ -617,33 +617,37 @@ class Session:
             self.failed_line = line
         try:
             with git_cache.during(self.git_cache):
-                result = self._execute(line, interactive=interactive)
+                result, command = self._execute(line, interactive=interactive)
         except prompt_privacy.SensitivePrompt:
             self.failed_line = ""
             raise
-        if not self.cancelled and self.failed_line:
-            self.failed_line = retry_line.after_success(line, pending)
+        if not line:
+            self.failed_line = pending
+        elif not self.cancelled and self.failed_line:
+            self.failed_line = retry_line.after_success(line, pending, command)
         self.cancelled = False
         return result
 
-    def _execute(self, line: str, *, interactive: bool = True):
+    def _execute(self, line: str, *, interactive: bool = True) -> tuple[object, str | None]:
+        """Return the result and the command typed, excluding prose and numeric menu choices."""
         if self.repository_choices and line.isdecimal():
             from .development_flow import select_checkout
             self.failed_line = self.repository_query
             self.commands_run += 1
             try:
-                return select_checkout(self, line)
+                return select_checkout(self, line), None
             except KeyboardInterrupt:
                 if not interactive:
                     raise
                 self.cancelled = True
                 emit(Note("Repository selection cancelled.", "warn"))
-                return None
+                return None, None
         self.repository_choices = ()
         self.repository_query = ""
         choosing_model = self.choosing_model
         self.choosing_model = False
-        if choosing_model and line.isascii() and line.isdecimal():
+        model_choice = choosing_model and line.isascii() and line.isdecimal()
+        if model_choice:
             # A retry stays local even if another command closed the list.
             line = self.failed_line = f"/model {line}"
         parsed = None if " " in line and asked_actions.find(line) else parse_command(line)
@@ -658,25 +662,25 @@ class Session:
             if parsed is None and line:
                 from . import finding_request, patch_follow_up
                 if (done := asked_actions.answered(self, line)) is not None:
-                    return None if done else False
+                    return (None if done else False), None
                 if patch_follow_up.asks(line) or finding_request.mentions(line):
                     from .development_flow import continue_request
                     action = "/implementar"
                     if continue_request(self, line):
-                        return None
+                        return None, None
                     action = "/perguntar"
                 if request_intent(line, parsed) is None and request_intent(marked := patch_follow_up.with_marked_names(self, line), parsed):
                     line = marked  # a question goes to the model as it was typed
             if intent := request_intent(line, parsed):
                 from .development_flow import handle_request
                 action = "/implementar" if intent.action in {"implement", "preview"} else "/buscar"
-                return handle_request(self, line, intent)
+                return handle_request(self, line, intent), None
             if parsed is None:
                 if line and not stray_input.explained(self, line):
                     keep_local(line)
                     source_offer.check_repository(self, line)
                     self.ask(finding_request.question(self, line))
-                return None
+                return None, None
             result = self.execute_command(*parsed)
             following = _NEXT.get(parsed[0])
             if parsed[0] in {"/repo", "/escopo"} and not parsed[1]:
@@ -685,13 +689,13 @@ class Session:
                 following = _NOTHING_FOUND
             if result is not False and _rich() and following:
                 emit(Line(following, "muted"))
-            return result
+            return result, None if model_choice else parsed[0]
         except KeyboardInterrupt:
             if not interactive:
                 raise
             emit(Note(_CANCELLED.get(action, "Command cancelled."), "warn"))
             self.cancelled = True
-            return None
+            return None, None
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
         prompt_privacy.check(value)

@@ -23,15 +23,13 @@ def asked(line: str) -> bool:
     return _AGAIN.fullmatch(text) is not None
 
 
-def after_success(line: str, pending: str) -> str:
+def after_success(line: str, pending: str, command: str | None) -> str:
     """Keep a failed question across commands, including a separate private turn."""
-    if not pending or not line or line == pending:
+    if not pending or line == pending or command in (None, "/perguntar"):
         return ""
-    action = command_name(line.split(maxsplit=1)[0])
-    if action == "/privado":
-        # All spellings reopen the same hidden prompt, even without the slash.
-        return "" if command_name(pending) == action else pending
-    return pending if line.startswith("/") and action != "/perguntar" else ""
+    if command == "/privado" and command_name(pending) == command:
+        return ""
+    return pending
 
 
 def shown(line: str) -> str:
