@@ -256,6 +256,8 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
                 draft = block.get("text", "") if text_index is not None else ""
                 if not isinstance(draft, str):
                     raise ProviderError("invalid_response", "Bloco textual inválido do Claude Code.")
+                if "\n" in draft or r"\n" in draft:
+                    preview.update(draft, complete=False)
             elif step == "content_block_delta" and text_index is not None and part.get("index") == text_index:
                 delta = part.get("delta")
                 if isinstance(delta, dict) and delta.get("type") == "text_delta":
