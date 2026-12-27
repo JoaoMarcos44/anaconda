@@ -12,6 +12,7 @@ from itertools import islice
 
 from prompt_toolkit.application.current import get_app_session
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion, ConditionalCompleter
+from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition, is_done, to_filter
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import DummyHistory
@@ -32,10 +33,11 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
                        SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command, parse_command, portuguese_name,
                        english_name, rsi_shell_action, search_selector, shown_description, shown_english_help, shown_param)
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
-                            idle_toolbar, question_toolbar, welcome_actions, welcome_path)
+                            idle_toolbar, picker_lines, question_toolbar, welcome_actions, welcome_path)
 from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage, word
 from .languages import LANGUAGES, language_for
-from .model_ui import model_by_number
+from .choice_ui import Picker
+from .model_ui import EFFORT_HINTS, model_by_number
 from .console_history import CommandHistory, MenuGuard, ProtectedSession
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
@@ -65,6 +67,7 @@ class _ConsoleCompleter(Completer):
         self.model_ids: tuple[str, ...] = ()
         self.model_efforts: dict[str, tuple[str, ...]] = {}
         self.current_model: str = ""
+        self.picker: Picker | None = None
         self.scope_root = "."
 
     def matching_commands(self, token: str) -> list[str]:
@@ -82,6 +85,9 @@ class _ConsoleCompleter(Completer):
         if prompt_privacy.sensitive_entry(document.text):
             return
         text = document.text_before_cursor
+        if self.picker and not text.lstrip().startswith("/"):
+            yield from self._picker_completions(self.picker, text.lstrip())
+            return
         if re.fullmatch(r"\s*/?[^\s/]*", text):
             token = text.lstrip()
             slash = token.startswith("/") or not token
@@ -164,21 +170,17 @@ class _ConsoleCompleter(Completer):
             return
         if command == "investigar" and re.fullmatch(r"\S+\s+\S*", argument):  # after CLASSE
             command, argument = "investigar CLASSE", argument.split(maxsplit=1)[1] if len(argument.split()) > 1 else ""
-        if command == "esforco":
+        if command == "esforco" and not re.search(r"\s", argument):
             for effort in ("auto", *self._model_effort_candidates(self.current_model)):
                 if effort.startswith(argument.casefold()):
-                    yield Completion(effort, start_position=-len(argument))
+                    yield Completion(effort, start_position=-len(argument), display_meta=tr(EFFORT_HINTS[effort]))
+            if argument:
+                for model in self.model_ids:
+                    if model.casefold().startswith(argument.casefold()):
+                        yield Completion(model, start_position=-len(argument), display_meta=tr("Choose effort"))
             return
-        if command == "modelo" and (model_option := re.fullmatch(r"(\S+)\s+(\S*)", argument)):
-            model, prefix = model_option.groups()
-            if model.isascii() and model.isdecimal():
-                resolved_model = model_by_number(self.model_ids, model)
-                if resolved_model is None:
-                    return
-                model = resolved_model
-            for effort in self._model_effort_candidates(model):
-                if effort.startswith(prefix.casefold()):
-                    yield Completion(effort, start_position=-len(prefix))
+        if command in {"modelo", "esforco"} and (model_option := re.fullmatch(r"(\S+)\s+(\S*)", argument)):
+            yield from self._paired_efforts(*model_option.groups(), include_auto=command == "esforco")
             return
         if command == "compact" and (count := re.fullmatch(r"(?:(?:preview|pr[eé]via)\s+)?(?:keep|manter)\s+([0-9]*)",
                                                            argument, re.I)):
@@ -259,6 +261,32 @@ class _ConsoleCompleter(Completer):
     def _model_effort_candidates(self, model: str) -> tuple[str, ...]:
         from .codex_models import selectable_efforts
         return selectable_efforts(model, self.model_efforts.get(model, ()))
+
+    def _paired_efforts(self, model: str, prefix: str, *, include_auto: bool) -> Iterator[Completion]:
+        if model.isascii() and model.isdecimal():
+            model = model_by_number(self.model_ids, model)
+            if model is None:
+                return
+        choices = self._model_effort_candidates(model)
+        if include_auto and model in self.model_ids:
+            choices = ("auto", *choices)
+        for effort in choices:
+            if effort.startswith(prefix.casefold()):
+                yield Completion(effort, start_position=-len(prefix), display_meta=tr(EFFORT_HINTS[effort]))
+
+    def _picker_completions(self, picker: Picker, text: str) -> Iterator[Completion]:
+        """Unprefixed Tab stays in the current list. A slash still opens command completion."""
+        if picker.kind in {"model", "effort-model"} and (pair := re.fullmatch(r"(\S+)\s+(\S*)", text)):
+            yield from self._paired_efforts(*pair.groups(), include_auto=picker.kind == "effort-model")
+            return
+        choices = list(zip(picker.values, picker.hints))
+        if picker.kind == "skill":
+            choices.append(("off", "Return to general assistance."))
+        elif picker.kind == "effort":
+            choices.append(("back", "Choose a model"))
+        for value, hint in choices:
+            if value.casefold().startswith(text.casefold()):
+                yield Completion(value, start_position=-len(text), display=_safe(value), display_meta=_safe(tr(hint)))
 
     def _development_completions(self, argument: str, *, english: bool, creating: bool) -> Iterator[Completion]:
         position = 0
@@ -447,6 +475,8 @@ def _console_bindings(ctrl_c: _CtrlC, menu: MenuGuard | None = None) -> KeyBindi
 
 
 class _ConsoleUI:
+    inline_choices = True
+
     def __init__(self, commands: dict[str, str], *, input=None, output=None, clock=time.monotonic):
         self._output = output if output is not None else get_app_session().output
         self._color_depth = ColorDepth.DEPTH_1_BIT if os.environ.get("NO_COLOR") else None
@@ -458,6 +488,7 @@ class _ConsoleUI:
         self._sources = False
         self._context_indicator = ""
         self._choosing_model = False
+        self._picker: Picker | None = None
         self._repository_choices: tuple[Path, ...] = ()
         self._failed = False
         self._intro_played = False
@@ -468,6 +499,8 @@ class _ConsoleUI:
 
     def _start_editor(self, source, history) -> None:
         menu = MenuGuard(self._completer.stale_paths)
+        bindings = _console_bindings(self._ctrl_c, menu)
+        self._choice_bindings(bindings)
         self._session = ProtectedSession(
             message=self._message,
             completer=ConditionalCompleter(self._completer, Condition(lambda: not self._session.masked)),
@@ -479,7 +512,7 @@ class _ConsoleUI:
             placeholder=self._placeholder,
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
-            key_bindings=_console_bindings(self._ctrl_c, menu),
+            key_bindings=bindings,
             input=source,
             output=self._output,
         )
@@ -487,7 +520,48 @@ class _ConsoleUI:
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         self._session.app.layout.current_window.dont_extend_height = to_filter(True)
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
+        self._session.app.before_render += self._finish_choice
         self._session.app.before_render += self._update_snake
+
+    def _finish_choice(self, app) -> None:
+        """Keep commands and their named results in scrollback, without the menu keystrokes."""
+        if app.is_done:
+            entry = self._session.default_buffer.text.strip()
+            first = entry.partition(" ")[0]
+            app.erase_when_done = self._picker is not None and (
+                not entry or first.isdecimal() or first in self._picker.values
+                or (self._picker.kind, entry.casefold()) in {("effort", "back"), ("skill", "off")})
+
+    def _choosing(self) -> bool:
+        buffer = self._session.default_buffer
+        return (self._picker is not None and not self._session.masked and not buffer.complete_state
+                and self._session.app.current_buffer is buffer and not buffer.text.lstrip().startswith("/"))
+
+    def _choice_bindings(self, bindings: KeyBindings) -> None:
+        active = Condition(self._choosing)
+
+        move_keys = active & Condition(lambda: not self._session.default_buffer.text or self._session.default_buffer.text.isdecimal())
+
+        @bindings.add("up", filter=move_keys)
+        @bindings.add("down", filter=move_keys)
+        def move(event):
+            buffer = event.current_buffer
+            items = self._picker.values
+            step = 1 if event.key_sequence[-1].key == "down" else -1
+            value = model_by_number(items, buffer.text) if buffer.text else self._picker.current
+            index = items.index(value) if value in items else (-1 if step == 1 else 0)
+            buffer.document = Document(str((index + step) % len(items) + 1))
+
+        @bindings.add("escape", filter=active)
+        @bindings.add("c-c", filter=active)
+        def cancel(event):
+            event.current_buffer.reset()
+            event.app.exit(result="")
+
+        @bindings.add("backspace", filter=Condition(
+            lambda: self._choosing() and self._picker.kind == "effort" and not self._session.default_buffer.text))
+        def back(event):
+            event.app.exit(result="back")
 
     def _update_snake(self, app) -> None:
         """Check the rendered buffer because Ctrl+C resets it without a text change event."""
@@ -542,6 +616,10 @@ class _ConsoleUI:
         mode = self._mode()
         if is_done():  # Keep only the submitted line in terminal scrollback.
             return self._prompt_fragments(mode)
+        if self._picker and not self._session.masked and not self._session.default_buffer.text.lstrip().startswith("/"):
+            lines = picker_lines(self._picker, self._session.default_buffer.text.strip(), mode,
+                                 max(1, min(theme.MAX_WIDTH, self._width() - 4)), self._output.get_size().rows)
+            return [*lines, *self._prompt_fragments(mode)]
         ellipsis = "…" if mode.unicode else "."
         width = max(1, self._width() - 4)
         repo, scope, model = self._context
@@ -574,6 +652,8 @@ class _ConsoleUI:
         available = max(0, self._width() - 4 - prompt_width)
         if self._ctrl_c.armed_at is not None:
             hints = (_CTRL_C_HINT, "Press Ctrl+D to exit", "Ctrl+D", "^D")
+        elif self._picker:
+            hints = ("Type a number or use the arrow keys", "Number + Enter", "N+Enter")
         elif self._choosing_model or self._repository_choices:
             kind = "repository" if self._repository_choices else "model"
             hints = (f"Type a {kind} number and press Enter", "Number + Enter", "N+Enter")
@@ -591,6 +671,17 @@ class _ConsoleUI:
             return bar([(1, [("class:warn", tr("Possible sensitive data. Press Ctrl+C to clear this line."))])], width)
         sep = ("class:bottom-toolbar.muted", " · ")
         text = self._session.default_buffer.text.lstrip()
+        if self._picker and not text.startswith("/"):
+            if text.isdecimal() and model_by_number(self._picker.values, text) is None:
+                return bar([(1, [("class:warn", tr("Invalid number"))])], width)
+            key = "class:bottom-toolbar.key"
+            arrows = "↑↓" if self._mode().unicode else "Up/Down"
+            controls = [(2, [(key, arrows), ("", " " + tr("Move"))]),
+                        (4, [(key, "Enter" if text else "N + Enter"), ("", " " + tr("Select"))]),
+                        (3, [(key, "Esc"), ("", " " + tr("Cancel"))])]
+            if self._picker.kind == "effort" and not text:
+                controls.append((1, [(key, "Backspace"), ("", " " + tr("Back"))]))
+            return bar(controls, width)
         if (self._repository_choices or self._choosing_model) and (number := text.rstrip()).isdecimal():
             if self._repository_choices or number.isascii():
                 return choice_toolbar(width, number, self._repository_choices, self._completer.model_ids)
@@ -721,7 +812,8 @@ class _ConsoleUI:
         rule = theme.glyph("rule", mode) * min(width - 1, motion.RULE_CELLS)
         return head + [("class:muted", rule), ("", "\n")]
 
-    def welcome(self, repo, scope, model, *, provider: str = "codex", after_command: bool = False) -> None:
+    def welcome(self, repo, scope, model, *, provider: str = "codex", after_command: bool = False,
+                effort: str | None = None, skill: str | None = None) -> None:
         mode = self._mode()
         wordmark = self._wordmark(mode.width)
         room_for_intro = self._output.get_size().rows - 6  # gap, frame, context, input and toolbar
@@ -747,16 +839,44 @@ class _ConsoleUI:
             theme.Field("Scope", "root" if scope == "." else welcome_path(scope, room, mode), indent="  ", data=scope != "."),
         ]
         model_label = f"{_safe(model)} {theme.glyph('dot', mode)} {_safe(provider)}"
+        value_width = get_cwidth(model_label)
+        shortcut = "   " + shown_usage("/effort")
+        if provider == "codex" and get_cwidth(model_label + shortcut) <= room:
+            model_label += shortcut
+            purpose = "  " + tr("Change model and reasoning")
+            if get_cwidth(model_label + purpose) <= room:
+                model_label += purpose
         if get_cwidth(model_label) <= room:
-            blocks.append(theme.Field("Model", model_label, indent="  "))
+            blocks.append(theme.Field("Model", model_label, indent="  ", data=True))
         else:
             blocks += [theme.Spans((("label", "  " + tr("Model")), ("muted", f" {theme.glyph('dot', mode)} "),
                                     ("", provider))), theme.Line("    " + _safe(model))]
+        choices = []
+        if provider == "codex" and effort in EFFORT_HINTS:
+            choices.append(("Effort", effort, tr(EFFORT_HINTS[effort])))
+        if skill in SKILL_HINTS:
+            choices.append(("Focus", skill, tr(SKILL_HINTS[skill])))
+        if choices:
+            longest = max(get_cwidth(hint) for _, _, hint in choices)
+            column = max(get_cwidth(value) for _, value, _ in choices)
+            if value_width + 3 + longest <= room:
+                column = max(column, value_width)
+            for key, value, hint in choices:
+                if column + 3 + get_cwidth(hint) <= room:
+                    value = value.ljust(column) + "   " + hint
+                elif key == "Effort" and shortcut not in model_label and get_cwidth(value + shortcut) <= room:
+                    value += shortcut
+                if get_cwidth(value) <= room:
+                    blocks.append(theme.Field(key, value, indent="  ", data=True))
         fields = theme.render(blocks, mode)
         actions = theme.render([theme.Title("Get started"), *welcome_actions(provider, mode.width)], mode)
         if motion.reduced_motion():
-            still = motion.crow(None, mode) + " " + tr("reduced motion")
-            wordmark += theme.render([theme.Line(still, "muted")], mode)
+            label = tr("reduced motion")
+            still = motion.crow(None, mode) + " " + label
+            if get_cwidth(still) > mode.width:
+                still = label
+            if get_cwidth(still) <= mode.width and sum(value.count("\n") for _, value in wordmark) < room_for_intro:
+                wordmark += theme.render([theme.Line(still, "muted")], mode)
         used = sum(value.count("\n") for _, value in wordmark + fields)
         if used > room_for_intro:
             fields = []
@@ -792,7 +912,8 @@ class _ConsoleUI:
              sources: bool = False, blue: bool = False, scope_root: str = ".", model_ids: Iterable[str] = (),
              model_efforts: dict[str, tuple[str, ...]] | None = None, effort: str | None = None,
              context_indicator: str = "", skill: str | None = None, choosing_model: bool = False,
-             repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None, menu=None) -> str:
+             repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None, menu=None,
+             picker: Picker | None = None) -> str:
         label = f"{model} · {effort}" if effort else model
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
@@ -805,6 +926,7 @@ class _ConsoleUI:
         self._completer.paths, self._completer.load_paths, self._completer.load_names = tuple(paths), load_paths, load_names
         self._completer.model_ids = tuple(model_ids)
         self._choosing_model = choosing_model and bool(self._completer.model_ids)
+        self._picker = self._completer.picker = picker
         self._repository_choices = repository_choices
         self._completer.model_efforts = dict(model_efforts or {})
         self._completer.current_model = model

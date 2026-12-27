@@ -189,7 +189,7 @@ def test_plain_session_and_one_shot_are_local_and_discoverable(monkeypatch, caps
     assert all("Local" in prompt and "/context-window" in prompt for prompt in prompts)
     assert "Focus code-review" in prompts[2] and "Focus code-review" not in prompts[-1]
     out = capsys.readouterr().out
-    assert "Skill tutorial" in out and "Context window" in out
+    assert "Review skills" in out and "/help skills" in out and "Context window" in out
     assert cli.main(["context-window"]) == 0 and "Model window" in capsys.readouterr().out
 
 

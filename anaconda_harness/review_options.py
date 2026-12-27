@@ -15,8 +15,17 @@ from .theme import Field, Line, emit
 def configure(session, command: str, arg: str) -> None:
     """Run one of the options. The chat starts again when an option that it depends on changes."""
     if command == "/skill" and not arg:
-        from .skill_ui import show_tutorial
-        show_tutorial(session.skill)
+        from .choice_ui import Picker
+        from .commands import SKILL_HINTS
+        from .skill_ui import show_catalog, show_tutorial
+        if session.one_shot:
+            show_tutorial(session.skill)
+            return
+        guide = "Changing focus starts a new chat." if session.chat.history else "Choose a focus for questions and reviews."
+        session.picker = Picker("skill", "Review skills", guide,
+                                tuple(SKILLS), tuple(SKILL_HINTS[name] for name in SKILLS), session.skill)
+        if not session.inline_choices:
+            show_catalog(session.skill)
         return
     # An old checkpoint can have a retired destination. Allow replacing it before validation.
     if command == "/provedor":
@@ -27,6 +36,9 @@ def configure(session, command: str, arg: str) -> None:
             if provider != session.provider:
                 session.reset_models()
                 session.provider, session.model, session.blue = provider, DEFAULT_MODELS[provider], False
+                if session.inline_choices:
+                    session.skill = None
+                    session.restore_choices()
                 restart_chat(session.chat, english=True, preserve_last_response=True)
                 session.identity_warned = False
         validate_settings(session.provider, session.model, session.blue, session.skill)
@@ -48,10 +60,17 @@ def configure(session, command: str, arg: str) -> None:
         from .model_ui import configure_model
         configure_model(session, command, arg)
     elif command == "/skill":
-        skill = None if arg.casefold() == "off" else arg.casefold()
+        from .commands import numbered_choice
+        if arg.isdecimal():
+            skill = numbered_choice(tuple(SKILLS), arg)
+            if skill is None:
+                raise ValueError(f"Choose a skill number from 1 to {len(SKILLS)}. Use /skill to see the list.")
+        else:
+            skill = None if arg.casefold() == "off" else arg.casefold()
         if skill is not None and skill not in SKILLS:
             raise ValueError("Unknown review focus. Use /skill to see available names and examples.")
         validate_settings(session.provider, session.model, session.blue, skill)
+        session.picker = None
         session.skill = skill
         emit(Field("Active focus", skill or "general"))
         if skill:
@@ -79,6 +98,6 @@ def configure(session, command: str, arg: str) -> None:
             session.budget = int(arg)
         emit(Field("Prompt limit", f"{session.budget} UTF-8 bytes"))
     if session.chat_settings() != previous:
-        restart_chat(session.chat, english=command in {"/skill", "/modelo", "/orcamento"})
+        restart_chat(session.chat, english=command in {"/skill", "/modelo", "/esforco", "/orcamento"})
     if session.model != previous.model:
         session.identity_warned = False  # another model: its identity warning in full again

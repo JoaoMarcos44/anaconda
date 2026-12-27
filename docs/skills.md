@@ -1,6 +1,6 @@
 # Skills and context guide
 
-ANACONDA's skills are built-in review focuses. A focus adds guidance for your next questions and reviews. Open the tutorial with **`/skill`** or its alias **`/skills`** to see the active focus, available shortcuts, and useful actions. On a terminal with styling, the command appears in bold beside its explanation. In a plain terminal or pipe, the same text stays readable without formatting codes.
+ANACONDA's skills are built-in review focuses. A focus adds guidance for your next questions and reviews. Type **`/skill`** or **`/skills`** to see the active focus and a short explanation of each choice. Use the arrow keys or type a number, then press **Enter**. On a narrow screen the explanation follows the highlighted row. Press **Esc** or submit a blank line to cancel. **`/help skills`** opens the full tutorial.
 
 Choose a focus with **`/skill NAME`** or its shortcut from the table. Use **`/help NAME`** to read its full instruction without activating it. The active focus appears beside the model when space allows. You can always check it with **`/skill`** or **`/context-window`**.
 
@@ -73,15 +73,20 @@ For the Codex provider, use **`/models`** to load the model catalog for the sess
 
 Run **`/provider`** to see which client handles chat and whether it supports formal reviews. This check is local. Codex supports chat and patch requests. ANACONDA stops a formal **`/audit`** before sending because the current Codex output cannot verify model identity. Claude Code supports formal reviews when the response confirms the requested model and passes the review checks. See **`/help audit`** for details.
 
-Switch clients with **`/provider codex`** or **`/provider claude-code`**. Changing providers starts a new chat, restores the new provider's default model and clears your selected reasoning level. Your review focus stays active.
+Switch clients with **`/provider codex`** or **`/provider claude-code`**. Changing providers starts a new chat. The interactive terminal recalls your confirmed model, effort and skill for each provider in the current local profile. If you have never selected a model for a provider, it starts with its default. Startup options such as **`--model`** and **`--skill`** override remembered choices for that session. One-shot commands leave saved choices unchanged.
 
 Use **`/login sign-in`** to sign in to ChatGPT through Codex. In a remote terminal, use **`/login device`**. Run **`/models`** to list models and reasoning levels for that login. This list can be cached. Seeing an entry does not guarantee access to the model.
 
-The **`*`** in the first column marks your selection. Each **`(default)`** label describes that model's default level. If your configured ID is missing, the console keeps it and tells you it is absent from the catalog. An empty list has no numeric choices. Check **`/login`**, reload **`/models`** or use **`/model ID`** with a known identifier.
+Use **`/effort`** to choose both settings. Effort controls how much reasoning the model uses. Higher levels may take longer and consume more tokens.
 
-Right after **`models`** or **`/models`**, type a number such as **`1`** and press **Enter**. The interactive toolbar previews the model before you confirm. If the number is outside the list, try another one. Press **Enter** on an empty line to cancel. Once you choose, cancel, or enter another command or question, numbers are chat messages again.
+1. Use **↑** and **↓** to move from your current selection, marked **`*`**. You can also type a number or complete a name with **Tab**. Compare the default reasoning level and the context window in tokens, when reported. A separate maximum may require a different configuration. Press **Enter** to view the levels for that model.
+2. Read the short examples for the available levels. Choose one by number or name and press **Enter**. Use **Backspace** on an empty prompt or type **`back`** to revisit the models. **Esc** or an empty line cancels the entire selection.
 
-Use **`/model 1`** later in the session to select the first entry from the latest list, or **`/model ID`** to select an identifier. Changing the model starts a new chat. **`/effort`** shows the current reasoning level. Changing only the level preserves the chat.
+To jump to the levels for one model, type **`/effort gpt-6.3-astra`** or **`/effort 2`**. To choose both at once, type **`/effort 2 high`** or **`2 high`** at the model step. The console loads the catalog if needed and checks the combination before saving. Numbers refer to the order in the current catalog. Use the ID if you want a specific model across sessions.
+
+Changing the model starts a new chat after confirmation. **`/effort high`** changes only the level and keeps the chat. Inside a menu, **Tab** completes the visible options. Start with **`/`** to complete a different command.
+
+To change only the model, open **`/models`**, type its number and press **Enter**. Use **`/model 1`** later to select the first entry from the latest list. If the catalog is empty or your ID is missing, check **`/login`**, refresh **`/models`** or use **`/model ID`** with a known identifier.
 
 **`/model gpt-6.3-astra persistent`** requests the `persistent` reasoning level. ANACONDA accepts it only for that exact model and checks the Codex catalog before sending. It can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel. Use **`/effort auto`** to restore the Codex default. **`/help effort`** explains the options without checking your account.
 

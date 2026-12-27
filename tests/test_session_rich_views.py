@@ -395,11 +395,11 @@ def test_session_skill_list_uses_bold_commands_and_english_descriptions(rich, wi
     out = rich(width)
     terminal.Session().configure_review("/skill", None)
     text = _text(out)
-    assert "▸ Skill tutorial" in text
+    assert "▸ Review skills" in text
     assert "bold" in theme.TOKENS["brand"]
-    for command in ("/skill", "/code-review", "/compact", "/context-window", "/help keys", "/ask TEXT"):
-        assert command in _styled(out, "brand")
-    assert "---" in text
+    for name in terminal.SKILLS:
+        assert f"/{name}" in _styled(out, "brand").replace("\n", "").replace(" ", "")
+    assert "number" in text and "/help" in text
     _assert_fits(text, width)
 
 

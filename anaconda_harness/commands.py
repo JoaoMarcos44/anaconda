@@ -50,7 +50,7 @@ COMMANDS = {
     "/modelos": ("", "listar modelos do Codex com o login do ChatGPT e seus níveis de raciocínio"),
     "/modelo": ("[ID|N [NÍVEL]]", "selecionar um modelo por ID ou número e, opcionalmente, seu esforço"),
     "/esforco": ("[NÍVEL|auto]", "ver ou escolher o esforço do Codex. Persistent exige gpt-6.3-astra"),
-    "/skill": ("[NAME|off]", "Open the skill tutorial, activate one review focus or turn it off."),
+    "/skill": ("[N|NAME|off]", "List review skills, select one or return to general assistance."),
     "/daybreak": ("[on|off|status]", "consultar (sem argumento), ativar ou desativar o programa Daybreak Blue"),
     "/login": ("[entrar|codex [entrar]|claude-code]", "consultar autenticação ou iniciar login do Codex"),
     "/orcamento": ("[BYTES]", "limite de tamanho do envio em bytes UTF-8 (32000 = 32 KB); sem valor, consultar"),
@@ -243,7 +243,7 @@ KEYS_HELP = (
 FIRST_STEPS = (
     ("/login sign-in", "1. Sign in to ChatGPT with Codex"),
     ("/analyze", "2. Inspect committed code locally"),
-    ("/skill", "3. Open the skill tutorial"),
+    ("/skill", "3. Choose a review skill from the list"),
     ("/help", "Browse commands and examples"),
 )
 
@@ -270,25 +270,25 @@ PORTUGUESE_NAMES = {"/findings": "/achados", "/doctor": "/diagnostico"}
 
 # Short labels for the menu. /help NAME shows the complete instruction used by the model.
 SKILL_HINTS = {
-    "context-builder": "Map the relevant contracts and identify missing context.",
-    "threat-modeling": "List assets, trust boundaries and expected protections.",
-    "security-invariants": "Match documented safeguards to checks in the code.",
-    "code-review": "Review edge cases, error handling and possible fixes.",
-    "permission-audit": "Check who can perform each action on a resource.",
-    "data-isolation": "Check that each identity can access only its own data.",
-    "path-validation": "Compare permitted paths with those the code uses.",
-    "redirect-credentials": "Review how redirects handle restricted fields.",
-    "evidence-review": "Check whether each citation supports its claim.",
-    "paired-evidence": "Compare a recorded case with its negative control.",
-    "false-positive-check": "Look for evidence that could rule out a hypothesis.",
-    "regression-review": "List behaviors to preserve and tests to cover them.",
-    "responsible-disclosure": "Draft a report with evidence, limits and a fix.",
+    "context-builder": "Find key files and missing context.",
+    "threat-modeling": "Map assets, threats and safeguards.",
+    "security-invariants": "Check how code enforces safeguards.",
+    "code-review": "Review edge cases, errors and fixes.",
+    "permission-audit": "Check who can perform each action.",
+    "data-isolation": "Check that user data stays separate.",
+    "path-validation": "Check paths against allowed folders.",
+    "redirect-credentials": "Check credentials on redirects.",
+    "evidence-review": "Match claims to supporting evidence.",
+    "paired-evidence": "Compare a case with its control.",
+    "false-positive-check": "Look for evidence against a finding.",
+    "regression-review": "Identify behavior to keep and test.",
+    "responsible-disclosure": "Draft a report for maintainers.",
 }
 FOCUS_COMMANDS = {f"/{name}": name for name in SKILLS}
 
 # Keep shortcuts separate from the canonical names used by the dispatcher.
 ENGLISH_COMMANDS = {
-    "/skills": ("/skill", "[NAME|off]", COMMANDS["/skill"][1]),
+    "/skills": ("/skill", *COMMANDS["/skill"]),
     "/window": ("/context-window", "", COMMANDS["/context-window"][1]),
     "/forensics": ("/analisar", "[--language=NAME] [PATH]", "Inspect committed source files locally by language."),
     **{alias: ("/skill", "", SKILL_HINTS[name]) for alias, name in FOCUS_COMMANDS.items()},
@@ -322,7 +322,7 @@ ENGLISH_COMMANDS = {
     "/provider": ("/provedor", "[codex|claude-code]", "Show or select the provider."),
     "/models": ("/modelos", "", "List Codex models and choose one by number."),
     "/model": ("/modelo", "[ID|N [LEVEL]]", "Select a model by ID or number and an optional effort level."),
-    "/effort": ("/esforco", "[LEVEL|auto]", "Show or set the Codex reasoning effort for this model."),
+    "/effort": ("/esforco", "[ID|N] [LEVEL|auto]", "Choose a Codex model and how much reasoning it uses."),
     "/plan": ("/plano", "", "Plan a review locally."),
     "/policy": ("/politica", "", "Show the repository policy."),
     "/privacy": ("/privacidade", "", "Check the selected batch locally for sensitive data."),
@@ -603,9 +603,10 @@ def parse_command(line: str) -> tuple[str, str] | None:
             return "/ajuda", value
         return "/ajuda", "english" if not value else f"english {value}"
     if key == "/skills" and value:
-        # A focus ID, even a misspelled one, stays local. "skills available?" is a question.
+        # A focus ID or isolated number stays local. "skills available?" is a question.
         first = value.split(maxsplit=1)[0].casefold()
-        if not parts[0].startswith("/") and first != "off" and first not in SKILLS and "-" not in first:
+        number = re.fullmatch(r"[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)", value)
+        if not parts[0].startswith("/") and first != "off" and first not in SKILLS and "-" not in first and not number:
             return None
         return name, value
     if name == "/login" and value.casefold() in {"sign-in", "device"}:

@@ -353,8 +353,10 @@ def _run(argv, *, ast_cache, on_json) -> int:
             if not (args.console or question is not None
                     or command and command[0] in {"/implementar", "/criar", "_development", "/privado"}):
                 raise ValueError("Use --effort with a question, --console, create or implement.")
-            from .codex_models import validate_effort
-            validate_effort(args.provider, args.model or DEFAULT_MODELS[args.provider], args.effort)
+            # The console can restore a saved model before validating an explicit level.
+            if not args.console or args.model is not None:
+                from .codex_models import validate_effort
+                validate_effort(args.provider, args.model or DEFAULT_MODELS[args.provider], args.effort)
         if args.console or command is not None:
             if (other_mode or repo_action
                     or args.slice is not None or args.expect_selection is not None
@@ -377,17 +379,17 @@ def _run(argv, *, ast_cache, on_json) -> int:
             keep_open = args.console
             if args.format is None and command and (
                     command[0] == "_development" or
-                    args.provider == "codex" and command in (("/modelos", ""), ("/modelo", ""))):
+                    args.provider == "codex" and command in (("/modelos", ""), ("/modelo", ""), ("/esforco", ""))):
                 # A terminal can accept a choice. Redirected listings and --models must exit.
                 from .console_ui import interactive_terminal
                 keep_open = keep_open or interactive_terminal()
             from .terminal import session
             standalone = not keep_open and command and command[0] in {
                 "/ajuda", "/login", "/doctor", "/sair", "/benchmark", "/minimizar", "/ochiai", "/modelos",
-                "/modelo", "/skill", "/compact", "/context-window", "/regras", "/update", "/idioma",
+                "/modelo", "/esforco", "/skill", "/compact", "/context-window", "/regras", "/update", "/idioma",
             }
             with nullcontext() if standalone else profile_cli.unlocked(args.ledger_dir):
-                return session(data_dir=args.ledger_dir, provider=args.provider, model=model, blue=args.blue,
+                return session(data_dir=args.ledger_dir, provider=args.provider, model=args.model, blue=args.blue,
                                skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
                                command=command, keep_open=keep_open, authorized=args.authorized,
                                include_config=args.include_config, case_id=args.case_id,

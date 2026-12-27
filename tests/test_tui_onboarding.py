@@ -244,7 +244,7 @@ def test_plain_welcome_uses_numbered_steps(monkeypatch, capsys, tmp_path):
     out = _console([], tmp_path / "perfil", monkeypatch, capsys)
     assert "software engineering and defensive review" in out.casefold()
     assert "2. Inspect committed code locally" in out
-    assert "3. Open the skill tutorial" in out and "Browse commands and examples" in out
+    assert "3. Choose a review skill" in out and "Browse commands and examples" in out
     assert [usage for usage, _ in first_steps()][-1] == "/help"
 
 

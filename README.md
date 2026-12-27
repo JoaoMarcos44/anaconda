@@ -1,6 +1,6 @@
 # ANACONDA
 
-ANACONDA is a terminal assistant for software engineering and defensive code review. Run `anaconda` in a Git checkout or start in your home directory and name the repository in your request. Type **`/skill`** for the interactive tutorial or **`/help`** to browse commands in English. The existing Portuguese commands remain available.
+ANACONDA is a terminal assistant for software engineering and defensive code review. Run `anaconda` in a Git checkout or start in your home directory and name the repository in your request. Use **`/effort`** to choose a Codex model and reasoning level, **`/skill`** to choose a review focus, or **`/help`** to browse commands.
 
 To start from a checkout, use Python 3.12–3.14 and Git. Create a virtual environment outside the project you want to inspect. Run `python -m pip install .` for the console with TypeScript, JavaScript, Go, Rust and Java context selection. Use `python -m pip install ".[forensics]"` for additional language parsers. Run **`anaconda skill`** to read the tutorial from the shell, or **`anaconda --console --skill code-review`** to start with code review selected.
 
@@ -8,13 +8,15 @@ To start from a checkout, use Python 3.12–3.14 and Git. Create a virtual envir
 
 | Command | What it does |
 | --- | --- |
-| **`/skill`** | Show the active focus, all 13 shortcuts and examples. |
+| **`/skill`** | Choose from 13 review skills, each with a short explanation. |
+| **`/help skills`** | Read the full tutorial, including examples and shortcuts. |
 | **`/help code-review`** | Read the complete guidance before selecting a focus. |
 | **`/code-review`** | Activate code review for subsequent questions. Equivalent to `/skill code-review`. |
 | **`/skill off`** | Return to general assistance. Changing the focus starts a new chat. |
 | **`/provider`** | Check chat and formal review support. See `/help audit` for model identity requirements. |
 | **`/private`** | Ask a single hidden question, isolated from the chat and Git. |
 | **`/models`** | List Codex models and reasoning levels. Type a number and press Enter to select a model. |
+| **`/effort`** | Choose a model, then compare its available reasoning levels. |
 | **`/help effort`** | Check the requirements for `persistent` and how to restore the default. |
 | **`/context-window`** | Inspect the local byte budget, token estimate and any window sizes reported by `/models`. |
 | **`/compact preview`** | Measure potential savings without changing history. |
@@ -74,7 +76,7 @@ The check also covers common field names in pasted CSV, spreadsheets and Markdow
 
 The model answers in the language of your question, whatever it is. A formal review has no question, so it follows the interface language.
 
-The console, the errors and `--help` appear in Portuguese on a Portuguese system and in English elsewhere. Use **`/language pt`**, **`/language en`** or **`/language auto`** during a session, or set `ANACONDA_LANG` to `pt`, `en` or `auto`. JSON output and exported files do not change with the language. Every command works in both languages.
+The console, error messages and `--help` default to English on every system. Use **`/language pt`** for Portuguese, **`/language en`** for English or **`/language auto`** to follow the system. Set `ANACONDA_LANG` to `pt`, `en` or `auto` to choose a startup language. Commands work in both languages. The model follows the language of your question. JSON output and exported files keep their existing format.
 
 ## English command shortcuts
 
@@ -110,7 +112,11 @@ Sign in to your ChatGPT account through the official Codex CLI with **`/login si
 anaconda models
 ```
 
-The **`*`** marks the selected model. **`(default)`** marks each model's default reasoning level. Type **`1`** and press **Enter** to select the first entry. Press **Enter** on an empty line to cancel. Use **`/model 1`** later in the session, or type **`/model `** and press Tab to complete an ID. Changing models starts a new chat and resets the level unless you specify one, for example **`/model 1 high`**.
+Open **`/effort`** to choose a model and its reasoning level. **`*`** marks your current choice. Use **↑** and **↓**, type a number, or complete a name with **Tab**. Press **Enter** to see the available levels and an example for each. Press **Backspace** on an empty level prompt to revisit models, or **Esc** to cancel. A model change starts a new chat only after you confirm the level.
+
+Already know the model? **`/effort gpt-6.3-astra`** opens its levels directly. **`/effort 2 high`** selects the second model and requests high effort if supported. The console loads the catalog on first use. **`/effort high`** changes only the level and keeps the chat. To select a model alone, use **`/model 1`** after **`/models`** or type **`/model `** and press Tab to complete an ID.
+
+The interactive terminal remembers your confirmed model, effort and skill in the local profile for each provider. Startup flags override saved choices for that session. One-shot commands leave them unchanged.
 
 For scripts, `anaconda --models --format json` prints the catalog and exits. Redirecting `anaconda models` also prints the list and exits. Use `anaconda --console models` to keep the session open with redirected input. The catalog may be cached. Listing models does not send your repository or verify access to each model.
 
@@ -122,7 +128,7 @@ ANACONDA accepts the `persistent` reasoning level only for `gpt-6.3-astra` and c
 anaconda --console --model gpt-6.3-astra --effort persistent
 ```
 
-This level can consume more tokens. Use **`/effort`** to see your selection and **`/effort auto`** to restore the Codex default. The default model in ANACONDA is `gpt-6.2-astra`. [Model selection and limits](docs/skills.md#choose-a-codex-model)
+This level can consume more tokens. Use **`/effort auto`** to restore the Codex default. The default model in ANACONDA is `gpt-6.2-astra`. [Model selection and limits](docs/skills.md#choose-a-codex-model)
 
 ## Develop software with tests
 

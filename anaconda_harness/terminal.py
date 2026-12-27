@@ -17,6 +17,7 @@ from . import (
     prompt_privacy, terminal_dispatch, terminal_history, terminal_slice, theme,
 )
 from .commands import first_steps, parse_command
+from .choice_ui import Picker
 from .conversation import ChatSettings, Conversation, GitScope, SourceContext
 from .development_intent import keep_local, request_intent
 from .display import Cancelled, activity, print_answer, repository_hint, safe_text as _safe
@@ -78,7 +79,8 @@ class Session:
     scope: str = "."
     model: str = DEFAULT_MODELS["codex"]
     model_ids: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
-    choosing_model: bool = field(default=False, init=False, repr=False, compare=False)
+    picker: Picker | None = field(default=None, init=False, repr=False, compare=False)
+    inline_choices: bool = field(default=False, init=False, repr=False, compare=False)
     repository_choices: tuple[Path, ...] = field(default=(), init=False, repr=False, compare=False)
     repository_query: str = field(default="", init=False, repr=False, compare=False)
     local_checkout: Path | None = field(default=None, init=False, repr=False, compare=False)
@@ -86,6 +88,7 @@ class Session:
     search_page: tuple | None = field(default=None, init=False, repr=False, compare=False)  # (search, next page, commit)
     local_scope: str | None = field(default=None, init=False, repr=False, compare=False)
     model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
+    model_defaults: dict[str, str | None] = field(default_factory=dict, init=False, repr=False, compare=False)
     model_windows: dict[str, tuple[int | None, int | None]] = field(default_factory=dict, init=False, repr=False, compare=False)
     budget: int = 32_000
     data_dir: Path = field(default_factory=lambda: Path.cwd() / ".anaconda")
@@ -133,10 +136,15 @@ class Session:
         self.last_answer = ""
         self.answer_sources = None
 
+    @property
+    def choosing_model(self) -> bool:
+        return self.picker is not None and self.picker.kind in {"model", "effort-model"}
+
     def clear_model_catalog(self) -> None:
-        self.choosing_model = False
+        self.picker = None
         self.model_ids = ()
         self.model_efforts.clear()
+        self.model_defaults.clear()
         self.model_windows.clear()
 
     def reset_models(self) -> None:
@@ -467,6 +475,41 @@ class Session:
     def configure_review(self, command, arg):
         from .review_options import configure
         configure(self, command, arg)
+        if not self.inline_choices or not arg or self.picker or command not in {"/modelo", "/esforco", "/skill"}:
+            return
+        from . import console_preferences
+        try:
+            if command == "/skill":
+                console_preferences.save_skill(self.data_dir, self.provider, self.skill)
+            else:
+                console_preferences.save_model(self.data_dir, self.provider, self.model, self.effort)
+        except (LedgerError, OSError, ValueError):
+            emit(Note("Could not save this choice. It still applies to this session.", "warn"))
+
+    def _saved_choices(self) -> dict:
+        from . import console_preferences
+        try:
+            return console_preferences.load(self.data_dir, self.provider)
+        except (LedgerError, OSError, ValueError):
+            emit(Note("Could not load saved choices. Using the current settings.", "warn"))
+            return {}
+
+    def restore_effort(self) -> None:
+        """A login or checkpoint can select the model independently of console preferences."""
+        if self.inline_choices and self.provider == "codex" and self.effort is None:
+            saved = self._saved_choices()
+            if saved.get("model") == self.model:
+                self.effort = saved["effort"]
+
+    def restore_choices(self, *, model: bool = True, skill: bool = True) -> None:
+        """Only interactive selections persist. Explicit startup options take precedence."""
+        saved = self._saved_choices()
+        if model and "model" in saved:
+            self.model = saved["model"]
+            if self.effort is None:
+                self.effort = saved["effort"]
+        if skill and "skill" in saved:
+            self.skill = saved["skill"]
 
     def local_analysis(self, command, arg):
         if command == "/fatiar":
@@ -645,15 +688,17 @@ class Session:
                 return None, None
         self.repository_choices = ()
         self.repository_query = ""
-        choosing_model = self.choosing_model
-        self.choosing_model = False
-        model_choice = choosing_model and line.isascii() and line.isdecimal()
-        if model_choice:
-            # A retry stays local even if another command closed the list.
-            line = self.failed_line = f"/model {line}"
         parsed = None if " " in line and asked_actions.find(line) else parse_command(line)
-        if choosing_model and parsed and parsed[0] == "/modelo":
-            self.choosing_model = True
+        choice = self.picker.command(line) if self.picker and not parsed else None
+        if choice:
+            line = self.failed_line = choice
+            parsed = parse_command(line)
+        elif self.picker and not line:
+            self.picker = None
+            emit(Line("Selection cancelled. Settings unchanged.", "muted"))
+            return None, None
+        if not choice and (not parsed or parsed[0] not in {"/modelo", "/esforco", "/skill"}):
+            self.picker = None
         line = terminal_chat.without_repetition(self, line) if parsed is None else line
         line = from_root(line, self.repo, question=True) if parsed is None else line
         if line and (parsed is None or parsed[0] != "/sair"):
@@ -690,7 +735,7 @@ class Session:
                 following = _NOTHING_FOUND
             if result is not False and _rich() and following:
                 emit(Line(following, "muted"))
-            return result, None if model_choice else parsed[0]
+            return result, None if choice else parsed[0]
         except KeyboardInterrupt:
             if not interactive:
                 raise
@@ -739,13 +784,14 @@ class Session:
         self.use_sources = True
 
 
-def session(*, data_dir: Path | None = None, provider: str = "codex", model: str = DEFAULT_MODELS["codex"],
+def session(*, data_dir: Path | None = None, provider: str = "codex", model: str | None = None,
             blue: bool = False, skill: str | None = None, budget: int = 32_000, scope: str | None = None,
             repo: Path | None = None, command: tuple[str, str] | None = None, keep_open: bool = False,
             authorized: bool = False, include_config: bool = False, case_id: str | None = None,
             reviewed: str | None = None, effort: str | None = None) -> int:
     """Run the same command dispatcher for the interactive bar and script input."""
-    state = Session(data_dir=(data_dir or Path(".anaconda")).absolute(), provider=provider, model=model,
+    state = Session(data_dir=(data_dir or Path(".anaconda")).absolute(), provider=provider,
+                    model=model if model is not None else DEFAULT_MODELS[provider],
                     blue=blue, skill=skill, budget=budget, include_config=include_config, reviewed=reviewed, effort=effort)
     if scope is not None:
         scope = typed_scope(repo or Path.cwd(), scope)
@@ -760,7 +806,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         root, welcome_state = repository_context(state.repo)
     elif repo is None and scope is None and (keep_open or command[0] not in {
             "/ajuda", "/login", "/doctor", "/sair", "/benchmark", "/minimizar", "/ochiai", "/modelos", "/modelo",
-            "/skill", "/compact", "/context-window", "/privado", "/cofre"}):
+            "/skill", "/esforco", "/compact", "/context-window", "/privado", "/cofre"}):
         try:
             root = repository_root(state.repo)
         except ValueError:
@@ -779,6 +825,23 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
     if isinstance(sys.stdout, io.TextIOWrapper) and not sys.stdout.isatty():
         sys.stdout.reconfigure(errors="backslashreplace")
     console = interactive_console(completion_commands()) if command is None or keep_open else None
+    state.inline_choices = getattr(console, "inline_choices", False) is True
+    resuming = command is not None and command[0] == "/retomar"
+    check_profile = state.inline_choices and (not command or command[0] not in {"/privado", "/cofre", "/sair"})
+    profile_ready = False
+    if check_profile:
+        from . import console_ui
+        try:
+            with console_ui.active(console), patient():
+                profile_ready = moved_profile.offer(state.data_dir)
+        except EOFError:
+            emit(Line("\nSession closed.", "muted"))
+            return 0
+        if profile_ready and not resuming and (model is None or skill is None):
+            state.restore_choices(model=model is None, skill=skill is None)
+    if effort is not None and model is None and not resuming:
+        from .codex_models import validate_effort
+        validate_effort(provider, state.model, effort)
     if command is not None:
         state.one_shot = not keep_open
         finished = _initial_command(state, command, console, authorized=authorized)
@@ -786,10 +849,18 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
             say("Acrescente --console ao comando retomar para manter a sessão aberta.")
         if finished or not keep_open:
             return 0
+        if resuming:
+            if effort is not None:
+                from .codex_models import validate_effort
+                validate_effort(state.provider, state.model, effort)
+                state.effort = effort
+            elif profile_ready:
+                state.restore_effort()
         welcome_state = repository_state(state.repo)
     if console:
         state.clear_input_history = console.clear_history
-        console.welcome(state.repo, state.scope, state.model, provider=state.provider, after_command=command is not None)
+        console.welcome(state.repo, state.scope, state.model, provider=state.provider, after_command=command is not None,
+                        effort=state.effort, skill=state.skill)
     else:
         print("ANACONDA · " + tr("Software engineering and defensive review"))
         if command is None:
@@ -800,7 +871,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
             print(f"{tr(label)}: {value}")
     if state.effort:
         from .model_ui import effort_blocks
-        emit(*effort_blocks(state.effort))
+        if blocks := effort_blocks(state.effort, show_value=not state.inline_choices or command is not None):
+            emit(*blocks)
     if welcome_state == "none":
         emit(Note("No Git repository here. Use /repo PATH or type “List local repositories”.", "warn"))
     elif welcome_state == "empty":
@@ -810,7 +882,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
     # Confirmations read through the console (Ctrl+C cancels them), and a second console of the project waits for its turn.
     with console_ui.active(console), patient() if console else nullcontext():
         try:
-            if console:
+            if console and not check_profile:
                 moved_profile.offer(state.data_dir)
             while True:
                 meter = indicator(state)
@@ -820,7 +892,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                                          provider=state.provider, sources=state.use_sources, blue=state.blue,
                                          scope_root=state.lookup_scope(state.local_checkout or state.repo), model_ids=state.model_ids,
                                          model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
-                                         skill=state.skill, choosing_model=state.choosing_model,
+                                         skill=state.skill, choosing_model=state.choosing_model, picker=state.picker,
                                          repository_choices=state.repository_choices, menu=path_completion.Menu(state))
                             if console else prompt_privacy.read_line(f"\n{tr(meter)}{focus} | {tr_usage('/context-window')} | /skill\nanaconda> "))
                 except prompt_privacy.SensitivePrompt as exc:
@@ -838,7 +910,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
                     emit(*_error_blocks(exc, state.repo))
                     if console:
                         console.mark_error(not isinstance(exc, Cancelled))
-                        if (not isinstance(exc, prompt_privacy.SensitivePrompt) and console.bring_back(state.failed_line)
+                        if (not state.picker and not isinstance(exc, prompt_privacy.SensitivePrompt) and console.bring_back(state.failed_line)
                                 and _rich() and (isinstance(exc, Cancelled) or not state.told_again)):
                             state.told_again = True
                             emit(Line("Press the up arrow to bring this text back." if line.startswith("/") else
