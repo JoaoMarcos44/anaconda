@@ -118,6 +118,7 @@ def test_replaced_patch_loses_old_lines_while_the_new_snapshot_is_incomplete(mon
         assert all(word not in replaced for word in ("cart.py", "return", "Total the items", "---", "+++"))
         assert "return new_total" in show(partial(other.replace("sum(items)", "new_total"), "tax.py"))
     assert not screen.visible() and screen.cursor_visible
+    assert not preview.source and not preview.source_path
 
 
 def test_new_source_sample_has_the_same_line_numbers_as_the_prompt(tmp_path):
