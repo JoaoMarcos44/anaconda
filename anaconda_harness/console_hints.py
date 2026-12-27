@@ -262,6 +262,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         line(("class:accent", model_line))
     for part in guide:
         line(("class:muted", part))
+    label_space = width - digits - 4
     for i in range(start, end):
         active = values[i] == picker.current
         selected = values[i] == choice
@@ -269,7 +270,16 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         style = "class:completion-menu.completion.current" if selected else "class:brand" if active else "class:title"
         padding = " " * (column - get_cwidth(labels[i]) + 2)
         hint = padding + hints[i] if hints[i] and get_cwidth(hints[i]) <= room else ""
-        line((style, f"{marker} {i + 1:>{digits}}. {labels[i]}"), ("class:muted", hint))
+        label = labels[i]
+        if picker.model_levels and 8 <= label_space < len(label):
+            # Model IDs are ASCII. Keep both the family and the variant on a narrow row.
+            head = (label_space - 1) // 2
+            tail = label[-(label_space - head - 1):]
+            boundary = tail.find("-")
+            if 0 < boundary < len(tail) // 2:
+                tail = tail[boundary:]
+            label = label[:head].rstrip("-") + ellipsis + tail
+        line((style, f"{marker} {i + 1:>{digits}}. {label}"), ("class:muted", hint))
         if i == index:
             for part in description:
                 line(("class:info", indent + part))
