@@ -11,7 +11,7 @@ from . import path_completion, prompt_privacy
 from .choice_ui import Picker
 from .commands import (ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS, SKILL_HINTS,
                        SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command,
-                       portuguese_name, search_selector)
+                       full_skill_topic, portuguese_name, search_selector)
 from .display import safe_text as _safe
 from .engineering_context import is_test_path, valid_test_target
 from .i18n import CHOICES, language, tr, word
@@ -110,6 +110,10 @@ class _ConsoleCompleter(Completer):
             yield from self._development_completions(argument, english=bool(alias), creating=command == "criar")
             return
         if command == "ajuda":
+            topic, space, suffix = argument.rpartition(" ")
+            if space and full_skill_topic(topic + " all") and "all".startswith(suffix.casefold()):
+                yield Completion("all", start_position=-len(suffix), display_meta=tr("Read the full instructions."))
+                return
             english = match.group(1).casefold() == "help"
             for name, description in self.commands.items():
                 if english and name not in ENGLISH_TOPICS:
