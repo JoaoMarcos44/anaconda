@@ -232,6 +232,8 @@ class CheckedCases:
             values = {"missing_lines": case.essential_lines - hits, "recall": scores["recall_essenciais"],
                       "precision": scores["precisao_relevantes"], "bytes": scores["bytes"],
                       "failed": "erro" in scores}
+            if "recall_relevantes" in scores:
+                values["relevant_recall"] = scores["recall_relevantes"]
             if budget_bytes is not None and "bytes_prompt" in scores:
                 size = scores["bytes_prompt"]
                 values.update(prompt_bytes=size, remaining_bytes=budget_bytes - size)
@@ -256,8 +258,11 @@ def _priority(change: dict) -> tuple[int, int]:
         rank = 2
     elif after["precision"] < before["precision"]:
         rank = 3
-    else:
+    elif ("relevant_recall" in before and "relevant_recall" in after
+          and after["relevant_recall"] < before["relevant_recall"]):
         rank = 4
+    else:
+        rank = 5
     return rank, change["line"]
 
 
@@ -277,7 +282,7 @@ class CaseComparison:
         def changes():
             for case, candidate in checked._scores(data, self.budget_bytes):
                 baseline = self._baseline[case.line]
-                # Missing optional measurements are unknown, not a change in size.
+                # Only compare optional measurements present on both sides.
                 if any(baseline[key] != candidate[key] for key in baseline.keys() & candidate.keys()):
                     yield {"line": case.line, "essential_lines": case.essential_lines,
                            "baseline": baseline, "candidate": candidate}

@@ -228,7 +228,8 @@ def _show_budget(max_cycles, max_tokens, max_cost, deadline) -> None:
 
 
 _MANDATORY_RULES = {"preserve_complete": True, "no_new_failures": True, "preserve_precision": True,
-                    "preserve_case_recall": True, "preserve_case_precision": True, "prove_new_tests": True}
+                    "preserve_case_recall": True, "preserve_case_precision": True,
+                    "preserve_case_relevant_recall": True, "prove_new_tests": True}
 
 
 def _show_rules(rules):
@@ -242,6 +243,8 @@ def _show_rules(rules):
         say("Mean precision must not decrease.")
     if rules.get("preserve_case_precision"):
         say("Precision must not decrease for any case.")
+    if rules.get("preserve_case_relevant_recall"):
+        say("Relevant-line recall must not decrease for any case measured in the baseline.")
     if rules.get("require_red_green"):
         say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
     elif rules.get("prove_new_tests"):
@@ -423,6 +426,8 @@ def baseline_notice(commit: str, digest: str, duration: float, isolation: str, b
 def _case_metrics(case: dict, label: str = "") -> None:
     _metrics({"recall_essencial": case["recall"], "precisao": case["precision"],
               "bytes": case["bytes"], "falhas": int(case["failed"])}, label=label)
+    if "relevant_recall" in case:
+        say(f"Relevant-line recall {100 * case['relevant_recall']:.2f}%")
     if "prompt_bytes" in case:
         say(f"Prompt uses {case['prompt_bytes']} bytes with {case['remaining_bytes']} bytes remaining.")
 

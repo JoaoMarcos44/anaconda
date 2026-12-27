@@ -137,7 +137,7 @@ Ao combinar `--mostrar-casos` com `--orcamento-bytes`, o relatório mostra o tam
 anaconda rsi base --repo . --dev-set ../dev --mostrar-casos 5 --format json
 ```
 
-O campo opcional `case_details` informa a linha do registro (`line`), o total de linhas essenciais (`essential_lines`), quantas faltaram (`missing_lines`), recall, precisão (`precision`), bytes e se a seleção falhou (`failed`). Um recall incompatível com uma quantidade inteira de linhas resulta em `inconsistent_metrics`. A saída omite IDs, perguntas, nomes de fontes, gabaritos e mensagens do avaliador.
+O campo opcional `case_details` informa a linha do registro (`line`), o total de linhas essenciais (`essential_lines`), quantas faltaram (`missing_lines`), recall essencial (`recall`), precisão (`precision`), bytes e se a seleção falhou (`failed`). Quando medido, o recall de todas as linhas relevantes aparece em `relevant_recall`. Um recall incompatível com uma quantidade inteira de linhas resulta em `inconsistent_metrics`. A saída omite IDs, perguntas, nomes de fontes, gabaritos e mensagens do avaliador.
 
 ## Avaliar um diff local sem provedor
 
@@ -168,7 +168,7 @@ Acrescente `--mostrar-casos N` ou `--show-cases N` a `avaliar-diff`, com N de 1 
 anaconda rsi avaliar-diff --repo . --scope anaconda_harness --alvo anaconda_harness/retrieval.py --arquivo-diff ../candidato.diff --dev-set ../dev --mostrar-casos 5
 ```
 
-O relatório compara os casos pelo ID validado e mostra apenas os que mudaram. Ele prioriza novas falhas, depois perdas de casos completos, outras quedas de recall, perdas de precisão e as demais mudanças. Dentro de cada grupo, vale a ordem das linhas físicas de `casos.jsonl`, incluindo as linhas em branco.
+O relatório compara os casos pelo ID validado e mostra apenas os que mudaram. Ele prioriza novas falhas, depois perdas de casos completos, outras quedas de recall essencial, perdas de precisão, quedas no recall das linhas relevantes e as demais mudanças. Dentro de cada grupo, vale a ordem das linhas físicas de `casos.jsonl`, incluindo as linhas em branco.
 
 Por exemplo, `casos.jsonl linha 9 · linhas essenciais ausentes 0 → 2 de 4` indica que a base recuperou as quatro linhas essenciais e o candidato deixou duas de fora. Em seguida aparecem as métricas de cada versão.
 
@@ -274,7 +274,7 @@ Em `status --run latest --format json`, cada candidato medido pode trazer `case_
 
 O ciclo e a avaliação de diff comparam cada candidato com a base original. O candidato precisa melhorar a quantidade de casos completos, o recall essencial médio ou a precisão média. Se os três valores empatarem, precisa usar menos bytes de contexto. Uma queda de precisão média impede a aprovação mesmo quando mais casos ficam completos.
 
-Mesmo com ganho nas métricas gerais, o RSI recusa quatro tipos de regressão por ID, nesta ordem.
+Mesmo com ganho nas métricas gerais, o RSI recusa cinco tipos de regressão por ID, nesta ordem.
 
 | Motivo da rejeição | Exemplo |
 | --- | --- |
@@ -282,10 +282,15 @@ Mesmo com ganho nas métricas gerais, o RSI recusa quatro tipos de regressão po
 | `new_case_failure` | O caso A se recupera e o caso B passa a falhar. O total de falhas permanece igual. |
 | `case_recall_lost` | Um caso passa de 3 para 2 linhas essenciais recuperadas em 4, enquanto outro sobe de 1 para 3 em 4. |
 | `case_precision_lost` | A precisão de um caso cai de 50% para 25%, enquanto a de outro sobe de 50% para 100%. |
+| `case_relevant_recall_lost` | O caso mantém suas duas linhas essenciais, mas perde uma das outras duas relevantes. Seu recall de linhas relevantes cai de 100% para 75%. |
 
 A comparação individual usa os valores de recall e precisão sem arredondamento, mesmo quando a média arredondada indica empate. A precisão média vem dos resultados de cada caso. O diário registra apenas as quatro contagens de `case_changes`, sem IDs nem pontuações individuais.
 
-A prévia e o histórico das novas execuções mostram `preserve_complete`, `no_new_failures`, `preserve_case_recall`, `preserve_precision` e `preserve_case_precision` com valor `true`. O histórico antigo mostra somente as regras registradas à época. A CLI ainda aceita as opções antigas. Na API Python, passar `preserve_complete=False` ou `no_new_failures=False` a `execute_cycle` mantém as verificações obrigatórias.
+Se a base informar o recall de linhas relevantes de um caso, o candidato precisa informar um valor válido para o mesmo ID. Omitir o valor gera `inconsistent_metrics` e invalida a medição inteira. A regra preserva medições antigas sem esse indicador. Aumentar apenas esse recall não basta para aprovar o candidato.
+
+O RSI também recalcula os agregados opcionais informados para o conjunto inteiro e por linguagem. Ele confere o recall médio de linhas relevantes, a fração de casos completos, os totais de bytes das linhas e de tokens e o custo em bytes e tokens por caso completo. Para cada custo, usa o total dividido pela quantidade de completos, arredondado a uma casa decimal, ou `null` quando nenhum caso ficou completo. Uma divergência ou a ausência dos valores necessários para conferir um agregado invalida a medição.
+
+A prévia e o histórico das novas execuções mostram `preserve_complete`, `no_new_failures`, `preserve_case_recall`, `preserve_precision`, `preserve_case_precision` e `preserve_case_relevant_recall` com valor `true`. O histórico antigo mostra somente as regras registradas à época. A CLI ainda aceita as opções antigas. Na API Python, passar `preserve_complete=False` ou `no_new_failures=False` a `execute_cycle` mantém as verificações obrigatórias.
 
 Cada contagem compara o candidato à base da própria execução. A consulta `status --compare` entre duas medições continua mostrando diferenças agregadas. Sem os IDs individuais no diário, não é possível reconstruir as trocas de casos entre dois candidatos.
 

@@ -59,6 +59,8 @@
  "Essential recall must not decrease for any case.": "O recall essencial de nenhum caso pode diminuir.",
  "Mean precision must not decrease.": "A precisão média não pode diminuir.",
  "Precision must not decrease for any case.": "A precisão de nenhum caso pode diminuir.",
+ "Relevant-line recall must not decrease for any case measured in the baseline.": "O recall das linhas relevantes de nenhum caso medido na base pode diminuir.",
+ "Relevant-line recall {#}%": "Recall das linhas relevantes {0}%",
  "No individual case metrics changed.": "As métricas de todos os casos permaneceram iguais.",
  "Focus": "Foco",
  "Levels": "Níveis",

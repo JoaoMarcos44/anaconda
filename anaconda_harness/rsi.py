@@ -38,7 +38,8 @@ from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset
 from .rsi_local import LocalDiff
 from .rsi_metrics import (ARM, CaseOutcomes, CaseScores, InconsistentMetrics, Metrics, case_scores,
                           case_transitions, check_breakdown)
-from .rsi_reasons import (CASE_COUNT_CHANGED, CASE_PRECISION_LOST, CASE_RECALL_LOST, COMPLETE_CASE_LOST,
+from .rsi_reasons import (CASE_COUNT_CHANGED, CASE_PRECISION_LOST, CASE_RECALL_LOST, CASE_RELEVANT_RECALL_LOST,
+                          COMPLETE_CASE_LOST,
                           EVALUATOR_FAILED, FEWER_COMPLETE, GREEN_UNPROVEN, LOWER_PRECISION, LOWER_RECALL,
                           METRICS_INCONSISTENT, MORE_FAILURES, NEW_CASE_FAILURE,
                           NEW_TEST_REQUIRED, NO_IMPROVEMENT, OUTSIDE_WORKTREE, RED_UNPROVEN, REJECTION_CODES,
@@ -374,7 +375,8 @@ def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_comple
               "Todo caso completo na base precisa continuar completo.",
               "Nenhum caso sem falha na base pode passar a falhar, mesmo que outro se recupere.",
               "O recall essencial de cada caso precisa ser igual ou superior ao da base.",
-              "A precisão de cada caso precisa ser igual ou superior à da base."]
+              "A precisão de cada caso precisa ser igual ou superior à da base.",
+              "O recall das linhas relevantes de cada caso medido na base não pode diminuir."]
     if require_red_green:
         lines.append("RED/GREEN: crie um arquivo pytest em tests/. O teste precisa ser coletado e falhar "
                      "na base e passar no candidato com os mesmos casos e parâmetros.")
@@ -534,15 +536,21 @@ def _validate_candidate(diff: str, inventory, policy, target_paths) -> tuple[Val
 
 
 def _score_loss(base: CaseScores, candidate: CaseScores) -> str | None:
-    """Compare paired IDs before rounding. Recall takes priority regardless of row order."""
-    loss = None
-    for name, (recall, precision) in candidate.items():
-        old_recall, old_precision = base[name]
+    """Check every paired ID before choosing a reason independently of row order."""
+    losses = set()
+    for name, (recall, precision, relevant) in candidate.items():
+        old_recall, old_precision, old_relevant = base[name]
         if recall < old_recall:
-            return CASE_RECALL_LOST
+            losses.add(CASE_RECALL_LOST)
         if precision < old_precision:
-            loss = CASE_PRECISION_LOST
-    return loss
+            losses.add(CASE_PRECISION_LOST)
+        if old_relevant is not None:
+            if relevant is None:
+                raise InconsistentMetrics
+            if relevant < old_relevant:
+                losses.add(CASE_RELEVANT_RECALL_LOST)
+    priority = (CASE_RECALL_LOST, CASE_PRECISION_LOST, CASE_RELEVANT_RECALL_LOST)
+    return next((reason for reason in priority if reason in losses), None)
 
 
 def _candidate(ctx: _Context, diff: str, inventory, policy,
@@ -667,7 +675,7 @@ def _measure_base(ctx: _Context) -> tuple[_Context, dict, Metrics]:
 
 _REQUIRED_CHECKS = {"preservar_completos": True, "sem_novas_falhas": True, "preservar_precisao": True,
                     "preservar_recall_por_caso": True, "preservar_precisao_por_caso": True,
-                    "provar_novos_testes": True}
+                    "preservar_recall_relevante_por_caso": True, "provar_novos_testes": True}
 
 
 def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], Proposal] | LocalDiff, evaluate: Callable,

@@ -11,6 +11,7 @@ COMPLETE_CASE_LOST = "o candidato perdeu um caso que estava completo na base"
 NEW_CASE_FAILURE = "o candidato introduziu uma falha em um caso que não falhava na base"
 CASE_RECALL_LOST = "o candidato reduziu o recall essencial de um caso da base"
 CASE_PRECISION_LOST = "o candidato reduziu a precisão de um caso da base"
+CASE_RELEVANT_RECALL_LOST = "o candidato reduziu o recall das linhas relevantes de um caso da base"
 NEW_TEST_REQUIRED = "a prova RED/GREEN exige um arquivo de teste pytest novo em tests/"
 RED_UNPROVEN = "os testes novos não comprovaram uma falha na base (sem RED)"
 GREEN_UNPROVEN = "os testes novos não comprovaram sucesso no candidato (sem GREEN)"
@@ -33,6 +34,7 @@ REJECTION_CODES = {
     METRICS_INCONSISTENT: "inconsistent_metrics", OUTSIDE_WORKTREE: "outside_worktree",
     COMPLETE_CASE_LOST: "complete_case_lost", NEW_CASE_FAILURE: "new_case_failure",
     CASE_RECALL_LOST: "case_recall_lost", CASE_PRECISION_LOST: "case_precision_lost",
+    CASE_RELEVANT_RECALL_LOST: "case_relevant_recall_lost",
     REVIEW_REJECTED: "review_rejected", TIME_EXPIRED: "deadline",
     CASE_COUNT_CHANGED: "guard_rejected", MORE_FAILURES: "guard_rejected", FEWER_COMPLETE: "guard_rejected",
     LOWER_RECALL: "guard_rejected", LOWER_PRECISION: "guard_rejected", NO_IMPROVEMENT: "guard_rejected",

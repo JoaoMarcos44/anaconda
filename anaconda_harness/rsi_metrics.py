@@ -136,7 +136,7 @@ class Metrics:
 
 
 CaseOutcomes = dict[str | None, tuple[bool, bool]]
-CaseScores = dict[str | None, tuple[float, float]]
+CaseScores = dict[str | None, tuple[float, float, float | None]]
 
 
 def check_breakdown(data: dict) -> CaseOutcomes:
@@ -176,11 +176,11 @@ def check_breakdown(data: dict) -> CaseOutcomes:
 
 
 def case_scores(data: dict) -> CaseScores:
-    """Keep both unrounded scores by ID after validating the case breakdown."""
+    """Keep unrounded scores by ID. Legacy measurements may omit relevant-line recall."""
     scores = {}
     for case in data["casos"]:
         arm = case["bracos"][ARM]
-        scores[case.get("id")] = arm["recall_essenciais"], arm["precisao_relevantes"]
+        scores[case.get("id")] = arm["recall_essenciais"], arm["precisao_relevantes"], arm.get("recall_relevantes")
     return scores
 
 

@@ -339,9 +339,11 @@ def test_local_report_prioritizes_relevant_line_loss_over_an_earlier_gain(
         assert change["line"] == 2
         assert change["baseline"]["relevant_recall"] == 0.75
         assert change["candidate"]["relevant_recall"] == 0.5
+    elif language == "en":
+        assert "Relevant-line recall 75.00%" in out and "Relevant-line recall 50.00%" in out
     else:
-        label = "Relevant-line recall" if language == "en" else "Recall das linhas relevantes"
-        assert f"{label} 75.00%" in out and f"{label} 50.00%" in out
+        assert "Recall das linhas relevantes 75,00%" in out and "Recall das linhas relevantes 50,00%" in out
+        assert "Relevant-line recall" not in out
     records = json.dumps(journal(profile)) + json.dumps(ledger.patches(profile))
     assert '"relevant_recall"' not in records and '"case_details"' not in records
     for private in ("private-", "src/a.py", "src/b.py", "main.go"):

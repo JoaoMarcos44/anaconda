@@ -1536,6 +1536,7 @@
  "o candidato introduziu uma falha em um caso que não falhava na base": "a case that ran without errors in the baseline failed on the candidate",
  "o candidato reduziu o recall essencial de um caso da base": "the candidate reduced essential recall for a baseline case",
  "o candidato reduziu a precisão de um caso da base": "the candidate reduced precision for a baseline case",
+ "o candidato reduziu o recall das linhas relevantes de um caso da base": "the candidate reduced relevant-line recall for a baseline case",
  "o commit pedido não é o atual: as linhas e os números são da versão dele": "the commit you asked about is not the current one: the lines and numbers are from its version",
  "o commit é uma mesclagem, comparada com o primeiro pai dela": "the commit is a merge, compared with its first parent",
  "o disco está cheio": "the disk is full",

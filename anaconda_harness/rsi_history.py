@@ -215,6 +215,8 @@ class RunSummary:
                 self._summary["preserve_precision"] = True
             if data.get("preservar_precisao_por_caso") is True:
                 self._summary["preserve_case_precision"] = True
+            if data.get("preservar_recall_relevante_por_caso") is True:
+                self._summary["preserve_case_relevant_recall"] = True
             if data.get("provar_novos_testes") is True:
                 self._summary["prove_new_tests"] = True
             if data.get("exigir_red_green") is True:
