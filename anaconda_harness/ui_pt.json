@@ -1,4 +1,7 @@
 {
+ "Several options match. Use Tab or the arrow keys to choose one.": "Várias opções correspondem. Use Tab ou as setas para escolher uma.",
+ "Next match": "Próxima opção",
+ "Next": "Próxima",
  "Switch to Codex with /provider codex.": "Alterne para o Codex com /provedor codex.",
  "Use {} to choose a model and reasoning level, or {} to browse models.": "Use {0} para escolher o modelo e o nível de raciocínio, ou {1} para consultar os modelos.",
  "Full diff  /patches {}": "Diff completo  /patches {0}",

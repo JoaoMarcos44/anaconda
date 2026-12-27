@@ -1,6 +1,7 @@
 """A choice is local, cancellable and only changes settings on confirmation."""
 import threading
-from unittest.mock import Mock
+from contextlib import contextmanager
+from unittest.mock import Mock, patch
 
 import pytest
 from prompt_toolkit.completion import CompleteEvent
@@ -809,3 +810,241 @@ def test_level_shortcuts_work_in_the_prompt(session, catalog, keys, expected):
     session.execute(line)
     assert (session.picker.kind if session.picker else None) == ("effort-model" if expected else None)
     assert session.model == "gpt-small" and session.effort == "low" and session.chat.history
+
+
+def _prefix_regression_open(session, catalog, kind):
+    session.inline_choices = True
+    session.skill = "context-builder"
+    catalog.return_value["models"][1]["reasoning_efforts"] = [
+        "minimal", "medium", "high", "xhigh", "persistent",
+    ]
+    before = (session.model, session.effort, session.skill, tuple(session.chat.history))
+    for command in {
+        "model": ("/models",), "effort-model": ("/effort",),
+        "effort": ("/effort", "2"), "skill": ("/skill",),
+    }[kind]:
+        session.execute(command)
+    assert session.picker.kind == kind
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    return before
+
+
+@contextmanager
+def _prompt_timeout(source):
+    timeout = threading.Timer(4, lambda: source.send_text("\x03\x03"))
+    timeout.start()
+    try:
+        yield
+    finally:
+        timeout.cancel()
+        timeout.join()
+
+
+def _prefix_regression_read(session, prefix, action):
+    from prompt_toolkit.data_structures import Size
+
+    output = DummyOutput()
+    output.get_size = lambda: Size(rows=16, columns=40)
+    samples = []
+    with patch.object(console_ui.motion, "reduced_motion", return_value=True), create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=output)
+        ui._session.history.append_string("/help")
+        ui._session.app.ttimeoutlen = 0.05
+        stage = 0
+
+        def observe(app):
+            nonlocal stage
+            if app.is_done:
+                return
+            buffer = ui._session.default_buffer
+            view = "".join(text for _, text in ui._message())
+            toolbar = "".join(text for _, text in ui._toolbar())
+            if stage == 0 and buffer.text == prefix:
+                samples.append((buffer.text, buffer.complete_state is not None, view, toolbar))
+                stage = 1
+                if action == "render":
+                    app.exit(result="")
+                else:
+                    source.send_text({"tab": "\t", "up": "\x1b[A\r", "down": "\x1b[B\r", "enter": "\r"}[action])
+            elif stage == 1 and action == "tab" and (
+                buffer.complete_state is not None or buffer.text != prefix
+            ):
+                samples.append((buffer.text, buffer.complete_state is not None, view, toolbar))
+                stage = 2
+                app.exit(result="")
+
+        ui._session.app.after_render += observe
+        try:
+            with _prompt_timeout(source):
+                source.send_text(prefix)
+                line = ui.read("shop", ".", session.model, picker=session.picker, model_ids=session.model_ids,
+                               model_efforts=session.model_efforts, effort=session.effort, skill=session.skill)
+        finally:
+            ui._session.app.after_render -= observe
+    assert samples, "prefix was not rendered"
+    return line, samples
+
+
+@pytest.mark.parametrize("kind,prefix,description", [
+    ("model", "gpt-6.3", "128,000 tokens"),
+    ("effort-model", "gpt-6.3", "128,000 tokens"),
+    ("effort", "hig", "Trace a bug or plan a multi-file change."),
+    ("skill", "code-r", SKILL_HINTS["code-review"]),
+])
+def test_prefix_regression_unique_description_follows_the_match_at_40_by_16(session, catalog, kind, prefix, description):
+    before = _prefix_regression_open(session, catalog, kind)
+    line, samples = _prefix_regression_read(session, prefix, "render")
+    assert line == ""
+    view = samples[0][2]
+    assert all(theme.cells(row) <= 36 for row in view.splitlines())
+    assert description in " ".join(view.split())
+    session.execute(line)
+    assert session.picker is None and (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("kind,prefix", [
+    ("model", "gpt-6.3"), ("effort-model", "gpt-6.3"), ("effort", "hig"), ("skill", "code-r"),
+])
+@pytest.mark.parametrize("arrow", ["up", "down"])
+def test_prefix_regression_arrows_do_not_recall_command_history(session, catalog, kind, prefix, arrow):
+    before = _prefix_regression_open(session, catalog, kind)
+    line, _ = _prefix_regression_read(session, prefix, arrow)
+    assert line != "/help"
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("kind,prefix", [
+    ("model", "gpt-"), ("effort-model", "gpt-"), ("effort", "m"), ("skill", "re"),
+])
+def test_prefix_regression_ambiguous_tab_stays_in_the_picker(session, catalog, kind, prefix):
+    before = _prefix_regression_open(session, catalog, kind)
+    matches = [value for value in session.picker.values if value.casefold().startswith(prefix)]
+    assert len(matches) > 1
+    line, samples = _prefix_regression_read(session, prefix, "tab")
+    assert line == "" and len(samples) >= 2, "Tab did not update the visible picker"
+    _, completion_menu_open, view, toolbar = samples[-1]
+    assert not completion_menu_open, "Tab opened a second completion list"
+    assert all(key in toolbar for key in ("Tab", "Enter", "Esc"))
+    assert theme.cells(toolbar) <= 40
+    assert any(value in view for value in matches)
+    session.execute(line)
+    assert session.picker is None and (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.ask.assert_not_called()
+
+
+def test_prefix_regression_model_prefix_enter_never_reaches_chat(session, catalog):
+    before = _prefix_regression_open(session, catalog, "model")
+    line, _ = _prefix_regression_read(session, "gpt-6.3", "enter")
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    try:
+        session.execute(line)
+    except ValueError:
+        pass  # A partial ID may be rejected locally.
+    session.ask.assert_not_called()
+
+
+def test_prefix_regression_plain_text_can_leave_model_picker(session, catalog):
+    before = _prefix_regression_open(session, catalog, "model")
+    session.ask.side_effect = None
+    line, _ = _prefix_regression_read(session, "hello", "enter")
+    session.execute(line)
+    session.ask.assert_called_once_with("hello")
+    assert session.picker is None and (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+
+
+@pytest.mark.parametrize("kind,prefix,expected", [
+    ("skill", "CODE-R", "code-review"), ("model", "gpt-6.3", "gpt-6.3-astra"),
+    ("effort-model", "GPT-6.3", "gpt-6.3-astra"), ("effort", "hig", "high"),
+])
+def test_unique_picker_prefix_confirms_only_the_shown_choice(session, catalog, kind, prefix, expected):
+    _prefix_regression_open(session, catalog, kind)
+    session.execute(prefix)
+    if kind == "effort-model":
+        assert session.picker.kind == "effort" and session.picker.model == expected
+        assert session.model == "gpt-small" and session.chat.history
+    else:
+        assert session.picker is None
+        assert {"skill": session.skill, "model": session.model, "effort": session.effort}[kind] == expected
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("kind,prefix", [
+    ("model", "gpt-"), ("effort-model", "gpt-"), ("skill", "re"), ("effort", "m"),
+])
+def test_ambiguous_prefix_needs_a_choice_before_enter(session, catalog, kind, prefix):
+    before = _prefix_regression_open(session, catalog, kind)
+    with pytest.raises(ValueError, match="Tab"):
+        session.execute(prefix)
+    assert session.picker.kind == kind and not session.data_dir.exists()
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("kind,keys,expected", [
+    ("skill", "re\t\t", "regression-review"),
+    ("skill", "re\t\t\t", "responsible-disclosure"),
+    ("effort", "m\t\t", "medium"), ("effort-model", "2 m\t\t", "2 medium"),
+    ("model", "gpt-\t\t", "gpt-6.3-astra"),
+    ("model", "gpt-\x1b[Z", "gpt-6.3-astra"),
+    ("model", "gpt-\t\x1b[D\t", "gpt-small"),
+    ("skill", "re\t\x1b[Z", "responsible-disclosure"),
+    ("skill", "re\tc\t", "redirect-credentialsc"),
+])
+def test_tab_cycles_the_matching_picker_options_locally(session, catalog, kind, keys, expected):
+    before = _prefix_regression_open(session, catalog, kind)
+    with create_pipe_input() as source, _prompt_timeout(source):
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=DummyOutput())
+        source.send_text(keys + "\r")
+        line = ui.read("shop", ".", session.model, picker=session.picker, model_ids=session.model_ids,
+                       model_efforts=session.model_efforts)
+    assert line == expected
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("kind,prefix", [
+    ("skill", "re"), ("effort", "m"), ("model", "gpt"), ("effort-model", "gpt-"),
+])
+def test_picker_toolbar_offers_tab_instead_of_enter_for_ambiguous_text(session, catalog, kind, prefix):
+    from prompt_toolkit.data_structures import Size
+
+    _prefix_regression_open(session, catalog, kind)
+    output = DummyOutput()
+    output.get_size = lambda: Size(rows=16, columns=40)
+    with create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=output)
+        ui._picker = session.picker
+        ui._session.default_buffer.reset(Document(prefix, cursor_position=len(prefix)))
+        bar = "".join(text for _, text in ui._toolbar())
+    assert "Tab" in bar and "Esc" in bar and "Enter" not in bar
+    assert theme.cells(bar) <= 40
+
+
+@pytest.mark.parametrize("line", [
+    "gpt-6.3-astra is available?", "gpt- models support this?", "a short question",
+])
+def test_model_question_after_listing_stays_a_question(session, catalog, line):
+    catalog.return_value["models"][0]["id"] = "alpha"
+    session.ask.side_effect = None
+    session.execute("/models")
+    session.execute(line)
+    session.ask.assert_called_once_with(line)
+    assert session.picker is None and session.model == "gpt-small" and session.chat.history
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("skills code-r", ["code-review"]), ("skill code-r", ["code-review"]),
+    ("effort hig", ["high"]), ("effort 2 x", ["xhigh"]),
+    ("effort needed for this", []), ("skills needed for this", []), ("read this", []),
+])
+def test_bare_menu_completions_stay_narrow(session, catalog, line, expected):
+    session.execute("/models")
+    completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+    completer.model_ids = session.model_ids
+    completer.model_efforts = session.model_efforts
+    completer.current_model = "gpt-6.3-astra"
+    completer.load_paths = Mock(side_effect=AssertionError("unexpected path lookup"))
+    event = CompleteEvent(completion_requested=True)
+    assert [c.text for c in completer.get_completions(Document(line), event)] == expected
