@@ -14,7 +14,7 @@ from .commands import (ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS, SKILL_HINTS
                        portuguese_name, search_selector)
 from .display import safe_text as _safe
 from .engineering_context import is_test_path, valid_test_target
-from .i18n import CHOICES, language, tr
+from .i18n import CHOICES, language, tr, word
 from .languages import LANGUAGES, language_for
 from .model_ui import EFFORT_HINTS, model_by_number
 from .review import DEFAULT_MODELS, SKILLS
@@ -227,7 +227,7 @@ class _ConsoleCompleter(Completer):
                 delimiter = "'" if path.startswith('"') else '"'
             candidate = f"{delimiter}{path}{delimiter}{suffix}"
             yield Completion(candidate, start_position=-len(argument), display=_safe(candidate),
-                             display_meta=kind)
+                             display_meta=word(kind) if kind else "")
             if count == 100:
                 break
 

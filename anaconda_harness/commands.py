@@ -5,7 +5,7 @@ import unicodedata
 
 from . import lazy_re as re
 from ._syntax import module_refs
-from .i18n import language
+from .i18n import language, usage
 from .languages import language_for, starts_with_filter
 from .review import SKILLS
 
@@ -551,9 +551,10 @@ def unknown_command(name: str, *, legacy_help: bool = False) -> ValueError:
     matches = get_close_matches(name[:64], SUGGESTION_NAMES, n=1, cutoff=SUGGEST_CUTOFF)
     if not matches and not legacy_help:
         return ValueError("Unknown command. Use /help to see commands.")
-    if matches and matches[0] in ENGLISH_TOPICS:
-        return ValueError(f"Unknown command. Did you mean {matches[0]}? Use /help for examples.")
-    hint = f" Você quis dizer {matches[0]}?" if matches else ""
+    suggestion = usage(matches[0]) if matches else ""
+    if suggestion in ENGLISH_TOPICS:
+        return ValueError(f"Unknown command. Did you mean {suggestion}? Use /help for examples.")
+    hint = f" Você quis dizer {suggestion}?" if suggestion else ""
     return ValueError(f"Comando desconhecido.{hint} Digite /ajuda.")
 
 

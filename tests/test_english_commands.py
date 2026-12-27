@@ -3,7 +3,7 @@ import pytest
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 
-from anaconda_harness import cli, console_history, console_ui, terminal
+from anaconda_harness import cli, console_history, console_ui, i18n, terminal
 from anaconda_harness.commands import parse_command
 from anaconda_harness.conversation import Conversation, Prompt
 from anaconda_harness.experiment_data import fixture_repository
@@ -65,6 +65,41 @@ def test_completion_uses_the_language_of_the_alias_and_the_same_inventory():
         choices = completer.get_completions(Document(prefix), CompleteEvent(completion_requested=True))
         expected_choices = [expected, "tokens"] if prefix in {"/budget ", "/orcamento "} else [expected]
         assert [c.text for c in choices] == expected_choices
+
+
+@pytest.mark.parametrize("language, label", [("en", "folder"), ("pt", "pasta")])
+@pytest.mark.parametrize("command", ["/scope", "/escopo"])
+def test_completion_localizes_only_the_folder_label(language, label, command):
+    with i18n.using(language):
+        completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+        completer.paths = ("pasta/app.py",)
+        options = completer.get_completions(Document(command + " pa"), CompleteEvent(completion_requested=True))
+        assert [(item.text, item.display_meta_text) for item in options] == [
+            ("pasta", label), ("pasta/app.py", ""),
+        ]
+
+
+@pytest.mark.parametrize("typo, expected", [("implementr", "implement"), ("esforc", "effort"), ("lerr", "read")])
+def test_typo_matching_a_portuguese_alias_suggests_the_english_command(typo, expected, capsys):
+    with i18n.using("en"):
+        with pytest.raises(ValueError) as caught:
+            terminal.Session().execute("/" + typo)
+        assert f"Did you mean /{expected}?" in terminal._error_blocks(caught.value)[0].text
+        forms = ["/" + typo] if expected == "implement" else ["/" + typo, typo]
+        for word in forms:
+            assert cli.main([word]) != 0
+            assert f"Did you mean anaconda {expected}?" in capsys.readouterr().err
+
+
+def test_create_help_examples_follow_the_interface_even_for_an_alias(capsys):
+    with i18n.using("en"):
+        terminal.Session().execute("/ajuda criar")
+        help_text = capsys.readouterr().out
+        assert "/create --preview --new-file=adder/calc.py adder Add integers" in help_text
+        assert 'anaconda create --preview adder --new-file adder/calc.py "Add integers"' in help_text
+    with i18n.using("pt"):
+        terminal.Session().execute("/ajuda criar")
+        assert "Somar inteiros" in capsys.readouterr().out
 
 
 def test_rsi_cycle_alias_requires_the_same_explicit_authorization(tmp_path, capsys):
