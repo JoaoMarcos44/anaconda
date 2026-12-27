@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from itertools import islice
 
 from prompt_toolkit.completion import Completer, Completion
@@ -15,7 +15,7 @@ from .commands import (ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS, SKILL_HINTS
 from .display import safe_text as _safe
 from .engineering_context import is_test_path, valid_test_target
 from .i18n import CHOICES, language, tr, word
-from .languages import LANGUAGES, language_for
+from .languages import LANGUAGES, filter_argument, language_for, language_selection, split_completed_filters
 from .model_ui import EFFORT_HINTS, model_by_number
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -32,7 +32,8 @@ class _ConsoleCompleter(Completer):
     def __init__(self, commands: dict[str, str]):
         self.commands = {"/" + name.lstrip("/"): description
                          for name, description in commands.items()}
-        self.paths: tuple[str, ...] = ()
+        self._paths: tuple[str, ...] = ()
+        self._path_languages: frozenset[str] | None = None
         self.load_paths = None  # reads the committed paths when a Tab needs them
         self.menu: path_completion.Menu | None = None
         self._listed_state: path_completion.Listing | None = None
@@ -93,13 +94,18 @@ class _ConsoleCompleter(Completer):
         command = command_name(match.group(1))[1:]
         argument = match.group(2).lstrip()
         if command in {"analisar", "buscar", "indexar"}:
-            argument = re.sub(r"^(?:--(?:lote|batch|linguagem|language)(?:=| +)\S+ +)+", "", argument)
-            if named := re.fullmatch(r"--(?:linguagem|language)(?:=| +)([^ ]*)", argument):
-                prefix = named.group(1).rsplit(",", 1)[-1]
-                labels = LANGUAGES
-                if self.paths and command != "indexar":
-                    labels = {language_for(path) for path in self.known_paths()} - {None}
-                for label in sorted(labels):
+            filters, argument = split_completed_filters(argument)
+            if named := re.fullmatch(r"--(?:linguagem|language)(?:=|\s+)(\S*)", argument):
+                previous, comma, prefix = named.group(1).rpartition(",")
+                try:
+                    selected = set(filter_argument(filters)[0].get("languages", ()))
+                    if comma:
+                        selected.update(language_selection([previous]))
+                except ValueError:
+                    return
+                indexed = self.paths or (self.menu is not None and self.menu.listing is not None)
+                labels = self._indexed_languages() if command != "indexar" and indexed else LANGUAGES
+                for label in sorted(labels - selected):
                     value = label.replace(" ", "_")
                     if value.casefold().startswith(prefix.casefold()):
                         yield Completion(value, start_position=-len(prefix), display=label)
@@ -262,7 +268,8 @@ class _ConsoleCompleter(Completer):
             choices.append((action[0], tr(action[1])))
         for value, hint in choices:
             if value.casefold().startswith(text.casefold()):
-                yield Completion(value, start_position=-len(text), display=_safe(value), display_meta=_safe(hint))
+                yield Completion(picker.completion_text(value), start_position=-len(text),
+                                 display=_safe(value), display_meta=_safe(hint))
 
     def _development_completions(self, argument: str, *, english: bool, creating: bool) -> Iterator[Completion]:
         position = 0
@@ -357,6 +364,23 @@ class _ConsoleCompleter(Completer):
 
     def _path_candidates(self, command: str, prefix: str) -> Iterator[tuple[str, str]]:
         return path_completion.candidates(self.known_paths(), command, prefix, self.scope_root)
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        return self._paths
+
+    @paths.setter
+    def paths(self, paths: Iterable[str]) -> None:
+        if paths is not self._paths:
+            self._paths = tuple(paths)
+            self._path_languages = None
+
+    def _indexed_languages(self) -> frozenset[str]:
+        # Revalidate the menu on every Tab, but classify each immutable inventory only once.
+        paths = self.known_paths()
+        if self._path_languages is None:
+            self._path_languages = frozenset(label for path in paths if (label := language_for(path)))
+        return self._path_languages
 
     def known_paths(self) -> tuple[str, ...]:
         """The paths of the last index. The first Tab reads them when no index was made."""

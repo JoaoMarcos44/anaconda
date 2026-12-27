@@ -82,6 +82,9 @@ class ProtectedSession(PromptSession[str]):
         super().__init__(clipboard=DynamicClipboard(lambda: None if self.discard else clipboard),
                          is_password=Condition(lambda: self.masked), **options)
         self.default_buffer.on_text_changed += self._protect_input
+        # Ctrl+R/S searches command history, but prompt_toolkit also gives the
+        # search field an unbounded history of its own, even in confirmations.
+        self.search_buffer.history = DummyHistory()
         self.search_buffer.on_text_changed += self._protect_search
 
     def rejects(self, line: str) -> bool:

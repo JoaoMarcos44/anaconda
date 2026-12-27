@@ -727,7 +727,8 @@ class Session:
                 # A prefix cannot be replayed safely once the user has left this menu.
                 self.failed_line = {
                     "model": "/models", "effort-model": "/effort",
-                    "effort": f"/effort {self.picker.model}", "skill": "/skill",
+                    "effort": "/effort" if self.picker.model_number else f"/effort {self.picker.model}",
+                    "skill": "/skill",
                 }[self.picker.kind]
                 raise
         if choice:

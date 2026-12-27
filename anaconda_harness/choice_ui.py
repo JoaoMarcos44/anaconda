@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Literal
 
-from .commands import effort_model_ref, numbered_choice
+from .commands import COMMANDS, command_name, effort_model_ref, numbered_choice, parse_command
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,8 @@ class Picker:
     model_levels: tuple[tuple[str, ...], ...] = ()
     summaries: tuple[str, ...] = ()  # Short descriptions for a narrower list.
 
+    model_number: int | None = None  # Numeric model IDs would otherwise be read as row numbers.
+
     @property
     def action(self) -> tuple[str, str] | None:
         """An extra command offered by Tab, separate from numbered choices."""
@@ -38,6 +41,11 @@ class Picker:
             return self.model
         return None
 
+    @cached_property
+    def _indices(self) -> dict[str, int]:
+        """Index this immutable catalog once, preserving the displayed order for prefixes."""
+        return {value.casefold(): index for index, value in enumerate(self.values)}
+
     def matches(self, text: str) -> tuple[str, ...]:
         """Resolve a visible number or exact name before matching a typed prefix."""
         if not text:
@@ -46,20 +54,37 @@ class Picker:
             choice = numbered_choice(self.values, text)
             return (choice,) if choice else ()
         prefix = text.casefold()
-        matches = tuple(value for value in self.values if value.casefold().startswith(prefix))
-        for value in matches:
-            if value.casefold() == prefix:
-                return (value,)
-        return matches
+        if prefix in self._indices:
+            return (self.values[self._indices[prefix]],)
+        return tuple(self.values[i] for name, i in self._indices.items() if name.startswith(prefix))
 
     def paired_levels(self, model: str, prefix: str = "") -> tuple[str, ...]:
         """Use the same model and level matches for navigation, preview and confirmation."""
-        names = self.matches(model)
+        return self._levels_for(self.matches(model), prefix)
+
+    def _levels_for(self, names: tuple[str, ...], prefix: str) -> tuple[str, ...]:
         if not self.model_levels or len(names) != 1:
             return ()
-        levels = self.model_levels[self.values.index(names[0])]
+        levels = self.model_levels[self._indices[names[0].casefold()]]
+        if prefix.isdecimal():
+            # Use the numbering of the second step, including auto at position one.
+            level = numbered_choice(levels, prefix)
+            return (level,) if level else ()
         prefix = prefix.casefold()
         return tuple(level for level in levels if level.startswith(prefix))
+
+    def _level_shortcut(self, text: str) -> bool:
+        if self.kind != "effort-model":
+            return False
+        from .codex_models import EFFORTS
+
+        return text.casefold() in ("auto", *EFFORTS)
+
+    def completion_text(self, value: str) -> str:
+        """Insert an unambiguous row number for IDs that double as local commands or levels."""
+        if self.model_levels and (value.isdecimal() or self._level_shortcut(value) or command_name(value) in COMMANDS):
+            return str(self._indices[value.casefold()] + 1)
+        return value
 
     def preview(self, text: str) -> tuple[tuple[str, ...], tuple[str, ...] | None]:
         """Return matching rows and, when a level was typed, its matching choices."""
@@ -67,22 +92,25 @@ class Picker:
         if not self.model_levels or not text:
             return self.matches(text), None
         first, *rest = text.split(maxsplit=1)
+        # /effort LEVEL always applies to the active model, even if a model has the same name.
+        if not rest and self._level_shortcut(first):
+            names = (self.current,) if self.current in self.values else ()
+            return names, self._levels_for(names, first)
         names = self.matches(first)
-        if rest:
-            return names, self.paired_levels(first, rest[0])
-        if self.kind == "effort-model" and not names and self.current in self.values:
-            from .codex_models import EFFORTS
-
-            # A bare /effort level applies to the current model, even after going back.
-            if first.casefold() in ("auto", *EFFORTS):
-                return (self.current,), self.paired_levels(self.current, first)
-        return names, None
+        return names, self._levels_for(names, rest[0]) if rest else None
 
     def accepts(self, text: str) -> bool:
         """A question can follow /models, even if its opening word matches a model."""
         text = text.strip()
         if text.startswith(("/", "-")):
             return False
+        if self.model_levels and text and command_name(text.split(maxsplit=1)[0]) in COMMANDS:
+            # The session dispatches bare commands before consulting the picker.
+            try:
+                if parse_command(text) is not None:
+                    return False
+            except ValueError:
+                return False
         if self.kind != "model" or not text:
             return True
         first, *rest = text.split(maxsplit=1)
@@ -94,15 +122,21 @@ class Picker:
 
     def command(self, line: str) -> str | None:
         """Make a menu answer a repeatable local command, even on a failed selection."""
+        line = line.strip()
         if not line or not self.accepts(line):
             return None
         first, *rest = line.split(maxsplit=1)
+        if not rest and self._level_shortcut(first):
+            return f"/effort {first}"
         matches = self.matches(first)
-        levels = self.paired_levels(first, rest[0]) if rest and self.model_levels else ()
+        levels = self._levels_for(matches, rest[0]) if rest else ()
         if len(matches) > 1 or len(levels) > 1:
             raise ValueError("Several options match. Use Tab or the arrow keys to choose one.")
         if matches:
             name = first if first.isdecimal() else matches[0]
+            if not rest and self._level_shortcut(name):
+                # A prefix resolved to a model named like a level. Keep it a model selection.
+                name = str(self._indices[name.casefold()] + 1)
             line = " ".join((name, *(levels or rest)))
         if self.kind == "model":
             if matches or first.isdecimal():
@@ -115,4 +149,4 @@ class Picker:
         if line.casefold() == "back":
             return "/effort"
         level = numbered_choice(self.values, line) if line.isdecimal() else line
-        return f"/effort {self.model} {level or line}"
+        return f"/effort {self.model_number or self.model} {level or line}"

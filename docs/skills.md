@@ -88,6 +88,8 @@ Use **`/effort`** to choose both settings. Effort controls how much reasoning th
 
 To jump to the levels for one model, type **`/effort gpt-6.3-astra`** or **`/effort 2`**. To choose both at once, type **`/effort 2 high`** or **`2 high`** at the model step. The console loads the catalog if needed and checks the combination before saving. Numbers refer to the order in the current catalog. Use the ID if you want a specific model across sessions.
 
+At the model step of **`/effort`** or **`/models`**, you can also enter both numbers together. For example, **`2 3`** chooses the second model and the third option in its level list. The list starts with **`1`** for **`auto`**, and the remaining options depend on the model. Check the preview before pressing **Enter**. Outside the menu, use the level name as in **`/effort 2 high`**.
+
 In the model menu, type a number and a space to browse just that model’s levels with **↑** and **↓**. Type **`2 hig`** to preview **`high`** when available. **Enter** confirms a unique match. If several levels match, **Tab** cycles through them. **Esc** leaves both settings unchanged.
 
 Changing the model starts a new chat after confirmation. **`/effort high`** changes only the level and keeps the chat. This shortcut uses the current list if available. Otherwise, Codex checks support before sending the next request. **`/effort auto`** lets Codex use its own settings. The menu shows the catalog default for reference.
