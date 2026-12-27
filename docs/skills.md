@@ -199,4 +199,6 @@ Run `anaconda rsi baseline --repo . --dev-set ../dev --check-cases --deadline 30
 
 Add `--format json` to the preview to inspect how many cycles fit the estimated token and cost budget. Use `anaconda rsi status --runs` to find a run or `anaconda rsi status --run latest` to see the latest recorded decisions and usage. Use `anaconda rsi status --compare FROM TO` with two run or cycle entry numbers to measure changes on the same evaluation set. Use the same `--ledger-dir` throughout. See the [RSI operator guide](auto-rsi.md) for historical runs and journal checkpoints.
 
+Add `--preserve-complete` to both the preview and the cycle to reject a proposal that loses any previously complete case. In `rsi status --run latest --format json`, `case_changes` shows how many cases became complete, lost coverage, started failing or recovered. These counts compare each measured candidate with its own baseline and keep individual case IDs private.
+
 Use **`anaconda rsi cycle --help`** to see the options. For session commands, **`anaconda search --help`** displays the same explanation as **`/help search`**.

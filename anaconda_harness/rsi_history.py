@@ -80,6 +80,20 @@ def metric_delta(baseline, candidate) -> dict | None:
     }
 
 
+def _case_changes(values, base, delta):
+    """Expose counts only when both transitions reconcile with the recorded totals."""
+    keys = {"completed", "lost", "new_failures", "recovered"}
+    if not delta or not isinstance(values, dict) or values.keys() != keys:
+        return None
+    if any(_number(v, integer=True) is None for v in values.values()):
+        return None
+    for metric, added, removed in (("completos", "completed", "lost"), ("falhas", "new_failures", "recovered")):
+        if (values[added] - values[removed] != delta[metric] or values[removed] > base[metric]
+                or values[added] > base["casos"] - base[metric]):
+            return None
+    return dict(values)
+
+
 def _hex(value, sizes):
     if (type(value) is str and len(value) in sizes
             and all(char in "0123456789abcdef" for char in value)):
@@ -147,6 +161,8 @@ class RunSummary:
                 "stop": None, "error": None,
             }
             self._active = True
+            if data.get("preservar_completos") is True:
+                self._summary["preserve_complete"] = True
         elif not self._active:
             return
         elif kind == "base":
@@ -168,11 +184,13 @@ class RunSummary:
             base = _fields(data.get("metricas_base"), _METRIC_FIELDS)
             candidate = _fields(data.get("metricas_candidato"), _METRIC_FIELDS)
             delta = metric_delta(base, candidate) if base is not None and base == self._summary["baseline"] else None
+            changes = _case_changes(data.get("mudancas_casos"), base, delta)
             self._recent.append({
                 "seq": seq, "patch_id": _patch_id(data.get("patch_id")), "state": state,
                 "tokens": _number(data.get("tokens"), integer=True),
                 "cost_usd": _number(data.get("custo_usd")),
                 "candidate": candidate, "delta": delta,
+                **({"case_changes": changes} if changes else {}),
             })
         elif kind in ("fim", "abortado"):
             self._active = False

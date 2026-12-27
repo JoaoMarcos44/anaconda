@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from fractions import Fraction
 from functools import partial
@@ -37,7 +37,7 @@ from .review import ProviderError, validate_settings
 from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_estimates, validate_spending
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .rsi_history import RunIndex, RunSummary
-from .rsi_metrics import ARM, InconsistentMetrics, Metrics, check_breakdown
+from .rsi_metrics import ARM, CaseOutcomes, InconsistentMetrics, Metrics, case_transitions, check_breakdown
 from .sandbox_git import SandboxError, _git, apply_patch, execute_reviewed as execute, with_worktree
 from .snapshot import repository_root, tree_paths
 
@@ -74,6 +74,7 @@ EVALUATOR_FAILED = "avaliador falhou no candidato"
 METRICS_INCONSISTENT = "métricas do candidato incoerentes com os casos (agregados ou faixas)"
 OUTSIDE_WORKTREE = "avaliador recusou o candidato: anaconda_harness fora do worktree ou código reservado"
 SUITE_FAILED = "suíte reprovada no worktree descartável"
+COMPLETE_CASE_LOST = "o candidato perdeu um caso que estava completo na base"
 REVIEW_REJECTED = "execução do patch recusada na revisão humana do diff"
 TIME_EXPIRED = "prazo do RSI esgotado antes de concluir a validação"
 # -P excludes the working directory from sys.path[0]. Insert it between the standard library
@@ -125,6 +126,7 @@ class CycleResult:
     state: str
     reasons: tuple[str, ...]
     candidate: Metrics | None
+    case_changes: dict[str, int] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -353,13 +355,15 @@ def _aggregate_line(label: str, a: dict) -> str:
             f"bytes {a.get('bytes_total')}, falhas {a.get('falhas', 0)}")
 
 
-def metrics_request(data: dict, previous: Sequence[str] = ()) -> str:
+def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_complete: bool = False) -> str:
     """Build a request using only overall and per-language aggregates."""
     aggregates = data["agregados"]
     lines = ["Melhore a seleção de contexto do ANACONDA (braço anaconda do medidor A/B).",
               "Critério de aceite, nesta ordem: mais casos completos, maior recall essencial, maior precisão, "
-              "menos bytes; qualquer piora em completos ou recall essencial é rejeitada.",
-              "Inclua um teste novo em tests/ que falhe sem a mudança.", "", "Métricas agregadas atuais:",
+              "menos bytes; qualquer piora em completos ou recall essencial é rejeitada."]
+    if preserve_complete:
+        lines.append("Todo caso completo na base precisa continuar completo.")
+    lines += ["Inclua um teste novo em tests/ que falhe sem a mudança.", "", "Métricas agregadas atuais:",
               _aggregate_line("geral", aggregates["geral"][ARM])]
     lines += [_aggregate_line(f"linguagem {lang}", arms[ARM])
                for lang, arms in sorted(aggregates.get("por_linguagem", {}).items()) if ARM in arms]
@@ -403,6 +407,8 @@ class _Context:
     command_suite: tuple[str, ...]
     manifest_sha: str
     reference_sha: str = ""
+    base_cases: CaseOutcomes = field(default_factory=dict, repr=False)
+    preserve_complete: bool = False
 
 
 def _check_manifest(ctx: _Context) -> None:
@@ -444,7 +450,7 @@ def _apply_checked(worktree: Path, diff: str) -> list[str]:
 
 def _candidate(ctx: _Context, diff: str, inventory, policy,
                approve_patch: Callable[[str, str], bool], *,
-               target_paths: Sequence[str] = ()) -> tuple[list[str], Metrics | None]:
+               target_paths: Sequence[str] = ()) -> tuple[list[str], tuple[Metrics, dict[str, int]] | None]:
     validation = validate_patch(diff, inventory, policy)
     if not validation.accepted:
         return list(validation.reasons), None
@@ -481,8 +487,8 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             data, metrics = _measure(ctx, worktree)
             if _reference_digest(data) != ctx.reference_sha:
                 return [SCALE_CHANGED], None
-            check_breakdown(data)
-            return [], metrics
+            changes = case_transitions(ctx.base_cases, check_breakdown(data))
+            return [], (metrics, changes)
         except OutsideWorktree:  # A candidate may exit with 97. Reject only that candidate.
             return [OUTSIDE_WORKTREE], None
         except (IntegrityViolation, SandboxError, _DeadlineReached):
@@ -498,28 +504,34 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
     try:
         _remaining()
         if proposal.withheld:
-            reasons, candidate = [SensitivePatch.reason], None
+            reasons, measured = [SensitivePatch.reason], None
         else:
-            reasons, candidate = _candidate(ctx, proposal.diff, inventory, policy, approve_patch, target_paths=target_paths)
-        if candidate is None:  # Early rejection can bypass the evaluator's final check.
+            reasons, measured = _candidate(ctx, proposal.diff, inventory, policy, approve_patch, target_paths=target_paths)
+        if measured is None:  # Early rejection can bypass the evaluator's final check.
             _check_manifest(ctx)
         _remaining()
     except _DeadlineReached:
-        reasons, candidate = [TIME_EXPIRED], None
-    if candidate is not None:
+        reasons, measured = [TIME_EXPIRED], None
+    candidate = changes = None
+    if measured is not None:
+        candidate, changes = measured
         accepted, reason = Guard().decide(base, candidate)
+        if accepted and ctx.preserve_complete and changes["lost"]:
+            accepted, reason = False, COMPLETE_CASE_LOST
         reasons = [] if accepted else [reason]
     state = "REJEITADO" if reasons else "VALIDADO"
     outcomes = {"diff": proposal.diff, "motivos": reasons, "metricas_base": base.to_record(),
                 "metricas_candidato": candidate.to_record() if candidate else None,
                 "tokens": proposal.tokens, "custo_usd": proposal.cost_usd, "fonte": proposal.source,
                 "origem": "rsi", "diario_anterior": journal_hash}
+    if changes is not None:
+        outcomes["mudancas_casos"] = changes
     fields = {"diff_sha256": _sha(proposal.diff)} if proposal.diff else {}
     if state == "VALIDADO":
         fields["files"] = implementation._diff_files(proposal.diff)
     transition_patch(data_dir, patch_id, state, outcomes=outcomes,
                      reason="; ".join(reasons)[:2000] or None, **fields)
-    return CycleResult(patch_id, state, tuple(reasons), candidate)
+    return CycleResult(patch_id, state, tuple(reasons), candidate, changes)
 
 
 def _check_separation(root: Path, dev_set: Path) -> None:
@@ -555,8 +567,8 @@ def _measure_base(ctx: _Context) -> tuple[_Context, dict, Metrics]:
     _remaining()
     with with_worktree(ctx.root, ctx.commit) as worktree:
         data, metrics = _measure(ctx, worktree)
-    check_breakdown(data)
-    return replace(ctx, reference_sha=_reference_digest(data)), data, metrics
+    cases = check_breakdown(data)
+    return replace(ctx, reference_sha=_reference_digest(data), base_cases=cases), data, metrics
 
 
 def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], Proposal], evaluate: Callable,
@@ -565,9 +577,11 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                    clock: Callable[[], float] = time.monotonic, reserve_tokens: int = 0,
                    reserve_cost: float = 0.0, target_paths: Sequence[str] = (),
                    expected_commit: str | None = None, expected_manifest: str | None = None,
-                   deadline: float | None = None) -> Report:
+                   deadline: float | None = None, preserve_complete: bool = False) -> Report:
     """Run budgeted cycles from HEAD and leave approved patches pending human application."""
     validate_spending(reserve_tokens, reserve_cost)
+    if type(preserve_complete) is not bool:
+        raise ValueError("preserve_complete deve ser True ou False.")
     data_dir = Path(data_dir)
     with _cycle_time(budget.timeout_s, clock, deadline), ExitStack() as stack:
         # Freeze and inspect the actual arguments, including a value separated from its option.
@@ -580,7 +594,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         except _DeadlineReached:
             # Another console still owns the journal. Leave it untouched.
             return Report(None, (), "prazo", 0, 0.0, reserve_tokens, reserve_cost)
-        journal_hash = record(data_dir, "inicio", {"orcamento": budget.to_record(), "limitacoes": list(LIMITATIONS)})
+        journal_hash = record(data_dir, "inicio", {"orcamento": budget.to_record(), "limitacoes": list(LIMITATIONS),
+                                                   "preservar_completos": preserve_complete})
         cycles, tokens, cost, previous = [], 0, Fraction(0), []
 
         def charge(used, price):
@@ -595,6 +610,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             _remaining()
             ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite, expected_manifest, expected_commit)
             ctx, data_base, base = _measure_base(ctx)
+            ctx = replace(ctx, preserve_complete=preserve_complete)
             journal_hash = record(data_dir, "base", {
                 "commit": ctx.commit, "avaliador_sha256": ctx.evaluator_sha, "manifesto_sha256": ctx.manifest_sha,
                 "referencias_sha256": ctx.reference_sha,
@@ -602,7 +618,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             _remaining()
             inventory, policy = _inventory(ctx.root, ctx.commit), policy_for(data_dir, ctx.root)
             while (stop := _stop(budget, len(cycles), tokens, cost, reserve, reserve_cost)) is None:
-                request = metrics_request(data_base, previous)
+                request = metrics_request(data_base, previous, preserve_complete=preserve_complete)
                 if isinstance(generate_patch, _ImplementationGenerator):
                     # Metrics and previous rejections were absent from the preview.
                     # Reserve the prompt we will send before opening a patch attempt.
@@ -642,6 +658,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     "patch_id": result.patch_id, "estado": result.state, "motivos": list(result.reasons),
                     "diff_sha256": _sha(proposal.diff), "metricas_base": base.to_record(),
                     "metricas_candidato": result.candidate.to_record() if result.candidate else None,
+                    **({"mudancas_casos": result.case_changes} if result.case_changes is not None else {}),
                     "tokens": proposal.tokens, "custo_usd": proposal.cost_usd, "fonte": proposal.source,
                     "reserva_tokens": reserve, "reserva_custo_usd": reserve_cost})
                 if result.reasons == (TIME_EXPIRED,):
@@ -1049,7 +1066,8 @@ def _run_cycle(args) -> int:
                                approve_patch=_approve_patch_cli, budget=budget,
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
                                target_paths=preparation.targets if target_paths else (),
-                               expected_commit=preparation.commit, expected_manifest=manifest, deadline=deadline)
+                               expected_commit=preparation.commit, expected_manifest=manifest, deadline=deadline,
+                               preserve_complete=args.preserve_complete)
     rsi_cli.show_report(report)
     return 0
 

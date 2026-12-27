@@ -104,6 +104,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
     cycle.add_argument("--check-cases", "--validar-casos", action="store_true",
                        help=tr("validate A/B cases before opening the profile"))
     cycle.add_argument("--scope")
+    cycle.add_argument("--preserve-complete", "--preservar-completos", action="store_true",
+                       help=tr("reject any candidate that loses a previously complete case"))
     cycle.add_argument("--preview", "--previa", dest="preview", action="store_true",
                        help=tr("preview locally without submitting requests or running the project"))
     cycle.add_argument("--format", choices=("text", "json"), default="text", help=tr("JSON is available with --preview only"))
@@ -193,6 +195,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
         if args.format == "json":
             print(json.dumps({
                 "status": "preview", "commit": preparation.commit, "manifest_sha256": manifest,
+                **({"preserve_complete": True} if args.preserve_complete else {}),
                 "provider": args.provider, "model": model, "effort": args.effort,
                 "targets": targets, "tests": tests, "neighbors": neighbors,
                 "allow_send": preparation.policy.allow_send, "budget": budget.to_record(),
@@ -215,6 +218,8 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
                     print(f"  - {safe_text(path)}")
         say("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
     _show_budget(budget.max_cycles, budget.max_tokens, budget.max_cost_usd, budget.timeout_s)
+    if args.preserve_complete:
+        say("Every case complete in the baseline must stay complete.")
     if args.effort is not None:
         say(f"Requested effort: {safe_text(args.effort)}.")
         if args.effort == "persistent":
@@ -297,6 +302,12 @@ def _change(delta: dict | None, *, comparison: bool = False) -> None:
     heading = "Change between measurements" if comparison else "Change from baseline"
     say(f"    {heading} · complete cases {complete} · essential recall {recall} "
         f"· precision {precision} · {size} bytes · failures {failed}")
+
+
+def _paired_counts(changes: dict | None) -> None:
+    if changes:
+        say(f"    Newly complete {changes['completed']} · Lost {changes['lost']} · "
+            f"New failures {changes['new_failures']} · Recovered {changes['recovered']}")
 
 
 def _inspect(patch_id: str) -> None:
@@ -389,6 +400,8 @@ def show_run(run: dict) -> None:
     if run["baseline"]:
         say("Baseline metrics")
         _metrics(run["baseline"])
+    if run.get("preserve_complete"):
+        say("Every case complete in the baseline must stay complete.")
     say(f"Cycles {run['cycles']} · validated {run['validated']} · rejected {run['rejected']}")
     _usage(run["tokens"], run["cost_usd"])
     if run["cycles"] != run["recorded_cycles"]:
@@ -402,6 +415,7 @@ def show_run(run: dict) -> None:
         _usage(row["tokens"], row["cost_usd"], indent="    ")
         _metrics(row["candidate"])
         _change(row["delta"])
+        _paired_counts(row.get("case_changes"))
         if row["patch_id"] and row["state"] == "VALIDADO":
             _inspect(row["patch_id"])
 
@@ -426,6 +440,7 @@ def show_report(report) -> None:
             candidate = cycle.candidate.to_record()
             _metrics(candidate)
             _change(metric_delta(baseline, candidate))
+            _paired_counts(cycle.case_changes)
         if cycle.state == "VALIDADO":
             _inspect(cycle.patch_id)
     if any(c.state == "VALIDADO" for c in report.cycles):

@@ -81,29 +81,33 @@ class Metrics:
         return self.complete, _score(self.essential_recall), _score(self.precision), -self.bytes
 
 
-def check_breakdown(data: dict) -> None:
-    """Keep a reduced, single-case evaluator usable. Validate all supplied identities and language groups."""
+CaseOutcomes = dict[str | None, tuple[bool, bool]]
+
+
+def check_breakdown(data: dict) -> CaseOutcomes:
+    """Validate identities and groups, retaining case outcomes only for an in-memory comparison."""
     cases = data["casos"]
     groups = data["agregados"].get("por_linguagem")
     error = "JSON do avaliador incoerente: agregados não batem com os casos."
     if not isinstance(cases, list) or "por_linguagem" in data["agregados"] and not isinstance(groups, dict):
         raise InconsistentMetrics(error)
-    seen = set()
+    outcomes = {}
     measured = {}
     for case in cases:
+        name = case.get("id")
         if len(cases) > 1 or "id" in case:
-            name = case.get("id")
-            if not isinstance(name, str) or not name.strip() or name in seen:
+            if not isinstance(name, str) or not name.strip() or name in outcomes:
                 raise InconsistentMetrics(error)
-            seen.add(name)
+        line = case["bracos"][ARM]
+        outcomes[name] = (line["completo"], "erro" in line)
         if groups is not None:
             language = case.get("linguagem")
             if not isinstance(language, str):
                 raise InconsistentMetrics(error)
-            measured.setdefault(language, []).append(case["bracos"][ARM])
+            measured.setdefault(language, []).append(line)
 
     if groups is None:
-        return
+        return outcomes
     if measured.keys() != groups.keys():
         raise InconsistentMetrics(error)
     for language, lines in measured.items():
@@ -113,3 +117,18 @@ def check_breakdown(data: dict) -> None:
         if (not language.strip() or not language.isprintable() or prompt_privacy.sensitive(language)
                 or not isinstance(aggregate, dict) or not _consistent(aggregate, lines)):
             raise InconsistentMetrics(error)
+    return outcomes
+
+
+def case_transitions(base: CaseOutcomes, candidate: CaseOutcomes) -> dict[str, int]:
+    """Count paired changes without serializing identifiers or individual scores."""
+    if base.keys() != candidate.keys():
+        raise InconsistentMetrics("As medições não cobrem os mesmos casos.")
+    changes = {"completed": 0, "lost": 0, "new_failures": 0, "recovered": 0}
+    for name, (complete, failed) in base.items():
+        now_complete, now_failed = candidate[name]
+        if complete != now_complete:
+            changes["completed" if now_complete else "lost"] += 1
+        if failed != now_failed:
+            changes["new_failures" if now_failed else "recovered"] += 1
+    return changes

@@ -121,6 +121,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--format text` ou `--format json` | `text` | Gerar texto ou JSON. JSON só está disponível na prévia do ciclo. |
 | `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
 | `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
+| `--preserve-complete` ou `--preservar-completos` | desligada | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |
 | `--alvo CAMINHO` ou `--target CAMINHO` | seleção do escopo | Restringir a edição a um arquivo de produção existente. Repita para selecionar outros arquivos. |
 | `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
 | `--max-tokens N` | `200000` | Teto de tokens somados de todos os ciclos. |
@@ -161,6 +162,19 @@ Use `--run latest` ou `--execucao ultima` para consultar a execução mais recen
 O objeto `run` reúne a base, o orçamento, as métricas dos candidatos, os IDs dos patches, as contagens e o consumo. O estado é `finished`, `aborted` ou `incomplete`. Os totais vêm do registro final, inclusive após uma interrupção. Sem encerramento, o consumo final fica nulo. Esse estado também pode indicar uma execução ainda em andamento. Uma nova chamada a `rsi ciclo` mede a base de novo.
 
 O campo `recorded_cycles` conta as entradas de ciclo disponíveis no diário. Se uma gravação falhar, o registro de encerramento pode informar mais ciclos em `cycles` do que o diário conseguiu armazenar. As contagens de validações e rejeições consideram apenas os registros disponíveis. O consumo por ciclo aparece quando foi registrado, mesmo se o total final for desconhecido.
+
+Em `status --run latest --format json`, cada candidato medido pode trazer `case_changes`. O RSI associa os resultados pelo ID do caso, mesmo quando a ordem muda. O diário guarda somente as quatro contagens em `mudancas_casos`. A consulta omite o bloco quando faltam dados ou quando as contagens divergem das métricas, inclusive em registros antigos.
+
+| Campo | Mudança da base para o candidato |
+| --- | --- |
+| `completed` | O caso passou a incluir todas as linhas essenciais. |
+| `lost` | Faltou pelo menos uma linha essencial em um caso antes completo. |
+| `new_failures` | A seleção passou a registrar erro no caso. |
+| `recovered` | A seleção voltou a terminar sem erro no caso. |
+
+Por exemplo, um ganho líquido de um caso completo pode corresponder a dois ganhos e uma perda. A opção `--preservar-completos` bloqueia esse candidato mesmo quando a pontuação geral melhora. Use a opção tanto na prévia quanto no ciclo. O JSON inclui `preserve_complete` com valor `true` quando a regra está ativa. Na API Python, passe `preserve_complete=True` a `execute_cycle`.
+
+Cada contagem compara o candidato à base da própria execução. A consulta `status --compare` entre duas medições continua mostrando diferenças agregadas. Sem os IDs individuais no diário, não é possível reconstruir as trocas de casos entre dois candidatos.
 
 Use `--limit N` ou `--limite N` para exibir de 1 a 100 registros recentes. Com `--run`, o limite vale para os ciclos listados. Com `--runs`, vale para as execuções na página. O padrão é 10 e os totais consideram a execução inteira. Os estados são os da avaliação original. Use `/patches ID` no mesmo perfil para conferir o estado atual antes de revisar a proposta.
 

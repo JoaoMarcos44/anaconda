@@ -203,3 +203,35 @@ def test_run_index_and_measurement_comparison_survive_profile_conversion(profile
     before = storage.read_bytes()
     assert inspect() == expected and prompt.call_count == 3
     assert storage.read_bytes() == before and not rsi.journal_path(profile).exists()
+
+
+def test_paired_counts_and_guard_survive_profile_conversion(profile, password, capsys, monkeypatch):
+    from tests.test_rsi_pairing import BASE, CANDIDATE, CHANGES
+
+    rsi.record(profile, "inicio", {"preservar_completos": True})
+    rsi.record(profile, "base", {"metricas": BASE})
+    rsi.record(profile, "ciclo", {
+        "estado": "REJEITADO", "metricas_base": BASE, "metricas_candidato": CANDIDATE,
+        "mudancas_casos": CHANGES, "motivos": ["private reason"],
+    })
+    rsi.record(profile, "fim", {"ciclos": 1, "parada": "max_ciclos"})
+    args = ["rsi", "status", "--ledger-dir", str(profile), "--format", "json", "--run", "latest"]
+    prompt = Mock(return_value=password)
+    monkeypatch.setattr(profile_cli, "_password", prompt)
+
+    def inspect():
+        assert cli.main(args) == 0
+        out, err = capsys.readouterr()
+        assert not err and "private reason" not in out
+        return json.loads(out)
+
+    expected = inspect()
+    assert expected["run"]["preserve_complete"] is True
+    assert expected["run"]["recent"][0]["case_changes"] == CHANGES
+    prompt.assert_not_called()
+    encrypted_profile.protect(profile, password)
+    storage = profile / "review-ledger.sqlite3"
+    before = storage.read_bytes()
+    assert inspect() == expected
+    prompt.assert_called_once()
+    assert storage.read_bytes() == before and not rsi.journal_path(profile).exists()
