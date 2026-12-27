@@ -21,7 +21,7 @@ from .context_callers import (
 )
 from .engineering_context import is_test_path
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, language_for
-from .slicing import physical_lines
+from .slicing import compared_function_rows, physical_lines
 from .source_layout import _masked
 
 _MAX_SITES = 100  # places counted
@@ -185,12 +185,13 @@ def _module_members(found, name, path, scope):
     return matches
 
 
-def select(index, revision, budget, name, path=None, *, declared=False, tests=False):
+def select(index, revision, budget, name, path=None, *, declared=False, tests=False, explain=None):
     """(context, note) with the definition and the places that use the name, or None to keep the usual selection.
 
     `path` is a file the question cites: the one that defines the name or, otherwise, the only one to look into.
     `declared`: the name is a plain word, so it only counts when the scope declares it.
     `tests`: the question asks which tests cover the name, so only the uses in tests go.
+    `explain`: a separate request about the cited "file" or "function" in addition to the uses.
     """
     deadline = time.monotonic() + chat_context._INFERENCE_SECONDS
     # A module rarely spells its own name, even when its callers do.
@@ -247,6 +248,16 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     if indirect := [site for site in indirect if site.definition.path in files][:_MAX_SENT]:
         context = _with_companions(context, [(site.definition, site.rows, site.source) for site in indirect], budget,
                                    f"caminho até os testes de {name}")
+    # Spend only the remaining space on a simultaneous request about the cited file or calculation.
+    if explain and not tests and len(here) == 1 and targets == here and time.monotonic() < deadline:
+        source = files[path]
+        rows = {}
+        if explain == "file" and len(source) <= budget:
+            rows = dict(enumerate(physical_lines(source), 1))
+        elif explain == "function" and path.casefold().endswith(".py") and name.isidentifier() and not here[0].owner:
+            rows = compared_function_rows(source, (name,))
+        if rows:
+            context = _with_companions(context, [(here[0], rows, source)], budget)
     absent = ""
     if not defined:
         with suppress(ValueError):
