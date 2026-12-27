@@ -37,6 +37,27 @@ _NO_MODELS = "No models were listed by Codex. Check /login or select a known mod
 _UNLISTED = "Choose a listed model with /effort, or use /model ID for a custom model."
 
 
+def interactive_effort_guide():
+    """Keep the shortcuts and all level descriptions together on a 24-row console."""
+    from .codex_models import ASTRA
+
+    levels = tuple((level, tr(hint) + ("  " + tr(f"{ASTRA} only") if level == "persistent" else ""))
+                   for level, hint in EFFORT_HINTS.items())
+    return [
+        Title("Model and effort", note="Confirmed choices are saved for this profile.", lead=False),
+        Line(_EFFORT_GUIDE),
+        Commands((
+            ("/effort", tr("Model, then level.") + " " + tr("Changing models starts a new chat.")),
+            (f"/effort {ASTRA}", "Go straight to this model's reasoning levels."),
+            ("/effort 2 high", "Use high effort with the second model."),
+            ("/effort high", "Change just the level and keep your chat."),
+            ("/effort auto", "Restore the default for this model."),
+        )),
+        Title("Reasoning levels", note="Available levels depend on the Codex catalog.", level=2),
+        Commands(levels, data=True),
+    ]
+
+
 def effort_guide(*, one_shot=False):
     return [Line(_EFFORT_GUIDE),
             Commands(tuple(EFFORT_HINTS.items()), column=12, data=True),

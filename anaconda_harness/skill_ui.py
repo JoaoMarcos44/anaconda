@@ -175,10 +175,16 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             key = next((alias for alias in ENGLISH_HELP if command_name(alias) == command_name(key)), "")
         if not key:
             raise ValueError("Unknown help topic. Use /help for commands or /skill for review focuses.")
-        emit(_usage(key))
+        interactive_effort = key == "/effort" and theme.mode().rich
+        if not interactive_effort or original != key:
+            emit(_usage(key))
         if original in COMMANDS and original != key:
             alias = original if language() == "en" else f"{original} {shown_param(original)}".rstrip()
             emit(Line(f"Also accepted as {alias}", "muted"))
+        if interactive_effort:
+            from .model_ui import interactive_effort_guide
+            emit(*interactive_effort_guide())
+            return
         if key == "/compact":
             emit(_entry("/compact preview keep 2", "Check the savings without changing the chat."),
                  _entry("/compact keep 2", "Keep two recent turns in full. Older excerpts can omit details."),
