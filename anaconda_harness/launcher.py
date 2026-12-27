@@ -1,5 +1,8 @@
 """Start the CLI with lightweight paths for help, version checks and package repairs."""
 
+from contextlib import redirect_stdout
+import errno
+import io
 import os
 import sys
 
@@ -64,7 +67,31 @@ def io_error(exc: OSError) -> int:
     return 1
 
 
+class _DirectOutput(io.FileIO):
+    """With -u, TextIOWrapper ignores short writes and would-block returns from FileIO."""
+
+    def write(self, data):
+        remaining = memoryview(data).cast("B")
+        size = len(remaining)
+        while remaining:
+            written = super().write(remaining)
+            if not written:
+                raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+            remaining = remaining[written:]
+        return size
+
+
 def run_cli(command) -> int:
+    stream = sys.stdout
+    if stream is sys.__stdout__ and isinstance(getattr(stream, "buffer", None), io.FileIO) and not stream.isatty():
+        raw = _DirectOutput(stream.fileno(), "wb", closefd=False)
+        with io.TextIOWrapper(raw, encoding=stream.encoding, errors=stream.errors, write_through=True) as output:
+            with redirect_stdout(output):
+                return _run_cli(command)
+    return _run_cli(command)
+
+
+def _run_cli(command) -> int:
     code = 0
     try:
         try:

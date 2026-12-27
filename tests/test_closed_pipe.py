@@ -1,19 +1,29 @@
 """`anaconda ... | head` ends without an error when the reader closes the pipe."""
 import os
+from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
+import anaconda_harness
+
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Windows reports a closed pipe as another error")
 _RUN = [sys.executable, "-c", "import sys; from anaconda_harness.launcher import main; sys.exit(main())"]
+
+
+def _environment(tmp_path, unbuffered):
+    # Subprocesses run outside the project. Use the same checkout or wheel as pytest.
+    root = Path(anaconda_harness.__file__).resolve().parents[1]
+    return {**os.environ, "PYTHONPATH": str(root), "ANACONDA_HOME": str(tmp_path / "perfil"),
+            "ANACONDA_LANG": "source", "PYTHONUNBUFFERED": unbuffered}
 
 
 def run(tmp_path, *args, program=_RUN, unbuffered="0"):
     """The command with a standard output that nobody reads."""
     reader, writer = os.pipe()
     os.close(reader)
-    env = {**os.environ, "ANACONDA_HOME": str(tmp_path / "perfil"), "ANACONDA_LANG": "source", "PYTHONUNBUFFERED": unbuffered}
+    env = _environment(tmp_path, unbuffered)
     try:
         return subprocess.run([*program, *args], stdout=writer, stderr=subprocess.PIPE, text=True, cwd=tmp_path, env=env, timeout=60)
     finally:
@@ -35,7 +45,7 @@ def test_another_error_still_shows(tmp_path):
 @pytest.mark.parametrize("argument", ["--rules", "--help", "--version"])
 @pytest.mark.parametrize("unbuffered", ["0", "1"])
 def test_a_full_disk_is_not_a_closed_pipe(tmp_path, argument, unbuffered):
-    env = {**os.environ, "ANACONDA_HOME": str(tmp_path / "perfil"), "ANACONDA_LANG": "source", "PYTHONUNBUFFERED": unbuffered}
+    env = _environment(tmp_path, unbuffered)
     with open("/dev/full", "w") as full:
         done = subprocess.run([*_RUN, argument], stdout=full, stderr=subprocess.PIPE, text=True, cwd=tmp_path, env=env, timeout=60)
     assert (done.returncode, done.stderr.strip()) == (1, "ANACONDA: The disk is full.")
@@ -57,8 +67,47 @@ def test_subcommands_report_failed_output_before_python_shutdown(tmp_path, progr
     done = run(tmp_path, *args, program=program, unbuffered=unbuffered)
     assert (done.returncode, done.stderr) == (141, "")
     if os.path.exists("/dev/full"):
-        env = {**os.environ, "ANACONDA_LANG": "source", "PYTHONUNBUFFERED": unbuffered}
+        env = _environment(tmp_path, unbuffered)
         with open("/dev/full", "w") as full:
             done = subprocess.run([*program, *args], stdout=full, stderr=subprocess.PIPE, text=True,
                                   cwd=tmp_path, env=env, timeout=60)
         assert (done.returncode, done.stderr.strip()) == (1, "ANACONDA: The disk is full.")
+
+
+_SCRIPT = [sys.executable, str(Path(__file__).resolve().parents[1] / "harness.py")]
+
+
+@pytest.mark.parametrize("program,args", [
+    (_RUN, ["--version", "--help"]),
+    (_SCRIPT, ["--version"]),
+    (_SCRIPT, ["--help"]),
+])
+@pytest.mark.parametrize("unbuffered", ["0", "1"])
+def test_script_and_combined_options_report_a_closed_pipe(tmp_path, program, args, unbuffered):
+    done = run(tmp_path, *args, program=program, unbuffered=unbuffered)
+    assert (done.returncode, done.stderr) == (141, "")
+
+
+def test_a_partial_write_does_not_turn_truncated_help_into_success(tmp_path):
+    program = "import resource; resource.setrlimit(resource.RLIMIT_FSIZE, (768, 768)); " + _RUN[-1]
+    output = tmp_path / "help.txt"
+    with output.open("wb") as stream:
+        done = subprocess.run([sys.executable, "-u", "-B", "-c", program, "--help"], cwd=tmp_path,
+                              env=_environment(tmp_path, "1"), stdout=stream, stderr=subprocess.PIPE, timeout=60)
+    assert output.stat().st_size == 768
+    assert done.returncode == 1 and done.stderr.startswith(b"ANACONDA: ") and b"Traceback" not in done.stderr
+
+
+def test_a_full_nonblocking_pipe_is_not_a_closed_pipe_or_success(tmp_path):
+    reader, writer = os.pipe()
+    try:
+        os.set_blocking(writer, False)
+        with pytest.raises(BlockingIOError):
+            while True:
+                os.write(writer, b"x" * 4096)
+        done = subprocess.run([sys.executable, "-u", "-B", "-m", "anaconda_harness", "--version"],
+                              cwd=tmp_path, env=_environment(tmp_path, "1"), stdout=writer, stderr=subprocess.PIPE, timeout=60)
+    finally:
+        os.close(reader)
+        os.close(writer)
+    assert done.returncode == 1 and done.stderr.startswith(b"ANACONDA: ") and b"Traceback" not in done.stderr

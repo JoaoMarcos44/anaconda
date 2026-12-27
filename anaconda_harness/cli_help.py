@@ -107,6 +107,13 @@ class PlainParser(argparse.ArgumentParser):
 class Parser(argparse.ArgumentParser):
     """ArgumentParser with the ANACONDA help layout and error format."""
 
+    def _print_message(self, message, file=None):
+        # The version action uses this path and argparse swallows failed writes.
+        if file is sys.stdout and message:
+            file.write(message)
+        else:
+            super()._print_message(message, file)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, add_help=False, **kwargs)
         self.hide_arguments = False
