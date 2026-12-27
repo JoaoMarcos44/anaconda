@@ -580,7 +580,7 @@ def _literal_mapping_groups(tree, module_bindings, external):
 
 
 def _direct_helper_spans(tree, node, module_bindings, bound, external):
-    """Yield one uniquely bound module function called in the target's own scope."""
+    """Prefer one direct module helper, then a callable captured as a default."""
     if "*" in module_bindings:
         return
     candidates = {}
@@ -610,23 +610,41 @@ def _direct_helper_spans(tree, node, module_bindings, bound, external):
         return
 
     blocked = set(bound)
+    nonlocal_names = set()
     calls = set()
     pending = list(node.body)
     while pending:
         item = pending.pop()
         if isinstance(item, _SCOPES):
-            blocked.update(name for child in ast.walk(item) if isinstance(child, ast.Global) for name in child.names)
+            for child in ast.walk(item):
+                if isinstance(child, ast.Global):
+                    blocked.update(child.names)
+                elif isinstance(child, ast.Nonlocal):
+                    nonlocal_names.update(child.names)
             continue
         if isinstance(item, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             continue
         if isinstance(item, ast.Global):
             blocked.update(item.names)
-        elif isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in candidates:
+        elif isinstance(item, ast.Call) and isinstance(item.func, ast.Name):
             calls.add(item.func.id)
         pending.extend(ast.iter_child_nodes(item))
-    calls.difference_update(blocked)
-    if len(calls) == 1:
-        yield candidates[calls.pop()]
+    direct = calls.intersection(candidates) - blocked
+    if len(direct) == 1:
+        yield candidates[direct.pop()]
+    elif not direct and calls and (node.args.defaults or node.args.kw_defaults):
+        # Positional defaults align from the right. They bind in the defining scope,
+        # even when a parameter has the same name as its default.
+        args = node.args
+        positional = (*args.posonlyargs, *args.args)
+        pairs = chain(zip(reversed(positional), reversed(args.defaults)), zip(args.kwonlyargs, args.kw_defaults))
+        writes, _ = _scope_binding_counts(node.body, [])
+        captured = {value.id for param, value in pairs
+                    if param.arg in calls and not writes[param.arg] and param.arg not in nonlocal_names
+                    and isinstance(value, ast.Name) and value.id in candidates
+                    and candidates[value.id].stop <= node.lineno}
+        if len(captured) == 1:
+            yield candidates[captured.pop()]
 
 
 def _is_placeholder(node):
