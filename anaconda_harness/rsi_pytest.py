@@ -207,11 +207,15 @@ class Results:
                     else:
                         self.skip_reasons[node] = reasons
                 if (require_complete or self.files.get(node) in case_files) and isinstance(item, pytest.Function):
+                    # A conditional definition can keep the same public node ID and parameters.
+                    # Pytest reports the source location of the underlying function, including methods.
+                    filename, line, _ = item.location
+                    location = filename.replace(os.sep, "/").removeprefix(self.prefix), line
                     callspec = getattr(item, "callspec", None)
-                    if callspec is not None:
-                        self.parameters[node] = parameter_digest(callspec.params)
-                        if require_complete and self.parameters[node] is None:
-                            self.invalid.add(node)
+                    values = callspec.params if callspec is not None else None
+                    self.parameters[node] = parameter_digest((location, values))
+                    if require_complete and self.parameters[node] is None:
+                        self.invalid.add(node)
         elif name == "pytest_sessionfinish":
             self.finished = args["exitstatus"]
         elif name == "pytest_runtest_makereport":
@@ -256,17 +260,30 @@ class Results:
         import unittest
         from contextlib import contextmanager
 
-        # Capture typed arguments before pytest turns them into display strings.
-        # Two inputs can have the same (possibly truncated) representation.
-        def capture(label, params):
-            identity = parameter_digest((label, params))
-            self.subtests.setdefault(item.nodeid, []).append(identity)
+        # Take a snapshot on entry. The body can change mutable labels and arguments.
+        seen = self.subtests.setdefault(item.nodeid, [])
+        entries = {}
 
         @contextmanager
         def measured(instance, msg=None, **kwargs):
             with native_test(instance, msg, **kwargs) as value:
-                capture(msg, kwargs)
+                seen.append(parameter_digest((msg, kwargs)))
                 yield value
+
+        @contextmanager
+        def measured_case(instance, *args, **kwargs):
+            row = None
+            try:
+                with native_case(instance, *args, **kwargs) as value:
+                    row = instance._subtest
+                    if row is not None:
+                        message = row._message
+                        label = () if message is unittest.case._subtest_msg_sentinel else (message,)
+                        entries[id(row)] = parameter_digest((label, dict(row.params)))
+                    yield value
+            finally:
+                # A failed nested subtest can leave its parent without a report.
+                entries.pop(id(row), None)
 
         # On pytest 8 the item itself is unittest's result. Without addSubTest, unittest
         # omits the parameters and stops at the first failure instead of running every row.
@@ -274,9 +291,7 @@ class Results:
         failures = []
 
         def add_subtest(test, subtest, error):
-            message = subtest._message
-            label = () if message is unittest.case._subtest_msg_sentinel else (message,)
-            capture(label, dict(subtest.params))
+            seen.append(entries.pop(id(subtest), None))
             if previous is not None:
                 return previous(test, subtest, error)
             if error is not None:
@@ -288,6 +303,8 @@ class Results:
 
         with pytest.MonkeyPatch.context() as patch:
             if isinstance(getattr(item, "instance", None), unittest.TestCase):
+                native_case = unittest.TestCase.subTest
+                patch.setattr(unittest.TestCase, "subTest", measured_case)
                 patch.setattr(item, "addSubTest", add_subtest, raising=False)
                 if not hasattr(item, "failfast"):
                     patch.setattr(item, "failfast", False, raising=False)
