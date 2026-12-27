@@ -41,10 +41,11 @@ def reader_left() -> bool:
     """Distinguish a broken stdout pipe from a failed write to another program."""
     try:
         sys.stdout.flush()
-        from select import POLLERR, poll  # Windows has none and keeps the usual error
+        from select import POLLERR, POLLHUP, POLLOUT, poll  # Windows has none and keeps the usual error
         state = poll()
-        state.register(sys.stdout.fileno(), 0)
-        if not any(event & POLLERR for _, event in state.poll(0)):
+        # Linux reports an error for any request. macOS answers only a request to write, and reports that the other end hung up.
+        state.register(sys.stdout.fileno(), POLLOUT)
+        if not any(event & (POLLERR | POLLHUP) for _, event in state.poll(0)):
             return False
     except BrokenPipeError:
         pass
