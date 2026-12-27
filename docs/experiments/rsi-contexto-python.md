@@ -44,6 +44,8 @@ O JSON traz o orçamento, as métricas, as medições individuais dos quatro bra
 
 Para medir os oito casos de métodos, rode `python -B -m benchmarks.medir_contexto_python --methods` nas duas cópias. O SHA-256 das referências dessa matriz foi `5a3434b6efbceb618024f9554c38c564138c0293862ca77c201e7518f41cc0d2`.
 
+Use `--orcamento-bytes N` ou `--budget-bytes N` para reproduzir um limite específico de `rsi base`. Por exemplo, `python -B -m benchmarks.medir_contexto_python --returns --orcamento-bytes 5400` limita cada prompt da matriz de retornos a 5.400 bytes UTF-8. O padrão das três matrizes continua sendo 32.000 bytes. O limite faz parte do hash das referências, por isso use o mesmo valor ao comparar duas revisões. Para exportar os casos, passe `--export` sozinho ou com o seletor de matriz. O orçamento só se aplica à medição.
+
 ## Retornos Python
 
 A opção `--returns` seleciona 12 casos independentes. Seis cobrem uma chamada que passa por duas importações explícitas. Os outros seis cobrem uma função intermediária que retorna um literal quando o parâmetro é `None` e encaminha o valor para outra função nos demais casos. Cada grupo tem três exemplos positivos e três controles. As funções e os arquivos dos controles incluem alternativas que não devem ser selecionadas.

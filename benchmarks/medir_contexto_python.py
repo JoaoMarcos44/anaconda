@@ -9,6 +9,7 @@ from benchmarks import ab_contexto as ab
 
 
 BUDGET = 32_000
+MAX_BUDGET = 2**31 - 1
 PADDING = "".join(f"# Unrelated line {i} about delivery estimates and billing records.\n" for i in range(180))
 
 
@@ -149,13 +150,16 @@ def _samples(methods, returns):
     return method_cases() if methods else cases()
 
 
-def measure(*, methods=False, returns=False):
+def measure(*, methods=False, returns=False, budget_bytes=BUDGET):
+    if type(budget_bytes) is not int or not 1 <= budget_bytes <= MAX_BUDGET:
+        raise ValueError(f"Choose a byte budget from 1 to {MAX_BUDGET}.")
+
     def estimate(text):
         return (len(text.encode("utf-8")) + 3) // 4
 
     samples = _samples(methods, returns)
-    results = [ab.measure_case(case, BUDGET, estimate) for case in samples]
-    data = {"orcamento_bytes": BUDGET, "casos": results, "agregados": ab.aggregate(results)}
+    results = [ab.measure_case(case, budget_bytes, estimate) for case in samples]
+    data = {"orcamento_bytes": budget_bytes, "casos": results, "agregados": ab.aggregate(results)}
     metrics = Metrics.from_ab(data)
     check_breakdown(data)
     return {"referencias_sha256": _reference_digest(data), "metricas": metrics.to_record(), **data}
@@ -186,12 +190,22 @@ def _export(folder, samples):
     return {"status": "created", "cases": len(records), "sealed": False}
 
 
+def _budget_argument(value):
+    # This script also runs against older checkouts without the RSI CLI budget option.
+    if not (value.isascii() and value.isdecimal() and len(value) <= 10 and 1 <= int(value) <= MAX_BUDGET):
+        raise argparse.ArgumentTypeError(f"Choose a byte budget from 1 to {MAX_BUDGET}.")
+    return int(value)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     cohort = parser.add_mutually_exclusive_group()
     cohort.add_argument("--methods", action="store_true", help="Select qualified methods.")
     cohort.add_argument("--returns", action="store_true", help="Select returned calls and their negative controls.")
-    parser.add_argument("--export", type=Path, metavar="DIR", help="Write the selected dataset without measuring it.")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--export", type=Path, metavar="DIR", help="Write the selected dataset without measuring it.")
+    action.add_argument("--budget-bytes", "--orcamento-bytes", type=_budget_argument, default=BUDGET, metavar="N",
+                        help=f"Limit each prompt to N UTF-8 bytes (default: {BUDGET}).")
     args = parser.parse_args(argv)
     if args.export is not None:
         try:
@@ -199,7 +213,7 @@ def main(argv=None):
         except ValueError as error:
             parser.error(str(error))
     else:
-        result = measure(methods=args.methods, returns=args.returns)
+        result = measure(methods=args.methods, returns=args.returns, budget_bytes=args.budget_bytes)
     print(json.dumps(result, ensure_ascii=True, indent=2))
     return 0
 
