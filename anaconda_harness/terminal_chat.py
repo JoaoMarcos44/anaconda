@@ -1,6 +1,7 @@
 """Render prompt previews, confirmed source rows, chat answers and cache usage."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING
@@ -124,10 +125,22 @@ def offer_to_apply(session: Session) -> None:
 _MOST_TRANSCRIPT = 4 * 1024 * 1024  # characters of one window
 
 
+@dataclass(frozen=True)
+class AnswerSources:
+    """The locations sent for this answer. Preparing another question may change the context even if cancelled."""
+    revision: tuple[Path, str]
+    paths: tuple[str, ...]
+
+
 def remember(session: Session, question: str, result: dict) -> None:
-    """Keep a turn for `/copiar conversa`. It stays in the memory of this window, and a possible secret stays out as in the chat."""
+    """Keep the answer, its destinations and the transcript only in this window."""
+    session.clear_answer()
     if result.get("answer_withheld") or sensitive(question) or sensitive(result["answer"]):
         return
+    session.last_answer = result["answer"]
+    if session.chat.context:
+        revision = session.chat.context.revision
+        session.answer_sources = AnswerSources((revision.root, revision.commit), tuple(result["selected"]))
     provider = result.get("provider") or session.provider
     about = [DESTINATIONS.get(provider, provider), str(result.get("model") or session.model)]
     if result.get("commit") and result.get("selected"):

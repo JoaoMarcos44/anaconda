@@ -118,6 +118,7 @@ class Session:
     one_shot: bool = False  # one command from the shell: hints name ``anaconda ...``, not session commands
     commands_run: int = 0
     last_answer: str = field(default="", repr=False)  # for /copiar
+    answer_sources: terminal_chat.AnswerSources | None = field(default=None, init=False, repr=False, compare=False)
     apply_offered: bool = field(default=False, init=False, repr=False, compare=False)
     applied_code: tuple | None = field(default=None, init=False, repr=False, compare=False)  # what `aplique isso` wrote, for `desfaça`
     transcript: list = field(default_factory=list, init=False, repr=False, compare=False)  # for /copiar conversa, in memory only
@@ -127,6 +128,10 @@ class Session:
 
     def chat_settings(self) -> ChatSettings:
         return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget, self.effort)
+
+    def clear_answer(self) -> None:
+        self.last_answer = ""
+        self.answer_sources = None
 
     def clear_model_catalog(self) -> None:
         self.choosing_model = False
@@ -197,10 +202,9 @@ class Session:
         if chat is not self.chat:
             source_offer.accepted(self, chat, source)
         if result.get("answer_withheld") or prompt_privacy.sensitive(result["answer"]):
-            self.last_answer = ""
+            self.clear_answer()
             terminal_chat.show_once(result, withheld=True)
             return
-        self.last_answer = result["answer"]
         terminal_chat.remember(self, question, result)
         inconclusive = (result.get("provider_execution") or {}).get("evaluation_status") == "inconclusive"
         if not _rich():

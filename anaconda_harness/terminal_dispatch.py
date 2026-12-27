@@ -452,7 +452,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         session.failed_line = ""
         del session.transcript[:max(0, len(session.transcript) - keep)]
         if keep == 0:
-            session.last_answer = ""
+            session.clear_answer()
         session.chat.excerpts = ()
         emit(Note(f"Kept {len(history)} of {before} full turn{'s' if before != 1 else ''}. Git context preserved.", "ok"))
         return
@@ -556,7 +556,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
     elif command == "/limpar":
         session.chat = Conversation()
         session.failed_line = ""
-        session.last_answer = ""
+        session.clear_answer()
         session.transcript.clear()
         session.sources_declined = False
         if session.local_checkout is not None:

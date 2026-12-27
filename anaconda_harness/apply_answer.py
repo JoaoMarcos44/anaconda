@@ -340,27 +340,36 @@ def _opened(session, root: Path, path: str) -> _File:
     return _File(path, text, data.startswith(b"\xef\xbb\xbf"))
 
 
+def _answer_text(session, root: Path, path: str) -> str | None:
+    """Read the file at the revision of the answer. Local edits must not change target selection."""
+    context = session.answer_sources
+    if context is None:
+        return None
+    try:
+        index = snapshot.inventory(root, path, missing_ok=True, permits=policy_for(session.data_dir, root).includes)
+    except (OSError, ValueError):
+        index = None
+    if index is not None and (index.repo, index.commit) != context.revision:
+        raise ValueError("O contexto mudou. Repita a pergunta para conferir a nova seleção.")
+    source = None
+    if index is not None:
+        try:
+            if path in index.oversized:
+                source, _ = snapshot.oversized_text(index, path, snapshot.MAX_EXCERPT_FILE_BYTES)
+            else:
+                source = snapshot.read_inventory(index, [path]).files.get(path)
+        except (OSError, ValueError):
+            pass
+    if source is None and path in context.paths:
+        raise ValueError(f"Não consegui comparar {_path_label(path)} com o commit da conversa. Pergunte de novo.")
+    return source
+
+
 def _edited_since(session, root: Path, file: _File, change: Change) -> str:
     """Refuse edits to the target or a change in the set of declarations that could match."""
-    context = session.chat.context
-    commit = context.revision.commit if context else None
-    if commit is None:
-        return ""
-    try:
-        index = snapshot.inventory(root, file.path, missing_ok=True, permits=policy_for(session.data_dir, root).includes)
-        if index.commit != commit:
-            return names[0]
-        if file.path in index.oversized:
-            source, _ = snapshot.oversized_text(index, file.path, snapshot.MAX_EXCERPT_FILE_BYTES)
-        else:
-            source = snapshot.read_inventory(index, [file.path]).files.get(file.path)
-    except (OSError, ValueError):
-        source = None
+    source = _answer_text(session, root, file.path)
     if source is None:
-        if file.path in context.paths:
-            raise ValueError(f"Não consegui comparar {_path_label(file.path)} com o commit da conversa. Pergunte de novo.")
         return ""
-
     original, current = _lf(source.removeprefix("\ufeff")), _lf(file.text)
     if original == current:
         return ""
@@ -382,7 +391,7 @@ def _edited_since(session, root: Path, file: _File, change: Change) -> str:
 
 def _targets(session, root: Path, suffix: str, code: str, cited: str, number: int) -> list[str]:
     """Respect a citation. Without one, prefer a known declaration to a possible insertion."""
-    context = session.chat.context
+    context = session.answer_sources
     paths = context.paths if context else ()
     found, possible = [], []
     candidates = (cited,) if cited else dict.fromkeys(paths)
@@ -394,11 +403,14 @@ def _targets(session, root: Path, suffix: str, code: str, cited: str, number: in
             return [path]
         if not (wanted := {place.name for place in _places(kind, code)}):
             continue
-        try:
-            text = _opened(session, root, path).text
-        except ValueError:
-            continue
-        if wanted & {item.leaf for item in question_focus.definitions(path, _lf(text))}:
+        if cited:
+            try:
+                text = _opened(session, root, path).text
+            except ValueError:
+                continue
+        else:
+            text = _answer_text(session, root, path)
+        if wanted & {item.leaf for item in question_focus.definitions(path, _lf(text.removeprefix("\ufeff")))}:
             found.append(path)
         if not cited:
             possible.append(path)
@@ -444,6 +456,12 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
         return None
     root, commit = snapshot.repository_revision(session.repo)
     planned = Planned({}, [], [], (root, commit))
+    context = session.answer_sources
+    if context and context.revision != planned.revision:
+        planned.refused.extend((at, "O contexto mudou. Repita a pergunta para conferir a nova seleção.")
+                               for at, (suffix, _, _) in chosen if suffix != ".py")
+        return planned
+    has_target = bool(path)
     conflicts = set()
     for at, (suffix, code, cited) in chosen:
         if suffix == ".py":
@@ -452,7 +470,13 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
             kind = PurePosixPath(path).suffix.casefold()
             if path and (kind not in _SUFFIXES or suffix and kind not in _related(suffix)):
                 raise ValueError("A linguagem do código não corresponde à do arquivo.")
-            found = [path] if path else _targets(session, root, suffix, code, cited, at)
+            try:
+                found = [path] if path else _targets(session, root, suffix, code, cited, at)
+            except ValueError:
+                # A refusal or a choice of file is local even when a Python file is also in scope.
+                has_target = True
+                raise
+            has_target = has_target or bool(found)
             if len(found) != 1:
                 raise ValueError("Mais de um arquivo tem uma função com esse nome: " + ", ".join(map(_path_label, found[:4])) + "." if found else "Nenhum arquivo desta conversa tem uma função desse código."
                                  if _places(suffix or ".ts", code) else "Esse código não tem uma função inteira para trocar.")
@@ -479,9 +503,7 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
         for target in conflicts:
             del planned.files[target]
         planned.changes[:] = [change for change in planned.changes if change.path not in conflicts]
-    context = session.chat.context
-    explicit = bool(path) or any(cited and suffix in _SUFFIXES for _, (suffix, _, cited) in chosen)
-    if not planned.files and not explicit and (context is None or any(known.casefold().endswith(".py") for known in context.paths)):
+    if not planned.files and not has_target and (context is None or any(known.casefold().endswith(".py") for known in context.paths)):
         return None  # the conversation is about Python, or about no file
     return planned
 
