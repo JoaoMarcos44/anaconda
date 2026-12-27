@@ -25,6 +25,7 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
 
     from .processes import ProcessLimits, owned_process, process_alive, temporary_workdir
     from .snapshot import _environment, _git_executable
+    from .rsi_suite_evidence import MAX_SUITE_CASES, SuiteEvidence, read_suite
 
 
 SANDBOX_RAM_LIMIT = 2 * 2**30
@@ -219,6 +220,7 @@ class Outcome:
     elapsed: float
     timed_out: bool
     cases: tuple[bytes | None, ...] = field(default=(), repr=False)
+    suite: SuiteEvidence | None = field(default=None, repr=False)
 
 
 def _forbidden(name: str) -> bool:
@@ -528,15 +530,23 @@ if sys.path[:1] == [""]:
     del sys.path[0]
 import dataclasses, enum, hashlib, inspect, json, os, pathlib, pytest, struct, types
 sys.path.insert(0, os.getcwd())
-offset, required, case_files, receipt, require_red, require_complete = json.loads(sys.argv.pop(1))
+offset, required, case_files, receipt, require_red, require_complete, collect_suite, added_tests = json.loads(sys.argv.pop(1))
 if not required and not require_complete:
     raise SystemExit(offset + int(pytest.main(sys.argv[1:])))
+
+def active_skips(item):
+    for marker in item.iter_markers("skipif"):
+        reason = marker.kwargs.get("reason")
+        if (type(reason) is str and reason.strip()
+                and any(value is True for value in marker.args or (marker.kwargs.get("condition"),))):
+            yield reason
 
 def canonical(path):
     return os.path.normcase(os.path.realpath(path))
 
 required = [(canonical(path), name) for path, _, name in (spec.partition("::") for spec in required)]
 case_files = list(map(canonical, case_files))
+added_tests = {canonical(path) for path in added_tests if not os.path.lexists(path)}
 checkout = pathlib.Path.cwd()
 if receipt:
     receipt = os.path.abspath(receipt)
@@ -671,6 +681,23 @@ class Results:
         undo = config.pluginmanager.add_hookcall_monitoring(self.before, self.after)
         config.add_cleanup(undo)
 
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_collection(self, session):
+        # Only drop explicit selectors for files proven new by the patch. Preserve
+        # option values, config.args and missing selectors for existing files.
+        if added_tests:
+            args = session.config.args
+            targets = [arg for arg in args if canonical(arg.partition("::")[0]) not in added_tests]
+            if len(targets) != len(args):
+                session.perform_collect(targets)
+                return True
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtestloop(self, session):
+        # --collect-only changes which parameters some projects generate.
+        if collect_suite:
+            return True
+
     def before(self, name, methods, args):
         if name == "pytest_runtest_protocol":
             self.started = True
@@ -689,10 +716,14 @@ class Results:
                 if node in self.selected:
                     self.invalid.add(node)
                 self.selected.add(node)
-                if self.files.get(node) in case_files and isinstance(item, pytest.Function):
+                if collect_suite and any(active_skips(item)):
+                    self.conditional_skips.add(node)
+                if (require_complete or self.files.get(node) in case_files) and isinstance(item, pytest.Function):
                     callspec = getattr(item, "callspec", None)
                     if callspec is not None:
                         self.parameters[node] = parameter_digest(callspec.params)
+                        if require_complete and self.parameters[node] is None:
+                            self.invalid.add(node)
         elif name == "pytest_sessionfinish":
             self.finished = args["exitstatus"]
         elif name == "pytest_runtest_makereport":
@@ -786,9 +817,7 @@ class Results:
         # Only the full suite may omit a test with an active, declared skipif at setup.
         if (require_complete and call.when == "setup" and report.skipped and call.excinfo is not None
                 and call.excinfo.errisinstance(pytest.skip.Exception)
-                and any(marker.kwargs.get("reason") == call.excinfo.value.msg
-                        and any(condition is True for condition in marker.args or (marker.kwargs.get("condition"),))
-                        for marker in item.iter_markers("skipif"))):
+                and call.excinfo.value.msg in active_skips(item)):
             self.conditional_skips.add(item.nodeid)
             return
         if not self.calls[key] and call.excinfo is not None:
@@ -831,9 +860,13 @@ class Results:
             return False
         self.invalid.update(node for node, phase in self.calls)
         if require_complete:
+            if (self.invalid or self.errors or self.skips or self.failed or self.selected != self.files.keys()
+                    or len(self.selected) > %d):
+                return False
+            if collect_suite:
+                return code == (0 if self.selected else 5) and not self.started and not any(self.phases.values())
             ran = self.selected - self.conditional_skips
-            return (code == 0 and bool(ran) and not self.invalid and not self.errors and not self.skips
-                    and not self.failed and self.selected == self.files.keys()
+            return (code == 0 and bool(ran)
                     and self.phases["setup"] == self.phases["teardown"] == self.selected
                     and self.phases["call"] == ran)
         completed = set.intersection(*self.phases.values())
@@ -871,32 +904,46 @@ class Results:
 
 results = Results()
 code = int(pytest.main(sys.argv[1:], plugins=[results]))
-if code in (0, 1, 2):
+if code in (0, 1, 2) or (collect_suite and code == 5):
     if not results.proven(code):
         code = %d
     elif receipt:
         with open(receipt, "r+b") as stream:
+            if require_complete:
+                stream.write(len(results.selected).to_bytes(4, "big"))
+                for node in results.selected:
+                    params = results.parameters.get(node, bytes(32))
+                    digest = hashlib.sha256(node.encode("utf8", "surrogatepass") + params).digest()
+                    stream.write(bytes([node in results.conditional_skips]) + digest)
+                code = 0
             for path in case_files:
                 stream.write(results.signature(path))
 raise SystemExit(offset + code)
-""" % (_NO_COLLECTION, _UNKNOWN_INPUT, UNPROVEN_CODE)
+""" % (MAX_SUITE_CASES, _NO_COLLECTION, _UNKNOWN_INPUT, UNPROVEN_CODE)
 
 
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                      evaluation: tuple[Path, Path, Path] | None = None,
                      must_pass: tuple[str, ...] = (), case_files: tuple[str, ...] = (),
-                     require_red: bool = False, require_complete: bool = False) -> Outcome:
+                     require_red: bool = False, require_complete: bool = False, collect_suite: bool = False,
+                     added_tests: tuple[str, ...] = ()) -> Outcome:
     """Require complete pytest results for each named file, directory or node selector.
 
     The child writes one binary digest per case file to a private, already open file in the
     disposable checkout, independent of stdout. Strict RED compares whole files only. It
     requires a failed test call, no collection errors and comparable case identities.
     Full-suite mode checks every collected test and requires at least one actual pass.
+    collect_suite only inventories the baseline's cases and active conditional skips.
     """
     if type(require_red) is not bool:
         raise ValueError("require_red must be a boolean.")
     if type(require_complete) is not bool:
         raise ValueError("require_complete must be a boolean.")
+    if type(collect_suite) is not bool or collect_suite and not require_complete:
+        raise ValueError("collect_suite must be a boolean and requires require_complete.")
+    if added_tests and (not collect_suite or len(added_tests) * _CASE_BYTES > _CASE_LIMIT
+                        or any(not path or "::" in path for path in added_tests)):
+        raise ValueError("added_tests requires a bounded list of new test files for baseline collection.")
     if require_complete and (cmd[1:3] != ["-m", "pytest"] or must_pass or case_files or require_red):
         raise ValueError("require_complete requires a pytest suite without a separate targeted proof.")
     if require_red and (cmd[1:3] != ["-m", "pytest"] or not case_files
@@ -911,10 +958,10 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
         raise ValueError("case_files must be a bounded subset of must_pass.")
     offset = secrets.choice(_PYTEST_OFFSETS)
     receipt = (tempfile.NamedTemporaryFile(dir=cwd, prefix=".anaconda-cases-", delete_on_close=False)
-               if size else nullcontext())
+               if size or require_complete else nullcontext())
     with receipt as stream:
         name = Path(stream.name).name if stream else None
-        options = [offset, must_pass, case_files, name, require_red, require_complete]
+        options = [offset, must_pass, case_files, name, require_red, require_complete, collect_suite, added_tests]
         runner = [cmd[0], "-c", _PYTEST, json.dumps(options)]
         result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
         if result.timed_out:
@@ -923,6 +970,13 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
         if not 0 <= code <= UNPROVEN_CODE:
             note = f"\n[o processo terminou com código {result.code} antes de o pytest concluir]"
             return replace(result, code=UNFINISHED_CODE, output=result.output + note)
+        if require_complete:
+            if code:
+                return replace(result, code=code)
+            suite = read_suite(stream)
+            if suite is None or not collect_suite and suite.collected == suite.skipped:
+                return replace(result, code=UNPROVEN_CODE)
+            return replace(result, code=0, suite=suite)
         if stream and code in (0, 1, 2):
             data = stream.read(size + 1)
             if len(data) != size:

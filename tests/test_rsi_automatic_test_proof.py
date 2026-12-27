@@ -29,6 +29,8 @@ def _record_runs(monkeypatch):
         result = execute(command, cwd, timeout_s, **kwargs)
         level = json.loads((Path(cwd) / "nivel.json").read_text("utf-8"))["completos"]
         phase = "red" if kwargs.get("require_red") else "green" if kwargs.get("case_files") else "suite"
+        if kwargs.get("collect_suite"):
+            phase = "collection"
         calls.append((phase, tuple(command), dict(kwargs), level, result))
         return result
 
@@ -65,8 +67,8 @@ def test_new_pytest_files_automatically_prove_the_same_cases(environment, monkey
 
     assert cycle.state == "VALIDADO" and cycle.candidate is not None and cycle.reasons == ()
     assert len(fake.evaluations) == 2
-    assert [call[0] for call in calls] == ["red", "green", "suite"]
-    red, green, suite = calls
+    assert [call[0] for call in calls] == ["red", "green", "suite", "collection"]
+    red, green, suite, collection = calls
     assert red[1] == green[1] == (*DEFAULT_SUITE[:-1], path)
     assert red[2].get("require_red") is True and not green[2].get("require_red")
     assert red[2]["case_files"] == green[2]["case_files"] == (path,)
@@ -76,6 +78,12 @@ def test_new_pytest_files_automatically_prove_the_same_cases(environment, monkey
     assert len(red[4].cases) == 1 and len(red[4].cases[0]) == 32
     assert red[4].cases == green[4].cases
     assert suite[1] == DEFAULT_SUITE and suite[2] == {"require_complete": True}
+    assert collection[1] == DEFAULT_SUITE
+    assert collection[2] == {"require_complete": True, "collect_suite": True, "added_tests": (path,)}
+    assert collection[3] == BASE["completos"] and collection[4].code == 0
+    assert len(collection[4].suite.collected) == 1 and len(suite[4].suite.collected) == 2
+    assert collection[4].suite.collected < suite[4].suite.collected
+    assert not collection[4].suite.skipped and not suite[4].suite.skipped
     start = journal(environment[2])[0]
     assert start["dados"]["provar_novos_testes"] is True and start["dados"]["exigir_red_green"] is False
     assert ledger.patch_record(environment[2], cycle.patch_id)["desfechos"]["provar_novos_testes"] is True
@@ -182,9 +190,13 @@ def test_production_only_patch_still_runs_the_full_suite(environment, monkeypatc
     assert cycle.reasons == ((rsi.SUITE_FAILED,) if regression else ())
     assert (cycle.candidate is None) is regression
     assert len(fake.evaluations) == (1 if regression else 2)
-    assert [call[0] for call in calls] == ["suite"]
+    assert [call[0] for call in calls] == (["suite"] if regression else ["suite", "collection"])
     assert calls[0][1] == DEFAULT_SUITE and calls[0][2] == {"require_complete": True}
     assert (calls[0][4].code != 0) is regression
+    if not regression:
+        assert calls[1][1] == DEFAULT_SUITE and calls[1][2] == {"require_complete": True, "collect_suite": True}
+        assert calls[1][3] == BASE["completos"] and calls[1][4].code == 0
+        assert calls[0][4].suite == calls[1][4].suite and len(calls[1][4].suite.collected) == 1
 
 
 def test_explicit_proof_option_still_requires_a_new_pytest_file(environment, monkeypatch):
@@ -225,6 +237,7 @@ def test_local_cli_without_flag_requires_real_proof(environment, monkeypatch, ca
     assert data["status"] == ("rejected" if already_passes else "validated")
     assert data["prove_new_tests"] is True and data["require_red_green"] is False
     assert evaluations == ([False] if already_passes else [False, True])
-    assert [call[0] for call in calls] == (["red"] if already_passes else ["red", "green", "suite"])
+    assert [call[0] for call in calls] == (
+        ["red"] if already_passes else ["red", "green", "suite", "collection"])
     if already_passes:
         assert data["reason"] == "red_unproven"

@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from anaconda_harness import i18n, ledger, rsi
+from tests.rsi_suite_support import PASSED_SUITE
 from tests.test_rsi import Fakes, SUITE_OK, ab, args_cycle, call, diff_level, environment, journal
 
 
@@ -149,7 +150,7 @@ def test_cli_previews_and_records_the_selected_guard(environment, monkeypatch, l
     evaluate = Mock(side_effect=measurements(lost=True))
     monkeypatch.setattr(rsi, "implementation_generator", lambda *_a, **_kw: generate)
     monkeypatch.setattr(rsi, "evaluate_with_ab", evaluate)
-    monkeypatch.setattr(rsi, "execute", Mock(return_value=SimpleNamespace(code=0, timed_out=False)))
+    monkeypatch.setattr(rsi, "execute", Mock(return_value=PASSED_SUITE))
     args = args_cycle(environment, flag, "--max-output", "1000", "--max-cycles", "1")
     notice = "Todo caso completo na base" if language == "pt" else "Every case complete in the baseline"
     changes = ("Novos completos 2 · Perdidos 1 · Novas falhas 1 · Recuperados 1" if language == "pt" else
