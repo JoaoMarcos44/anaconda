@@ -2,7 +2,7 @@
 
 O auto-RSI propõe patches para o próprio ANACONDA a partir de métricas agregadas e mede cada candidato com um avaliador congelado. Uma guarda decide se o candidato supera a base. Antes de aplicar um diff até mesmo no worktree descartável, a CLI o exibe e exige aprovação humana vinculada ao SHA-256. O patch aceito fica `VALIDADO` no ledger e não é aplicado ao repositório principal, commitado nem enviado. A aplicação final depende de uma segunda revisão humana.
 
-Este guia descreve o comportamento da CLI. Os detalhes internos, como a guarda, o orçamento e o bloqueio, estão em `anaconda_harness/rsi.py`.
+Este guia descreve o comportamento da CLI. O módulo `anaconda_harness/rsi_commands.py` executa os comandos e `anaconda_harness/rsi_cli.py` interpreta argumentos e apresenta os resultados. O ciclo, a guarda e a verificação do diário ficam em `anaconda_harness/rsi.py`.
 
 ## Planejar sem enviar
 

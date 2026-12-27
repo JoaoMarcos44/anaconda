@@ -2,9 +2,8 @@
 remain VALIDADO until a person applies them."""
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -21,8 +20,7 @@ from typing import Callable, Sequence
 
 from review_ledger.models import LedgerError
 
-from . import codex_models, implementation, patch_kind, prompt_privacy, rsi_cases, rsi_cli, rsi_dataset
-from .engineering_context import is_test_path
+from . import implementation, patch_kind, prompt_privacy, rsi_cases, rsi_cli, rsi_dataset
 from .display import safe_text
 from .i18n import say, tr
 from .contained_files import regular_file
@@ -33,11 +31,10 @@ from .patching import Validation, applied_reasons, validate_patch
 from .policy import policy_for
 from .processes import temporary_workdir
 from .provenance import billing_metrics, measured_usage
-from .review import ProviderError, validate_settings
+from .review import ProviderError
 from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_estimates, validate_spending
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
-from .rsi_history import RunIndex, RunSummary
-from .rsi_local import LocalDiff, read_candidate, require_commit
+from .rsi_local import LocalDiff
 from .rsi_metrics import ARM, CaseOutcomes, InconsistentMetrics, Metrics, case_transitions, check_breakdown
 from .rsi_reasons import (CASE_COUNT_CHANGED, COMPLETE_CASE_LOST, EVALUATOR_FAILED, FEWER_COMPLETE,
                           GREEN_UNPROVEN, LOWER_RECALL, METRICS_INCONSISTENT, MORE_FAILURES, NEW_CASE_FAILURE,
@@ -874,220 +871,9 @@ class CaseMismatch(InconsistentMetrics):
         return "The measured cases or languages do not match the checked dataset."
 
 
-def _evaluator_for(checked: rsi_cases.CheckedCases | None):
-    if checked is None:
-        return evaluate_with_ab
-
-    def evaluate(evaluator, worktree, dev_set):
-        data = evaluate_with_ab(evaluator, worktree, dev_set)
-        if not checked.matches(data):
-            raise CaseMismatch
-        return data
-
-    return evaluate
-
-
-def _baseline(args) -> int:
-    """Measure the confirmed revision with temporary storage and no operator profile."""
-    duration = args.deadline if args.deadline is not None else EVALUATOR_TIMEOUT_S
-    if not math.isfinite(duration) or duration <= 0:
-        return rsi_cli.invalid_options(args, "The baseline deadline must be positive and finite.")
-    try:
-        repo = repository_root(args.repo)
-        args.dev_set = args.dev_set.absolute()
-        digest = _verify_dev_set(repo, args.dev_set, args.manifest_sha256)
-        commit = _head(repo)
-    except (ValueError, OSError, RuntimeError):
-        return _status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
-    require_commit(commit, args.expected_commit)
-    checked = rsi_cases.inspect_cases(args.dev_set) if args.check_cases or args.show_cases else None
-    if not _confirm_baseline(commit, digest, duration):
-        return _status_error(args.format, "cancelled", "Baseline cancelled. No project code ran.")
-    try:
-        with _cycle_time(duration, time.monotonic, None), temporary_workdir(prefix="anaconda-rsi-base-") as folder:
-            _remaining()
-            ctx = _prepare(repo, args.dev_set, Path(folder), _evaluator_for(checked), (), digest, commit)
-            ctx, data, metrics = _measure_base(ctx)
-            if args.show_cases:
-                details = checked.details(data, args.show_cases)
-            _remaining()
-    except _DeadlineReached:
-        return _status_error(args.format, "deadline", "The baseline deadline expired.")
-    except OutsideWorktree:
-        return _status_error(args.format, "failed", "The evaluator could not load the confirmed worktree.")
-    except IntegrityViolation:
-        return _status_error(args.format, "invalid", "The commit, dataset or frozen evaluator changed. Check them and retry.")
-    except SandboxError:
-        return _status_error(args.format, "failed", "Could not confirm the local execution environment.")
-    except CaseMismatch as exc:
-        return _status_error(args.format, "failed", str(exc), reason="case_mismatch")
-    except InconsistentMetrics:
-        return _status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
-                             reason="inconsistent_metrics")
-    except Exception:
-        # The evaluator has access to the answer key. Never repeat its error or raw output.
-        return _status_error(args.format, "failed", "Baseline evaluation failed. Check the evaluator and the A/B cases.")
-    report = {
-        "status": "measured", "schema_version": 1, "source": "local_baseline", "commit": ctx.commit,
-        "manifest_sha256": ctx.manifest_sha, "evaluator_sha256": ctx.evaluator_sha,
-        "reference_sha256": ctx.reference_sha, "metrics": metrics.to_record(),
-    }
-    if args.show_cases:
-        report["case_details"] = details
-    rsi_cli.show_baseline(report, args.format)
-    return 0
-
-
-def _confirm_baseline(commit: str, digest: str, duration: float) -> bool:
-    expected = f"MEDIR {commit[:12]}"
-    rsi_cli.baseline_notice(commit, digest, duration, _ISOLATION)
-    say(f"Type {expected} to measure this baseline: ", end="", flush=True, file=sys.stderr)
-    try:
-        return prompt_privacy.read_line("") == expected
-    except EOFError:
-        return False
-
-
-def _dataset_command(args) -> int:
-    if args.repo is not None:
-        _check_separation(repository_root(args.repo), args.dev_set)
-    if args.action == "init":
-        from .rsi_example import create_example
-        create_example(args.dev_set)
-        if args.format == "json":
-            print(json.dumps({"status": "created", "sealed": False}))
-        else:
-            say("Example created. Edit the files, then run check-cases before sealing the dataset.")
-        return 0
-    if args.action == "check-cases":
-        rsi_cli.show_cases(rsi_cases.check_cases(args.dev_set), args.format)
-        return 0
-    seal = args.action == "seal"
-    if seal:
-        digest = rsi_dataset.prepare_dataset(args.dev_set, replace=args.replace)
-    elif args.changes:
-        data = rsi_dataset.inspect_dataset(args.dev_set)
-        changed = any(data[key] for key in ("added", "removed", "modified"))
-        if args.format == "json":
-            print(json.dumps({"status": "changed" if changed else "verified", **data}))
-        else:
-            rsi_cli.show_changes(data, changed)
-        return int(changed)
-    else:
-        rsi_dataset.validate_dataset_root(args.dev_set)
-        digest = verify_seal(args.dev_set)
-    if args.format == "json":
-        print(json.dumps({"status": "sealed" if seal else "verified", "manifest_sha256": digest}))
-    else:
-        say("Development dataset sealed." if seal else "Development dataset verified.")
-        print(f"{MANIFEST}: {digest}")
-    return 0
-
-
 def _status(args) -> int:
-    from .encrypted_profile import protected
-    from .ledger_store import _store
-    from .privacy import display_path
-    path = journal_path(args.ledger_dir)
-    location = _store(args.ledger_dir).path if protected(args.ledger_dir) else path
-    shown = safe_text(display_path(str(location)))
-    recent = deque(maxlen=args.limit)
-    selected = None
-    if args.runs:
-        selected = RunIndex(args.limit, before=args.before)
-    elif args.run is not None:
-        selected = RunSummary(None if args.run == "latest" else args.run, args.limit, inspect_attempts=args.attempts)
-    elif args.compare is not None:
-        from .rsi_compare import Comparison
-        selected = Comparison(*args.compare)
-    matched = False
-
-    def collect(entry):
-        nonlocal matched
-        if args.checkpoint and entry["seq"] == args.checkpoint[0]:
-            matched = entry["hash"] == args.checkpoint[1]
-        if selected is not None:
-            selected.add(entry)
-        else:
-            recent.append(_summarize_entry(entry))
-
-    try:
-        total, last_digest, _ = _chain(path, visit=collect)
-    except IntegrityViolation as exc:
-        return _status_error(args.format, "invalid", f"RSI journal verification failed: {safe_text(exc)}")
-    except (OSError, UnicodeError):
-        return _status_error(args.format, "unreadable", f"Could not read the RSI journal at {shown}.")
-    if args.checkpoint and not matched:
-        return _status_error(args.format, "checkpoint_mismatch", "The saved journal entry is missing or has changed.")
-    summary = selected.result() if selected is not None else None
-    if selected is not None and summary is None:
-        return _status_error(args.format, "not_found", "No RSI run starts at the requested entry.")
-    if args.attempts:
-        from .ledger_patches import patches_for_commit
-        try:
-            records = patches_for_commit(args.ledger_dir, summary["commit"]) if summary["commit"] else ()
-            summary["attempts"] = selected.attempts(records)
-        except (LedgerError, OSError, ValueError):
-            return _status_error(args.format, "invalid", "Could not verify the patch history for this RSI run.")
-    if args.compare is not None and "reason" in summary:
-        reason = summary["reason"]
-        state = "not_found" if reason == "not_found" else "incomparable"
-        return _status_error(args.format, state, rsi_cli.COMPARISON_ERRORS[reason], reason=reason)
-    if args.format == "json":
-        result = {"status": "verified", "total": total, "last_sha256": last_digest if total else None}
-        if args.runs:
-            result.update(summary)
-        elif args.compare is not None:
-            result["comparison"] = summary
-        elif summary is not None:
-            result["run"] = summary
-        else:
-            result["recent"] = list(recent)
-        if matched:
-            result["checkpoint"] = {"seq": args.checkpoint[0], "sha256": args.checkpoint[1]}
-        print(json.dumps(result, allow_nan=False))
-        return 0
-    if total == 1:
-        say(f"RSI journal verified: 1 entry ({shown}).")
-    else:
-        say(f"RSI journal verified: {total} entries ({shown}).")
-    if matched:
-        say(f"Saved checkpoint verified at entry {args.checkpoint[0]}.")
-    if total:
-        print(f"  --checkpoint {total - 1}:{last_digest}")
-    if args.runs:
-        rsi_cli.show_runs(summary)
-    elif args.compare is not None:
-        rsi_cli.show_comparison(summary)
-    elif summary is not None:
-        rsi_cli.show_run(summary)
-    for entry in recent:
-        print(f"  {entry['seq']:>4} {safe_text(entry['tipo']):<9} "
-              f"{safe_text(entry['patch_id'])} {safe_text(entry['detalhe'])}")
-    return 0
-
-
-def _status_error(output_format: str, state: str, message: str, *, reason: str | None = None) -> int:
-    if output_format == "json":
-        result = {"status": state, "message": tr(message)}
-        if reason is not None:
-            result["reason"] = reason
-        print(json.dumps(result))
-    else:
-        say(message, file=sys.stderr if state == "unreadable" else sys.stdout)
-    return 1
-
-
-def _summarize_entry(entry: dict) -> dict:
-    data = entry["dados"]
-    patch_id = data.get("patch_id")
-    detail = data.get("estado") or data.get("parada") or data.get("erro")
-    return {
-        "seq": entry["seq"],
-        "tipo": entry["tipo"],
-        "patch_id": patch_id if isinstance(patch_id, str) else "",
-        "detalhe": detail if isinstance(detail, str) else "",
-    }
+    from .rsi_commands import status
+    return status(args)
 
 
 def _terminal_diff(diff: str) -> str:
@@ -1109,173 +895,21 @@ def _approve_patch_cli(diff: str, sha256: str) -> bool:
     return response.strip() == expected
 
 
-def _evaluate_diff(args) -> int:
-    from .profile_cli import unlocked
-    if not math.isfinite(args.deadline) or args.deadline <= 0:
-        return rsi_cli.invalid_options(args, "The evaluation deadline must be positive and finite.")
-    try:
-        root = repository_root(args.repo)
-        manifest = _verify_dev_set(root, args.dev_set, args.manifest_sha256)
-    except (ValueError, OSError, RuntimeError):
-        return _status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
-    if args.expected_commit:
-        require_commit(_head(root), args.expected_commit)
-    checked = rsi_cases.inspect_cases(args.dev_set) if args.check_cases else None
-    with unlocked(args.ledger_dir):
-        local = read_candidate(args, root)
-        validation, tests = _validate_candidate(local.diff, _inventory(root, local.commit), local.policy, local.targets)
-        if not validation.accepted:
-            # Patch diagnostics may quote added lines. Never echo an unreviewed file.
-            return _status_error(args.format, "invalid", "Check the Git diff format, selected files and scope policy.")
-        if not local.permits_tests(args.repo, tests):
-            return _status_error(args.format, "invalid", "To include new tests outside this folder, use the Git root with --repo.")
-        if not set(local.targets).intersection(validation.files):
-            return _status_error(args.format, "invalid", "The diff must change a selected production file.")
-        if args.require_red_green and not tests:
-            return _status_error(args.format, "invalid", NEW_TEST_REQUIRED)
-        if args.diff_sha256 and args.diff_sha256 != validation.sha256:
-            return _status_error(args.format, "invalid", "The diff does not match --diff-sha256.")
-        _verify_dev_set(root, args.dev_set, manifest)
-        plan = rsi_cli.local_plan(args, local, validation.sha256, manifest, tests)
-        if args.preview:
-            if args.format == "json":
-                print(json.dumps({"status": "preview", **plan}, allow_nan=False))
-            else:
-                rsi_cli.show_local_plan(plan, preview=True)
-            return 0
-        with redirect_stdout(sys.stderr if args.format == "json" else sys.stdout):
-            rsi_cli.show_local_plan(plan, preview=False)
-            say("Approval runs the baseline, tests and candidate in disposable worktrees.")
-            say(_ISOLATION)
-            approved = _approve_patch_cli(local.diff, validation.sha256)
-        if approved is not True:
-            return _status_error(args.format, "cancelled", "Evaluation cancelled. No project code ran.")
-
-        def confirmed(diff, digest):
-            return (diff == local.diff and digest == validation.sha256
-                    and policy_for(args.ledger_dir, root) == local.policy and _head(root) == local.commit)
-
-        if not confirmed(local.diff, validation.sha256):
-            return _status_error(args.format, "invalid", "The commit or scope policy changed after review. Try again.")
-        _verify_dev_set(root, args.dev_set, manifest)
-        try:
-            report = execute_cycle(root, args.dev_set, generate_patch=local, evaluate=_evaluator_for(checked),
-                                   approve_patch=confirmed, budget=None, data_dir=args.ledger_dir,
-                                   target_paths=local.targets, expected_commit=local.commit, expected_manifest=manifest,
-                                   preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
-                                   no_new_failures=args.no_new_failures)
-        except CaseMismatch as exc:
-            return _status_error(args.format, "failed", str(exc), reason="case_mismatch")
-        except Exception:
-            # An evaluator exception can contain private case data. Keep its text out of the CLI.
-            return _status_error(args.format, "failed", "Local evaluation failed. Check the journal and the A/B cases.")
-        return rsi_cli.show_local_result(plan, report, args.format)
-
-
-def _cycle(args) -> int:
-    if args.format == "json" and not args.preview:
-        return rsi_cli.invalid_options(args, "Use --format json only with --preview.")
-    if args.manifest_sha256 and args.dev_set is None:
-        return rsi_cli.invalid_options(args, "--manifest-sha256 requires --dev-set.")
-    if args.check_cases and args.dev_set is None:
-        return rsi_cli.invalid_options(args, "--check-cases requires --dev-set.")
-    if args.repo is None or not args.scope or (not args.preview and (not args.authorized or args.dev_set is None)):
-        if args.preview:
-            return rsi_cli.invalid_options(args, "anaconda rsi cycle --preview requires --repo and --scope. Nothing was sent.")
-        return rsi_cli.invalid_options(args, "anaconda rsi cycle requires --repo, --dev-set, --scope and --authorized. Nothing was sent.")
-    if args.expected_commit:
-        require_commit(_head(repository_root(args.repo)), args.expected_commit)
-    checked = None
-    if args.check_cases:
-        # Bind the preflight to the exact set that will be read after unlocking the profile.
-        args.manifest_sha256 = _verify_dev_set(repository_root(args.repo), args.dev_set, args.manifest_sha256)
-        checked = rsi_cases.inspect_cases(args.dev_set)
-    from .profile_cli import unlocked
-    with unlocked(args.ledger_dir):
-        return _run_cycle(args, checked)
-
-
-def _run_cycle(args, checked: rsi_cases.CheckedCases | None) -> int:
-    model = args.model if args.model is not None else implementation_default(args.provider)
-    validate_settings(args.provider, model, args.blue, None)
-    if args.effort is not None:
-        codex_models.validate_effort(args.provider, model, args.effort)
-    budget = Budget(args.max_cycles, args.max_tokens, args.max_cost, args.deadline)
-    try:
-        validate_estimates(args.max_output, args.usd_per_mtok)
-    except ValueError as error:
-        return rsi_cli.invalid_options(args, str(error))
-    manifest = None
-    if args.dev_set is not None:
-        manifest = _verify_dev_set(repository_root(args.repo), args.dev_set, args.manifest_sha256)
-    scope = implementation.option_path(args.scope)
-    target_paths = tuple(implementation.option_path(path) for path in args.target)
-    if any(is_test_path(path) for path in target_paths):
-        raise ValueError("Select production files only with --target.")
-    preparation = implementation.prepare(args.repo, scope, args.ledger_dir, "estimativa",
-                                         target_paths=target_paths, preview=args.preview)
-    require_commit(preparation.commit, args.expected_commit)
-    if target_paths and set(preparation.targets) != set(target_paths):
-        raise ValueError("The selection differs from the requested targets. Try again.")
-    estimated = preparation.estimated_tokens
-    reserve = estimated + args.max_output  # Estimated input plus configured maximum output.
-    try:
-        reserve_cost = estimated_cost(reserve, args.usd_per_mtok)
-    except OverflowError:
-        raise ValueError("The estimated budget exceeds the numeric limit.") from None
-    if not math.isfinite(reserve_cost):
-        raise ValueError("The estimated budget must be finite.")
-    if manifest is not None:
-        _verify_dev_set(preparation.root, args.dev_set, manifest)
-    projection = budget.projection(reserve, reserve_cost)
-    rsi_cli.show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost, projection)
-    if args.preview:
-        return 0
-    if not projection["cycles"]:
-        say(f"Stopped before baseline evaluation: {projection['limits'][0]}. Nothing was sent.")
-        return 0
-    say("Execution notice: " + LIMITATIONS[0] + ".")
-    try:
-        response = prompt_privacy.read_line(tr(f"Type {CONFIRMATION} to start: "))
-    except EOFError:
-        response = ""
-    if response.strip() != CONFIRMATION:
-        say("Cancelled. Nothing was sent.")
-        return 1
-    deadline = time.monotonic() + budget.timeout_s
-    if not math.isfinite(deadline):
-        raise ValueError("O prazo absoluto do ciclo deve ser finito.")
-    generate = implementation_generator(args.repo, scope, args.ledger_dir, provider=args.provider,
-                                      model=model, blue=args.blue, usd_per_mtok=args.usd_per_mtok,
-                                      max_output=args.max_output,
-                                      target_paths=preparation.targets if target_paths else (),
-                                      expected_commit=preparation.commit, expected_targets=preparation.targets,
-                                      effort=args.effort, deadline=deadline)
-    report = execute_cycle(args.repo, args.dev_set, generate_patch=generate, evaluate=_evaluator_for(checked),
-                               approve_patch=_approve_patch_cli, budget=budget,
-                               data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
-                               target_paths=preparation.targets if target_paths else (),
-                               expected_commit=preparation.commit, expected_manifest=manifest, deadline=deadline,
-                               preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
-                               no_new_failures=args.no_new_failures)
-    rsi_cli.show_report(report)
-    return 0
-
-
 def implementation_default(provider: str) -> str:
     from .review import DEFAULT_MODELS
     return DEFAULT_MODELS[provider]
 
 
 def main_cli(argv: Sequence[str]) -> int:
+    from . import rsi_commands
     args = rsi_cli.parse_args(argv, max_output=MAX_OUTPUT_TOKENS, usd_per_mtok=USD_PER_MILLION_TOKENS)
     try:
         if args.action in ("init", "check-cases", "seal", "verify"):
-            return _dataset_command(args)
+            return rsi_commands.dataset_command(args)
         if args.action in ("baseline", "base"):
-            return _baseline(args)
+            return rsi_commands.baseline(args)
         if args.action == "evaluate-diff":
-            return _evaluate_diff(args)
+            return rsi_commands.evaluate_diff(args)
         if args.action == "status":
             if args.before is not None and not args.runs:
                 return rsi_cli.invalid_options(args, "--before requires --runs.")
@@ -1284,7 +918,7 @@ def main_cli(argv: Sequence[str]) -> int:
             from .profile_cli import unlocked
             with unlocked(args.ledger_dir):
                 return _status(args)
-        return _cycle(args)
+        return rsi_commands.cycle(args)
     except KeyboardInterrupt:
         say("ANACONDA: comando interrompido.", file=sys.stderr)
         return 130
@@ -1295,6 +929,6 @@ def main_cli(argv: Sequence[str]) -> int:
         return rsi_cli.show_case_error(exc, args.format)
     except (ValueError, RuntimeError, LedgerError) as exc:
         if args.format == "json" and args.action != "status":
-            return _status_error(args.format, "invalid", safe_text(tr(str(exc))))
+            return rsi_commands.status_error(args.format, "invalid", safe_text(tr(str(exc))))
         say(f"Error: {safe_text(tr(str(exc)))}", file=sys.stderr)
         return 1
