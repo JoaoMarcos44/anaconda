@@ -43,6 +43,31 @@ def test_a_number_that_the_answer_does_not_have(session, copied, line, message):
     assert not copied
 
 
+@pytest.mark.parametrize("selector", ["11", "#11", "0000011", "#0000011", "0" * 5000 + "11"])
+def test_copy_uses_the_entire_displayed_block_number(session, copied, tmp_path, selector, capsys):
+    session.last_answer = "".join(f"```python\nvalue = {n}\n```\n" for n in range(1, 12))
+    session.execute(f"/copy {selector}")
+    assert copied == ["value = 11\n"] and "Code block 11" in capsys.readouterr().out
+    session.execute(f"/copy {selector} result.py")
+    assert (tmp_path / "result.py").read_bytes() == b"value = 11\n"
+    assert [item.name for item in tmp_path.iterdir()] == ["result.py"]
+
+
+@pytest.mark.parametrize("selector", ["#0", "#3", "0000019", "-1", "+2", "２", "#２", "9" * 5000])
+def test_invalid_block_selectors_never_copy_another_block_or_create_a_file(session, copied, tmp_path, selector):
+    for suffix in ("", " result.py"):
+        with pytest.raises(ValueError, match="has 2 code blocks"):
+            session.execute(f"/copy {selector}{suffix}")
+    assert not copied and not list(tmp_path.iterdir())
+
+
+def test_a_file_path_can_still_start_with_a_hash_or_a_number(session, copied, tmp_path):
+    for filename in ("#2.md", "2.md", "./#2"):
+        session.execute(f"/copy {filename}")
+        assert (tmp_path / filename).read_text(encoding="utf-8") == clipboard.clean(ANSWER)
+    assert not copied
+
+
 def test_copying_a_quoted_block_strips_only_its_markdown_margin(session, copied):
     session.last_answer = "> ~~~sh\n> printf 'done'\n> > output.txt\n> ~~~\n~~~ts\nconst x = 1\n~~~"
     session.execute("/copy 1")
