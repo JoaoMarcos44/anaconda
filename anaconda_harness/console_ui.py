@@ -407,16 +407,32 @@ class _ConsoleUI:
         room = avail - get_cwidth(name) - 3
         line = [("", name)]
         if room >= 2 and (not root_scope or room >= get_cwidth(scope) + 3 + get_cwidth(model)):
-            line += [separator, ("", cut_right(scope, room, left=True, ellipsis=ellipsis))]
-            room -= get_cwidth(scope) + 3
-        if room >= 2 or room >= get_cwidth(model):
+            shown = cut_right(scope, room, left=True, ellipsis=ellipsis)
+            line += [separator, ("", shown)]
+            room -= get_cwidth(shown) + 3
+        rows = self._output.get_size().rows
+        second = ""
+        model_id, _, level = model.partition(separator[1])
+        compact = model_id + (" " + level if level else "")
+        if model and rows >= 10 and room < get_cwidth(compact):
+            # Keep a long path above the pair. In a narrower frame put the level
+            # beside the folder and give the model ID a line of its own.
+            second = model
+            if level and (root_scope and room >= get_cwidth(level) or get_cwidth(compact) > avail):
+                place = avail - get_cwidth(level) - 3
+                if place >= 4:
+                    line = [*fit_left(line, place, ellipsis=ellipsis), separator, ("class:muted", level)]
+                    second = model_id
+        elif room >= 2 or room >= get_cwidth(model):
             line += [separator, ("class:muted", fit_model_label(model, room, separator[1], ellipsis))]
             if focus and room >= get_cwidth(model) + 3 + get_cwidth(focus):
                 line += [separator, ("class:accent", focus)]
                 focus = ""
         mark = ("class:accent", inset + theme.glyph("diamond", mode) + " ")
         header = [mark, *fit_left(line, avail, ellipsis=ellipsis)]
-        if focus and (rows := self._output.get_size().rows) >= 10:
+        if second:
+            header += [("", "\n" + inset + "  "), ("class:muted", fit_model_label(second, avail, separator[1], ellipsis))]
+        if focus and rows >= 10:
             label = next((text for text in (focus, f"/{skill}", skill) if get_cwidth(text) <= avail), None)
             parts = [label] if label else []
             if not parts and rows >= 12:
