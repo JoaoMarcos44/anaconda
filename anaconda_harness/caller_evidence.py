@@ -117,7 +117,7 @@ def _python_caller(source, caller):
     return tree, function
 
 
-def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targets):
+def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targets, direct=None):
     """Inspect only the named function's own calls, using the same shadowing rules as search."""
     python_target = targets and target_path and target_path.casefold().endswith(".py")
     candidates = targets.owners.get(leaf, ()) if python_target else ()
@@ -177,6 +177,13 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
             if origin and (alias or link.export or isinstance(func, ast.Attribute)
                            or name != leaf or name in scope.reused_imports):
                 evidence.update(_import_lines(origin))
+            elif origin and direct is not None and caller.path != target_path and link.target == (target_path, leaf):
+                # A plain import can explain the connection, but is not required to read a bare call.
+                node = origin.statement
+                if isinstance(node, ast.ImportFrom) and len(node.names) == 1 and node.lineno == node.end_lineno:
+                    text = lines[node.lineno - 1]
+                    if len(text) <= _MAX_LINE and ";" not in text:
+                        direct[node.lineno] = text
             if link.replacement:
                 statement, receiver, source = link.replacement
                 evidence.update(range(statement.lineno, statement.end_lineno + 1))
@@ -424,6 +431,7 @@ class CallSite:
     exports: dict[str, tuple[dict[int, str], str]]
     optional: frozenset[int]
     results: frozenset[int] = frozenset()
+    direct_imports: tuple[tuple[int, str], ...] = ()
 
     def required_rows(self, *, include_results=True):
         omit = self.optional if include_results else self.optional | self.results
@@ -432,19 +440,20 @@ class CallSite:
         return {n: text for n, text in self.rows.items() if n not in omit}
 
 
-def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None, question=""):
-    """Signature plus at most 1 + `after` body lines per call, with import evidence for Python aliases."""
+def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None, question="", with_direct_imports=False):
+    """Keep mandatory alias evidence in the call rows. Plain imports can be requested separately."""
     owner, _, callee_leaf = callee.replace("::", ".").rpartition(".")
     source = _normalized(source)
     lines = source.split("\n")
     wanted = set(range(caller.start, caller.signature_end + 1))
     exports = {}
+    direct = {} if with_direct_imports else None
     function = None
     if caller.path.casefold().endswith(".py"):
         tree, function = _python_caller(source, caller)
         if function is None:
             return {}
-        calls, imports, exports = _python_calls(tree, function, lines, caller, owner, callee_leaf, target_path, targets)
+        calls, imports, exports = _python_calls(tree, function, lines, caller, owner, callee_leaf, target_path, targets, direct)
         wanted.update(imports)
         for call in calls:
             wanted.update(_python_call_window(call, lines, caller.last, after))
@@ -471,11 +480,11 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
         rows, optional, results = _python_caller_rows(function, rows, lines, calls, question, after)
     # Blank lines participate in a complete literal span. Keep them when restoring it.
     rows = {n: rows[n] for n in sorted(rows) if rows[n].strip() or n in optional}
-    if not exports and not optional and not results:
+    if not exports and not optional and not results and not direct:
         return rows
     links = {}
     for path, numbers in exports.items():
         text = targets.files[path]
         original = _normalized(text).split("\n")
         links[path] = ({n: original[n - 1] for n in sorted(numbers) if original[n - 1].strip()}, text)
-    return CallSite(rows, links, optional, results)
+    return CallSite(rows, links, optional, results, tuple(sorted(direct.items())) if direct else ())
