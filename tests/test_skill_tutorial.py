@@ -293,8 +293,11 @@ def test_expanded_skill_help_keeps_the_full_instruction_available(name, language
         assert state.skill == "code-review" and not state.chat.history
 
 
-@pytest.mark.parametrize("prefix", ["/help skills ", "/help skill a", "/help /code-review al", "/ajuda evidence-review "])
-def test_tab_opens_the_full_guide_only_for_skill_topics(prefix):
+@pytest.mark.parametrize("prefix", [
+    "/help skills ", "/help skill a", "/help /code-review al", "/ajuda evidence-review ",
+    "/help effort ", "/help /effort al", "/ajuda esforco a",
+])
+def test_tab_offers_all_only_for_topics_with_a_full_guide(prefix):
     completer = console_ui._ConsoleCompleter(terminal.completion_commands())
     event = CompleteEvent(completion_requested=True)
     choice, = completer.get_completions(Document(prefix), event)
@@ -350,6 +353,39 @@ def test_portuguese_help_keeps_its_portuguese_syntax(command, monkeypatch, capsy
     assert "Also accepted as" not in text
 
 
+@pytest.mark.parametrize("width,height", [(38, 18), (39, 18), (47, 24), (64, 24), (79, 18), (100, 19)])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_small_effort_help_keeps_shortcuts_and_every_level_visible_above_the_prompt(
+        width, height, language, monkeypatch, rich_tty, tmp_path, capsys):
+    from anaconda_harness import codex_models, i18n, model_ui
+
+    monkeypatch.setattr(codex_models, "catalog", lambda: pytest.fail("local help opened the catalog"))
+    monkeypatch.setenv("LINES", str(height))
+    rich_tty(width=width)
+    state = terminal.Session(data_dir=tmp_path / "profile", skill="code-review", effort="low")
+    state.chat.history = [("keep", "this")]
+    before = state.chat_settings()
+    with i18n.using(language):
+        state.execute("/help effort")
+        lines = capsys.readouterr().out.splitlines()
+        assert len(lines) <= height - 5  # Leave space for the composer and toolbar.
+        assert all(get_cwidth(line) <= width for line in lines)
+        assert i18n.tr("Reasoning depth") in lines[0]
+        assert any(row.strip().startswith(i18n.usage("/effort 2 high")) for row in lines)
+        full = i18n.usage("/help effort all")
+        assert any(full in line for line in lines)
+        for level, hint in model_ui.EFFORT_SUMMARIES.items():
+            assert any(" ".join(row.split()).startswith(f"{level} {i18n.tr(hint)}") for row in lines)
+        assert "Ctrl+C" in lines[-1]
+        state.execute(full)
+        guide = " ".join(capsys.readouterr().out.split())
+        for level, hint in model_ui.EFFORT_HINTS.items():
+            assert f"{level} {i18n.tr(hint)}" in guide
+        assert i18n.usage("/effort high") in guide and "gpt-6.3-astra" in guide
+        assert state.chat_settings() == before and state.chat.history == [("keep", "this")]
+        assert not state.model_ids and not state.data_dir.exists()
+
+
 @pytest.mark.parametrize("width", [40, 64, 79, 80, 120])
 @pytest.mark.parametrize("language", ["en", "pt"])
 def test_interactive_effort_help_groups_shortcuts_above_comparable_levels(
@@ -357,6 +393,8 @@ def test_interactive_effort_help_groups_shortcuts_above_comparable_levels(
     from anaconda_harness import codex_models, i18n, model_ui, theme
 
     monkeypatch.setattr(codex_models, "catalog", lambda: pytest.fail("local help opened the catalog"))
+    # A tall console has space for the full guide even when its columns are narrow.
+    monkeypatch.setenv("LINES", "60" if width < 79 else "24")
     rich_tty(width=width)
     state = terminal.Session(skill="code-review", effort="low")
     before = state.chat_settings()
