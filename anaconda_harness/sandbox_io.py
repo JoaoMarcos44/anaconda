@@ -40,6 +40,31 @@ def _read_bounded(stream, parts: list[bytes]) -> None:
         parts.append(_TRUNCATION_MARKER.encode())
 
 
+def _read_tail(stream, parts: list[bytes]) -> None:
+    """Drain reviewed tests and retain their final diagnostics within the byte limit."""
+    data = bytearray()
+    while block := stream.read(65536):
+        data.extend(block)
+        # Keep just enough leading bytes to detect a cut through a UTF-8 character.
+        del data[:-(OUTPUT_LIMIT + 3)]
+    cut = max(0, len(data) - OUTPUT_LIMIT)
+    if cut:
+        parts.append(_TRUNCATION_MARKER.encode())
+        if data[cut] & 0xC0 == 0x80:
+            first = last = cut
+            while first and data[first] & 0xC0 == 0x80:
+                first -= 1
+            while last < first + 4 and data[last] & 0xC0 == 0x80:
+                last += 1
+            try:
+                data[first:last].decode("utf-8")
+            except UnicodeDecodeError:
+                pass  # Keep native Windows bytes for the line decoder.
+            else:
+                cut = last
+    parts.append(bytes(data[cut:]))
+
+
 def _output_text(raw: bytes, *, windows: bool) -> str:
     """The output of the tests. On Windows a program writes accents to a pipe in the code page of the system, unless it chose UTF-8."""
     if not windows:

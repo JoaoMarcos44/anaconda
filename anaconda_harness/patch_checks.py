@@ -1,12 +1,18 @@
 """Render reviewed test outcomes and distinguish current results from older successful checks."""
+import re
+
 from . import theme
 from .display import readable
 from .i18n import tr
+from .implementation import RECORD_OUTPUT_LIMIT
+from .sandbox_git import UNFINISHED_CODE
+from .sandbox_io import _TRUNCATION_MARKER
 from .terminal_views import _when
 from .theme import Field, Line, Note, emit
 
 
 _OUTPUT = 1500  # characters of test output shown
+_EARLY_EXIT = re.compile(r"\n\[o processo terminou com código (-?[0-9]+) antes de o pytest concluir\]\Z")
 
 
 def situation(tests: dict) -> Note:
@@ -29,16 +35,33 @@ def last_check(check: dict, *, historical: bool = False) -> Field:
 def show_output(tests: dict, label: str) -> None:
     """Show the test exit code, elapsed time and escaped output tail."""
     note = situation(tests)
-    output = readable(tests.get("saida") or "")[-_OUTPUT:]
-    clipped = len(tests.get("saida") or "") > _OUTPUT
+    raw = tests.get("saida") or ""
+    text = raw
+    stopped = _EARLY_EXIT.search(raw) if tests["codigo"] == UNFINISHED_CODE else None
+    if stopped:
+        text = raw[:stopped.start()]
+    # Older runs saved the beginning and appended the marker after that prefix.
+    historical = len(raw) == RECORD_OUTPUT_LIMIT and text.endswith(_TRUNCATION_MARKER)
+    if historical:
+        text = text.removesuffix(_TRUNCATION_MARKER)
+    text = readable(text)
+    output = text[-_OUTPUT:]
     emit(Note(f"{label}: {note.text}", note.kind))
-    if theme.mode().rich:
+    rich = theme.mode().rich
+    if historical:
+        emit(Note("The end of the output may be missing from this older record.", "warn"))
+    elif len(text) > _OUTPUT:
+        hint = (f"(last {_OUTPUT} captured characters)" if tests["estourou_prazo"] else
+                f"(last {_OUTPUT} characters)")
+        emit(Line(("  " if rich else "") + hint, "muted"))
+    if rich:
         from .terminal import code_fragments
-        if clipped:
-            emit(Line(f"  (last {_OUTPUT} characters)", "muted"))
-        theme.emit_fragments(code_fragments([(line, "muted") for line in output.splitlines()], indent=2))
-    else:  # Line keeps the output's line breaks (safe_text with keep_newlines)
-        emit(*([Line(f"(last {_OUTPUT} characters)", "muted")] if clipped else []), Line(output, "muted"))
+        lines = output.removesuffix("\n").split("\n") if output else []
+        theme.emit_fragments(code_fragments([(line, "muted") for line in lines], indent=2))
+    else:
+        emit(Line(output, "muted", data=True))
+    if stopped:
+        emit(Note(f"The process exited with code {stopped[1]} before pytest finished.", "error"))
 
 
 def show_recorded(outcomes: dict, *, rejected: bool) -> None:
