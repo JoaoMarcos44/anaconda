@@ -12,12 +12,12 @@ from .engineering_context import is_test_path
 from .i18n import say, tr
 from .privacy import display_path
 from .rsi_budget import PROMPT_BUDGET_ERROR, valid_prompt_budget
-from .rsi_dataset import MANIFEST
+from .rsi_dataset import MANIFEST, valid_sha256
 from .rsi_history import metric_delta
 
 
 def _sha256(value: str) -> str:
-    if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+    if not valid_sha256(value):
         raise argparse.ArgumentTypeError(tr("Enter a SHA-256 digest with 64 hexadecimal digits."))
     return value.lower()
 
@@ -133,6 +133,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
         command.add_argument("--dev-set", required=command is local, type=Path)
         command.add_argument("--manifest-sha256", type=_sha256, metavar="SHA256",
                              help=tr("require the exact manifest digest shown by the preview"))
+        command.add_argument("--reference-sha256", "--referencias-sha256", type=_sha256, metavar="SHA256",
+                             help=tr("require the reference results measured by the baseline"))
         command.add_argument("--check-cases", "--validar-casos", action="store_true",
                              help=tr("validate A/B cases before opening the profile"))
         command.add_argument("--scope", required=command is local)
@@ -249,10 +251,20 @@ def _show_prompt_budget(budget_bytes: int | None, *, file=None) -> None:
         say(f"A/B prompts are limited to {budget_bytes} UTF-8 bytes.", file=file)
 
 
+def _pending_reference(digest: str | None) -> dict:
+    return {"expected_reference_sha256": digest, "reference_check": "pending"} if digest else {}
+
+
+def _show_reference(digest: str | None) -> None:
+    if digest:
+        say(f"Reference check pending until the baseline is measured. Expected SHA-256: {digest}")
+
+
 def local_plan(args, local, digest, manifest, new_tests) -> dict:
     return {
         "schema_version": 1, "source": "local_diff", "commit": local.commit,
         "diff_sha256": digest, "manifest_sha256": manifest, "deadline_s": local.timeout_s,
+        **_pending_reference(args.reference_sha256),
         **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
         "targets": [display_path(path) for path in local.targets],
         "new_tests": [display_path(path) for path in new_tests],
@@ -266,6 +278,7 @@ def show_local_plan(plan: dict, *, preview: bool) -> None:
     say(f"Commit: {plan['commit']}")
     print(f"{MANIFEST}: {plan['manifest_sha256']}")
     say(f"Diff SHA-256: {plan['diff_sha256']}")
+    _show_reference(plan.get("expected_reference_sha256"))
     say(f"Time limit: {_budget_number(plan['deadline_s'], 0)} s.")
     _show_prompt_budget(plan.get("budget_bytes"))
     for title, key in (("Selected production files:", "targets"), ("New tests:", "new_tests")):
@@ -284,7 +297,10 @@ def show_local_result(plan: dict, report, output_format: str, *, case_details: l
     # Only a comparable candidate survives the evaluator, reference and deadline checks.
     if cycle is None or cycle.candidate is None:
         case_details = None
+    verified = report.base is not None and "expected_reference_sha256" in plan
     if output_format == "text":
+        if verified:
+            say("The baseline matches the expected reference results.")
         show_report(report)
         if case_details is not None:
             _show_case_changes(case_details)
@@ -294,6 +310,7 @@ def show_local_result(plan: dict, report, output_format: str, *, case_details: l
         status = "validated" if validated else "deadline" if report.stop == "prazo" else "rejected"
         print(json.dumps({
             **plan, "status": status, "stop": report.stop,
+            **({"reference_check": "verified"} if verified else {}),
             "patch_id": cycle.patch_id if cycle else None, "state": cycle.state if cycle else None,
             "reason": cycle.reason_code if cycle else status,
             "baseline": base, "candidate": candidate, "delta": metric_delta(base, candidate),
@@ -311,6 +328,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
         if args.format == "json":
             print(json.dumps({
                 "status": "preview", "commit": preparation.commit, "manifest_sha256": manifest,
+                **_pending_reference(args.reference_sha256),
                 **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
                 **_MANDATORY_RULES,
                 **({"require_red_green": True} if args.require_red_green else {}),
@@ -324,6 +342,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
             return
     if manifest is not None:
         print(f"{MANIFEST}: {manifest}")
+    _show_reference(args.reference_sha256)
     if args.preview:
         say("Local RSI cycle preview")
         say(f"Commit: {safe_text(preparation.commit)}")

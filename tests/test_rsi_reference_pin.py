@@ -91,13 +91,19 @@ def test_base_pin_blocks_drift_before_any_candidate_work(environment, monkeypatc
             code, output, error, prompts = call(args, ["RSI"])
         else:
             args = [*local_args(environment, action), flag, pin.upper()]
+            # The JSON channel must remain empty until the final report. Observe the
+            # actual consent prompt separately from the review printed on stderr.
+            read = Mock(wraps=rsi.prompt_privacy.read_line)
+            monkeypatch.setattr(rsi.prompt_privacy, "read_line", read)
             code, output, error, prompts = call(args, [diff_confirmation()])
+            read.assert_called_once()
+            assert diff_confirmation() in read.call_args.args[0]
+            assert sha256(DIFF.encode("utf-8")).hexdigest() in error and pin in error
+            assert prompts == [""]
             result = json.loads(output)
             assert result["reason"] == "reference_mismatch"
             assert "case_details" not in result and "baseline" not in result and "candidate" not in result
         assert code != 0 and len(prompts) == 1
-        if "diff" in action:
-            assert sha256(DIFF.encode("utf-8")).hexdigest()[:12] in prompts[0]
         assert "reference" in (output + error).lower()
     assert evaluate.call_count == 2
     assert all(mock.call_count == 0 for mock in (send, request, attempt, suite))

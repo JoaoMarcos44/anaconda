@@ -675,9 +675,12 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                    reserve_cost: float = 0.0, target_paths: Sequence[str] = (),
                    expected_commit: str | None = None, expected_manifest: str | None = None,
                    deadline: float | None = None, preserve_complete: bool = True,
-                   require_red_green: bool = False, no_new_failures: bool = True) -> Report:
+                   require_red_green: bool = False, no_new_failures: bool = True,
+                   reference_sha256: str | None = None) -> Report:
     """Leave approved patches pending human application. Legacy flags cannot relax case checks."""
     validate_spending(reserve_tokens, reserve_cost)
+    if reference_sha256 is not None and not rsi_dataset.valid_sha256(reference_sha256):
+        raise ValueError("Enter a SHA-256 digest with 64 hexadecimal digits.")
     if type(preserve_complete) is not bool:
         raise ValueError("preserve_complete deve ser True ou False.")
     if type(require_red_green) is not bool:
@@ -723,6 +726,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             if local and policy_for(data_dir, ctx.root) != local.policy:
                 raise IntegrityViolation("The scope policy changed after review. Try again.")
             ctx, data_base, base = _measure_base(ctx)
+            if reference_sha256 is not None and ctx.reference_sha != reference_sha256.lower():
+                raise ReferenceMismatch
             ctx = replace(ctx, require_red_green=require_red_green)
             measured_budget = data_base.get("orcamento_bytes")
             journal_hash = record(data_dir, "base", {
@@ -890,6 +895,13 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
             diff = ""
         return Proposal(diff, tokens, cost, source)
     return _ImplementationGenerator(prepare, send, max_output, usd_per_mtok, provider)
+
+
+class ReferenceMismatch(InconsistentMetrics):
+    """The confirmed baseline must use the pinned reference results."""
+
+    def __str__(self):
+        return "The baseline does not match the expected reference results."
 
 
 class PromptBudgetMismatch(InconsistentMetrics):

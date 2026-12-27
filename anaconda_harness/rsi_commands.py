@@ -315,7 +315,9 @@ def evaluate_diff(args) -> int:
                                        approve_patch=confirmed, budget=None, data_dir=args.ledger_dir,
                                        target_paths=local.targets, expected_commit=local.commit, expected_manifest=manifest,
                                        preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
-                                       no_new_failures=args.no_new_failures)
+                                       no_new_failures=args.no_new_failures, reference_sha256=args.reference_sha256)
+        except rsi.ReferenceMismatch as exc:
+            return status_error(args.format, "failed", str(exc), reason="reference_mismatch")
         except rsi.CaseMismatch as exc:
             return status_error(args.format, "failed", str(exc), reason="case_mismatch")
         except rsi.PromptBudgetMismatch as exc:
@@ -335,6 +337,8 @@ def cycle(args) -> int:
         return rsi_cli.invalid_options(args, "Use --format json only with --preview.")
     if args.manifest_sha256 and args.dev_set is None:
         return rsi_cli.invalid_options(args, "--manifest-sha256 requires --dev-set.")
+    if args.reference_sha256 and args.dev_set is None:
+        return rsi_cli.invalid_options(args, "--reference-sha256 requires --dev-set.")
     if args.check_cases and args.dev_set is None:
         return rsi_cli.invalid_options(args, "--check-cases requires --dev-set.")
     if args.repo is None or not args.scope or (not args.preview and (not args.authorized or args.dev_set is None)):
@@ -416,6 +420,8 @@ def _run_cycle(args, checked: rsi_cases.CheckedCases | None) -> int:
                                target_paths=preparation.targets if target_paths else (),
                                expected_commit=preparation.commit, expected_manifest=manifest, deadline=deadline,
                                preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
-                               no_new_failures=args.no_new_failures)
+                               no_new_failures=args.no_new_failures, reference_sha256=args.reference_sha256)
+    if args.reference_sha256 and report.base is not None:
+        say("The baseline matches the expected reference results.")
     rsi_cli.show_report(report)
     return 0

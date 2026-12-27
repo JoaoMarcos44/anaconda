@@ -125,6 +125,10 @@ O prazo começa depois da confirmação. O padrão é 1.800 segundos. Use `--pra
 
 Com `--format json`, os avisos e o pedido de confirmação vão para a saída de erro. A saída padrão contém um objeto com `status` igual a `measured`, `schema_version` igual a 1, `source` igual a `local_baseline`, `commit`, `manifest_sha256`, `evaluator_sha256`, `reference_sha256` e `metrics`. As métricas incluem casos completos, total de casos, recall essencial, precisão, bytes e falhas. Uma medição avulsa fica fora do histórico de `status`. Um ciclo posterior mede a própria base novamente.
 
+Para exigir as mesmas referências nessa nova medição, copie `reference_sha256` e use `--referencias-sha256 SHA256` ou `--reference-sha256 SHA256` com `ciclo` ou `avaliar-diff`. O hash inclui o orçamento, a identidade dos casos e os resultados dos outros braços do A/B. A ordem dos casos pode mudar. O RSI compara o hash antes de solicitar uma proposta ou executar os testes do candidato. Se houver divergência, a execução para e o diff local informa `reference_mismatch`.
+
+A prévia mostra `expected_reference_sha256` e `reference_check` igual a `pending`. O resultado do diff local só indica `verified` depois de conferir a base. O candidato também precisa preservar os resultados de referência da base, mesmo quando a opção foi omitida.
+
 Para investigar o resultado, inclua `--mostrar-casos N` (`--show-cases N`), com N de 1 a 100. Essa opção ativa a validação dos casos. O relatório começa pelas falhas e depois prioriza menor recall, menor precisão e a ordem das linhas de `casos.jsonl`. Os números de linha começam em 1 e incluem linhas em branco.
 
 ```shell
@@ -196,6 +200,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--previa` ou `--preview` | desligada | Preparar apenas o plano local. |
 | `--format text` ou `--format json` | `text` | Gerar texto ou JSON. JSON só está disponível na prévia do ciclo. |
 | `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
+| `--referencias-sha256 SHA256` | sem valor fixado | Exigir os resultados de referência de uma medição anterior. Requer `--dev-set`. |
 | `--commit-esperado COMMIT` | sem valor fixado | Exigir o mesmo commit completo da prévia. |
 | `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
 | `--preserve-complete` ou `--preservar-completos` | sempre ativa | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |

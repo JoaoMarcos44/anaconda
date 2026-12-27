@@ -23,6 +23,10 @@ class IntegrityViolation(ValueError):
     """Abort RSI on a dataset seal, evaluator hash or journal chain mismatch."""
 
 
+def valid_sha256(value: object) -> bool:
+    return type(value) is str and re.fullmatch(r"[0-9a-fA-F]{64}", value) is not None
+
+
 def _file_digest(path: Path) -> str:
     digest = sha256()
     with path.open("rb") as source:
