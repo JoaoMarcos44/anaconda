@@ -171,6 +171,33 @@ def test_repository_help_distinguishes_static_sources_from_running_tests(capsys)
     assert session.skill is None and not session.chat.history
 
 
+@pytest.mark.parametrize("rich", [False, True])
+@pytest.mark.parametrize(("topic", "syntax"), [
+    ("modelo", "/model [ID|N [LEVEL]]"),
+    ("esforco", "/effort [ID|N] [LEVEL|auto]"),
+    ("ler", "/read PATH[:LINE]"),
+    ("implementar", "/implement [--preview] [--target=PATH] [--new-file=PATH.py] [--tests=PATH] TEXT"),
+])
+def test_english_help_shows_only_the_name_of_a_portuguese_alias(topic, syntax, rich, request, monkeypatch, capsys):
+    monkeypatch.setenv("ANACONDA_LANG", "en")
+    if rich:
+        request.getfixturevalue("rich_tty")(width=180)
+    terminal.Session().execute(f"/help {topic}")
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert sum(line.startswith(syntax + " ---") for line in lines) == 1
+    assert [line for line in lines if "Also accepted as " in line] == [f"Also accepted as /{topic}"]
+    assert parse_command(f"/{topic}") == parse_command(syntax.split()[0])
+
+
+@pytest.mark.parametrize("command", ["/ajuda ler", "/help ler"])
+def test_portuguese_help_keeps_its_portuguese_syntax(command, monkeypatch, capsys):
+    monkeypatch.setenv("ANACONDA_LANG", "pt")
+    terminal.Session().execute(command)
+    text = capsys.readouterr().out
+    assert "/ler CAMINHO[:LINHA]" in text and "ler o arquivo em HEAD" in text
+    assert "Also accepted as" not in text
+
+
 def test_model_help_explains_effort_without_checking_login_or_changing_settings(monkeypatch, capsys):
     from anaconda_harness import codex, codex_models
 
