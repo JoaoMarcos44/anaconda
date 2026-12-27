@@ -258,6 +258,13 @@ def command_index(names) -> Spans:
     return Spans(tuple(parts), hang=2)
 
 
+def command_examples(name: str) -> tuple[Field, Field]:
+    """Keep each example copyable without a closing parenthesis or a second command."""
+    console, shell = COMMAND_EXAMPLES[name]
+    return (Field("Console", tr_usage(tr(console)), data=True),
+            Field("Shell", tr_usage(tr(shell)), data=True))
+
+
 def _help(topic: str | None = None, *, active_skill: str | None = None, short: bool = False, one_shot: bool = False) -> None:
     """``short``: the console shows an index first, because a long list pushes its own start off the screen."""
     if topic and topic.casefold() in _WHOLE_HELP:
@@ -292,8 +299,11 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
             else:
                 print(f"{tr_usage(usage)} — {tr(description)}")
             if name in COMMAND_EXAMPLES:
-                console, shell = COMMAND_EXAMPLES[name]
-                emit(Line(f"  Exemplo: {tr_usage(tr(console))} (no terminal: {tr_usage(tr(shell))})", "muted"))
+                if rich:
+                    emit(*command_examples(name))
+                else:
+                    console, shell = COMMAND_EXAMPLES[name]
+                    emit(Line(f"  Exemplo: {tr_usage(tr(console))} (no terminal: {tr_usage(tr(shell))})", "muted"))
         return
     rich = _rich()
     blocks = [Title("Comandos da sessão")]

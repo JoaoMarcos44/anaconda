@@ -255,6 +255,9 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  _entry("/implement --preview --target=shop/app.py Sum integer arguments",
                         "Check the first change locally."),
                  Line("Choose a new folder name. Existing projects cannot be overwritten.", "muted"))
+            if theme.mode().rich:
+                from .terminal_views import command_examples
+                emit(*command_examples("/criar"))
         if key == "/implement":
             emit(_entry("Fix src/cart.py", "Find matching files and tests, then confirm before sending."),
                  _entry("/ask TEXT", "Ask a question even if it sounds like an edit."),
