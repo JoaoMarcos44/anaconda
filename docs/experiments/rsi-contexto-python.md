@@ -1,0 +1,32 @@
+# Dependências e comparações explícitas em Python
+
+Uma função pode depender de outra por meio de uma variável local ou de um nome reexportado por um pacote. Ao comparar duas funções, a pergunta também pode exigir duas definições independentes e uma constante comum. Medimos se o contexto enviado pela conversa contém essas linhas e quanto espaço ocupam.
+
+## Resultado local
+
+Usamos a mesma matriz de 19 casos sintéticos, o mesmo avaliador A/B e um orçamento de 32.000 bytes por caso. O teste intercepta a entrega do prompt localmente. Os bytes incluem a estrutura JSON do contexto de código. Recall e precisão são médias por caso.
+
+| Revisão | Completos | Recall essencial | Precisão | Bytes de contexto | Falhas |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `9c4716f4` | 11/19 | 0,8165 | 0,7428 | 64.225 | 0 |
+| `1124b6f6` | 18/19 | 0,9737 | 0,8970 | 28.498 | 0 |
+
+Sete casos passaram a completos. Todos os que já estavam completos foram preservados. A economia líquida foi de 35.727 bytes. Há casos em que valeu a pena enviar mais contexto.
+
+- Em `helper-0`, a função intermediária atribui o resultado de uma chamada a uma variável e usa essa variável no retorno. A seleção passou de cinco para sete linhas essenciais, de 212 para 275 bytes.
+- Em `export-0`, `export-2` e `export-4`, a importação no pacote e a implementação passaram a acompanhar a chamada. Os três casos passaram de duas para quatro linhas essenciais.
+- Em cinco grafias de uma comparação entre funções independentes, o trecho passou a conter as cinco linhas necessárias em 216 bytes. Antes, a seleção enviava o arquivo de 12.341 bytes ou só três das cinco linhas em 167 bytes. Perguntas de explicação geral preservaram a seleção original.
+
+Em `export-3`, o parâmetro `price` oculta o nome importado. A seleção omite a importação sem uso nas duas revisões. O gabarito original exige a importação e a função, por isso o caso continua com recall de 0,5. Mantivemos esse rótulo para permitir a comparação histórica.
+
+## Reprodução
+
+Use a mesma cópia de [medir_contexto_python.py](../../benchmarks/medir_contexto_python.py) em `benchmarks/` nas duas revisões isoladas. Confira também a igualdade de [ab_contexto.py](../../benchmarks/ab_contexto.py). Na raiz de cada cópia com as dependências instaladas, rode
+
+```shell
+python -B -m benchmarks.medir_contexto_python
+```
+
+O JSON traz o orçamento, as métricas, as medições individuais dos quatro braços e os agregados. A estimativa de tokens usa o número de bytes UTF-8 dividido por quatro e arredondado para cima. Antes de comparar, confira se `referencias_sha256` coincide nas duas execuções. O valor observado no Windows com Python 3.14.1 foi `4461de4a0caaccf68a59536e90b848201383b4fcc467b46417e73feb757efd83`.
+
+Esta é uma matriz de desenvolvimento. Algumas perguntas repetem as mesmas linhas em grafias diferentes. A medição avalia recuperação de código em exemplos conhecidos. A qualidade de respostas de modelos, o consumo faturado e a generalização para repositórios inéditos continuam sem medição neste ensaio.

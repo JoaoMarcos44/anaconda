@@ -175,9 +175,13 @@ def test_python_case_compares_all_four_arms(tmp_path):
 
 
 def test_failure_is_recorded_without_aborting_batch(tmp_path):
+    from anaconda_harness.chat_prompt import source_budget
+
     root = tmp_path / "raiz"
     python_case(root)
-    result = ab.measure(root, 1950)  # The conversation guide leaves less room than the smallest context.
+    settings = ab.ChatSettings()
+    # Leave one byte for source even when the conversation guide changes size.
+    result = ab.measure(root, settings.budget - source_budget(settings, QUERY_PYTHON) + 1)
     arms = result["casos"][0]["bracos"]
     assert "orçamento" in arms["anaconda"]["erro"] and not arms["anaconda"]["completo"]
     assert arms["anaconda"]["bytes"] == 0 and arms["grep_janela"]["completo"] is True
