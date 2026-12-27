@@ -44,20 +44,34 @@ O JSON traz o orçamento, as métricas, as medições individuais dos quatro bra
 
 Para medir os oito casos de métodos, rode `python -B -m benchmarks.medir_contexto_python --methods` nas duas cópias. O SHA-256 das referências dessa matriz foi `5a3434b6efbceb618024f9554c38c564138c0293862ca77c201e7518f41cc0d2`.
 
-As duas matrizes são de desenvolvimento. Algumas perguntas repetem as mesmas linhas em grafias diferentes. A medição avalia recuperação de código em exemplos conhecidos. A qualidade de respostas de modelos, o consumo faturado e a generalização para repositórios inéditos continuam sem medição neste ensaio.
+## Retornos Python
+
+A opção `--returns` seleciona 12 casos independentes. Seis cobrem uma chamada que passa por duas importações explícitas. Os outros seis cobrem uma função intermediária que retorna um literal quando o parâmetro é `None` e encaminha o valor para outra função nos demais casos. Cada grupo tem três exemplos positivos e três controles. As funções e os arquivos dos controles incluem alternativas que não devem ser selecionadas.
+
+Na comparação local entre `52e969ad` e `c741484d`, com o mesmo script, orçamento de 32.000 bytes e contador de bytes UTF-8 dividido por quatro, os resultados foram
+
+| Revisão | Casos completos | Recall essencial médio | Precisão média | Bytes totais | Falhas |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `52e969ad` | 6/12 | 80,12% | 94,17% | 2.664 | 0 |
+| `c741484d` | 12/12 | 100% | 95,56% | 3.064 | 0 |
+
+Os seis controles mantiveram exatamente os mesmos trechos. Os três braços de referência também permaneceram iguais, com `referencias_sha256` igual a `edc336e026cb6b2a62b36200f6651884717774227606dc7e385ef995dc0dba92`. As duas matrizes anteriores preservaram as linhas selecionadas e as métricas em todos os 27 casos.
+
+As três matrizes são de desenvolvimento. Algumas perguntas repetem as mesmas linhas em grafias diferentes. A medição avalia recuperação de código em exemplos conhecidos. A qualidade de respostas de modelos, o consumo faturado e a generalização para repositórios inéditos continuam sem medição neste ensaio.
 
 ## Usar os mesmos casos no RSI
 
-No checkout do projeto, escolha duas pastas novas fora do repositório. A opção `--export` grava as fontes e os dois arquivos JSONL. Ela preserva a ordem dos casos e o gabarito histórico, incluindo a importação em `export-3`. A exportação termina sem medir ou selar o conjunto.
+No checkout do projeto, escolha uma pasta nova fora do repositório para cada matriz. A opção `--export` grava as fontes e os dois arquivos JSONL. Ela preserva a ordem dos casos e o gabarito histórico, incluindo a importação em `export-3`. A exportação termina sem medir ou selar o conjunto.
 
 ```shell
 python -B -m benchmarks.medir_contexto_python --export ../dev-original
 python -B -m benchmarks.medir_contexto_python --methods --export ../dev-metodos
+python -B -m benchmarks.medir_contexto_python --returns --export ../dev-retornos
 anaconda rsi validar-casos --repo . --dev-set ../dev-metodos
 anaconda rsi selar --repo . --dev-set ../dev-metodos
 anaconda rsi base --repo . --dev-set ../dev-metodos --mostrar-casos 5 --format json
 ```
 
-Para medir a outra matriz, troque `../dev-metodos` por `../dev-original` nos três últimos comandos. A matriz original tem 19 casos com 33 arquivos e 78 linhas essenciais. A de métodos tem 8 casos com 24 arquivos e 36 linhas essenciais. Use o mesmo conjunto selado ao comparar revisões.
+Para medir outra matriz, troque `../dev-metodos` por `../dev-original` ou `../dev-retornos` nos três últimos comandos. A matriz original tem 19 casos com 33 arquivos e 78 linhas essenciais. A de métodos tem 8 casos com 24 arquivos e 36 linhas essenciais. A de retornos tem 12 casos com 24 arquivos e 68 linhas essenciais. Use o mesmo conjunto selado ao comparar revisões.
 
 O comando `base` mede o commit confirmado. O avaliador padrão pode usar o vocabulário local de `tiktoken` quando disponível, enquanto o script acima sempre estima tokens pelos bytes. Essa diferença pode mudar o hash das referências mesmo com os mesmos trechos de código. Compare hashes entre medições que usaram o mesmo contador de tokens.

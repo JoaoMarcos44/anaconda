@@ -1,4 +1,4 @@
-"""Reproduce the original Python context comparisons or the separate method cohort offline."""
+"""Measure or export the independent Python context cohorts offline."""
 import argparse
 import json
 from pathlib import Path
@@ -101,11 +101,59 @@ def method_cases():
         yield _case(name, query, "Cart.checkout", files, required)
 
 
-def measure(*, methods=False):
+def return_cases():
+    """Independent positives and controls for returned Python calls."""
+    app, cost, tax = "shop/app.py", "shop/cost.py", "shop/tax.py"
+    target = "from .cost import calc\ndef checkout(): return calc()\n"
+    middle = "from .tax import rate\ndef calc(): return rate()\n"
+    leaf = "def rate(): return 17\n"
+    method = "from .cost import calc\nclass Cart:\n    def checkout(self): return calc()\n"
+    renamed = "from shop.cost import calc as total\ndef checkout(): return total()\n"
+    grouped = "from .tax import (\n    unused,\n    rate as fee,\n)\ndef calc(): return fee()\n"
+    shadow = "from .cost import calc\ndef checkout(calc): return calc()\n"
+    local = "from .tax import rate\ndef calc(rate=lambda: 23): return rate()\n"
+    branch = "from .tax import rate\ndef calc(flag=False):\n    if flag:\n        return rate()\n    return 31\n"
+    for key, caller, helper, needed in (
+        ("yes-relative", target, middle, {app: [1, 2], cost: [1, 2], tax: [1]}),
+        ("yes-alias", renamed, grouped, {app: [1, 2], cost: [1, 3, 4, 5], tax: [1]}),
+        ("yes-method", method, middle, {app: [1, 2, 3], cost: [1, 2], tax: [1]}),
+        ("no-caller-shadow", shadow, middle, {app: [2]}),
+        ("no-helper-shadow", target, local, {app: [2], cost: [2]}),
+        ("no-branch", target, branch, {app: [2], cost: [2, 3, 5]}),
+    ):
+        symbol = "Cart.checkout" if caller == method else "checkout"
+        files = {app: caller + PADDING, cost: helper + PADDING, tax: leaf + "unused = 99\n" + PADDING}
+        yield _case("chain-" + key, f"Explique o retorno de `{symbol}` em `{app}`.", symbol, files, needed)
+
+    path = "shop/invoice.py"
+    for key, argument, parameter, guard, fallback, last in (
+        ("yes-number", "value", "amount", "is None", "0", 9),
+        ("yes-text", "value", "amount", "is None", "'ausente'", 9),
+        ("yes-positional", "value", "amount, /", "is None", "False", 9),
+        ("no-none", "None", "amount", "is None", "0", 5),
+        ("no-shadow", "value", "amount, scale=lambda x: 23", "is None", "0", 6),
+        ("no-other-guard", "value", "amount", "is not None", "23", 5),
+    ):
+        source = (f"def invoice(value):\n    return price({argument})\n"
+                  f"def price({parameter}):\n    if amount {guard}:\n        return {fallback}\n"
+                  "    return scale(amount)\ndef scale(n):\n    return n * RATE\nRATE = 17\n")
+        query = "Explique o retorno de invoice() em `shop/invoice.py` para o valor 2."
+        yield _case("guard-" + key, query, "invoice", {path: source + PADDING}, {path: range(1, last + 1)})
+
+
+def _samples(methods, returns):
+    if methods and returns:
+        raise ValueError("Choose one Python context cohort.")
+    if returns:
+        return return_cases()
+    return method_cases() if methods else cases()
+
+
+def measure(*, methods=False, returns=False):
     def estimate(text):
         return (len(text.encode("utf-8")) + 3) // 4
 
-    samples = method_cases() if methods else cases()
+    samples = _samples(methods, returns)
     results = [ab.measure_case(case, BUDGET, estimate) for case in samples]
     data = {"orcamento_bytes": BUDGET, "casos": results, "agregados": ab.aggregate(results)}
     metrics = Metrics.from_ab(data)
@@ -140,16 +188,18 @@ def _export(folder, samples):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--methods", action="store_true", help="Measure qualified methods separately.")
+    cohort = parser.add_mutually_exclusive_group()
+    cohort.add_argument("--methods", action="store_true", help="Select qualified methods.")
+    cohort.add_argument("--returns", action="store_true", help="Select returned calls and their negative controls.")
     parser.add_argument("--export", type=Path, metavar="DIR", help="Write the selected dataset without measuring it.")
     args = parser.parse_args(argv)
     if args.export is not None:
         try:
-            result = _export(args.export, method_cases() if args.methods else cases())
+            result = _export(args.export, _samples(args.methods, args.returns))
         except ValueError as error:
             parser.error(str(error))
     else:
-        result = measure(methods=args.methods)
+        result = measure(methods=args.methods, returns=args.returns)
     print(json.dumps(result, ensure_ascii=True, indent=2))
     return 0
 
