@@ -230,6 +230,8 @@ def _abandoned(dist: metadata.Distribution) -> bool:
 
 def _distribution() -> metadata.Distribution:
     """The installed package. The metadata that an interrupted pip set aside still tell where it came from, so they can repair it."""
+    # Pip can replace .dist-info folders within a single directory timestamp tick.
+    metadata.MetadataPathFinder.invalidate_caches()
     found = [dist for dist in metadata.distributions(path=_site_paths())
              if re.sub(r"[-_.]+", "-", dist.metadata.get("Name") or "").casefold() == DISTRIBUTION]
     if not found:
