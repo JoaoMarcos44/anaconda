@@ -60,8 +60,8 @@ Every metric below comes from files in `benchmarks/` and [docs/experimentos.md](
 | Command | What it does |
 | --- | --- |
 | **`/skill`** | Choose from 13 review skills, each with a short explanation. |
-| **`/help skills`** | Read the full tutorial, including examples and shortcuts. |
-| **`/help code-review`** | Read the complete guidance before selecting a focus. |
+| **`/help skills`** | Compare all 13 skills and see the active focus. Use **`/help skills all`** for the full tutorial. |
+| **`/help code-review`** | Preview a sample question. Use **`/help code-review all`** to read the full instructions. |
 | **`/code-review`** | Activate code review for subsequent questions. Equivalent to `/skill code-review`. |
 | **`/skill off`** | Return to general assistance. Changing the focus starts a new chat. |
 | **`/provider`** | Check chat and formal review support. See `/help audit` for model identity requirements. |

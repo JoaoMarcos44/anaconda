@@ -268,7 +268,7 @@ def first_steps(provider: str = "codex") -> tuple[tuple[str, str], ...]:
 # Portuguese names of English commands: help and completion show them first; both keep working.
 PORTUGUESE_NAMES = {"/findings": "/achados", "/doctor": "/diagnostico"}
 
-# Short labels for the menu. /help NAME shows the complete instruction used by the model.
+# Short labels for the menu. /help NAME all shows the complete instruction used by the model.
 SKILL_HINTS = {
     "context-builder": "Find key files and missing context.",
     "threat-modeling": "Map assets, threats and safeguards.",
@@ -411,6 +411,16 @@ _ENGLISH_ARGUMENTS = {
 def english_alias(word: str) -> str | None:
     key = "/" + word.removeprefix("/").casefold()
     return key if key in ENGLISH_COMMANDS else None
+
+
+def full_skill_topic(topic: str) -> str | None:
+    """Recognize the expanded guide only for skill names and their catalog."""
+    words = topic.casefold().split()
+    if len(words) == 2 and words[1] == "all":
+        key = "/" + words[0].removeprefix("/")
+        if key in {"/skill", "/skills"} or key in FOCUS_COMMANDS:
+            return key
+    return None
 
 
 def _english_arguments(alias: str, value: str) -> str:
