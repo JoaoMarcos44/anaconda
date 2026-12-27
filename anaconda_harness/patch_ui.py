@@ -209,6 +209,12 @@ def _cutoff(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
+def _record_reason(text: str, *, summary: bool = False) -> str:
+    """Translate each stored reason before a path placeholder can absorb the next one."""
+    translated = "; ".join(tr(reason) for reason in text.split("; "))
+    return _safe(_cutoff(translated, _REASON) if summary else translated)
+
+
 def _diff_summary(lines: list[str]) -> str:
     """``2 arquivos · +12 −3`` (files from the ``+++`` headers)."""
     styles = _diff_styles(lines)
@@ -630,7 +636,7 @@ def _inspect(session, arg: str) -> None:
     if receipt.get("requested_reasoning_effort"):
         blocks.append(Field("Requested effort", _safe(receipt["requested_reasoning_effort"])))
     if record["motivo"]:
-        blocks.append(Field("Reason", _safe(record["motivo"])))
+        blocks.append(Field("Reason", _record_reason(record["motivo"]), data=True))
     if previous := outcomes.get("corrige"):
         blocks.append(Field("Repairs proposal", _safe(previous)))
     if check := outcomes.get("ultima_verificacao"):
@@ -824,7 +830,7 @@ def _card(r: dict) -> list:
                      ("", _safe(", ".join(r["arquivos"])))), hang=4),
               Line(f"  {_safe(r['id'])}", "muted")]
     if r["motivo"]:
-        blocks.append(Spans((("muted", f"  {_safe(_cutoff(tr(r['motivo']), _REASON))}"),), hang=2, data=True))
+        blocks.append(Spans((("muted", "  " + _record_reason(r["motivo"], summary=True)),), hang=2, data=True))
     return blocks
 
 
@@ -841,7 +847,7 @@ def _list(session) -> None:
                   (_STATES.get(r["estado"], ""), f"{tr(_STATE_LABELS.get(r['estado'], r['estado'])):<10} "),
                   ("muted", f"{_when(r['criado_em'])}  "),
                   ("", _safe(", ".join(r["arquivos"]))),
-                  ("muted", f" · {_safe(_cutoff(tr(r['motivo']), _REASON))}" if r["motivo"] else "")), hang=2)
+                  ("muted", " · " + _record_reason(r["motivo"], summary=True) if r["motivo"] else "")), hang=2, data=True)
            for r in records))
 
 
