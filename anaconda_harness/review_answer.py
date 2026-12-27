@@ -6,6 +6,8 @@ The strict check of ``repository_actions.verify`` still runs on the result: a qu
 from __future__ import annotations
 
 import json
+from bisect import bisect_right
+from functools import cache
 
 from . import lazy_re as re, prompt_privacy
 from .i18n import tr
@@ -68,20 +70,131 @@ def _squeezed(text: str) -> str:
     return " ".join(text.split())
 
 
-def _place(item: dict, files: dict[str, str]) -> tuple[str, int, str] | None:
+def _literal_ranges(source: str, path: str):
+    """Find Python literals before allowing a whitespace correction; unknown syntax stays exact."""
+    if not path.lower().endswith((".py", ".pyi", ".pyw")):
+        return None
+    import io
+    import tokenize
+
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
+    offsets = [0]
+    for text in source.split("\n")[:-1]:
+        offsets.append(offsets[-1] + len(text) + 1)
+    starts = {getattr(tokenize, name, None) for name in ("FSTRING_START", "TSTRING_START")} - {None}
+    ends = {getattr(tokenize, name, None) for name in ("FSTRING_END", "TSTRING_END")} - {None}
+    ranges, opened = [], []
+
+    def position(point):
+        return offsets[point[0] - 1] + point[1]
+
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            # Some Python tokenizers classify unknown punctuation (such as
+            # backticks) as a generic operator even though it isn't Python.
+            if (token.exact_type == tokenize.OP
+                    or token.type == tokenize.ERRORTOKEN and not token.string.isspace()):
+                return None
+            if token.type in starts:
+                opened.append(token.start)
+            elif token.type in ends:
+                if not opened:
+                    return None
+                begin = opened.pop()
+                if not opened:
+                    ranges.append((position(begin), position(token.end)))
+            elif token.type in (tokenize.STRING, tokenize.COMMENT):
+                ranges.append((position(token.start), position(token.end)))
+    except (IndentationError, SyntaxError, tokenize.TokenError):
+        return None
+    if opened:
+        return None
+    merged = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return offsets, [start for start, _ in merged], [end for _, end in merged]
+
+
+def _protected(ranges, start: int, end: int) -> bool:
+    _, starts, ends = ranges
+    index = bisect_right(starts, start) - 1
+    return (index >= 0 and ends[index] > start or
+            index + 1 < len(starts) and starts[index + 1] < end)
+
+
+def _formatted_part(quote: str, text: str, offset: int, ranges, whole: bool) -> bool:
+    """Match formatting spaces, retaining every space inside a source literal."""
+    words = list(re.finditer(r"\S+", quote))
+    if not words:
+        return not text.strip() and (text == quote or not _protected(ranges, offset, offset + len(text)))
+    pattern = r"(?=(" + r"([ \t]+)".join(re.escape(word.group()) for word in words) + r"))"
+    prefix, suffix = quote[:words[0].start()], quote[words[-1].end():]
+    for match in re.finditer(pattern, text):
+        start, end = match.span(1)
+        before, after = text[:start], text[end:]
+        if whole and (before.strip() or after.strip()):
+            continue
+        if whole:
+            if before != prefix and _protected(ranges, offset, offset + start + 1):
+                continue
+            if after != suffix and _protected(ranges, offset + end, offset + len(text) + 1):
+                continue
+        else:
+            if prefix and _protected(ranges, max(offset, offset + start - 1), offset + start + 1):
+                if text[max(0, start - len(prefix)):start] != prefix:
+                    continue
+            if suffix and _protected(ranges, offset + end, offset + end + 1):
+                if text[end:end + len(suffix)] != suffix:
+                    continue
+        for index in range(len(words) - 1):
+            begin, finish = match.span(index + 2)
+            claimed = quote[words[index].end():words[index + 1].start()]
+            if text[begin:finish] != claimed and _protected(ranges, offset + begin, offset + finish):
+                break
+        else:
+            return True
+    return False
+
+
+def _place(item: dict, files: dict[str, str], literals=_literal_ranges) -> tuple[str, int, str] | None:
     """Where the quote is in the commit. The text of the quote decides, and the line number only chooses between equal lines."""
     path, line, quote = _path(item.get("path"), files), item.get("line"), item.get("quote")
     if path is None or type(line) is not int or not isinstance(quote, str) or len(quote) > _MAX_TEXT:
         return None
-    quote = next((part for part in quote.splitlines() if part.strip()), "")
-    if not quote or len(quote) > _MAX_SHORT or "\0" in quote:
+    if "\0" in quote or any(char in quote for char in "\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
         return None
+    parts = quote.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    while parts and not parts[0].strip():
+        parts.pop(0)
+    while parts and not parts[-1].strip():
+        parts.pop()
+    if not parts or len(parts[0]) > _MAX_SHORT:
+        return None
+    quote = parts[0]
     lines = physical_lines(files[path])
-    if 1 <= line <= len(lines) and quote in lines[line - 1]:
+
+    def exact(index):
+        if len(parts) == 1:
+            return quote in lines[index]
+        return lines[index:index + len(parts)] == parts
+
+    if 1 <= line <= len(lines) and exact(line - 1):
         return path, line, quote
-    found = {number: quote for number, text in enumerate(lines, 1) if quote in text}
-    if not found and (wanted := _squeezed(quote)):  # the model changed only the spaces, so the quote becomes the line of the commit
-        found = {number: text.strip() for number, text in enumerate(lines, 1) if wanted in _squeezed(text) and len(text) <= _MAX_SHORT}
+    found = {number: quote for number, text in enumerate(lines, 1) if quote in text and exact(number - 1)}
+    if not found and literals is not None and (wanted := _squeezed(quote)):
+        candidates = [index for index, text in enumerate(lines)
+                      if len(text) <= _MAX_SHORT and wanted in _squeezed(text)
+                      and index + len(parts) <= len(lines)]
+        ranges = literals(files[path], path) if candidates else None
+        if ranges is not None:
+            offsets = ranges[0]
+            found = {index + 1: lines[index].strip() for index in candidates
+                     if all(len(lines[index + step]) <= _MAX_SHORT and
+                            _formatted_part(part, lines[index + step], offsets[index + step], ranges, len(parts) > 1)
+                            for step, part in enumerate(parts))}
     if len(found) > 1 and len(re.findall(r"\w", quote)) < 2:
         return None  # a loose bracket is everywhere
     nearest = sorted(found, key=lambda number: abs(number - line))[:2]
@@ -90,15 +203,15 @@ def _place(item: dict, files: dict[str, str]) -> tuple[str, int, str] | None:
     return path, nearest[0], found[nearest[0]]
 
 
-def _finding(item, files: dict[str, str]) -> tuple[object, int]:
+def _finding(item, files: dict[str, str], literals) -> tuple[object, int]:
     """The observation with its quotes in place, and how many line numbers changed. What is not in the commit stays as it came, and is refused."""
-    if not isinstance(item, dict) or (place := _place(item, files)) is None:
+    if not isinstance(item, dict) or (place := _place(item, files, literals)) is None:
         return item, 0
     moved, seen, references = int(place[1] != item["line"]), {place}, item.get("references")
     if isinstance(references, list):
         kept = []
         for reference in references[:3 * _MAX_ITEMS]:
-            where = _place(reference, files) if isinstance(reference, dict) else None
+            where = _place(reference, files, literals) if isinstance(reference, dict) else None
             if where is None:
                 kept.append(reference)
             elif where not in seen:
@@ -111,11 +224,14 @@ def _finding(item, files: dict[str, str]) -> tuple[object, int]:
     return {**item, **{name: value for name, value in changes.items() if name in item}}, moved
 
 
-def settled(answer, files: dict[str, str]):
+def settled(answer, files: dict[str, str], *, first_line: int = 1):
     """The answer with each quote at its line in the commit. The limitations say how many line numbers changed."""
     if not isinstance(answer, dict) or not isinstance(answer.get("findings"), list) or not isinstance(answer.get("limitations"), list):
         return answer  # the strict check explains it
-    results = [_finding(item, files) for item in answer["findings"][:_MAX_FINDINGS]]
+    # An excerpt can start inside a string whose opening delimiter wasn't sent.
+    # Keep the token index local to this report, shared by all its citations.
+    literals = cache(_literal_ranges) if first_line == 1 else None
+    results = [_finding(item, files, literals) for item in answer["findings"][:_MAX_FINDINGS]]
     moved = sum(changes for _, changes in results)
     notes = [tr("ANACONDA corrected the line number of 1 quote from its text." if moved == 1 else f"ANACONDA corrected the line numbers of {moved} quotes from their text.")] if moved else []
     return {**answer, "summary": _cut(answer.get("summary"), _MAX_TEXT), "findings": [item for item, _ in results],
