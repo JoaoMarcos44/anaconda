@@ -98,6 +98,7 @@ def _found(text: str, index) -> tuple[list[Place], bool]:
     """The places of the project that the text points to, and whether the usual routes cannot read all of them."""
     known, own = _by_name([*index.entries, *index.oversized]), False
     cited: dict[tuple[str, int], error_text.Written] = {}
+    python_trace = error_text.PYTHON in text
     for place in error_text.written(text.replace("\r", "")):
         if not place.path.casefold().endswith(tuple(_SOURCE_SUFFIXES)):
             continue
@@ -105,10 +106,11 @@ def _found(text: str, index) -> tuple[list[Place], bool]:
         # A path that the usual route would refuse, a way to write that it does not read or a file that it cannot read whole.
         own = own or place.special or path is None or path in index.oversized
         if path is not None and place.line > 0:
-            same = cited.get((path, place.line), place)  # Node.js writes the code first and the function below
+            # A recursive Python call may repeat the failing location. Keep its last position.
+            same = (cited.pop if python_trace else cited.get)((path, place.line), place)
             cited[path, place.line] = place._replace(code=same.code or place.code, name=same.name or place.name)
     # Python writes the call that failed last. The other languages write it first.
-    chosen = (list(cited.items())[::-1] if error_text.PYTHON in text else list(cited.items()))[:_MOST_PLACES]
+    chosen = (list(cited.items())[::-1] if python_trace else list(cited.items()))[:_MOST_PLACES]
     texts = _texts(index, dict.fromkeys(path for (path, _), place in chosen if place.code or place.name))
     lines = {path: physical_lines(source) for path, source in texts.items()}
     definitions = {path: question_focus.definitions(path, source) for path, source in texts.items()}

@@ -4,6 +4,7 @@ Each tool writes a place in its own way, and PowerShell adds lines of its own to
 """
 from __future__ import annotations
 
+from collections import deque
 from itertools import groupby, islice
 from typing import NamedTuple
 
@@ -17,6 +18,7 @@ _FILE = r"(?<![^\s:*?\"'<>|()\[\]`,;])(?P<path>(?:file:/{0,3})?(?:/?[A-Za-z]:(?=
 _LINE = (r"(?:\((?P<paren>\d{1,7})(?:[,:]\d+){0,3}\)|:\[(?P<bracket>\d{1,7})(?:,\d+)?\]|:(?:line|linha|linea|ligne|zeile)\s(?P<word>\d{1,7})|"
          r"\s(?:on|na|en)\s(?:line|linha|linea)\s(?P<on>\d{1,7})|\"?,\sline\s(?P<python>\d{1,7})|:(?P<plain>\d{1,7}))(?!\d|-\d)")
 _PLACE = re.compile(_FILE + _LINE, re.IGNORECASE)
+_LOCATION_SUFFIX = re.compile(r"\.[A-Za-z]\w{0,9}" + _LINE, re.IGNORECASE)
 _ALONE = re.compile(r"\s*(?P<path>(?:/?[A-Za-z]:[\\/])?[^:*?\"<>|()`,;]{1,300}\.[A-Za-z]\w{0,9})\s*")  # ESLint writes the file, and then a line for each problem
 _BELOW = re.compile(r"\s+(\d{1,7}):\d+\s+(?:error|warning|erro|aviso)\b", re.IGNORECASE)
 _JAVA = re.compile(r"\bat\s+(?:[\w.$-]+/)?((?:[\w$]+\.)*)[\w$]+\.[\w$<>]+\(([\w$]+\.(?:java|kt|scala|groovy)):(\d{1,7})\)")
@@ -103,15 +105,22 @@ def _named(lines, at: int, position: int, names) -> str:
 
 def _unwrapped(lines: list[str]) -> list[str]:
     """The lines with each path that the width of the window broke in two. PowerShell and the old console copy the break too."""
-    width = max(map(len, lines), default=0)
-    if width < _NARROWEST or width == _LONGEST_LINE:
+    widths = {max(map(len, lines), default=0)}
+    if len(lines) > _MOST_LINES:
+        # A long block of build output need not share the console width of a traceback.
+        half = _MOST_LINES // 2
+        widths.add(max(map(len, lines[:half] + lines[-half:])))
+    widths = {n for n in widths if _NARROWEST <= n < _LONGEST_LINE}
+    if not widths:
         return lines
     found: list[str] = []
     at = 0
     while at < len(lines):
         line, last = lines[at], at
+        width = len(line)
         # Only a path that has no end yet goes on in the next line: two whole messages can have the same width.
-        while len(lines[last]) == width and _OPEN_PATH.search(lines[last]) and last + 1 < len(lines) and last - at < 3:
+        while (width in widths and len(lines[last]) == width and _OPEN_PATH.search(lines[last])
+               and last + 1 < len(lines) and last - at < 3):
             last += 1
             joined = "".join(lines[at:last + 1])
             if "." in joined and any(match.start() < len(joined) - len(lines[last]) < match.end()
@@ -124,23 +133,40 @@ def _unwrapped(lines: list[str]) -> list[str]:
     return found
 
 
+def _location_lines(lines):
+    """Pair ESLint headers before sampling, without changing distances in the original log."""
+    above = ""
+    for at, line in enumerate(lines):
+        if not line.strip():
+            continue
+        if above and (below := _BELOW.match(line)):
+            yield at, Written(above, int(below[1]), True)
+            continue
+        above = ""
+        if "." not in line:
+            continue
+        if alone := _ALONE.fullmatch(line):
+            above = alone["path"]
+        elif _LOCATION_SUFFIX.search(line):
+            yield at, None
+
+
 def written(text: str):
     """The places of the text, in its order."""
     # Each supported location needs a filename extension, possibly on a wrapped line.
     if "." not in text:
         return
-    above, lines = "", [line[:_LONGEST_LINE] for line in text.split("\n")]
-    if len(lines) > _MOST_LINES:  # the first lines and the last ones: Python ends with the call that failed
-        lines = lines[:_MOST_LINES // 2] + lines[-_MOST_LINES // 2:]
-    lines = _unwrapped(lines)
-    for at, line in enumerate(lines):
-        if alone := _ALONE.fullmatch(line):
-            above = alone["path"]
+    lines = _unwrapped([line[:_LONGEST_LINE] for line in text.split("\n")])
+    locations = _location_lines(lines)
+    if len(lines) > _MOST_LINES:
+        # Python ends with the failing frame. Other runtimes usually put it first.
+        half = _MOST_LINES // 2
+        locations = (*islice(locations, half), *deque(locations, maxlen=_MOST_LINES - half))
+    for at, diagnostic in locations:
+        if diagnostic is not None:
+            yield diagnostic
             continue
-        if above and (below := _BELOW.match(line)):
-            yield Written(above, int(below[1]), True)
-            continue
-        above = above if not line.strip() else ""
+        line = lines[at]
         # One diagnostic can name many places on the same line. Scan its function names only once.
         names = tuple(_FUNCTION.finditer(line))
         for match in _JAVA.finditer(line):
