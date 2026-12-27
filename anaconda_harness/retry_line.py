@@ -6,6 +6,7 @@ from .commands import command_name
 
 _MAX = 60  # a longer line is a question of its own
 _SHOWN = 80
+_SETTINGS = {"/skill", "/modelos", "/modelo", "/esforco"}
 _AGAIN = re.compile(
     r"(?:tent[ea]r?|repit[ae]|repet[ei]r?|refa[çc]a|refazer|manda|mande|envi[ae]|pergunt[ae])(?: isso| ela)? (?:de novo|novamente|outra vez|mais uma vez)"
     r"|(?:repit[ae]|repet[ei]r?|refa[çc]a|refazer)(?: isso| (?:a |essa |esta |minha )?(?:[úu]ltima )?pergunta)?"
@@ -29,6 +30,8 @@ def after_success(line: str, pending: str, command: str | None) -> str:
         return ""
     if command == "/privado" and command_name(pending) == command:
         return ""
+    if command in _SETTINGS and pending.startswith("/") and command_name(pending.partition(" ")[0]) in _SETTINGS:
+        return ""  # A corrected menu choice supersedes the invalid one.
     return pending
 
 

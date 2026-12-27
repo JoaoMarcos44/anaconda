@@ -697,7 +697,7 @@ class Session:
         return result
 
     def _execute(self, line: str, *, interactive: bool = True) -> tuple[object, str | None]:
-        """Return the result and the command typed, excluding prose and numeric menu choices."""
+        """Return the result and the local command, including a choice made through a menu."""
         if self.repository_choices and line.isdecimal():
             from .development_flow import select_checkout
             self.failed_line = self.repository_query
@@ -779,7 +779,7 @@ class Session:
                 following = _NOTHING_FOUND
             if result is not False and _rich() and following:
                 emit(Line(following, "muted"))
-            return result, None if choice else parsed[0]
+            return result, parsed[0]
         except KeyboardInterrupt:
             if not interactive:
                 raise
