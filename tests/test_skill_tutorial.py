@@ -386,6 +386,23 @@ def test_small_effort_help_keeps_shortcuts_and_every_level_visible_above_the_pro
         assert not state.model_ids and not state.data_dir.exists()
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_one_long_effort_example_does_not_stack_every_level(language, rich_tty, monkeypatch, capsys):
+    from anaconda_harness import i18n, model_ui
+
+    monkeypatch.setenv("LINES", "24")
+    with i18n.using(language):
+        for width in range(30, 38):
+            rich_tty(width=width)
+            terminal.Session().execute("/help effort")
+            lines = capsys.readouterr().out.splitlines()
+            assert len(lines) <= 19 and all(get_cwidth(line) <= width for line in lines), width
+            text = " ".join(" ".join(lines).split())
+            assert i18n.usage("/help effort all") in text and "Ctrl+C" in text
+            for level, hint in model_ui.EFFORT_SUMMARIES.items():
+                assert f"{level} {i18n.tr(hint)}" in text
+
+
 @pytest.mark.parametrize("width", [40, 64, 79, 80, 120])
 @pytest.mark.parametrize("language", ["en", "pt"])
 def test_interactive_effort_help_groups_shortcuts_above_comparable_levels(

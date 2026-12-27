@@ -1,11 +1,13 @@
 """Choose a Codex model and reasoning level without changing the chat mid-selection."""
+import shutil
+
 from . import theme
 from .choice_ui import Picker
 from .commands import effort_model_ref, numbered_choice as model_by_number
 from .display import safe_text as _safe
-from .i18n import tr, word
+from .i18n import tr, usage as tr_usage, word
 from .review import ProviderError, validate_settings
-from .theme import Commands, Field, Line, Note, Title, emit
+from .theme import Commands, Field, Line, Note, Spans, Title, emit
 
 
 EFFORT_HINTS = {
@@ -64,13 +66,13 @@ def interactive_model_guide(width):
     ]
 
 
-def interactive_effort_guide():
-    """Keep the shortcuts and all level descriptions together on a 24-row console."""
+def interactive_effort_guide(mode, *, short):
+    """Keep every level above the prompt, with the full guide available on demand."""
     from .codex_models import ASTRA
 
     levels = tuple((level, tr(hint) + ("  " + tr(f"{ASTRA} only") if level == "persistent" else ""))
                    for level, hint in EFFORT_HINTS.items())
-    return [
+    guide = [
         Title("Model and effort", note="Confirmed choices are saved for this profile.", lead=False),
         Line(_EFFORT_GUIDE),
         Commands((
@@ -82,6 +84,19 @@ def interactive_effort_guide():
         )),
         Title("Reasoning levels", note="Available levels depend on the Codex catalog.", level=2),
         Commands(levels, data=True),
+    ]
+    # The input box and toolbar occupy five rows. Count after translation and wrapping.
+    if not short or theme.render_text(guide, mode).count("\n") + 5 <= shutil.get_terminal_size().lines:
+        return guide
+    shortcuts = (("/effort", "Model and level"), ("/effort 2 high", "Model 2, high effort"))
+    # Align with the shortcuts where possible. Let longer rows wrap individually.
+    column = len(tr_usage("/effort 2 high")) if mode.width >= 38 else max(map(len, EFFORT_SUMMARIES))
+    return [
+        Title("Reasoning depth", note=tr_usage("/help effort all"), lead=False),
+        Commands(shortcuts, indent="", compact=True),
+        *(Spans((("accent", f"{level:<{column}}  "), ("", tr(hint)),
+                 ("muted", "  Ctrl+C" if level == "persistent" else "")), hang=2)
+          for level, hint in EFFORT_SUMMARIES.items()),
     ]
 
 
