@@ -756,6 +756,11 @@ class _ConsoleUI:
                 controls.insert(1, (1, [(key, "Tab"), ("", " " + tr("Complete"))]))
             if self._picker.kind == "effort" and not text:
                 back = [(key, "Backspace"), ("", " " + tr("Back"))]
+                if width < 34:
+                    keys = [(key, "N+Enter"), ("", " ")]
+                    if width >= 23:
+                        keys.extend([(key, "Backspace"), ("", " ")])
+                    return bar([(1, [(key, arrows)]), (2, [*keys, (key, "Esc")])], width)
                 if width < 64:
                     return bar([(1, [(key, arrows)]), (4, [(key, "N+Enter")]),
                                 (3, back), (2, [(key, "Esc")])], width)

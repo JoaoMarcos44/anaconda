@@ -175,6 +175,14 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     room = width - column - digits - 6
     compact = max(map(get_cwidth, hints)) > room or any(size for size, _ in picker.windows)
     available = max(1, rows - 5)
+    model_line = ""
+    if picker.kind == "effort" and get_cwidth(step + title + dot + detail) > width:
+        title = tr("Effort")
+        if available >= 3 and get_cwidth(step + title + dot + detail) > width:
+            # Keep the pending model in view until the level is confirmed.
+            model_line = cut_right(detail, width, left=True, ellipsis=ellipsis)
+            detail = ""
+            available -= 1
     # Attach a wrapped explanation to its own row, even before the user starts typing.
     indent = " " * (digits + 4 if width >= 32 else 2 if width >= 20 else 0)
     detail_width = width - len(indent)
@@ -218,7 +226,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     start = max(0, min(index - count // 2, len(values) - count))
     end = min(len(values), start + count)
     page = f"  {start + 1}-{end}/{len(values)}" if count < len(values) else ""
-    if get_cwidth(step + title + page + dot + detail) > width:
+    if detail and get_cwidth(step + title + page + dot + detail) > width:
         if picker.effort:
             detail = tr("Effort") + " " + safe_text(picker.effort)
             if get_cwidth(step + title + dot + detail) > width:
@@ -235,6 +243,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         gap = width - get_cwidth(step + title + page + suffix + context)
         line(("class:brand", step + title), ("class:muted", page), ("class:accent", suffix),
              ("class:muted", " " * gap + context if context and gap >= 3 else ""))
+    if model_line:
+        line(("class:accent", model_line))
     for part in guide:
         line(("class:muted", part))
     for i in range(start, end):
