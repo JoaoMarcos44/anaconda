@@ -688,6 +688,7 @@
  "Não foi possível conferir o selo do conjunto.": "Could not verify the dataset seal.",
  "Não foi possível conferir os caminhos no commit base.": "Could not check the paths in the base commit.",
  "Não foi possível confirmar a execução isolada no Linux. Confira o comando, o Bubblewrap em /usr/bin/bwrap e a permissão para criar namespaces.": "Could not confirm the isolated run on Linux. Check the command, Bubblewrap in /usr/bin/bwrap and the permission to create namespaces.",
+ "Não foi possível confirmar o registro do patch. Os arquivos foram preservados. Confira git diff e /patches {}.": "Could not confirm the patch record. Files were left in place. Check git diff and /patches {0}.",
  "Não foi possível confirmar um nome único para cada função nova. Confira os nomes e as importações.": "Could not confirm a unique name for each new function. Check the names and imports.",
  "Não foi possível gravar o manifesto do conjunto.": "Could not write the dataset manifest.",
  "Não foi possível identificar a revisão oficial de main.": "Could not identify the official revision of main.",

@@ -1,7 +1,7 @@
 """Prepare and validate a patch, then apply it after human review."""
 from __future__ import annotations
 
-from contextlib import closing, suppress
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 import hashlib
 import keyword
@@ -14,6 +14,7 @@ import unicodedata
 
 from . import lazy_re as re
 from . import engineering_context, patch_kind, patch_sources, plain_names, prompt_privacy, providers, scope_lookup, snapshot
+from .contained_files import regular_file
 from .kept_files import Kept
 from .ledger import patch_attempt, patch_record, transition_patch, verify_patch
 from .ledger_patches import latest_patch, matching_patch_ids, record_verification
@@ -764,19 +765,26 @@ def _check_tree(root: Path, extra: list[str], existing: list[str]) -> list[str]:
 
 def _written_by_patch(root: Path, commit: str, diff: str, paths: list[str]) -> bool:
     """Whether these files are exactly what the patch writes: an earlier application ended before its record."""
-    def contents(path: Path) -> bytes:
-        return path.read_bytes().replace(b"\r\n", b"\n")
+    def contents(path: Path) -> bytes | None:
+        try:
+            with regular_file(path, single_link=True) as stream:
+                return stream.read().replace(b"\r\n", b"\n")
+        except FileNotFoundError:
+            return None  # A deletion must also be absent after replay, distinct from an empty file.
 
     for path in paths:  # the usual case is an edit of the person, and it does not need a copy of the project
         added = {line[1:].rstrip("\r").encode("utf-8") for line in _blocks_of(diff, [path]).split("\n") if line.startswith("+") and not line.startswith("+++ ")}
         try:
-            if not added <= set(contents(root / path).split(b"\n")):
+            if not added <= set((contents(root / path) or b"").split(b"\n")):
                 return False
         except OSError:
             return False
     with with_worktree(root, commit) as worktree:
-        applied = apply_patch(worktree, _blocks_of(diff, paths))
-        return applied.code == 0 and not applied.timed_out and all(contents(root / path) == contents(worktree / path) for path in paths)
+        applied = _git(worktree, [*_APPLY, "-"], _blocks_of(diff, paths).encode("utf-8"))
+        try:
+            return applied.code == 0 and not applied.timed_out and all(contents(root / path) == contents(worktree / path) for path in paths)
+        except OSError:
+            return False
 
 
 def _named(paths: list[str]) -> str:
@@ -831,6 +839,7 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
         kept = Kept(root, existing, new)
         attempted = []
         interrupted = None
+        recording = False
         try:
             for part in parts:
                 interrupted = part
@@ -843,14 +852,21 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
                         attempted.pop()
                 if done.code != 0 or done.timed_out:
                     raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
+            recording = True
             applied = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
             if applied is None:
                 raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
         except BaseException as exc:
-            if isinstance(exc, KeyboardInterrupt):
-                with suppress(Exception, KeyboardInterrupt):
-                    if (complete := patch_record(data_dir, patch_id))["estado"] == "APLICADO":
-                        return complete  # Ctrl+C came when everything was already done
+            if recording:
+                # An exception during cleanup can arrive after SQLite has committed the decision.
+                try:
+                    complete = patch_record(data_dir, patch_id)
+                except (Exception, KeyboardInterrupt):
+                    raise ValueError(f"Não foi possível confirmar o registro do patch. Os arquivos foram preservados. Confira git diff e /patches {patch_id}.") from exc
+                if complete["estado"] == "APLICADO":
+                    if isinstance(exc, KeyboardInterrupt):
+                        return complete
+                    raise
             if not attempted:
                 raise
             partial = kept.interrupted_files(interrupted.existing) if interrupted else None
