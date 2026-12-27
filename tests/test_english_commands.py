@@ -102,6 +102,26 @@ def test_create_help_examples_follow_the_interface_even_for_an_alias(capsys):
         assert "Somar inteiros" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("rich", [False, True])
+def test_english_resume_labels_the_old_destination_without_changing_saved_text(
+        monkeypatch, tmp_path, capsys, request, rich):
+    from anaconda_harness import terminal_dispatch
+
+    if rich:
+        request.getfixturevalue("rich_tty")
+    saved = {"provider": "claude", "model": "old-model", "scope": ".", "budget_tokens": 5000,
+             "audit_id": None, "blue": False, "skill": None, "use_sources": False, "stale": False,
+             "objective": "Somar inteiros"}
+    monkeypatch.setattr(terminal_dispatch, "resume", lambda *args: saved)
+    with i18n.using("en"):
+        session = terminal.Session(repo=tmp_path, data_dir=tmp_path / "profile")
+        session.execute("/resume")
+        output = " ".join(capsys.readouterr().out.split())
+        assert "Destination: Claude (retired API)" in output and "API retirada" not in output
+        assert "Somar inteiros" in output and session.provider == "claude"
+        assert "/provider claude-code" in output and "/provider codex" in output
+
+
 def test_rsi_cycle_alias_requires_the_same_explicit_authorization(tmp_path, capsys):
     assert cli.main(["rsi", "cycle", "--repo", str(tmp_path), "--scope", ".", "--dev-set", str(tmp_path)]) != 0
     assert "--authorized" in capsys.readouterr().err
