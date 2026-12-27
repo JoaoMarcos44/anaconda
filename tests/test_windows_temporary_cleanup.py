@@ -119,8 +119,15 @@ def test_temporary_workdir_leaves_a_folder_in_use_for_the_end_of_the_program(tmp
     try:
         with processes.temporary_workdir(prefix="fixture-") as directory:
             holder = hold_current_directory(directory)
-        assert [call[1] for call, _ in deferred_cleanup] == [directory]
+        ((cleanup, path), options), = deferred_cleanup
+        assert path == directory and not options
         assert Path(directory).exists() and holder.poll() is None
+        stop_holder(holder)
+        assert holder.returncode == 0
+        holder = None
+        # Test the registered cleanup. A signalled Windows process can still hold its cwd.
+        cleanup(path, **options)
+        assert not Path(directory).exists()
     finally:
         if holder is not None:
             stop_holder(holder)
