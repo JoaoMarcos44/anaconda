@@ -43,6 +43,13 @@ def test_a_number_that_the_answer_does_not_have(session, copied, line, message):
     assert not copied
 
 
+def test_copying_a_quoted_block_strips_only_its_markdown_margin(session, copied):
+    session.last_answer = "> ~~~sh\n> printf 'done'\n> > output.txt\n> ~~~\n~~~ts\nconst x = 1\n~~~"
+    session.execute("/copy 1")
+    session.execute("/copy 2")
+    assert copied == ["printf 'done'\n> output.txt\n", "const x = 1\n"]
+
+
 def test_the_only_block_needs_no_number(session, copied):
     session.last_answer = "a\n```\nb\n```"
     session.execute("/copiar código")
