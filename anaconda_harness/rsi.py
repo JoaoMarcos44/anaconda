@@ -38,7 +38,8 @@ from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_est
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .rsi_history import RunIndex, RunSummary
 from .rsi_metrics import ARM, CaseOutcomes, InconsistentMetrics, Metrics, case_transitions, check_breakdown
-from .sandbox_git import SandboxError, _git, apply_patch, execute_reviewed as execute, with_worktree
+from .sandbox_git import (DeadlineReached as _DeadlineReached, SandboxError, _git, apply_patch,
+                          execute_reviewed as execute, git_time_budget, with_worktree)
 from .snapshot import repository_root, tree_paths
 
 
@@ -274,10 +275,6 @@ def _check_evaluator(path: Path, sha: str) -> None:
         raise IntegrityViolation("O avaliador congelado mudou: sha256 divergente.")
 
 
-class _DeadlineReached(Exception):
-    """The cycle's budget expired, independently of an individual command's timeout."""
-
-
 # Evaluator callbacks keep their three-argument interface, including when called outside RSI.
 _TIME_LEFT: ContextVar[Callable[[], float]] = ContextVar("rsi_time_left", default=lambda: math.inf)
 
@@ -306,7 +303,8 @@ def _cycle_time(seconds, clock, deadline):
     _check_deadline(end)
     token = _TIME_LEFT.set(lambda: end - read_clock())
     try:
-        yield
+        with git_time_budget(_remaining):
+            yield
     finally:
         _TIME_LEFT.reset(token)
 

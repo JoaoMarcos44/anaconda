@@ -1,13 +1,14 @@
 """The budget covers human review and local checks as well as generation."""
 from contextvars import copy_context
 import json
+import subprocess
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import i18n, ledger, rsi
+from anaconda_harness import i18n, ledger, rsi, sandbox_git
 from anaconda_harness.provenance import Reply
 from tests.test_rsi import Fakes, args_cycle, call, diff_level, environment, journal
 
@@ -233,3 +234,60 @@ def test_real_suite_is_terminated_when_the_remainder_runs_out(environment):
     assert report.stop == "prazo" and len(fake.evaluations) == 1
     cycle, = report.cycles
     assert cycle.state == "REJEITADO" and cycle.reasons == (rsi.TIME_EXPIRED,)
+
+
+@pytest.mark.parametrize("stage", ["checkout", "apply-check", "apply"])
+def test_git_setup_uses_remaining_cycle_time_and_cleanup_keeps_its_own_timeout(environment, monkeypatch, stage):
+    repo, _, profile = environment
+    fake, now = Fakes(diff_level(complete=6)), [0.0]
+    original = subprocess.run
+    timed, cleanup = [], []
+
+    def approve(*args):
+        now[0] = 57.0
+        return True
+
+    def capture(command, *args, **kwargs):
+        if now[0] >= 57 and "core.hooksPath=" in command:
+            if "remove" in command or "prune" in command:
+                cleanup.append(kwargs["timeout"])
+            if "checkout" in command and "--work-tree" in command:
+                step = "checkout"
+            elif "apply" in command:
+                step = "apply-check" if "--check" in command else "apply"
+            else:
+                step = None
+            if step is not None:
+                timed.append((step, kwargs["timeout"]))
+                if step == stage:
+                    now[0] += kwargs["timeout"]
+                    raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+                now[0] += 0.5
+        return original(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", capture)
+    monkeypatch.setattr(rsi, "execute", Mock(side_effect=AssertionError("late suite")))
+    report = run(environment, fake, now, approve)
+    expected = [("checkout", 3.0), ("apply-check", 2.5), ("apply", 2.0)]
+    assert timed == expected[:len(timed)] and timed[-1][0] == stage
+    assert cleanup == [sandbox_git.GIT_TIMEOUT_S, sandbox_git.GIT_TIMEOUT_S]
+    assert report.stop == "prazo" and len(fake.evaluations) == 1
+    cycle, = report.cycles
+    assert cycle.state == "REJEITADO" and cycle.reasons == (rsi.TIME_EXPIRED,)
+    assert journal(profile)[-1]["tipo"] == "fim"
+    assert sandbox_git._git(repo, ["worktree", "list", "--porcelain"]).output.count("worktree ") == 1
+
+
+def test_a_shorter_git_timeout_is_not_the_cycle_deadline(environment, monkeypatch):
+    repo, _, _ = environment
+    now = [0.0]
+
+    def timeout(command, *, timeout, **kwargs):
+        assert timeout == sandbox_git.GIT_TIMEOUT_S
+        now[0] += timeout
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    with rsi._cycle_time(2 * sandbox_git.GIT_TIMEOUT_S, lambda: now[0], None):
+        result = sandbox_git._git(repo, ["rev-parse", "HEAD"])
+        assert result.timed_out and rsi._remaining() == sandbox_git.GIT_TIMEOUT_S

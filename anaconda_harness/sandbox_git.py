@@ -20,7 +20,7 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
     import shutil
     import tempfile
     from threading import Thread
-    from typing import Iterator, Mapping
+    from typing import Callable, Iterator, Mapping
     import warnings
 
     from .processes import ProcessLimits, owned_process, process_alive, temporary_workdir
@@ -194,6 +194,21 @@ _ALLOWED_NAMES = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WIN
 _FORBIDDEN_FRAGMENTS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
 _FORBIDDEN_PREFIXES = ("GH_", "GITHUB_", "OPENAI_", "ANTHROPIC_")
 _PINNED_GIT: ContextVar[str | None] = ContextVar("sandbox_git_executable", default=None)
+_GIT_REMAINING: ContextVar[Callable[[], float] | None] = ContextVar("sandbox_git_remaining", default=None)
+
+
+class DeadlineReached(Exception):
+    """The caller's shared deadline expired before the individual command timeout."""
+
+
+@contextmanager
+def git_time_budget(remaining: Callable[[], float] | None):
+    """Share the caller's clock across Git steps, without limiting mandatory cleanup."""
+    token = _GIT_REMAINING.set(remaining)
+    try:
+        yield
+    finally:
+        _GIT_REMAINING.reset(token)
 
 
 @dataclass(frozen=True)
@@ -238,6 +253,8 @@ def _git(repo: Path, args: list[str], stdin: bytes | None = None) -> Outcome:
         long_paths = ["-c", "core.longpaths=true"] if os.name == "nt" else []
         command = [executable, "-c", "core.hooksPath=", *long_paths, "-C", str(repo), *args]
         environment = _environment()
+        remaining = _GIT_REMAINING.get()
+        timeout = min(GIT_TIMEOUT_S, remaining()) if remaining is not None else GIT_TIMEOUT_S
     except BaseException:
         if isinstance(args, GitWrite):
             args.preparation_failed = True
@@ -245,10 +262,16 @@ def _git(repo: Path, args: list[str], stdin: bytes | None = None) -> Outcome:
     try:
         result = subprocess.run(
             command, input=stdin, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            timeout=GIT_TIMEOUT_S,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired:
+        if timeout < GIT_TIMEOUT_S:
+            raise DeadlineReached from None
+        if remaining is not None:
+            remaining()
         return Outcome(-1, "", time.monotonic() - start, True)
+    if remaining is not None:
+        remaining()
     output = result.stdout.decode("utf-8", errors="replace")[:OUTPUT_LIMIT]
     return Outcome(result.returncode, output, time.monotonic() - start, False)
 
@@ -353,12 +376,14 @@ def with_worktree(repo: Path, commit: str) -> Iterator[Path]:
                     _materialize_commit(repo, destination, commit, Path(base))
                     yield destination
                 finally:
-                    _remove_worktree(repo, destination)
+                    with git_time_budget(None):
+                        _remove_worktree(repo, destination)
         finally:
             # After directory removal, prune also cleans up .git/worktrees if removal failed.
             in_course = sys.exc_info()[1]
             try:
-                _git(repo, ["worktree", "prune"])
+                with git_time_budget(None):
+                    _git(repo, ["worktree", "prune"])
             except OSError as exc:
                 if in_course is None:
                     raise
