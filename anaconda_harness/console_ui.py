@@ -32,7 +32,7 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
                        shown_description, shown_english_help, shown_param)
 from .console_completion import _ConsoleCompleter, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION, _PATH_COMMANDS
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
-                            idle_toolbar, picker_lines, question_toolbar, welcome_actions, welcome_path)
+                            idle_toolbar, picker_lines, question_toolbar, welcome_actions, welcome_links, welcome_path)
 from .i18n import language, tr, tr_field, usage as shown_usage, word
 from .choice_ui import Picker
 from .model_ui import EFFORT_HINTS, model_by_number
@@ -535,7 +535,7 @@ class _ConsoleUI:
                              color_depth=self._color_depth,
                              include_default_pygments_style=False)
 
-    def _wordmark(self, width: int) -> list[tuple[str, str]]:
+    def _wordmark(self, width: int, *, compact: bool = False) -> list[tuple[str, str]]:
         mode = self._mode()
         version = package_version()
         version_label = f"  v{_safe(version)}" if version else ""
@@ -546,7 +546,7 @@ class _ConsoleUI:
         if brand_width <= width:
             prefix = [("class:accent", crow + " ")]
         else:
-            prefix = [("class:accent", crow), ("", "\n")]
+            prefix = [] if compact else [("class:accent", crow), ("", "\n")]
         head = [*prefix, *brand]
         title_width = brand_width + get_cwidth(version_label)
         subtitle = tr(_SUBTITLE)
@@ -556,18 +556,26 @@ class _ConsoleUI:
             if version_label and title_width <= width:
                 head.append(("class:muted", version_label))
             head.append(("", "\n"))
-            tail_mode = theme.Mode(rich=mode.rich, color=mode.color, unicode=mode.unicode, width=width)
-            subtitle = next((text for text in (subtitle, tr("defensive code review"))
-                             if get_cwidth(text) <= width), tr("code review"))
-            head += theme.render([theme.Line(subtitle, "muted")], tail_mode)
+            if not compact:
+                tail_mode = theme.Mode(rich=mode.rich, color=mode.color, unicode=mode.unicode, width=width)
+                subtitle = next((text for text in (subtitle, tr("defensive code review"))
+                                 if get_cwidth(text) <= width), tr("code review"))
+                head += theme.render([theme.Line(subtitle, "muted")], tail_mode)
         rule = theme.glyph("rule", mode) * min(width - 1, motion.RULE_CELLS)
         return head + [("class:muted", rule), ("", "\n")]
 
     def welcome(self, repo, scope, model, *, provider: str = "codex", after_command: bool = False,
-                effort: str | None = None, skill: str | None = None) -> None:
+                effort: str | None = None, skill: str | None = None, notices=()) -> None:
+        def intro_room():
+            # The session prints these localized notices immediately above the prompt.
+            notice_lines = theme.render_text(notices, theme.mode()).count("\n") if notices else 0
+            return self._output.get_size().rows - 6 - notice_lines  # gap, frame, context, input and toolbar
+
         mode = self._mode()
-        wordmark = self._wordmark(mode.width)
-        room_for_intro = self._output.get_size().rows - 6  # gap, frame, context, input and toolbar
+        room_for_intro = intro_room()
+        # Prefer the model, active choices and a shortcut row over a second title line.
+        context_rows = 3 + bool(effort) + bool(skill)
+        wordmark = self._wordmark(mode.width, compact=room_for_intro < context_rows + 4)
         if after_command or room_for_intro < 4:
             # Keep the command result in view. The prompt already carries the current context.
             self._print(FormattedText(wordmark[:-2]))
@@ -581,7 +589,7 @@ class _ConsoleUI:
             self._play_intro(live)
             # The terminal may have resized during the animation. Lay out the remaining content now.
             mode = self._mode()
-            room_for_intro = self._output.get_size().rows - 6 - sum(text.count("\n") for _, text in title)
+            room_for_intro = intro_room() - sum(text.count("\n") for _, text in title)
             wordmark = wordmark[-1:]
         label = "Repository" if mode.width >= 30 else "Folder"
         room = mode.width - max(6, get_cwidth(label)) - 4
@@ -604,7 +612,9 @@ class _ConsoleUI:
                                     ("", provider))), theme.Line("    " + _safe(model))]
         choices = []
         if provider == "codex" and effort in EFFORT_HINTS:
-            choices.append(("Effort", effort, tr(EFFORT_HINTS[effort])))
+            # Persistent already has a full cost, duration and cancellation notice.
+            hint = "" if effort == "persistent" and notices else tr(EFFORT_HINTS[effort])
+            choices.append(("Effort", effort, hint))
         if skill in SKILL_HINTS:
             choices.append(("Focus", skill, tr(SKILL_HINTS[skill])))
         if choices:
@@ -613,26 +623,35 @@ class _ConsoleUI:
             if value_width + 3 + longest <= room:
                 column = max(column, value_width)
             for key, value, hint in choices:
-                if column + 3 + get_cwidth(hint) <= room:
+                if hint and column + 3 + get_cwidth(hint) <= room:
                     value = value.ljust(column) + "   " + hint
                 elif key == "Effort" and shortcut not in model_label and get_cwidth(value + shortcut) <= room:
                     value += shortcut
                 if get_cwidth(value) <= room:
                     blocks.append(theme.Field(key, value, indent="  ", data=True))
         fields = theme.render(blocks, mode)
-        actions = theme.render([theme.Title("Get started"), *welcome_actions(provider, mode.width)], mode)
-        if motion.reduced_motion():
+        used = sum(value.count("\n") for _, value in wordmark)
+        field_rows = sum(value.count("\n") for _, value in fields)
+        if used + field_rows > room_for_intro:
+            fields = []
+        else:
+            used += field_rows
+        if motion.reduced_motion() and used + 1 < room_for_intro:
             label = tr("reduced motion")
             still = motion.crow(None, mode) + " " + label
             if get_cwidth(still) > mode.width:
                 still = label
-            if get_cwidth(still) <= mode.width and sum(value.count("\n") for _, value in wordmark) < room_for_intro:
+            if get_cwidth(still) <= mode.width:
                 wordmark += theme.render([theme.Line(still, "muted")], mode)
-        used = sum(value.count("\n") for _, value in wordmark + fields)
-        if used > room_for_intro:
-            fields = []
+                used += 1
+        actions = theme.render([theme.Title("Get started"), *welcome_actions(provider, mode.width)], mode)
         if used + sum(value.count("\n") for _, value in actions) > room_for_intro:
             actions = []
+            if used < room_for_intro:
+                show_effort = provider == "codex" and not any(shortcut in text for _, text in fields)
+                actions = welcome_links(provider, mode.width - 1, effort=show_effort)
+                if actions and used + 1 < room_for_intro:
+                    actions.insert(0, ("", "\n"))
         self._print(FormattedText(wordmark + fields + actions))
 
     def _play_intro(self, m: theme.Mode) -> None:

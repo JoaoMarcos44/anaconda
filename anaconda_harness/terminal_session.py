@@ -79,10 +79,19 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
             elif profile_ready:
                 state.restore_effort()
         welcome_state = t.repository_state(state.repo)
+    notices = []
+    if state.effort:
+        from .model_ui import effort_blocks
+        show_value = not state.inline_choices or (command is not None and not state.picker)
+        notices.extend(effort_blocks(state.effort, show_value=show_value))
+    if welcome_state == "none":
+        notices.append(t.Note("No Git repository here. Use /repo PATH or type “List local repositories”.", "warn"))
+    elif welcome_state == "empty":
+        notices.append(t.Note("This repository has no commits. Create an initial commit before inspecting sources.", "warn"))
     if console:
         state.clear_input_history = console.clear_history
         console.welcome(state.repo, state.scope, state.model, provider=state.provider, after_command=command is not None,
-                        effort=state.effort, skill=state.skill)
+                        effort=state.effort, skill=state.skill, notices=notices)
     else:
         print("ANACONDA · " + t.tr("Software engineering and defensive review"))
         if command is None:
@@ -91,15 +100,8 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
         for label, value in (("Repository", t._path_label(state.repo)), ("Scope", t._path_label(state.scope)),
                              ("Model", t._safe(state.model))):
             print(f"{t.tr(label)}: {value}")
-    if state.effort:
-        from .model_ui import effort_blocks
-        show_value = not state.inline_choices or (command is not None and not state.picker)
-        if blocks := effort_blocks(state.effort, show_value=show_value):
-            t.emit(*blocks)
-    if welcome_state == "none":
-        t.emit(t.Note("No Git repository here. Use /repo PATH or type “List local repositories”.", "warn"))
-    elif welcome_state == "empty":
-        t.emit(t.Note("This repository has no commits. Create an initial commit before inspecting sources.", "warn"))
+    if notices:
+        t.emit(*notices)
     from . import console_ui
     from .context_window import indicator
     # Confirmations read through the console (Ctrl+C cancels them), and a second console of the project waits for its turn.

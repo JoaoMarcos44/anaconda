@@ -276,3 +276,39 @@ def test_reduced_motion_keeps_the_prompt_visible_and_still_explains_cancellation
     status = motion.spinner_frame(0, 0, 80, theme.Mode(rich=True),
                                   "Preparing Git sources · Ctrl+C cancels", static=True)
     assert "Ctrl+C cancels" in "".join(value for _, value in status)
+
+
+@pytest.mark.parametrize("width, height, status, effort, language", [
+    (50, 19, "none", None, "en"), (52, 18, "empty", None, "en"),
+    (80, 20, "none", "persistent", "en"), (44, 19, "empty", "persistent", "en"),
+    (40, 17, "none", "persistent", "pt"), (28, 17, "none", None, "en"),
+    (24, 11, "empty", None, "en"), (48, 19, "empty", "persistent", "pt"),
+])
+def test_startup_preserves_the_title_prompt_and_wrapped_notices(
+        monkeypatch, tmp_path, width, height, status, effort, language):
+    fragments = []
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=height, columns=width))
+    mode = theme.Mode(rich=True, width=width - 1)
+    monkeypatch.setenv("ANACONDA_REDUCED_MOTION", "1")
+    monkeypatch.setattr(terminal, "repository_context", lambda _: (None, status))
+    monkeypatch.setattr(terminal, "emit", lambda *blocks: fragments.extend(theme.render(blocks, mode)))
+    monkeypatch.setattr(theme, "mode", lambda *_: mode)
+    with i18n.using(language), create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        monkeypatch.setattr(ui, "_print", lambda parts, **kw: fragments.extend(parts))
+        monkeypatch.setattr(ui, "read", lambda *args, **kw: "/exit")
+        monkeypatch.setattr(terminal, "interactive_console", lambda _: ui)
+        assert terminal.session(data_dir=tmp_path, model="gpt-6.3-astra", effort=effort,
+                                skill="code-review" if effort else None) == 0
+        report = "".join(text for _, text in fragments)
+        lines = report.splitlines()
+        assert lines[0].startswith("🐦‍⬛ ANACONDA")
+        assert len(lines) + 6 <= height, report
+        assert all(get_cwidth(line) <= width for line in lines), report
+        message = ("No Git repository here. Use /repo PATH or type “List local repositories”." if status == "none"
+                   else "This repository has no commits. Create an initial commit before inspecting sources.")
+        assert " ".join(report.split()).count(i18n.tr(message)) == 1
+        if effort:
+            assert report.count("Ctrl+C") == 1 and "24" in report
+        if width >= 48:
+            assert "/skill" in report and i18n.usage("/effort") in report
