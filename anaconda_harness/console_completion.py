@@ -10,7 +10,7 @@ from prompt_toolkit.completion import Completer, Completion
 from . import path_completion, prompt_privacy
 from .choice_ui import Picker
 from .commands import (ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS, SKILL_HINTS,
-                       SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command,
+                       SOURCE_PATH_COMMANDS, command_name, effort_model_ref, english_alias, explicit_command,
                        full_help_topic, portuguese_name, search_selector)
 from .display import safe_text as _safe
 from .engineering_context import is_test_path, valid_test_target
@@ -58,8 +58,10 @@ class _ConsoleCompleter(Completer):
         if prompt_privacy.sensitive_entry(document.text):
             return
         text = document.text_before_cursor
-        if self.picker and not text.lstrip().startswith("/"):
-            yield from self._picker_completions(self.picker, text.lstrip())
+        stripped = text.lstrip()
+        bare_model = re.match(r"(?:model|effort)\s", stripped, re.I)
+        if self.picker and not (stripped.startswith("/") or bare_model):
+            yield from self._picker_completions(self.picker, stripped)
             return
         if re.fullmatch(r"\s*/?[^\s/]*", text):
             token = text.lstrip()
@@ -88,7 +90,7 @@ class _ConsoleCompleter(Completer):
                     yield Completion(path, start_position=start, display=_safe(path))
             return
         alias = english_alias(match.group(1))
-        if alias and alias not in {"/effort", "/skills"} and not text.lstrip().startswith("/"):
+        if alias and alias != "/skills" and not (stripped.startswith("/") or bare_model):
             return
         command = command_name(match.group(1))[1:]
         argument = match.group(2).lstrip()
@@ -147,17 +149,20 @@ class _ConsoleCompleter(Completer):
             return
         if command == "investigar" and re.fullmatch(r"\S+\s+\S*", argument):  # after CLASSE
             command, argument = "investigar CLASSE", argument.split(maxsplit=1)[1] if len(argument.split()) > 1 else ""
+        # A custom ID needs the slash or a list number to distinguish it from a question.
+        models = tuple(filter(effort_model_ref, self.model_ids)) if bare_model else self.model_ids
         if command == "esforco" and not re.search(r"\s", argument):
             for effort in ("auto", *self._model_effort_candidates(self.current_model)):
                 if effort.startswith(argument.casefold()):
                     yield Completion(effort, start_position=-len(argument), display_meta=tr(EFFORT_HINTS[effort]))
             if argument:
-                for model in self.model_ids:
+                for model in models:
                     if model.casefold().startswith(argument.casefold()):
                         yield Completion(model, start_position=-len(argument), display_meta=tr("Choose effort"))
             return
         if command in {"modelo", "esforco"} and (model_option := re.fullmatch(r"(\S+)\s+(\S*)", argument)):
-            yield from self._paired_efforts(*model_option.groups(), include_auto=command == "esforco")
+            if not bare_model or effort_model_ref(model_option[1]):
+                yield from self._paired_efforts(*model_option.groups(), include_auto=command == "esforco")
             return
         if command == "compact" and (count := re.fullmatch(r"(?:(?:preview|pr[eé]via)\s+)?(?:keep|manter)\s+([0-9]*)",
                                                            argument, re.I)):
@@ -176,7 +181,7 @@ class _ConsoleCompleter(Completer):
             command = "compact preview"
         choices = {"provedor": DEFAULT_MODELS, "daybreak": ("on", "off", "status"), "skill": (*SKILLS, "off"),
                    "compact": ("preview", "keep"), "compact preview": ("keep",),
-                   "modelo": self.model_ids,
+                   "modelo": models,
                    "contexto": ("on", "off"), "config": ("on", "off"), "lentes": ("auto", "off", "cobertura"),
                    "orcamento": ("prever", "tokens"), "limpar": ("manter",),
                    "checkpoint": ("objective", "clear-objective", "objetivo", "sem-objetivo"),

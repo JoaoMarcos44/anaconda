@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from .commands import effort_model_ref, numbered_choice
+from .commands import effort_model_ref, numbered_choice, parse_command
 
 
 @dataclass(frozen=True)
@@ -83,10 +83,12 @@ class Picker:
         text = text.strip()
         if text.startswith(("/", "-")):
             return False
-        if self.kind != "model" or not text:
+        if not text:
             return True
         first, *rest = text.split(maxsplit=1)
-        if first.isdecimal():
+        if first.casefold() in {"model", "effort"} and parse_command(text) is not None:
+            return False  # The console will execute the shortcut, not the highlighted row.
+        if self.kind != "model" or first.isdecimal():
             return True
         if rest and (text.endswith("?") or (" " in rest[0] and not effort_model_ref(first))):
             return False
