@@ -419,6 +419,11 @@ _OWN_PATHS = frozenset({"/repo", "/copiar", "/exportar", "/caso-exportar", "/cas
 
 
 def execute_command(session: Session, command: str, value: str, *, authorized: bool = False):
+    if command == "/cofre":
+        if value:
+            raise prompt_privacy.SensitivePrompt()
+        from . import local_vault
+        return local_vault.run(session)
     if command not in _OWN_PATHS and command not in SOURCE_PATH_COMMANDS:
         value = from_root(value, session.repo)
     param, _ = COMMANDS[command]

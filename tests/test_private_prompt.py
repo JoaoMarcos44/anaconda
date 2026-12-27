@@ -525,6 +525,7 @@ def test_deleting_just_the_label_does_not_unmask_or_store_the_value(ending):
 
 @pytest.mark.parametrize("line", [
     "senha={}", "/read token={}", "/ask X\nBearer {}", "/privado {}",
+    "/vault {}", "/cofre {}", "vault {}", "cofre {}", "/perguntar /cofre {}",
     "docker login -p {}", "echo {} | docker login --password-stdin",
     '["setx", "API_KEY", "{}"]', r"net use Z: \\host\share /user:demo {}",
 ])

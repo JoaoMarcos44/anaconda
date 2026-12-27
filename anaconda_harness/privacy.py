@@ -20,7 +20,11 @@ SENSITIVE_ASSIGNMENT_RULE = "sensitive_assignment"
 CREDENTIAL_URL_RULE = "credential_url"
 INVALID_CONFIGURATION_RULE = "invalid_configuration"
 
-_PRIVATE_TAG = re.compile(r"\[(/?)(private|privado)\]", re.I)
+# Include incomplete markers so a missing bracket cannot turn hidden prose into public text.
+PRIVATE_MARKER = re.compile(r"\[\s*+(/?)\s*+(private|privado|confidential|confidencial)\b\]?", re.I)
+_BRACKET_TEXT = re.compile(r"[\[［][^\[\]［］\r\n]*+")
+_END_OF_LINE = re.compile(r"[ \t]*+(?:[\r\n]|\Z)")
+_INDEX_END = re.compile(r"[ \t]*+(?:[\r\n\[\]().,;:+*/%=<>!&|?{}#-]|\Z)")
 _FORMAT_SLOT = re.compile(r"\{[A-Za-z_]\w*\}")
 _FORMAT_PREFIX = re.compile(r"""(?<!\w)(?:fr?|rf)["'][^"'\r\n]*+\Z""", re.I)
 _PRIVATE_KEY = re.compile(
@@ -442,21 +446,41 @@ def _value_lines(source: str, *, json_file: bool = False) -> set[int]:
     return _line_numbers(source, sorted(positions))
 
 
+def exact_private_marker(tag) -> bool:
+    return tag[0].isascii() and tag[0] == f"[{tag[1]}{tag[2]}]"
+
+
+def _unpaired_marker(tag) -> bool:
+    """Keep an index expression or a closing tag shown alone in documentation."""
+    source = tag.string
+    if not exact_private_marker(tag):
+        return True
+    before = source[max(0, tag.start() - 64):tag.start()]
+    if tag[1]:
+        return not (before.rstrip(" \t").endswith(":") and _END_OF_LINE.match(source, tag.end()))
+    if before and (before[-1].isalnum() or before[-1] in "_])"):
+        return not _INDEX_END.match(source, tag.end())
+    return True
+
+
 def _marked_positions(source: str):
     """Keep stand-alone code references and unfilled examples. Never rewrite submitted source."""
-    if "[/" not in source:
+    if "[" not in source:
         return
     opening = None
-    for tag in _PRIVATE_TAG.finditer(source):
+    for tag in PRIVATE_MARKER.finditer(source):
         if not tag[1]:
-            if opening is None:
-                opening = tag
+            if opening is not None and _unpaired_marker(opening):
+                yield opening.start()
+            opening = tag
             continue
         if opening is None:
+            if _unpaired_marker(tag):
+                yield tag.start()
             continue
         start = opening.start()
         value = source[opening.end():tag.start()].strip()
-        paired = opening[2].lower() == tag[2].lower()
+        paired = exact_private_marker(opening) and exact_private_marker(tag) and opening[2].lower() == tag[2].lower()
         opening = None
         if paired and value in {"", "…", "...", "<redacted>", "{}"}:
             continue
@@ -465,6 +489,20 @@ def _marked_positions(source: str):
         if paired and _FORMAT_SLOT.fullmatch(value) and _FORMAT_PREFIX.search(source, max(0, start - 256), start):
             continue
         yield start
+    if opening is not None and _unpaired_marker(opening):
+        yield opening.start()
+
+
+def _marked_lines(source: str) -> set[int]:
+    lines = _line_numbers(source, _marked_positions(source))
+    if (source.isascii() and "\0" not in source) or ("[" not in source and "［" not in source):
+        return lines
+    # Check unusual tag spellings without normalizing the source or changing its offsets.
+    from .prompt_privacy import _private_marker
+    positions = (part.start() for part in _BRACKET_TEXT.finditer(source)
+                 if (not part[0].isascii() or "\0" in part[0])
+                 and _private_marker(unicodedata.normalize("NFKC", part[0])))
+    return lines | _line_numbers(source, positions)
 
 
 def _line_numbers(source: str, positions) -> set[int]:
@@ -671,7 +709,7 @@ def _content_flags(path: str, source: str) -> list[dict]:
     if path.lower().endswith((".md", ".mdx", ".csv", ".tsv", ".yml", ".yaml", ".properties")):
         from .structured_privacy import value_lines as structured_lines
         value_lines.update(structured_lines(path.lower(), source))
-    marked = _line_numbers(source, _marked_positions(source))
+    marked = _marked_lines(source)
     lines = _source_segments(source) if keys or tokens or names or urls or value_lines or marked else ()
     for number, line in lines:
         if number in marked:

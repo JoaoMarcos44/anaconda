@@ -29,6 +29,7 @@ class _Session:
     pid: int
     secret: bytearray = field(repr=False)
     field_key: bytearray = field(repr=False)
+    envelope: tuple[bytes, bytes] = field(repr=False)
 
 
 _current: ContextVar[_Session | None] = ContextVar("anaconda_profile", default=None)
@@ -148,7 +149,8 @@ def _configure(db, secret: bytearray) -> None:
 
 
 @contextmanager
-def _database(path: Path, mode: str, secret: bytearray, timeout: float = 2, *, rows: bool = False, field_key=None):
+def _database(path: Path, mode: str, secret: bytearray, timeout: float = 2, *, rows: bool = False,
+              session: _Session | None = None):
     driver = _driver()
 
     class ProtectedConnection(driver.Connection):
@@ -160,8 +162,12 @@ def _database(path: Path, mode: str, secret: bytearray, timeout: float = 2, *, r
             _configure(db, secret)
             if rows:
                 db.row_factory = driver.Row
+            field_key = session.field_key if session else None
             db._field_key = field_key
             try:
+                if session:
+                    db._field_envelope = session.envelope
+                    encrypted_fields.require_key(db)
                 yield db
             finally:
                 if db._field_key is not None and db._field_key is not field_key:
@@ -208,9 +214,10 @@ def _unlocked(directory: Path, secret: bytearray):
             if single_layer(directory) and not encrypted_fields.installed(db):
                 raise LedgerError("profile_upgrade", "Adicione a segunda camada com --encrypt-profile e a senha atual.")
             field_key = encrypted_fields.load_key(db, secret)
+            envelope = encrypted_fields.envelope(db)
         from .encrypted_journal import require_no_external_journal
         require_no_external_journal(directory)
-        token = _current.set(_Session(directory.resolve(), os.getpid(), secret, field_key))
+        token = _current.set(_Session(directory.resolve(), os.getpid(), secret, field_key, envelope))
         try:
             yield
         finally:
@@ -225,7 +232,7 @@ def connect(path: Path, mode: str, timeout: float, *, rows: bool):
     session = _current.get()
     if (not _matches(session, path.parent) or session.pid != os.getpid() or not session.secret):
         raise LedgerError("profile_locked", _LOCKED)
-    return _database(path, mode, session.secret, timeout, rows=rows, field_key=session.field_key)
+    return _database(path, mode, session.secret, timeout, rows=rows, session=session)
 
 
 def protect(data_dir: Path, password: str) -> None:

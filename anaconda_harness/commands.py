@@ -15,6 +15,7 @@ COMMANDS = {
     "/update": ("", "atualizar a instalação do ANACONDA neste ambiente Python"),
     "/perguntar": ("TEXTO", "enviar uma pergunta ao modelo, inclusive texto que começa com um comando"),
     "/privado": ("", "digitar sem eco e enviar uma pergunta sem histórico nem fontes Git. Oculte trechos com [privado]...[/privado]"),
+    "/cofre": ("", "abrir o cofre local. Use /cofre sem argumentos"),
     "/contexto": ("[on|off]", "consultar ou escolher se a conversa inclui fontes Git"),
     "/config": ("[on|off]", "incluir configurações Git indicadas explicitamente"),
     "/idioma": ("[pt|en|auto]", "consultar ou escolher o idioma da interface; o modelo responde no idioma da pergunta"),
@@ -206,7 +207,7 @@ COMMAND_EXAMPLES = {
 
 # The command specifications above also drive completion, validation and the model's help.
 COMMAND_GROUPS = {
-    "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/privado", "/contexto", "/context-window",
+    "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/privado", "/cofre", "/contexto", "/context-window",
                             "/copiar", "/cache", "/compact", "/limpar", "/idioma", "/sair"),
     "Repositório e análise local": ("/repo", "/escopo", "/config", "/analisar", "/regras", "/indexar", "/buscar", "/ler", "/mais",
                                     "/fatiar", "/arquitetura", "/ochiai", "/minimizar", "/benchmark"),
@@ -293,6 +294,7 @@ ENGLISH_COMMANDS = {
     **{alias: ("/skill", "", SKILL_HINTS[name]) for alias, name in FOCUS_COMMANDS.items()},
     "/ask": ("/perguntar", "TEXT", "Send an explicit question, even if it starts with a command."),
     "/private": ("/privado", "", "Type a hidden question without chat history or Git sources. Hide details with [private]...[/private]."),
+    "/vault": ("/cofre", "", "Open the local vault. Use /vault without arguments."),
     "/context": ("/contexto", "[on|off]", "Show or change whether chat uses Git sources."),
     "/budget": ("/orcamento", "[BYTES]", "Show or set the UTF-8 byte limit. Use /budget preview TEXT for a local preview or /budget tokens TEXT to include a token count."),
     "/language": ("/idioma", "[pt|en|auto]", "Show or set the interface language. The model answers in the language of your question."),
@@ -580,6 +582,10 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return None
     name = command_name(parts[0])
     value = parts[1] if len(parts) == 2 else ""
+    if name == "/cofre" and value:
+        # A bare English verb with text would otherwise become an ordinary question.
+        from .prompt_privacy import SensitivePrompt
+        raise SensitivePrompt()
     key = "/" + parts[0].removeprefix("/").casefold()
     if name in {"/analisar", "/indexar", "/buscar"} and starts_with_filter(value):
         return name, value

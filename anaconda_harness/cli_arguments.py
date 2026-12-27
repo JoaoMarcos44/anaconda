@@ -153,7 +153,7 @@ _HELP_FLAGS = ("-h", "--help")
 # Never offered as the fix of a typo: they send, write or change state ("explicar" is not "aplicar").
 _NOT_SUGGESTED = {"perguntar", "aplicar", "descartar", "decidir", "classificar", "implementar", "update", "limpar",
                   "exportar", "vincular", "checkpoint", "retomar", "sair", "login", "caso-criar", "caso-evento",
-                  "caso-retomar", "caso-vincular", "caso-exportar"}
+                  "caso-retomar", "caso-vincular", "caso-exportar", "cofre"}
 _ID = re.compile(r"(?:audit|finding|investigation|patch|attempt)_[0-9a-f]+|[0-9]+|[0-9a-f]*[0-9][0-9a-f]*",
                  re.IGNORECASE)
 

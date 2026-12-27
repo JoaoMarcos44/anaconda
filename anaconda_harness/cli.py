@@ -144,7 +144,7 @@ def _attended() -> bool:
         return False
 
 
-_PRIVATE_ALIAS = re.compile(r"(?:^|[=\\/]\s*)(?:private|privado)(?=[:=\s]|$)", re.I)
+_PRIVATE_ALIAS = re.compile(r"(?:^|[=\\/]\s*)(?:private|privado|cofre|vault)(?=[:=\s]|$)", re.I)
 _GIT_PATHS = {"repo", "scope", "config_path", "target", "allow_path", "deny_path"}
 
 
@@ -160,6 +160,8 @@ def _explicit_private(text: str) -> bool:
     if not match:
         return False
     tail = text[match.end():].lstrip()
+    if not match.start() and command_name(match[0]) == "/cofre":
+        return bool(tail)
     return bool(tail and ((not match.start() and (text.startswith("/") or tail.startswith((":", "="))))
                           or _msys_name(text[:match.end()])))
 
@@ -183,7 +185,7 @@ def _sensitive_rsi(argv: list[str]) -> bool:
             return True
         # Do not confuse --ledger-dir private or --target private with a private command.
         if (0 < index < len(argv) - 1 and not argv[index - 1].startswith("--")
-                and command_name(_msys_name(word) or word) == "/privado"):
+                and command_name(_msys_name(word) or word) in {"/privado", "/cofre"}):
             return True
     return False
 
@@ -196,6 +198,25 @@ def _sensitive_option(dest: str, value: str) -> bool:
         return False
     # "private" can start a code sample in prose, but a report ID cannot be a private command.
     return prompt_privacy.sensitive(value, entry=dest not in {"prompt", "note", "search"})
+
+
+def _invalid_vault_options(argv: list[str], words: list[str]) -> bool:
+    """Only the profile location may carry a value into a vault session."""
+    if not words or command_name(_msys_name(words[0]) or words[0].strip()) != "/cofre":
+        return False
+    if len(words) != 1:
+        return True
+    options = [word for word in argv if word not in {"--console", "--authorized"}]
+    options.remove(words[0])
+    match options:
+        case []:
+            return False
+        case [word]:
+            return not word.startswith("--ledger-dir=") or word == "--ledger-dir="
+        case ["--ledger-dir", path]:
+            return not path
+        case _:
+            return True
 
 
 def _run(argv, *, ast_cache, on_json) -> int:
@@ -231,7 +252,7 @@ def _run(argv, *, ast_cache, on_json) -> int:
     command = question = None
     try:
         # A Git scope has its own redacted local preview. It isn't operator prose.
-        if (blocked or (args.words and _explicit_private(args.words[0]))
+        if (blocked or _invalid_vault_options(argv, args.words) or (args.words and _explicit_private(args.words[0]))
                 or prompt_privacy.sensitive_entry(" ".join(args.words or ()))):
             raise prompt_privacy.SensitivePrompt()
         if args.encrypt_profile:

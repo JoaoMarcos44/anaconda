@@ -148,6 +148,12 @@ def ask(session, *, authorized: bool) -> None:
         finally:
             # A paste or repeated EOF at the confirmation belongs to this turn.
             console_ui.discard_pending_input()
+    send_visible(session, settings, question)
+
+
+def send_visible(session, settings, question: str) -> None:
+    """Send only checked, public text in an isolated conversation."""
+    prompt_privacy.check(question)
     chat = Conversation()
     try:
         with prompt_privacy.private_turn(), _working("Preparing question", prompt=True):

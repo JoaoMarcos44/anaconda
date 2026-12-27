@@ -759,7 +759,7 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
         root, welcome_state = repository_context(state.repo)
     elif repo is None and scope is None and (keep_open or command[0] not in {
             "/ajuda", "/login", "/doctor", "/sair", "/benchmark", "/minimizar", "/ochiai", "/modelos", "/modelo",
-            "/skill", "/compact", "/context-window", "/privado"}):
+            "/skill", "/compact", "/context-window", "/privado", "/cofre"}):
         try:
             root = repository_root(state.repo)
         except ValueError:

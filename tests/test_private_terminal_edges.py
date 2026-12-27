@@ -68,6 +68,7 @@ def test_non_secret_arguments_still_work_key_by_key_or_pasted(line, paste):
 
 
 @pytest.mark.parametrize("template", [
+    "/vault {}", "/cofre {}", "cofre {}", "vault {}", "/ask /vault {}",
     "curl --cookie sid={}.txt", "curl --cookie='id={}.jar'", "curl --cookie cookies.txt --cookie sid={}",
     "--cookie {}.txt", "curl --cookie '{}.txt", "curl --cookie cookies.txt={}", "curl -b sid={}.txt",
     "WIFI:S:Demo;P:{};;", "A senha era {}", "Senha do banco de dados: {}", "Código de login: {}",

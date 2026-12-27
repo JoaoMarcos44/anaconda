@@ -29,6 +29,7 @@ _PAYLOADS = (
     ("anaconda_scope_policy", (), ("allow_json", "deny_json")),
     ("anaconda_session_state", (), ("scope", "read_path", "objective")),
     ("anaconda_encrypted_journal", ("seq",), ("line",)),
+    ("anaconda_vault", ("id",), ("payload",)),
     ("ledger_meta", ("key",), ("value",)),  # Only the map of previous locations.
 )
 
@@ -115,7 +116,7 @@ def installed(db) -> bool:
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='anaconda_field_keys'").fetchone() is not None
 
 
-def load_key(db, secret: bytearray) -> bytearray:
+def envelope(db) -> tuple[bytes, bytes]:
     if not installed(db):
         raise _invalid()
     rows = db.execute("SELECT version,salt,wrapped FROM anaconda_field_keys LIMIT 2").fetchall()
@@ -125,7 +126,19 @@ def load_key(db, secret: bytearray) -> bytearray:
     if (type(version) is not int or version != 1 or not isinstance(salt, bytes) or len(salt) != 16
             or not isinstance(wrapped, bytes) or len(wrapped) != 72):
         raise _invalid()
+    return salt, wrapped
+
+
+def load_key(db, secret: bytearray) -> bytearray:
+    salt, wrapped = envelope(db)
     return bytearray(_decrypt(_derive(secret, salt), wrapped, _WRAP_CONTEXT + salt))
+
+
+def require_key(db) -> None:
+    """An open session may not write with a key from a replaced profile."""
+    _key(db)
+    if getattr(db, "_field_envelope", None) != envelope(db):
+        raise _invalid()
 
 
 def _records(db):

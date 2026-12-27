@@ -76,7 +76,6 @@ _FORMAT = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 _INVISIBLE = re.compile(
     r"[\x00\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
     r"\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
-_PRIVATE = re.compile(r"\[\s*(?:/\s*)?(?:privado|private)\b", re.I)
 _COMMAND_ARGS = re.compile(r"^\s*(?P<slash>/?)(?P<name>[^\s/:=]++)(?:\s++|[:=]\s*+)\S")
 # A pasted private command can be the first argument of a public command or start
 # on a later line. Keep a bare keyword in a code sample or a filename intact.
@@ -84,7 +83,7 @@ _PASTED_PRIVATE = re.compile(
     r"(?:^|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029])[ \t]*+"
     r"""(?:(?P<goal>/?checkpoint\s++["'\x60]?[ \t]*+(?:objective|objetivo)\s++["'\x60]?[ \t]*+)|"""
     r"(?P<verb>/\S++|[\w-]++)[ \t]++(?:/\S++[ \t]++)*)?"
-    r"""["'\x60]?(?P<prefix>/|--)?(?P<name>private|privado)"""
+    r"""["'\x60]?(?P<prefix>/|--)?(?P<name>private|privado|cofre|vault)"""
     r"(?:(?P<assignment>[ \t]*+[:=][ \t]*+)|[ \t]++)(?=\S)", re.I)
 # Only unwrap emphasis around words and operators. Never strip punctuation out of a value like "a*b".
 _EMPHASIS = re.compile(r"(?<![\w*])(\*{1,3})([\w$][\w$ .-]{0,95}(?:\[\d{0,8}\])?|[:=])\1(?!\*)")
@@ -155,7 +154,7 @@ def _field_name(name: str) -> bool:
 def _private_arguments(text: str, entry: bool) -> bool:
     # The console accepts accented commands. A bare "private" in code is a keyword.
     match = _COMMAND_ARGS.match(text)
-    if match and (entry or match["slash"]) and privacy.unaccented(match["name"]).casefold() in {"private", "privado"}:
+    if match and (entry or match["slash"]) and privacy.unaccented(match["name"]).casefold() in {"private", "privado", "cofre", "vault"}:
         return True
     if ("/" not in text and ":" not in text and "=" not in text and "--" not in text
             and "checkpoint" not in text.casefold()):
@@ -169,7 +168,7 @@ def _private_arguments(text: str, entry: bool) -> bool:
             continue
         if not verb:
             # Leave C++ visibility labels such as "private: int count;" intact.
-            if candidate["prefix"] or candidate["name"].casefold() == "privado" or assignment in (":", "="):
+            if candidate["prefix"] or candidate["name"].casefold() in {"privado", "cofre", "vault"} or assignment in (":", "="):
                 return True
         elif verb.startswith("/"):
             return True  # An invalid command may still be offered for editing or retry.
@@ -612,9 +611,9 @@ def _private_marker(text: str) -> bool:
     if "[" not in text:
         return False
     plain = privacy.unaccented(text)
-    if _PRIVATE.search(plain):
+    if privacy.PRIVATE_MARKER.search(plain):
         return True
-    return bool(_INVISIBLE.search(plain) and _PRIVATE.search(_INVISIBLE.sub("", plain)))
+    return bool(_INVISIBLE.search(plain) and privacy.PRIVATE_MARKER.search(_INVISIBLE.sub("", plain)))
 
 
 def _identifiable(text: str, *, operator: bool = False) -> bool:
@@ -774,21 +773,23 @@ def check_messages(messages) -> None:
         check(message["content"])
 
 
-def without_private(text: str) -> str:
-    """Omit marked spans before any check or action. A malformed pair cancels the whole question."""
+def _private_question(text: str, spans: list[tuple[int, int]] | None = None) -> str:
+    """Validate the public question before any caller extracts a marked value."""
     if not isinstance(text, str):
         raise SensitivePrompt()
     visible = []
     start, tag = 0, ""
-    for match in _PRIVATE.finditer(text):
-        marker = match.group().lower()
-        if not text.startswith("]", match.end()):
+    for match in privacy.PRIVATE_MARKER.finditer(text):
+        if not privacy.exact_private_marker(match):
             raise SensitivePrompt()
-        if not tag and marker in ("[private", "[privado"):
+        name = match[2].lower()
+        if not tag and not match[1]:
             visible.extend((text[start:match.start()], MASK))
-            tag = marker[1:]
-        elif tag and marker == "[/" + tag:
-            start, tag = match.end() + 1, ""
+            start, tag = match.end(), name
+        elif match[1] and tag == name:
+            if spans is not None:
+                spans.append((start, match.start()))
+            start, tag = match.end(), ""
         else:
             raise SensitivePrompt()
     if tag:
@@ -804,6 +805,33 @@ def without_private(text: str) -> str:
         raise ValueError("Digite uma pergunta.")
     check(question)
     return question
+
+
+def without_private(text: str) -> str:
+    """Omit marked spans without collecting their contents."""
+    return _private_question(text)
+
+
+def has_private_copy(question: str, texts: tuple[str, ...]) -> bool:
+    """Check for repeated confidential passages outside the marked spans."""
+    def comparable(value: str) -> str:
+        normalized = _INVISIBLE.sub("", unicodedata.normalize("NFKC", value))
+        return " ".join(privacy.unaccented(normalized).casefold().split())
+
+    visible = comparable(question).replace(MASK, "\0")
+    return any(comparable(text) in visible for text in texts)
+
+
+def split_private(text: str) -> tuple[str, tuple[str, ...]]:
+    """Extract marked values in order only for an explicit vault request."""
+    spans = []
+    question = _private_question(text, spans)
+    try:
+        return question, tuple(whole_characters(text[start:end], strict=True) for start, end in spans)
+    except UnicodeDecodeError:
+        # Discard the decoder's exception and its input bytes before reporting the error.
+        pass
+    raise ValueError("O prompt contém texto UTF-8 inválido.")
 
 
 def reply(answer: str) -> dict:
