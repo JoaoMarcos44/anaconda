@@ -362,12 +362,18 @@ def _hard_wrap(text: str, width: int) -> list[str]:
 
 
 def _word_end(word: str, start: int, width: int) -> int:
-    """Prefer a path separator if the resulting line is at least half full."""
+    """Break at a path separator or a hyphen between words on a half-full line."""
     end = _cell_end(word, start, width)
     if end == len(word):
         return end
     slash = max(word.rfind("/", start, end), word.rfind("\\", start, end)) + 1
-    return slash if slash > start and cells(word[start:slash]) * 2 >= width else end
+    if slash > start and cells(word[start:slash]) * 2 >= width:
+        return slash
+    dash = word.rfind("-", start, end)
+    if dash > start and word[dash - 1].isalpha() and word[dash + 1].isalpha():
+        if cells(word[start:dash + 1]) * 2 >= width:
+            return dash + 1
+    return end
 
 
 def _word_wrap(text: str, width: int) -> list[str]:

@@ -176,6 +176,8 @@ def test_initial_choices_fit_the_available_terminal_width(
     assert skill in "".join(focus[1].split())
     if theme.cells(shown_focus) + 2 + theme.cells(skill) <= width:
         assert any(shown_focus in line and skill in line for line in focus[1].splitlines())
+    else:
+        assert next(line for line in focus[1].splitlines() if shown_focus in line).endswith("-")
     assert all(theme.cells(line) <= width for line in (effort[1] + focus[1]).splitlines())
 
     warnings = occurrences(events, theme.Note, "text", model_ui.PERSISTENT_NOTE)
