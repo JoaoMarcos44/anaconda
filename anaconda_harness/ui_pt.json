@@ -1,5 +1,9 @@
 {
  "Type a number or name": "Digite um número ou nome",
+ "Clear focus": "Remover foco",
+ "Back to models": "Voltar aos modelos",
+ "No matching skill": "Nenhuma skill encontrada",
+ "No matching level": "Nível não encontrado",
  "Name or number": "Nome ou número",
  "Complete": "Completar",
  "Complete a command or cycle through matching choices.": "Completar um comando ou percorrer as opções correspondentes.",

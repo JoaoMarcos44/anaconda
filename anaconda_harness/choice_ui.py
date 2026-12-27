@@ -21,6 +21,15 @@ class Picker:
     windows: tuple[tuple[str, str], ...] = ()
 
     @property
+    def action(self) -> tuple[str, str] | None:
+        """An extra command offered by Tab, separate from numbered choices."""
+        if self.kind == "skill":
+            return "off", "Clear focus"
+        if self.kind == "effort":
+            return "back", "Back to models"
+        return None
+
+    @property
     def pending_model(self) -> str | None:
         """Highlight the last unconfirmed model when returning from its effort list."""
         if self.kind == "effort-model" and self.model != self.current and self.model in self.values:

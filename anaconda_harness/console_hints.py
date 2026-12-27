@@ -181,7 +181,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     if compact and picker.defaults:
         hints, description = _model_rows(picker, index, room, detail_width)
     elif compact:
-        description = theme.wrap(hints[index], detail_width)
+        if not text or matches:
+            description = theme.wrap(hints[index], detail_width)
         hints = [""] * len(values)
     guide = theme.wrap(tr(picker.guide), width) if available >= 8 else []
     if len(guide) > 2:
