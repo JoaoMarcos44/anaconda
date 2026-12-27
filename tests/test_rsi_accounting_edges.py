@@ -207,11 +207,16 @@ def test_private_suite_stops_before_the_journal_or_any_callback(environment, mon
     assert not rsi.journal_path(profile).exists() and not ledger.patches(profile)
 
 
-def test_safe_suite_is_frozen_before_callbacks_and_is_the_only_command_recorded(environment, monkeypatch):
+@pytest.mark.parametrize("recall,expected_state,expected_reasons", [
+    (0.8, "REJEITADO", (rsi.CASE_RECALL_LOST,)),
+    (0.85, "VALIDADO", ()),
+])
+def test_safe_suite_is_frozen_before_callbacks_and_is_the_only_command_recorded(
+        environment, monkeypatch, recall, expected_state, expected_reasons):
     repo, dev, profile = environment
     command = ["pytest", "-q", "-k", "password or token", "tests/test_login.py"]
     expected = command.copy()
-    fake = Fakes(diff_level(complete=6))
+    fake = Fakes(diff_level(complete=6, recall=recall))
 
     def evaluate(*args):
         command.append("--api-key=SyntheticNoJournal74")
@@ -221,7 +226,9 @@ def test_safe_suite_is_frozen_before_callbacks_and_is_the_only_command_recorded(
     monkeypatch.setattr(rsi, "execute", execute)
     report = rsi.execute_cycle(repo, dev, generate_patch=fake.generate, evaluate=evaluate, data_dir=profile,
                                approve_patch=lambda *_: True, budget=rsi.Budget(1, 500, 1, 60), command_suite=command)
-    assert [item.state for item in report.cycles] == ["VALIDADO"]
+    cycle, = report.cycles
+    assert cycle.state == expected_state and cycle.reasons == expected_reasons
+    assert cycle.candidate.complete == 6 and cycle.candidate.essential_recall == recall
     execute.assert_called_once()
     assert execute.call_args.args[0] == expected == journal(profile)[1]["dados"]["suite"]
     assert rsi.verify_journal(rsi.journal_path(profile)) == 4
