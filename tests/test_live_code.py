@@ -183,6 +183,41 @@ def test_draft_only_renders_recent_numbered_rows_from_the_latest_file(waiting):
     assert "cart.py" not in waiting.frames[-1]
 
 
+def test_preview_counts_code_lines_across_hunks_without_counting_metadata(waiting):
+    from anaconda_harness import live_code
+
+    diff = "diff --git a/cart.py b/cart.py\n--- a/cart.py\n+++ b/cart.py\n"
+    for number in (10, 20, 30, 40):
+        diff += f"@@ -{number} +{number} @@\n-old_{number}\n+new_{number}\n"
+    diff += "\\ No newline at end of file\n"
+    with live_code.showing(waiting, patch=True) as preview:
+        preview.update(json.dumps({**HEADER, "patch": diff}))
+    heading, *rows = waiting.frames[-1].splitlines()
+    assert "+4 -4" in heading and "cart.py" in heading
+    assert [row.split() for row in rows] == [
+        ["10", "+new_10"], ["20", "-old_20"], ["20", "+new_20"], ["30", "-old_30"],
+        ["30", "+new_30"], ["40", "-old_40"], ["40", "+new_40"],
+    ]
+
+
+@pytest.mark.parametrize("mode,change,label", [
+    ("new file", "0000000..e69de29", "New file"),
+    ("deleted file", "e69de29..0000000", "File removal"),
+])
+def test_empty_last_file_replaces_the_preceding_draft(waiting, mode, change, label):
+    from anaconda_harness import live_code
+
+    empty = f"diff --git a/empty.py b/empty.py\n{mode} mode 100644\nindex {change}\n"
+    header = {**HEADER, "arquivos_tocados": ["cart.py", "empty.py"]}
+    with live_code.showing(waiting, patch=True) as preview:
+        preview.update(json.dumps({**HEADER, "patch": DIFF}))
+        assert "cart.py" in waiting.frames[-1]
+        preview.update(json.dumps({**header, "patch": DIFF + empty}))
+    frame = waiting.frames[-1]
+    assert "Draft" in frame and "empty.py" in frame and label in frame
+    assert "cart.py" not in frame and "return" not in frame and "diff --git" not in frame
+
+
 def test_private_noninteractive_and_nonfinal_events_never_render(waiting):
     from anaconda_harness import live_code
 

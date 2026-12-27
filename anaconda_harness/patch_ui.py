@@ -1,7 +1,7 @@
 """Handle patch requests, two-step confirmation, dismissal and listing in the console."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 from contextlib import suppress
 from dataclasses import dataclass, replace
 import os
@@ -326,17 +326,27 @@ def _diff_fragments(diff: str, mode: theme.Mode | None = None, *, preview: bool 
                    ("class:diff.add", f"+{file_styles.count('diff.add')}"), ("", " "),
                    ("class:diff.del", f"-{file_styles.count('diff.del')}")]
         compact = proposal and bool(path) and file_lines[0] == f"diff --git a/{path} b/{path}"
+        visible = range(len(file_lines))
         if preview:
-            # Keep Git metadata in the final review. Only format the visible rows while streaming.
-            if not any(pair != (None, None) for pair in positions):
+            # Hunk headers and end-of-file markers do not use up a row of code.
+            visible = deque((i for i, pair in enumerate(positions) if pair != (None, None)), maxlen=7)
+            if not visible:
+                if "new file mode 100644" in file_lines:
+                    status = ("class:diff.add", tr("New file"))
+                elif any(line.startswith("deleted file mode ") for line in file_lines):
+                    status = ("class:diff.del", tr("File removal"))
+                else:
+                    continue
+                out.extend([*heading, ("", "\n  "), status, ("", "\n")])
                 continue
             out.extend([*heading, ("", "\n")])
-            file_lines, file_styles, positions = file_lines[-7:], file_styles[-7:], positions[-7:]
         else:
             if proposal and out:
                 out.append(("", "\n"))
             _diff_wrapped(out, heading, mode)
-        for index, (line, style, (old, new)) in enumerate(zip(file_lines, file_styles, positions)):
+        for index in visible:
+            line, style = file_lines[index], file_styles[index]
+            old, new = positions[index]
             if compact and old is None and new is None:
                 # Only the first, validated proposal folds repeated file paths. A hunk may
                 # contain identical text (e.g. a removed SQL comment) and always stays visible.
