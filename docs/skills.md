@@ -201,4 +201,6 @@ Add `--format json` to the preview to inspect how many cycles fit the estimated 
 
 Add `--preserve-complete` to both the preview and the cycle to reject a proposal that loses any previously complete case. In `rsi status --run latest --format json`, `case_changes` shows how many cases became complete, lost coverage, started failing or recovered. These counts compare each measured candidate with its own baseline and keep individual case IDs private.
 
+Add `--require-red-green` to require a new pytest file under `tests/`. After you approve the diff, at least one new test must fail during its test call on the baseline. Every required case must run and the suite must pass on the candidate with the same case IDs and parameters. Collection errors and skipped required cases invalidate the proof. Check `require_red_green` in the preview or in `rsi status --run latest --format json`.
+
 Use **`anaconda rsi cycle --help`** to see the options. For session commands, **`anaconda search --help`** displays the same explanation as **`/help search`**.

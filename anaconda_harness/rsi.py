@@ -75,6 +75,10 @@ METRICS_INCONSISTENT = "métricas do candidato incoerentes com os casos (agregad
 OUTSIDE_WORKTREE = "avaliador recusou o candidato: anaconda_harness fora do worktree ou código reservado"
 SUITE_FAILED = "suíte reprovada no worktree descartável"
 COMPLETE_CASE_LOST = "o candidato perdeu um caso que estava completo na base"
+NEW_TEST_REQUIRED = "a prova RED/GREEN exige um arquivo de teste pytest novo em tests/"
+RED_UNPROVEN = "os testes novos não comprovaram uma falha na base (sem RED)"
+GREEN_UNPROVEN = "os testes novos não comprovaram sucesso no candidato (sem GREEN)"
+TEST_CASES_CHANGED = "os casos ou parâmetros dos testes novos mudaram entre RED e GREEN"
 REVIEW_REJECTED = "execução do patch recusada na revisão humana do diff"
 TIME_EXPIRED = "prazo do RSI esgotado antes de concluir a validação"
 # -P excludes the working directory from sys.path[0]. Insert it between the standard library
@@ -355,7 +359,8 @@ def _aggregate_line(label: str, a: dict) -> str:
             f"bytes {a.get('bytes_total')}, falhas {a.get('falhas', 0)}")
 
 
-def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_complete: bool = False) -> str:
+def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_complete: bool = False,
+                    require_red_green: bool = False) -> str:
     """Build a request using only overall and per-language aggregates."""
     aggregates = data["agregados"]
     lines = ["Melhore a seleção de contexto do ANACONDA (braço anaconda do medidor A/B).",
@@ -363,8 +368,12 @@ def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_comple
               "menos bytes; qualquer piora em completos ou recall essencial é rejeitada."]
     if preserve_complete:
         lines.append("Todo caso completo na base precisa continuar completo.")
-    lines += ["Inclua um teste novo em tests/ que falhe sem a mudança.", "", "Métricas agregadas atuais:",
-              _aggregate_line("geral", aggregates["geral"][ARM])]
+    if require_red_green:
+        lines.append("RED/GREEN: crie um arquivo pytest em tests/. O teste precisa ser coletado e falhar "
+                     "na base e passar no candidato com os mesmos casos e parâmetros.")
+    else:
+        lines.append("Inclua um teste novo em tests/ que falhe sem a mudança.")
+    lines += ["", "Métricas agregadas atuais:", _aggregate_line("geral", aggregates["geral"][ARM])]
     lines += [_aggregate_line(f"linguagem {lang}", arms[ARM])
                for lang, arms in sorted(aggregates.get("por_linguagem", {}).items()) if ARM in arms]
     if previous:
@@ -409,6 +418,7 @@ class _Context:
     reference_sha: str = ""
     base_cases: CaseOutcomes = field(default_factory=dict, repr=False)
     preserve_complete: bool = False
+    require_red_green: bool = False
 
 
 def _check_manifest(ctx: _Context) -> None:
@@ -448,17 +458,67 @@ def _apply_checked(worktree: Path, diff: str) -> list[str]:
     return list(applied_reasons(worktree, diff))
 
 
+def _pytest_command(*targets):
+    return (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets)
+
+
+def _test_patch(ctx, diff, command, **proof):
+    _remaining()
+    with with_worktree(ctx.root, ctx.commit) as worktree:
+        _remaining()
+        if reasons := _apply_checked(worktree, diff):
+            return reasons, None
+        return [], _run_timed(list(command), worktree, SUITE_TIMEOUT_S, **proof)
+
+
+def _test_receipts(result, code, files):
+    return (not result.timed_out and result.code == code and len(result.cases) == len(files)
+            and all(type(case) is bytes and len(case) == 32 for case in result.cases))
+
+
+def _test_candidate(ctx, diff, new_tests):
+    """Use fresh checkouts for tests on the base, the candidate and any distinct custom suite."""
+    if ctx.require_red_green:
+        if not new_tests:
+            return [NEW_TEST_REQUIRED]
+        proof = {"must_pass": new_tests, "case_files": new_tests}
+        targeted = _pytest_command(*new_tests)
+        reasons, red = _test_patch(ctx, implementation._blocks_of(diff, new_tests), targeted,
+                                   require_red=True, **proof)
+        if reasons:
+            return reasons
+        if not _test_receipts(red, 1, new_tests):
+            return [RED_UNPROVEN]
+
+        _check_manifest(ctx)
+        # The default suite already collects tests/. Listing a file twice can duplicate items.
+        command = ctx.command_suite if ctx.command_suite == _pytest_command("tests") else targeted
+        reasons, green = _test_patch(ctx, diff, command, **proof)
+        if reasons:
+            return reasons
+        if not _test_receipts(green, 0, new_tests):
+            return [GREEN_UNPROVEN]
+        if green.cases != red.cases:
+            return [TEST_CASES_CHANGED]
+        if command == ctx.command_suite:
+            return []
+        _check_manifest(ctx)
+
+    reasons, suite = _test_patch(ctx, diff, ctx.command_suite)
+    if reasons:
+        return reasons
+    return [SUITE_FAILED] if suite.code != 0 or suite.timed_out else []
+
+
 def _candidate(ctx: _Context, diff: str, inventory, policy,
                approve_patch: Callable[[str, str], bool], *,
                target_paths: Sequence[str] = ()) -> tuple[list[str], tuple[Metrics, dict[str, int]] | None]:
     validation = validate_patch(diff, inventory, policy)
     if not validation.accepted:
         return list(validation.reasons), None
-    if target_paths and any(
-        path not in target_paths and not (path.startswith("tests/") and path not in inventory
-                                          and implementation._new_test(path))
-        for path in validation.files
-    ):
+    new_tests = tuple(path for path in validation.files if path.startswith("tests/")
+                      and path not in inventory and implementation._new_test(path))
+    if target_paths and any(path not in target_paths and path not in new_tests for path in validation.files):
         return ["patch contém arquivo fora dos alvos autorizados ou teste novo permitido"], None
     # Keep validation pure until the operator reviews the exact diff and confirms its digest.
     # Only then may the proposed changes reach a worktree or a process.
@@ -469,14 +529,8 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
     if not approved:
         return [REVIEW_REJECTED], None
     _check_manifest(ctx)
-    _remaining()
-    with with_worktree(ctx.root, ctx.commit) as worktree:
-        _remaining()
-        if reasons := _apply_checked(worktree, diff):
-            return reasons, None
-        suite = _run_timed(list(ctx.command_suite), worktree, SUITE_TIMEOUT_S)
-        if suite.code != 0 or suite.timed_out:
-            return [SUITE_FAILED], None
+    if reasons := _test_candidate(ctx, diff, new_tests):
+        return reasons, None
     # Reapply the diff in a fresh worktree to exclude test side effects.
     _remaining()
     with with_worktree(ctx.root, ctx.commit) as worktree:
@@ -526,6 +580,8 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
                 "origem": "rsi", "diario_anterior": journal_hash}
     if changes is not None:
         outcomes["mudancas_casos"] = changes
+    if ctx.require_red_green:
+        outcomes["exigir_red_green"] = True
     fields = {"diff_sha256": _sha(proposal.diff)} if proposal.diff else {}
     if state == "VALIDADO":
         fields["files"] = implementation._diff_files(proposal.diff)
@@ -577,15 +633,18 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                    clock: Callable[[], float] = time.monotonic, reserve_tokens: int = 0,
                    reserve_cost: float = 0.0, target_paths: Sequence[str] = (),
                    expected_commit: str | None = None, expected_manifest: str | None = None,
-                   deadline: float | None = None, preserve_complete: bool = False) -> Report:
+                   deadline: float | None = None, preserve_complete: bool = False,
+                   require_red_green: bool = False) -> Report:
     """Run budgeted cycles from HEAD and leave approved patches pending human application."""
     validate_spending(reserve_tokens, reserve_cost)
     if type(preserve_complete) is not bool:
         raise ValueError("preserve_complete deve ser True ou False.")
+    if type(require_red_green) is not bool:
+        raise ValueError("require_red_green deve ser True ou False.")
     data_dir = Path(data_dir)
     with _cycle_time(budget.timeout_s, clock, deadline), ExitStack() as stack:
         # Freeze and inspect the actual arguments, including a value separated from its option.
-        command_suite = tuple(command_suite or (sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"))
+        command_suite = tuple(command_suite or _pytest_command("tests"))
         for argument in command_suite:
             prompt_privacy.check(argument)
         prompt_privacy.check(" ".join(command_suite))
@@ -595,7 +654,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             # Another console still owns the journal. Leave it untouched.
             return Report(None, (), "prazo", 0, 0.0, reserve_tokens, reserve_cost)
         journal_hash = record(data_dir, "inicio", {"orcamento": budget.to_record(), "limitacoes": list(LIMITATIONS),
-                                                   "preservar_completos": preserve_complete})
+                                                   "preservar_completos": preserve_complete,
+                                                   "exigir_red_green": require_red_green})
         cycles, tokens, cost, previous = [], 0, Fraction(0), []
 
         def charge(used, price):
@@ -610,7 +670,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             _remaining()
             ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite, expected_manifest, expected_commit)
             ctx, data_base, base = _measure_base(ctx)
-            ctx = replace(ctx, preserve_complete=preserve_complete)
+            ctx = replace(ctx, preserve_complete=preserve_complete, require_red_green=require_red_green)
             journal_hash = record(data_dir, "base", {
                 "commit": ctx.commit, "avaliador_sha256": ctx.evaluator_sha, "manifesto_sha256": ctx.manifest_sha,
                 "referencias_sha256": ctx.reference_sha,
@@ -618,7 +678,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             _remaining()
             inventory, policy = _inventory(ctx.root, ctx.commit), policy_for(data_dir, ctx.root)
             while (stop := _stop(budget, len(cycles), tokens, cost, reserve, reserve_cost)) is None:
-                request = metrics_request(data_base, previous, preserve_complete=preserve_complete)
+                request = metrics_request(data_base, previous, preserve_complete=preserve_complete,
+                                          require_red_green=require_red_green)
                 if isinstance(generate_patch, _ImplementationGenerator):
                     # Metrics and previous rejections were absent from the preview.
                     # Reserve the prompt we will send before opening a patch attempt.
@@ -1067,7 +1128,7 @@ def _run_cycle(args) -> int:
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
                                target_paths=preparation.targets if target_paths else (),
                                expected_commit=preparation.commit, expected_manifest=manifest, deadline=deadline,
-                               preserve_complete=args.preserve_complete)
+                               preserve_complete=args.preserve_complete, require_red_green=args.require_red_green)
     rsi_cli.show_report(report)
     return 0
 

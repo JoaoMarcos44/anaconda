@@ -122,6 +122,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
 | `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
 | `--preserve-complete` ou `--preservar-completos` | desligada | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |
+| `--require-red-green` ou `--exigir-red-green` | desligada | Exigir que testes novos demonstrem uma falha na base e passem no candidato. |
 | `--alvo CAMINHO` ou `--target CAMINHO` | seleção do escopo | Restringir a edição a um arquivo de produção existente. Repita para selecionar outros arquivos. |
 | `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
 | `--max-tokens N` | `200000` | Teto de tokens somados de todos os ciclos. |
@@ -136,6 +137,12 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--ledger-dir DIR` | `.anaconda` | Diretório do ledger e do diário. |
 
 Com `--alvo`, o ciclo só aceita mudanças nos arquivos indicados e testes Python novos em `tests/`. O programa rejeita alterações em dependências de leitura antes de pedir a revisão. Se o commit ou a seleção mudar entre a estimativa e a geração, repita o planejamento. Para pedir um módulo de produção novo, use [`implementar --novo`](anaconda.md#desenvolver-com-patches).
+
+Para exigir a prova **RED/GREEN**, passe `--exigir-red-green` na prévia e no ciclo. A prévia e a consulta `status --run latest` mostram `require_red_green` com valor `true` no JSON quando a opção está ativa. Você pode combinar essa regra com `--preservar-completos`.
+
+Após a aprovação do diff, o RSI aplica somente os arquivos pytest novos de `tests/` ao commit de base. Pelo menos um teste precisa falhar durante a execução do caso. Uma falha de coleta, preparação ou limpeza não comprova RED. Um caso obrigatório pulado ou excluído também invalida a prova. Se o teste importa um módulo que só existirá após a mudança, faça essa importação dentro do teste para que a coleta possa terminar.
+
+Em outra cópia, o RSI aplica o diff inteiro e exige GREEN na suíte. Confere os mesmos identificadores e parâmetros dos novos testes nas duas execuções. Se os parâmetros não puderem ser comparados, o candidato é rejeitado antes da medição A/B. Na API Python, uma suíte personalizada roda depois da prova dirigida, em uma cópia limpa. Todas as etapas compartilham o prazo do ciclo. O diário e o pedido seguinte recebem apenas motivos fixos, sem a saída do pytest.
 
 Antes de enviar qualquer coisa, o comando confere o selo do conjunto e mostra o orçamento, a estimativa de tokens e custo por ciclo, o provedor e uma limitação. Em seguida, pede a confirmação literal:
 

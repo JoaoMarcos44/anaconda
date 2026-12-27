@@ -106,6 +106,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
     cycle.add_argument("--scope")
     cycle.add_argument("--preserve-complete", "--preservar-completos", action="store_true",
                        help=tr("reject any candidate that loses a previously complete case"))
+    cycle.add_argument("--require-red-green", "--exigir-red-green", action="store_true",
+                       help=tr("require a new pytest file to prove a failure on the baseline and a pass on the candidate"))
     cycle.add_argument("--preview", "--previa", dest="preview", action="store_true",
                        help=tr("preview locally without submitting requests or running the project"))
     cycle.add_argument("--format", choices=("text", "json"), default="text", help=tr("JSON is available with --preview only"))
@@ -196,6 +198,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
             print(json.dumps({
                 "status": "preview", "commit": preparation.commit, "manifest_sha256": manifest,
                 **({"preserve_complete": True} if args.preserve_complete else {}),
+                **({"require_red_green": True} if args.require_red_green else {}),
                 "provider": args.provider, "model": model, "effort": args.effort,
                 "targets": targets, "tests": tests, "neighbors": neighbors,
                 "allow_send": preparation.policy.allow_send, "budget": budget.to_record(),
@@ -220,6 +223,8 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
     _show_budget(budget.max_cycles, budget.max_tokens, budget.max_cost_usd, budget.timeout_s)
     if args.preserve_complete:
         say("Every case complete in the baseline must stay complete.")
+    if args.require_red_green:
+        say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
     if args.effort is not None:
         say(f"Requested effort: {safe_text(args.effort)}.")
         if args.effort == "persistent":
@@ -402,6 +407,8 @@ def show_run(run: dict) -> None:
         _metrics(run["baseline"])
     if run.get("preserve_complete"):
         say("Every case complete in the baseline must stay complete.")
+    if run.get("require_red_green"):
+        say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
     say(f"Cycles {run['cycles']} · validated {run['validated']} · rejected {run['rejected']}")
     _usage(run["tokens"], run["cost_usd"])
     if run["cycles"] != run["recorded_cycles"]:
