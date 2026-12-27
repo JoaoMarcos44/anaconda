@@ -450,6 +450,46 @@ def test_codex_withdrawn_draft_disappears_before_the_next_message(waiting, repla
     assert waiting.frames[-1] == ""
 
 
+@pytest.mark.parametrize("mode", ["chat", "patch"])
+@pytest.mark.parametrize("wire", ["codex", "claude"])
+def test_new_public_message_releases_the_previous_draft_before_any_text(waiting, mode, wire):
+    from anaconda_harness import live_code
+
+    def part(kind, **details):
+        return {"type": "stream_event", "event": {"type": kind, "index": 0, **details}}
+
+    new_message = part("message_start", message={"role": "assistant", "model": MODEL})
+    is_patch = mode == "patch"
+    source = ("cart.py", ((2, "return initial_value"),)) if is_patch else None
+    first = _burst_update(101, patch=is_patch)
+    if wire == "codex":
+        events = stream(event(first, "item.updated"), {"type": "item.started", "item": {"type": "agent_message"}},
+                        {"type": "turn.completed"})
+    else:
+        events = stream(new_message, part("content_block_start", content_block={"type": "text"}),
+                        part("content_block_delta", delta={"type": "text_delta", "text": first}),
+                        part("content_block_stop"), part("message_stop"), new_message,
+                        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+                         "stop_reason": "end_turn", "result": "No changes.", "modelUsage": {MODEL: {}}})
+
+    class Observe:
+        def readline(self, size):
+            line = events.readline(size)
+            if b'"type": "turn.completed"' in line or b'"type": "result"' in line:
+                assert any("101" in frame for frame in waiting.frames)
+                assert "101" not in waiting.frames[-1]
+                assert ("return initial_value" in waiting.frames[-1]) == is_patch
+            return line
+
+    reply = Reply()
+    with live_code.showing(waiting, patch=is_patch, source=source) as preview:
+        if wire == "codex":
+            assert codex._read_events(Observe(), reply, preview=preview)
+        else:
+            claude_code._read_events(Observe(), MODEL, reply, preview=preview)
+            assert reply.text == "No changes."
+
+
 def test_claude_deltas_outside_an_assistant_message_stay_hidden(waiting):
     from anaconda_harness import live_code
 
