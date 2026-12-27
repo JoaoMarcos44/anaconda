@@ -191,10 +191,12 @@ def test_guide_preserves_header_and_complete_command_rows_in_order():
     commands = [(name, usage) for name, (usage, _) in ENGLISH_HELP.items() if name not in {"/window", "/skills", "/forensics"}]
     expected = [f"{name} {usage}".rstrip() for name, usage in commands if not opaque.search(usage)]
     expected.append("With ID/JSON: " + " ".join(name for name, usage in commands if opaque.search(usage)))
-    # Commands taking local record IDs, including /patches, appear by name only.
-    assert len(rows) == len(expected) == 45
+    # /effort accepts a model ID, so it shares the final row with /model and /patches.
+    assert len(commands) == 73
+    assert len(rows) == len(expected) == 44
     assert rows.count("/vault") == 1
-    assert "/patches" in rows[-1].split() and "PATCH_ID" not in conversation._GUIDE
+    assert {"/effort", "/model", "/patches"} <= set(rows[-1].split())
+    assert "PATCH_ID" not in conversation._GUIDE
     assert rows == expected
 
 
