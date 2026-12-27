@@ -174,6 +174,8 @@ def _dominates(context: _Context, k: int, i: int) -> bool:
 
 def _reassigns(line: str, value: str) -> bool:
     text = _without_texts(line)
+    if value not in text:
+        return False
     name = r"(?<![\w.$])" + re.escape(value) + r"\b"
     if not re.search(name, text):
         return False

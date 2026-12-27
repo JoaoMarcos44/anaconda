@@ -244,9 +244,20 @@ def _call_end(text: str) -> int:
     return len(text)
 
 
+_WORD_BOUNDARY = re.compile(r"\b")
+_PARAMETER_LIST = re.compile(r"\s*(?:<[^()\n]{0,80}>)?\s*\(")
+
+
 def _parameters(language: str, lines: list[str], start_index: int, name: str) -> list[str]:
     head = " ".join(lines[start_index:start_index + 6])
-    pos = re.search(r"\b" + re.escape(name) + r"\s*(?:<[^()\n]{0,80}>)?\s*\(", head)
+    # Usually the first occurrence is the declaration. Avoid compiling a
+    # per-name pattern unless we need to search for a later occurrence.
+    start = head.find(name)
+    if start < 0:
+        return []
+    pos = _WORD_BOUNDARY.match(head, start) and _PARAMETER_LIST.match(head, start + len(name))
+    if not pos:
+        pos = re.search(r"\b" + re.escape(name) + _PARAMETER_LIST.pattern, head)
     if not pos:
         return []
     output = []
