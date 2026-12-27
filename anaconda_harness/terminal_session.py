@@ -64,6 +64,7 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
     if effort is not None and model is None and not resuming:
         from .codex_models import validate_effort
         validate_effort(provider, state.model, effort)
+    finished = None
     if command is not None:
         state.one_shot = not keep_open
         finished = t._initial_command(state, command, console, authorized=authorized)
@@ -83,7 +84,12 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
                 state.restore_effort()
         welcome_state = t.repository_state(state.repo)
     notices = []
-    if state.effort:
+    effort_reported = (
+        command is not None and finished is False and command[0] in {"/provedor", "/modelo", "/modelos", "/esforco"}
+        and (state.picker is None or
+             not state.inline_choices and state.picker.kind in {"model", "effort-model"})
+    )
+    if state.effort and not effort_reported:
         from .model_ui import effort_blocks
         show_value = not state.inline_choices or (command is not None and not state.picker)
         notices.extend(effort_blocks(state.effort, show_value=show_value))
