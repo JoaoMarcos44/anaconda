@@ -218,6 +218,8 @@ def answer_blocks(answer: str, m: Mode, *, copy_command: str = "") -> list[Block
             fence, indent, name = mark[2], len(mark[1]), mark[3].strip()
             diff, codes = name.casefold() in {"diff", "patch"}, codes + 1
             if not m.color:
+                if copy_command:
+                    blocks.append(Line(f"  {copy_command} {codes}", "muted", hard=True))
                 blocks.append(Line("  " + fence + name, "muted", hard=True))
             elif copy_command:
                 blocks.append(Spans((("", "  "), ("muted", f"{name}  " if name else ""), ("muted", f"{copy_command} {codes}")), hang=2, data=True))
