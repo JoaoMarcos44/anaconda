@@ -187,11 +187,12 @@ def _possible(text, sensitive):
             stop = label.find(label[0], 1)
             if stop < 0 or "\\" in label[:stop]:
                 return True
-            label = label[1:stop]
+            label = label[1:stop].strip()
         else:
             label = _END_LABEL.split(label, 1)[0].strip()
             if len(label) == 160:
                 return True
+        # A quoted name can hold only spaces, as in `{"name": " ", "value": 3}`.
         if label and (sensitive(label) or sensitive(label.split(maxsplit=1)[0])):
             return True
     return False
