@@ -539,7 +539,7 @@ def rsi_shell_action(name: str, value: str) -> str | None:
             return None
         words = words[1:]
     if words and words[0] in {"status", "ciclo", "cycle", "seal", "selar", "verify", "verificar",
-                              "init", "exemplo", "check-cases", "validar-casos"}:
+                              "init", "exemplo", "check-cases", "validar-casos", "baseline", "base"}:
         return words[0]
     return None
 

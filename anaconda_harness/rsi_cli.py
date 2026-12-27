@@ -68,6 +68,17 @@ def parse_args(argv, *, max_output, usd_per_mtok):
             command.add_argument("--changes", "--mudancas", action="store_true",
                                  help=tr("count added, removed and modified files without showing paths"))
 
+    baseline = sub.add_parser("baseline", aliases=["base"], allow_abbrev=False,
+                              help=tr("measure the committed baseline locally without a provider"))
+    baseline.add_argument("--repo", required=True, type=Path)
+    baseline.add_argument("--dev-set", required=True, type=Path, help=tr("development dataset directory"))
+    baseline.add_argument("--manifest-sha256", type=_sha256, metavar="SHA256",
+                          help=tr("require the exact manifest digest shown by the preview"))
+    baseline.add_argument("--check-cases", "--validar-casos", action="store_true",
+                          help=tr("validate A/B cases before confirming execution"))
+    baseline.add_argument("--deadline", "--prazo", type=float, help=tr("baseline time limit in seconds"))
+    baseline.add_argument("--format", choices=("text", "json"), default="text")
+
     status = sub.add_parser("status", help=tr("verify the local journal and show recent entries"))
     status.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
     status.add_argument("--format", choices=("text", "json"), default="text", help=tr("journal output format"))
@@ -254,6 +265,25 @@ def _points(value: float) -> str:
     magnitude = f"{abs(value) * 100:.7f}".rstrip("0").rstrip(".")
     sign = "+" if value > 0 else "-" if value < 0 else ""
     return sign + tr(f"{magnitude} pp")
+
+
+def baseline_notice(commit: str, digest: str, duration: float, isolation: str) -> None:
+    say("This runs code from the selected commit in a disposable worktree. No provider is used.", file=sys.stderr)
+    say(isolation, file=sys.stderr)
+    say(f"Commit: {commit}", file=sys.stderr)
+    print(f"{MANIFEST}: {digest}", file=sys.stderr)
+    say(f"Baseline deadline: {_budget_number(duration, 0)} s.", file=sys.stderr)
+
+
+def show_baseline(report: dict, output_format: str) -> None:
+    if output_format == "json":
+        print(json.dumps(report, allow_nan=False))
+        return
+    say("Baseline metrics")
+    _metrics(report["metrics"])
+    say(f"Evaluator SHA-256: {report['evaluator_sha256']}")
+    say(f"Reference results SHA-256: {report['reference_sha256']}")
+    say("Local measurement complete. No proposal or journal entry was created.")
 
 
 def _change(delta: dict | None, *, comparison: bool = False) -> None:

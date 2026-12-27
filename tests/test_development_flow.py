@@ -282,6 +282,7 @@ def test_search_sentence_and_rsi_guidance_resolve_the_named_checkout(discovery_r
     assert str(repo) in output and "anaconda rsi cycle --preview" in output and "--dev-set" in output
     assert "anaconda rsi seal --dev-set" in output and "anaconda rsi verify --dev-set" in output
     assert "anaconda rsi check-cases --dev-set" in output
+    assert "anaconda rsi baseline --dev-set" in output
     assert "anaconda rsi status --run latest" in output
     assert project.repo == discovery_root and not project.data_dir.exists()
 

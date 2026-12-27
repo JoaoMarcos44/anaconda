@@ -267,6 +267,7 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
                  Line(f"  anaconda rsi check-cases --dev-set ../dev --repo {repo}"),
                  Line(f"  anaconda rsi seal --dev-set ../dev --repo {repo}"),
                  Line(f"  anaconda rsi verify --dev-set ../dev --repo {repo}"),
+                 Line(f"  anaconda rsi baseline --dev-set ../dev --repo {repo} --check-cases"),
                  Line("  anaconda rsi status --run latest"),
                  Line("A real cycle requires a sealed --dev-set, --authorized and patch review."))
             return

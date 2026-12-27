@@ -538,13 +538,25 @@ def _verify_dev_set(root: Path, dev_set: Path, expected: str | None = None) -> s
     return digest
 
 
-def _prepare(repo: Path, dev_set: Path, data_dir: Path, evaluate, command_suite, expected_manifest) -> _Context:
+def _prepare(repo: Path, dev_set: Path, data_dir: Path, evaluate, command_suite, expected_manifest,
+             expected_commit=None) -> _Context:
     root = repository_root(repo)
     manifest_sha = _verify_dev_set(root, dev_set, expected_manifest)
     dev_set = Path(dev_set).resolve()
     commit = _head(root)
+    if expected_commit is not None and commit != expected_commit:
+        raise IntegrityViolation("O commit mudou desde a estimativa. Repita o pedido.")
+    _remaining()
     evaluator, sha = freeze_evaluator(root, commit, data_dir)
     return _Context(root, commit, dev_set, evaluator, sha, evaluate, command_suite, manifest_sha)
+
+
+def _measure_base(ctx: _Context) -> tuple[_Context, dict, Metrics]:
+    _remaining()
+    with with_worktree(ctx.root, ctx.commit) as worktree:
+        data, metrics = _measure(ctx, worktree)
+    check_breakdown(data)
+    return replace(ctx, reference_sha=_reference_digest(data)), data, metrics
 
 
 def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], Proposal], evaluate: Callable,
@@ -581,14 +593,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         base = None
         try:
             _remaining()
-            ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite, expected_manifest)
-            if expected_commit is not None and ctx.commit != expected_commit:
-                raise ValueError("O commit mudou desde a estimativa. Repita o pedido.")
-            _remaining()
-            with with_worktree(ctx.root, ctx.commit) as worktree:
-                data_base, base = _measure(ctx, worktree)
-            check_breakdown(data_base)
-            ctx = replace(ctx, reference_sha=_reference_digest(data_base))
+            ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite, expected_manifest, expected_commit)
+            ctx, data_base, base = _measure_base(ctx)
             journal_hash = record(data_dir, "base", {
                 "commit": ctx.commit, "avaliador_sha256": ctx.evaluator_sha, "manifesto_sha256": ctx.manifest_sha,
                 "referencias_sha256": ctx.reference_sha,
@@ -756,6 +762,58 @@ def _check_cases(args, *, show: bool = False) -> int:
     if show:
         rsi_cli.show_cases(result, args.format)
     return 0
+
+
+def _baseline(args) -> int:
+    """Measure the confirmed revision with temporary storage and no operator profile."""
+    duration = args.deadline if args.deadline is not None else EVALUATOR_TIMEOUT_S
+    if not math.isfinite(duration) or duration <= 0:
+        return rsi_cli.invalid_options(args, "The baseline deadline must be positive and finite.")
+    try:
+        repo = repository_root(args.repo)
+        args.dev_set = args.dev_set.absolute()
+        digest = _verify_dev_set(repo, args.dev_set, args.manifest_sha256)
+        commit = _head(repo)
+    except (ValueError, OSError, RuntimeError):
+        return _status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
+    if args.check_cases and _check_cases(args):
+        return 1
+    if not _confirm_baseline(commit, digest, duration):
+        return _status_error(args.format, "cancelled", "Baseline cancelled. No project code ran.")
+    try:
+        with _cycle_time(duration, time.monotonic, None), temporary_workdir(prefix="anaconda-rsi-base-") as folder:
+            _remaining()
+            ctx = _prepare(repo, args.dev_set, Path(folder), evaluate_with_ab, (), digest, commit)
+            ctx, _, metrics = _measure_base(ctx)
+            _remaining()
+    except _DeadlineReached:
+        return _status_error(args.format, "deadline", "The baseline deadline expired.")
+    except OutsideWorktree:
+        return _status_error(args.format, "failed", "The evaluator could not load the confirmed worktree.")
+    except IntegrityViolation:
+        return _status_error(args.format, "invalid", "The commit, dataset or frozen evaluator changed. Check them and retry.")
+    except SandboxError:
+        return _status_error(args.format, "failed", "Could not confirm the local execution environment.")
+    except Exception:
+        # The evaluator has access to the answer key. Never repeat its error or raw output.
+        return _status_error(args.format, "failed", "Baseline evaluation failed. Check the evaluator and the A/B cases.")
+    report = {
+        "status": "measured", "schema_version": 1, "source": "local_baseline", "commit": ctx.commit,
+        "manifest_sha256": ctx.manifest_sha, "evaluator_sha256": ctx.evaluator_sha,
+        "reference_sha256": ctx.reference_sha, "metrics": metrics.to_record(),
+    }
+    rsi_cli.show_baseline(report, args.format)
+    return 0
+
+
+def _confirm_baseline(commit: str, digest: str, duration: float) -> bool:
+    expected = f"MEDIR {commit[:12]}"
+    rsi_cli.baseline_notice(commit, digest, duration, _ISOLATION)
+    say(f"Type {expected} to measure this baseline: ", end="", flush=True, file=sys.stderr)
+    try:
+        return prompt_privacy.read_line("") == expected
+    except EOFError:
+        return False
 
 
 def _dataset_command(args) -> int:
@@ -1006,6 +1064,8 @@ def main_cli(argv: Sequence[str]) -> int:
     try:
         if args.action in ("init", "check-cases", "seal", "verify"):
             return _dataset_command(args)
+        if args.action in ("baseline", "base"):
+            return _baseline(args)
         if args.action == "status":
             if args.before is not None and not args.runs:
                 return rsi_cli.invalid_options(args, "--before requires --runs.")
