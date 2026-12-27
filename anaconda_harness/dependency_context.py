@@ -107,14 +107,14 @@ def select(index, revision, budget, question, cited=""):
         return None
     edges = _edges(index, known, texts, names, paths)
     if found.kind == "importers":
-        chosen = _importers(edges, target)
-        note = f"arquivos do escopo que importam ou usam {_shown(target)}: {len(chosen)}"
-        rows = [(path, _evidence(path, texts[path], target, texts.get(target, ""), _words(target, names))) for path in chosen]
-        return _compose(revision, budget, rows, texts, note if chosen else f"nenhum arquivo do escopo importa {_shown(target)}", ROLES[0])
+        rows = _importers(edges, target, texts, names)
+        note = f"arquivos do escopo que importam ou usam {_shown(target)}: {len(rows)}"
+        return _compose(revision, budget, rows, texts, note if rows else f"nenhum arquivo do escopo importa {_shown(target)}", ROLES[0])
     chosen = sorted({to for source, to in edges if source == target})
     lines = {number for number, _ in _references(target, texts[target])}
     for path in chosen:
-        lines.update(_evidence(target, texts[target], path, texts.get(path, ""), _words(path, names))[:1])
+        if not edges[target, path]:
+            lines.update(_evidence(target, texts[target], path, texts.get(path, ""), _words(path, names))[:1])
     more = f" e mais {len(chosen) - _NAMED}" if len(chosen) > _NAMED else ""
     note = f"arquivos do escopo que {_shown(target)} importa ou usa: {', '.join(map(_shown, chosen[:_NAMED]))}{more}" if chosen else (
         f"{_shown(target)} não importa outro arquivo do escopo")
@@ -148,20 +148,37 @@ def both(repo, scope, data_dir, name) -> dict:
             raise ValueError("A leitura do escopo passou do tempo limite. Escolha uma pasta menor com /escopo.")
         edges = _edges(index, known, texts, names, paths)
         if kind == "importers":
-            result[kind] = [(path, _evidence(path, texts[path], target, texts.get(target, ""), _words(target, names))) for path in _importers(edges, target)]
+            result[kind] = _importers(edges, target, texts, names)
         else:
             result[kind] = sorted({to for source, to in edges if source == target and to != target})
     return result
 
 
-def _importers(edges, target):
+def _importers(edges, target, texts, names):
     folder = f"{PurePosixPath(target).parent}/" if target.endswith(".go") and not target.endswith("_test.go") else target
-    return sorted({source for source, to in edges if to in {target, folder} and source != target}, key=lambda path: (review_order.is_test(path), path))
+    sources = {source for source, to in edges if to in {target, folder} and source != target}
+    rows = []
+    for path in sorted(sources, key=lambda path: (review_order.is_test(path), path)):
+        lines = edges.get((path, target)) or _evidence(path, texts[path], target, texts.get(target, ""), _words(target, names))
+        rows.append((path, lines))
+    return rows
+
+
+def _script_lines(edges, *, loading=False):
+    """Keep the lines of each resolved import. The basename alone can refer to several different modules."""
+    def record(source, target, number, deferred):
+        if loading and deferred:
+            return
+        lines = edges.setdefault((source, target), [])
+        if len(lines) < _MOST_LINES and number not in lines:
+            lines.append(number)
+    return record
 
 
 def _circular(index, revision, budget, known, target):
     """The imports that close each cycle. A scope without cycles gets only the note that says so."""
-    found, deferred, groups, read = project_graph.cycles(index, revision.policy.includes)
+    scripts = {}
+    found, deferred, groups, read = project_graph.cycles(index, revision.policy.includes, on_script=_script_lines(scripts, loading=True))
     if target:
         found = [item for item in found if target in item["path"]]
     chosen = found[:_CYCLES]
@@ -174,7 +191,8 @@ def _circular(index, revision, budget, known, target):
     lines = {path: set() for path in paths}
     for item in chosen:
         for source, to in zip(item["path"], [*item["path"][1:], item["path"][0]]):
-            lines[source].update(_evidence(source, texts[source], to, texts[to], {_title(to)})[:2])
+            evidence = scripts.get((source, to)) or _evidence(source, texts[source], to, texts[to], {_title(to)})
+            lines[source].update(evidence[:2])
     where = f" que passam por {_shown(target)}" if target else ""
     notes = [f"ciclos de imports{where} nos {read} arquivos lidos do escopo: {len(found) or 'nenhum'}"]
     notes += [f"ciclo: {' -> '.join(map(_shown, (*item['path'], item['path'][0])))}" for item in chosen]
@@ -240,6 +258,8 @@ def _words(target, names):
     if target.endswith(".rs") and file.stem in {"lib", "main"}:
         folder = file.parent.parent if file.parent.name == "src" else file.parent
         return {"crate", folder.name.replace("-", "_")} - {""}
+    if target.endswith((".d.ts", ".d.mts", ".d.cts")):
+        return {file.stem.removesuffix(".d")}  # A reference to ./price.js can resolve to price.d.ts.
     return {_title(target)}
 
 
@@ -256,7 +276,7 @@ def _texts(index, known, target, names, *, incoming):
             if path != target and _family(path) == family and (used := used + entry.size) <= _MOST_BYTES:
                 entries[path] = entry
         # `./`, `super` and the like name these files by their place, so any file can link to them.
-        anywhere = file.stem in {"index", "mod", "lib", "main", "__init__"} or target in {"./"} or target.endswith(".go") and str(file.parent) == "."
+        anywhere = file.stem in {"index", "index.d", "mod", "lib", "main", "__init__"} or target in {"./"} or target.endswith(".go") and str(file.parent) == "."
         words = [name.encode("utf-8") for name in _words(target, names) | _types(target, own.get(target, ""))]
         said = set() if incoming else {word.casefold().encode("utf-8") for word in re.findall(r"[^\W_]+", own[target])}
         found = {}
@@ -294,13 +314,15 @@ def _types(path, source):
 
 
 def _edges(index, known, texts, names, paths):
-    """{(file, file or Go folder)} among these texts. The other files only lend their paths."""
+    """Map each link to its script lines, or None for languages whose evidence comes from names."""
     python = [path for path in known if path.casefold().endswith(".py")]
-    edges = {(edge["source"], edge["target"]) for edge in architecture.analyze_imports(python, {
-        path: text for path, text in texts.items() if path.casefold().endswith(".py")}, index.scope)["edges"]} if python else set()
+    edges = {(edge["source"], edge["target"]): None for edge in architecture.analyze_imports(python, {
+        path: text for path, text in texts.items() if path.casefold().endswith(".py")}, index.scope)["edges"]} if python else {}
     others = {path: texts.get(path, "") for path in known if PurePosixPath(path).suffix.casefold() in import_links.SUFFIXES}
     if any(path in texts for path in others):
-        edges |= import_links.link(others, names, paths).edges.keys()
+        links = import_links.link(others, names, paths, on_script=_script_lines(edges))
+        for edge in links.edges:
+            edges.setdefault(edge, None)
     return edges
 
 

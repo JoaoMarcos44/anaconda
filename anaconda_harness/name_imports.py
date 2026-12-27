@@ -75,7 +75,8 @@ def references(path, source):
         reader = _script if suffix in SCRIPT_SUFFIXES else _go if suffix == ".go" else _php if suffix == ".php" else _dart if suffix == ".dart" else None
         found = list(reader(pairs)) if reader else [
             (n, match[1]) for n, _, row in pairs for match in [_DOTTED[suffix].match(row)] if match]
-    return [(line, module) for line, module in found if module_name(module) or suffix in SCRIPT_SUFFIXES and _ABOVE.fullmatch(module)]
+    return [(line, module) for line, module in found if module_name(module) or suffix in SCRIPT_SUFFIXES and (
+        _ABOVE.fullmatch(module) or module.startswith("~/") and module_name("." + module[1:]))]
 
 
 def _script(pairs):
