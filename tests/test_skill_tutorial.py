@@ -198,6 +198,38 @@ def test_portuguese_help_keeps_its_portuguese_syntax(command, monkeypatch, capsy
     assert "Also accepted as" not in text
 
 
+@pytest.mark.parametrize("width", [40, 64, 79, 80, 120])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_interactive_effort_help_groups_shortcuts_above_comparable_levels(
+        width, language, monkeypatch, rich_tty, capsys):
+    from anaconda_harness import codex_models, i18n, model_ui, theme
+
+    monkeypatch.setattr(codex_models, "catalog", lambda: pytest.fail("local help opened the catalog"))
+    rich_tty(width=width)
+    state = terminal.Session(skill="code-review", effort="low")
+    before = state.chat_settings()
+    with i18n.using(language):
+        state.execute("/help effort")
+        text = capsys.readouterr().out
+        lines = text.splitlines()
+        assert " --- " not in text and all(theme.cells(line) <= width for line in lines)
+        command = i18n.usage("/effort")
+        shortcuts = [command + suffix for suffix in (" gpt-6.3-astra", " 2 high", " high", " auto")]
+        heading = next(i for i, line in enumerate(lines) if i18n.tr("Reasoning levels") in line)
+        for shortcut in shortcuts:
+            assert any(line.strip().startswith(shortcut) for line in lines[:heading])
+        assert i18n.tr("Changing models starts a new chat.") in " ".join(text.split())
+        levels = " ".join(" ".join(lines[heading + 1:]).split())
+        for level, hint in model_ui.EFFORT_HINTS.items():
+            assert f"{level} {i18n.tr(hint)}" in levels
+        assert "gpt-6.3-astra" in levels and "Ctrl+C" in levels
+        assert state.chat_settings() == before and not state.model_ids
+        if language == "en" and width >= 79:
+            assert len(lines) <= 19  # A 24-row screen still has room for the prompt and toolbar.
+            assert "saved" in text.lower() and "time and tokens" in text
+            assert "catalog" in text.lower()
+
+
 def test_model_help_explains_effort_without_checking_login_or_changing_settings(monkeypatch, capsys):
     from anaconda_harness import codex, codex_models
 
