@@ -155,9 +155,10 @@ def login_chatgpt(*, device: bool = False) -> None:
         raise ProviderError("authentication_rejected", "Sign-in did not finish. Try again with /login sign-in, or use /login device to sign in with a code.")
 
 
-def _read_events(stream, reply, *, stream_reply=False, preview=None):
+def _read_events(stream, reply, *, stream_reply=False, file_reply=False, preview=None):
     completed = False
-    final_text = ""
+    # A file-only client has no message events. An empty string means a message was withdrawn.
+    final_text = None
     total = 0
     failure: str | None = None
     while line := stream.readline(MAX_EVENTS_BYTES - total + 1):
@@ -183,7 +184,7 @@ def _read_events(stream, reply, *, stream_reply=False, preview=None):
                                if type(counters.get(key)) is int and counters[key] >= 0} or None
         if failure is not None and kind.startswith("item."):
             motion.reconnecting("Codex")
-        if stream_reply and kind in ("turn.started", "error"):
+        if final_text is not None and kind in ("turn.started", "error"):
             final_text = ""
         if kind == "thread.started":
             session(reply.execution, event.get("thread_id"))
@@ -214,7 +215,7 @@ def _read_events(stream, reply, *, stream_reply=False, preview=None):
                         preview.start_message()
                     if isinstance(item.get("text"), str):
                         preview.update(item["text"], complete=kind == "item.completed")
-            if stream_reply and item["type"] == "agent_message":
+            if item["type"] == "agent_message":
                 # A later draft or partial update invalidates any earlier message.
                 final = (kind == "item.completed" and item.get("phase") in (None, "final_answer")
                          and item.get("status") in (None, "completed") and isinstance(item.get("text"), str))
@@ -225,8 +226,10 @@ def _read_events(stream, reply, *, stream_reply=False, preview=None):
             raise ProviderError("invalid_response", "Evento fora do protocolo documentado de codex exec.")
     if failure is not None and not completed:
         raise codex_failures.of_message(failure, _FAILED)
+    if completed and file_reply and final_text is not None and not final_text.strip():
+        raise ProviderError("incomplete_response", "Resposta final do Codex ausente, inválida ou grande demais.")
     if stream_reply and completed:
-        reply.text = final_text
+        reply.text = final_text or ""
     return completed
 
 
@@ -317,7 +320,8 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
             with _BREAKER.call():
                 reply.execution["provider_calls"] = 1
                 done = capture([*args, "-"], workspace, data,
-                               lambda stream: _read_events(stream, reply, stream_reply=stream_reply, preview=preview),
+                               lambda stream: _read_events(stream, reply, stream_reply=stream_reply,
+                                                           file_reply=not stream_reply, preview=preview),
                                deadline, label="Codex", env=env,
                                diagnose=lambda code, output: codex_failures.of_exit(code, output, _NEWEST_WINDOWS_RELEASE))
                 if not done:
