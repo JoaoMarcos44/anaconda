@@ -423,13 +423,28 @@ def _git_status(sources: bool) -> str:
     return tr("fontes Git ativas" if sources else "fontes Git desativadas")
 
 
+def _compact_destination(destination: str) -> str:
+    return destination.replace(" · Daybreak Blue", " · Blue")
+
+
 def question_toolbar(width: int, destination: str, sources: bool, indicator: str) -> list[tuple[str, str]]:
     """Keep the destination and Git state together when a question replaces the idle hints."""
     value = "class:bottom-toolbar.value"
     sep = ("class:bottom-toolbar.muted", " · ")
     git = word("Git on" if sources else "Git off")
     if indicator:
-        return bar([(1, [(value, destination)]), (1, [("", git)]), (2, [(value, indicator)])], width)
+        # Keep the destination and source state together while typing. Reclaim
+        # padding, then the token estimate, before dropping the local meter.
+        compact = _compact_destination(destination)
+        for meter in (indicator, indicator.partition(" | ")[0]):
+            for target in (destination, compact):
+                spare = width - get_cwidth(f"{target} {git} {meter}")
+                if spare < 0:
+                    continue
+                gap = sep if spare >= 2 else ("", " ")
+                space = "   " if spare >= 4 else " "
+                pad = " " if spare >= 6 else ""
+                return [("", pad), (value, target), gap, ("", git), ("", space), (value, meter), ("", pad)]
     full = [("", f" {word('Pergunta para')} "), (value, destination), sep, ("", f"{_git_status(sources)} ")]
     if sum(get_cwidth(text) for _, text in full) <= width:
         return full
@@ -437,7 +452,9 @@ def question_toolbar(width: int, destination: str, sources: bool, indicator: str
     if get_cwidth(destination + sep[1] + status) > width:
         status = git
     if get_cwidth(destination + sep[1] + status) > width:
-        destination = destination.replace(" · Daybreak Blue", " · Blue")
+        destination = _compact_destination(destination)
+    if get_cwidth(destination + sep[1] + status) > width:
+        sep = ("", " ")
     parts = [(value, destination), sep, ("", status)]
     spare = width - sum(get_cwidth(text) for _, text in parts)
     if spare >= 1:
@@ -453,22 +470,27 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
     key = "class:bottom-toolbar.key"
     shortcuts = [(key, "Tab"), sep, (key, shown_usage("/ajuda"))]
     expanded = [shortcuts[0], ("", " " + word("completar")), *shortcuts[1:]]
-    provider = [("class:bottom-toolbar.value", destination), sep]
+    value = "class:bottom-toolbar.value"
+    provider = [(value, destination), sep]
     git = [("", word("Git on" if sources else "Git off"))]
     layouts = []
     if indicator:
-        status = [("class:bottom-toolbar.value", indicator)]
-        small = [("class:bottom-toolbar.value", indicator.partition(" | ")[0])]
+        status = [(value, indicator)]
+        small = [(value, indicator.partition(" | ")[0])]
         choices = [(key, "/skill")]
         if destination.startswith("codex"):
             choices += [sep, (key, shown_usage("/effort"))]
         help_keys = choices + [sep, (key, shown_usage("/context-window"))]
+        compact_provider = [(value, _compact_destination(destination)), sep]
         layouts = [
             (provider + git + [sep] + status, help_keys),
             (git + [sep] + status, help_keys),
             (provider + git + [sep] + status, choices),
             (git + [sep] + status, choices),
+            (provider + git + [sep] + small, choices),
+            (compact_provider + git + [sep] + small, choices),
             (git + [sep] + small, choices),
+            (git + [("", " ")] + small, choices),
             (small, choices),
             (small, choices[:1]),
             (small, []),
