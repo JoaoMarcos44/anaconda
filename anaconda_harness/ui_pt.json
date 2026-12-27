@@ -108,6 +108,7 @@
  "Open /skill to choose a focus. Use /help COMMAND for details or /help keys for keyboard shortcuts.": "Abra /skill para escolher um foco. Use /ajuda COMANDO para detalhes ou /ajuda keys para atalhos de teclado.",
  "Or use /skill N or a shortcut. Use /help NAME for details.": "Ou use /skill N ou um atalho. Use /ajuda NOME para detalhes.",
  "Review skills": "Focos de revisão",
+ "Skills": "Focos",
  "Run anaconda --console effort to choose both settings.": "Execute anaconda --console effort para escolher as duas configurações.",
  "Select": "Selecionar",
  "Selection cancelled. Settings unchanged.": "Escolha cancelada. Configurações mantidas.",

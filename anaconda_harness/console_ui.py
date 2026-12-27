@@ -453,7 +453,11 @@ class _ConsoleUI:
                     return bar([(1, [(key, arrows)]), (4, [(key, "N+Enter")]),
                                 (3, back), (2, [(key, "Esc")])], width)
                 controls.append((1, back))
-            return bar(controls, width)
+            shortcuts = bar(controls, width)
+            if (text or self._picker.kind != "effort") and (key, move[0]) not in shortcuts:
+                # On narrow terminals keep the keys together before dropping navigation.
+                return bar([(priority, parts[:1]) for priority, parts in controls], width)
+            return shortcuts
         if (self._repository_choices or self._choosing_model) and (number := text.rstrip()).isdecimal():
             if self._repository_choices or number.isascii():
                 return choice_toolbar(width, number, self._repository_choices, self._completer.model_ids)

@@ -273,24 +273,24 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     start = max(0, min(index - count // 2, len(values) - count))
     end = min(len(values), start + count)
     visible = str(end) if count == 1 else f"{start + 1}-{end}"
-    if picker.kind == "effort" and count < len(values) and detail:
-        # Reaching the two-digit last option must not move the model or the title.
+    if count < len(values):
+        # Reserve the widest page range before fitting the title and current settings.
         last = str(len(values)) if count == 1 else f"{len(values) - count + 1}-{len(values)}"
         visible = visible.rjust(len(last))
     page = f"  {visible}/{len(values)}" if count < len(values) else ""
-    if picker.kind == "effort" and page and detail and get_cwidth(step + title + page + dot + detail) > width:
-        # Keep the scroll range and the pending model together on compact screens.
-        title = tr("Effort")
-        if get_cwidth(step + title + page + dot + detail) > width:
+    pending = dot + detail if picker.kind == "effort" and detail else ""
+    if page and get_cwidth(step + title + page + pending) > width:
+        title = tr({"skill": "Skills", "effort": "Effort"}.get(picker.kind, "Model"))
+        if get_cwidth(step + title + page + pending) > width:
             step, page = step[:-1], page[1:]
     if detail and get_cwidth(step + title + page + dot + detail) > width:
         if picker.effort:
             detail = tr("Effort") + " " + safe_text(picker.effort)
-            if get_cwidth(step + title + dot + detail) > width:
+            if get_cwidth(step + title + page + dot + detail) > width:
                 detail = safe_text(picker.effort)
-        if get_cwidth(step + title + dot + detail) <= width:
-            page = ""
-        else:
+        if picker.kind == "effort" and get_cwidth(step + title + dot + detail) <= width:
+            page = ""  # The pending model must stay visible until confirmation.
+        elif get_cwidth(step + title + page + dot + detail) > width:
             detail = ""
     if get_cwidth(step + title + page) > width:
         page = ""
