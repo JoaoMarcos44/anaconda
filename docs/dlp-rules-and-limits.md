@@ -24,6 +24,7 @@ Operator prompts and selected Git sources are checked separately so that code re
 - Blocked in Git sources: literal text wrapped in `[private]…[/private]` or `[privado]…[/privado]` (`private_span`), recognized tokens/private keys, embedded URL/DSN credentials (`postgres://user:pass@host`), `;Password=…` connection strings, and literal credential assignments across languages (`.env`, `.properties`, `.ini`, `.cfg`, `.conf`, Dockerfile `ENV`, Batch `set`, Makefile, Zsh, Fish).
 - Allowed in comments: a sentence about a credential (`# If the token is not valid, ask again`) and the description of a parameter (`/// - password: The password of the account`). The words that can follow `the password is` form a closed list in `credential_text.py`. Any other word counts as the password.
 - Allowed in code: a name or a type without quotes (`value=event.token`, `code_verifier: str`) and a header that the program completes (`Bearer ${token}`). The same text with a literal stays blocked, and so does an unquoted word in a file of settings.
+- Allowed in a proposed patch: the texts and names of a sign-in screen (`errors["password"] = "Password is required"`, `AUTH_HEADER = "Authorization"`, `input("PIN: ")`), the same invented passwords that a test file can have, and a number of 12 or more digits whose check digits are not those of a card or a CNPJ (a time in milliseconds). An invented password in a program still refuses the patch.
 - Files on disk are left unchanged when flagged.
 
 ### 2. Structured formats and CLI snippets

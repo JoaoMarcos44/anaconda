@@ -476,9 +476,25 @@ def _contact(text: str) -> bool:
     return False
 
 
-def _personal_number(text: str) -> bool:
+def _checks(digits: str) -> bool:
+    """Whether the last digits confirm the others, as in a card (Luhn) or in a CNPJ. `1735300000000` is a moment in milliseconds."""
+    luhn = sum(sum(divmod(int(digit) * (1 + place % 2), 10)) for place, digit in enumerate(reversed(digits)))
+    if luhn % 10 == 0:
+        return True
+    if len(digits) != 14:
+        return False
+    for size in (12, 13):
+        rest = sum(int(digit) * (2 + place % 8) for place, digit in enumerate(reversed(digits[:size]))) % 11
+        if int(digits[size]) != (0 if rest < 2 else 11 - rest):
+            return False
+    return True
+
+
+def _personal_number(text: str, *, operator: bool = True) -> bool:
     for match in _NUMBERS.finditer(text):
         start = match.start()
+        if not operator and match[0].isdecimal() and len(match[0]) > 11 and not _checks(match[0]):
+            continue
         if match[0].isdecimal():
             # A source reference or a decimal fraction is not an isolated identifier.
             if start >= 2 and text[start - 1] == "." and text[start - 2].isdecimal():
@@ -628,7 +644,7 @@ def _identifiable(text: str, *, operator: bool = False) -> bool:
         return True
     # Only exact tags may omit a span. A near match must stop the turn instead.
     return bool(_private_marker(text) or privacy.credential_format(text)
-                or "@" in text and _contact(text) or _personal_number(text))
+                or "@" in text and _contact(text) or _personal_number(text, operator=operator))
 
 
 _CODE_REFERENCE = re.compile(
@@ -636,12 +652,12 @@ _CODE_REFERENCE = re.compile(
 _BATCH_VARIABLE = re.compile(r'"%([A-Z_][A-Z0-9_]{0,127})%"')
 
 
-def sensitive_literal(text: str) -> bool:
+def sensitive_literal(text: str, path: str = "") -> bool:
     """Additional checks for proposed code. A reference like token = os.getenv(...) supplies no value."""
     # A quoted Batch variable like "%DB_PASSWORD%" must survive URL decoding in the inspection copy.
     if "%" in text:
         text = _BATCH_VARIABLE.sub(r'"$\1"', text)
-    return any(_has_literal(form) for form in _inspection_forms(text))
+    return any(_has_literal(form, path) for form in _inspection_forms(text))
 
 
 def _environment_reference(text: str, start: int) -> bool:
@@ -672,7 +688,18 @@ def _environment_reference(text: str, start: int) -> bool:
 _QUOTED_VALUE = re.compile(r"""(["'\x60])((?:(?!\1)[^\\\r\n]){1,300})\1""")
 
 
-def _has_literal(text: str) -> bool:
+_NAMES_A_FIELD = re.compile(r"(?:header|cookie|scheme|param|field|name)\Z", re.I)
+
+
+def _shown(name: str, value: str, path: str) -> bool:
+    """`errors.password = "Password is required"`, `AUTH_HEADER = "Authorization"` and `password="secret"` in a test, as in the files of a project."""
+    return (credential_text.built_by_the_program(value) or credential_text.fetch_mode(name, value)
+            or privacy.credential_name(name) and credential_text.describes(name, value)
+            or credential_text.in_a_test(path, value)
+            or _NAMES_A_FIELD.search(name) is not None and value.replace("-", "_").isidentifier() and _field_name(value))
+
+
+def _has_literal(text: str, path: str = "") -> bool:
     if _identifiable(text):
         return True
     for match in _LABEL.finditer(text):
@@ -681,8 +708,7 @@ def _has_literal(text: str) -> bool:
             continue
         name = match["name"] or match["flag"]
         if _field_name(name) and _literal(text, start) and not _environment_reference(text, start):
-            if (quoted := _QUOTED_VALUE.match(text, start)) and (
-                    credential_text.built_by_the_program(quoted[2]) or credential_text.fetch_mode(name, quoted[2])):
+            if (quoted := _QUOTED_VALUE.match(text, start)) and _shown(name, quoted[2], path) or text[start] in "\"'" and credential_text.closes_a_label(text, start):
                 continue
             if fields.inline_example(text, match, name) or match.start() >= 2 and commands.SHELL_SLICE.match(text, match.start() - 2):
                 continue

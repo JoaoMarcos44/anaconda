@@ -110,10 +110,25 @@ def fetch_mode(name: str, value: str) -> bool:
     return name.casefold() == "credentials" and value in _FETCH
 
 
+_AFTER_A_LABEL = re.compile(r"""\s*(?:[;)\]}]|,\s*(?:$|(?!["']?(?:value|valor|default|content|text|data)\b)["']?[^\W\d][\w-]*["']?\s*[:=](?!=)))""", re.I | re.M)
+
+
+def closes_a_label(text: str, quote: int) -> bool:
+    """The quote after the colon of `print("Password: ", end="")` ends a string. It does not start the value."""
+    mark = text[quote]
+    line = text[max(text.rfind("\n", 0, quote), text.rfind("\r", 0, quote)) + 1:quote]
+    other = "'" if mark == '"' else '"'
+    return line.count(mark) % 2 == 1 and other not in line[line.rfind(mark):] and _AFTER_A_LABEL.match(text, quote + 1) is not None
+
+
+def is_test(path: str) -> bool:
+    return _TEST.search(path) is not None
+
+
 def in_a_test(path: str, value: str) -> bool:
     """`password="password123"` in a test: a word that anyone would type. A real one has more than that, and stays out."""
     pairs = value.split(";") if "=" in value else ()  # `Set-Cookie: user=gin; path=/`
-    return (_FIXTURE.match(value) is not None or bool(pairs) and all(map(_PAIR.fullmatch, pairs))) and _TEST.search(path) is not None
+    return (_FIXTURE.match(value) is not None or bool(pairs) and all(map(_PAIR.fullmatch, pairs))) and is_test(path)
 
 
 def describes(name: str, value: str) -> bool:
