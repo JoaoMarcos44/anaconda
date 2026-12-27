@@ -868,6 +868,43 @@ def test_narrow_single_option_page_uses_compact_number(session, catalog, unicode
     session.ask.assert_not_called()
 
 
+@pytest.mark.parametrize("width", [20, 21, 22])
+def test_variant_cut_does_not_leave_a_fragment_of_the_middle_word(session, catalog, width):
+    from anaconda_harness import console_hints
+
+    catalog.return_value["models"][1]["id"] = "gpt-5.3-codex-spark"
+    session.inline_choices = True
+    session.execute("/effort")
+    parts = console_hints.picker_lines(session.picker, "2", theme.Mode(rich=True), width, 16)
+    assert "2. gpt-5.3…-spark" in "".join(text for _, text in parts)
+
+
+@pytest.mark.parametrize("command", ["/models", "/effort"])
+@pytest.mark.parametrize("unicode,mark", [(True, "…"), (False, ".")])
+def test_narrow_catalog_keeps_model_variants_distinct_without_changing_selection(session, catalog, command, unicode, mark):
+    from anaconda_harness import console_hints
+
+    variants = ("gpt-example-shared-2026-mini", "gpt-example-shared-2026-spark")
+    for item, name in zip(catalog.return_value["models"], variants):
+        item["id"] = name
+    session.inline_choices = True
+    session.execute(command)
+    mode = theme.Mode(rich=True, width=20, unicode=unicode)
+    for width in (20, 24, 28):
+        parts = console_hints.picker_lines(session.picker, "2", mode, width, 18)
+        lines = "".join(text for _, text in parts).splitlines()
+        assert all(theme.cells(row) <= width for row in lines)
+        for number, tail in enumerate(("-mini", "-spark"), 1):
+            row, = (row for row in lines if f"{number}. gpt-" in row)
+            assert row.endswith(tail) and mark in row
+    session.execute("2")
+    if command == "/effort":
+        assert session.picker.kind == "effort" and session.picker.model == variants[1]
+        session.execute("high")
+    assert session.model == variants[1]
+    session.ask.assert_not_called()
+
+
 @pytest.mark.parametrize("unicode,mark", [(True, "…"), (False, ".")])
 def test_compact_effort_header_keeps_the_distinguishing_model_suffix(session, catalog, unicode, mark):
     from anaconda_harness import console_hints
