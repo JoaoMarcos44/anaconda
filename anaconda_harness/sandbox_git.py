@@ -225,15 +225,26 @@ def minimal_environment(origin: Mapping[str, str], temporary: str) -> dict[str, 
     return environment
 
 
+class GitWrite(list[str]):
+    """Arguments for one write. Only a failure before calling the launcher rules out a partial write."""
+    preparation_failed = False
+
+
 def _git(repo: Path, args: list[str], stdin: bytes | None = None) -> Outcome:
-    start = time.monotonic()
-    executable = _PINNED_GIT.get() or _git_executable(repo)
-    # The copy adds about 80 characters to each path, and Windows stops at 260 without this.
-    long_paths = ["-c", "core.longpaths=true"] if os.name == "nt" else []
+    try:
+        start = time.monotonic()
+        executable = _PINNED_GIT.get() or _git_executable(repo)
+        # The copy adds about 80 characters to each path, and Windows stops at 260 without this.
+        long_paths = ["-c", "core.longpaths=true"] if os.name == "nt" else []
+        command = [executable, "-c", "core.hooksPath=", *long_paths, "-C", str(repo), *args]
+        environment = _environment()
+    except BaseException:
+        if isinstance(args, GitWrite):
+            args.preparation_failed = True
+        raise
     try:
         result = subprocess.run(
-            [executable, "-c", "core.hooksPath=", *long_paths, "-C", str(repo), *args],
-            input=stdin, env=_environment(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            command, input=stdin, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             timeout=GIT_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:

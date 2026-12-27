@@ -26,7 +26,7 @@ from .policy import ScopePolicy, policy_for
 from .provenance import Reply, require_identity
 from .review import ProviderError, validate_settings
 from .sandbox_git import (
-    UNFINISHED_CODE, UNPROVEN_CODE, Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree,
+    UNFINISHED_CODE, UNPROVEN_CODE, GitWrite, Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree,
 )
 from .snapshot import _repository_location, inventory, read_inventory, repository_root
 
@@ -840,9 +840,11 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
             for part in parts:
                 if staged := _changes(root, _diff_files(part.diff), staged=True):
                     raise _local_changes(staged)
+                command = GitWrite([*part.options, *_APPLY, "-"])
+                payload = part.diff.encode("utf-8")
                 interrupted = part
                 attempted.append(part)
-                done = _git(root, [*part.options, *_APPLY, "-"], part.diff.encode("utf-8"))
+                done = _git(root, command, payload)
                 # A normal refusal writes nothing. A fatal I/O error or signal can leave a prefix on disk.
                 if not done.timed_out and done.code in (0, 1):
                     interrupted = None
@@ -867,6 +869,9 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
                     if isinstance(exc, KeyboardInterrupt):
                         return complete
                     raise
+            if interrupted and command.preparation_failed:
+                attempted.pop()
+                interrupted = None
             if not attempted:
                 raise
             partial = kept.interrupted_files(interrupted.existing) if interrupted else None
