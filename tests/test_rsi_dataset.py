@@ -213,7 +213,8 @@ def test_dataset_changes_abort_the_attempt_and_keep_the_receipt(environment, mon
             update_dataset(dev)
         return stage != "decline"
 
-    def suite(*args):
+    def suite(*args, require_complete):
+        assert require_complete is True
         steps.append("suite")
         if stage == "suite":
             update_dataset(dev)
