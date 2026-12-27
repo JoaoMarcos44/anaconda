@@ -103,7 +103,7 @@ def test_baseline_reports_and_passes_requested_budget(baseline, monkeypatch, cap
     repo, dev = baseline.repo, baseline.dev
     evaluate = Mock(return_value=measurement(budget=budget))
     monkeypatch.setattr(rsi, "evaluate_with_ab", evaluate)
-    checked = SimpleNamespace(matches=Mock(return_value=True))
+    checked = SimpleNamespace(matches=Mock(return_value=True), validate_scores=Mock())
     monkeypatch.setattr(rsi_cases, "inspect_cases", Mock(return_value=checked))
     accepted(monkeypatch, repo)
     extra = [option, str(budget)] + (["--check-cases"] if check_cases else [])
@@ -113,6 +113,7 @@ def test_baseline_reports_and_passes_requested_budget(baseline, monkeypatch, cap
     assert_evaluator_calls(evaluate, budget, 1)
     if check_cases:
         checked.matches.assert_called_once()
+        checked.validate_scores.assert_called_once_with(evaluate.return_value)
     baseline.unexpected.assert_not_called()
 
 
@@ -221,7 +222,7 @@ def local_run(environment, monkeypatch, capsys):
 ])
 @pytest.mark.parametrize("check_cases", [False, True])
 def test_local_result_and_both_measurements_use_same_budget(local_run, monkeypatch, action, option, check_cases):
-    checked = SimpleNamespace(matches=Mock(return_value=True))
+    checked = SimpleNamespace(matches=Mock(return_value=True), validate_scores=Mock())
     monkeypatch.setattr(rsi_cases, "inspect_cases", Mock(return_value=checked))
     evaluate = Mock(side_effect=[measurement(5, 1234), measurement(6, 1234)])
     extra = [option, "1234"] + (["--check-cases"] if check_cases else [])
@@ -233,6 +234,8 @@ def test_local_result_and_both_measurements_use_same_budget(local_run, monkeypat
     local_run.suite.assert_called_once()
     if check_cases:
         assert checked.matches.call_count == 2
+        assert checked.validate_scores.call_count == 2
+        assert checked.validate_scores.call_args_list == checked.matches.call_args_list
 
 
 @pytest.mark.parametrize("returned", BAD_MEASURED_BUDGETS)
