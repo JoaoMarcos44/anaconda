@@ -136,9 +136,12 @@ def _save_patch(conn, record: dict, *, new: bool) -> dict:
 
 
 def record_patch(data_dir: Path, *, commit_base: str, request_sha256: str, diff_sha256: str | None = None,
-                    files=()) -> str:
+                 files=(), rsi_start_sha256: str | None = None) -> str:
     """Record the initial PROPOSTO state before any action and return the patch ID."""
     created_at = _now()
+    initial = {"estado": "PROPOSTO", "em": created_at}
+    if rsi_start_sha256 is not None:
+        initial["rsi_inicio_sha256"] = _hex(rsi_start_sha256, "rsi_inicio_sha256")
     record = {
         "id": "patch_" + uuid4().hex, "criado_em": created_at,
         "commit_base": _hex(commit_base, "commit_base", (40, 64)),
@@ -146,7 +149,7 @@ def record_patch(data_dir: Path, *, commit_base: str, request_sha256: str, diff_
         "diff_sha256": None if diff_sha256 is None else _hex(diff_sha256, "diff_sha256"),
         "arquivos": _patch_files(files), "estado": "PROPOSTO",
         "recibo_provedor": None, "desfechos": None, "motivo": None,
-        "transicoes": [{"estado": "PROPOSTO", "em": created_at}],
+        "transicoes": [initial],
     }
     store = _store(data_dir)
     with store.connect() as conn, store.transaction(conn):
@@ -307,10 +310,10 @@ def _failed_measurements(execution, exc):
 
 @contextmanager
 def patch_attempt(data_dir: Path, *, commit_base: str, request_sha256: str, diff_sha256: str | None = None,
-                  files=(), execution: dict | None = None):
+                  files=(), execution: dict | None = None, rsi_start_sha256: str | None = None):
     """Record intent before entering the block so an abrupt exit leaves a PROPOSTO patch."""
     patch_id = record_patch(data_dir, commit_base=commit_base, request_sha256=request_sha256,
-                               diff_sha256=diff_sha256, files=files)
+                            diff_sha256=diff_sha256, files=files, rsi_start_sha256=rsi_start_sha256)
     try:
         yield patch_id
     except BaseException as exc:

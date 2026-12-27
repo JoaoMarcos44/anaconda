@@ -653,9 +653,9 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         except _DeadlineReached:
             # Another console still owns the journal. Leave it untouched.
             return Report(None, (), "prazo", 0, 0.0, reserve_tokens, reserve_cost)
-        journal_hash = record(data_dir, "inicio", {"orcamento": budget.to_record(), "limitacoes": list(LIMITATIONS),
-                                                   "preservar_completos": preserve_complete,
-                                                   "exigir_red_green": require_red_green})
+        start_hash = record(data_dir, "inicio", {"orcamento": budget.to_record(), "limitacoes": list(LIMITATIONS),
+                                                 "preservar_completos": preserve_complete,
+                                                 "exigir_red_green": require_red_green})
         cycles, tokens, cost, previous = [], 0, Fraction(0), []
 
         def charge(used, price):
@@ -699,7 +699,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                 _check_manifest(ctx)
                 _remaining()
                 with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request),
-                                   execution=attempt_execution) as patch_id:
+                                   execution=attempt_execution, rsi_start_sha256=start_hash) as patch_id:
                     _remaining()
                     proposal = generate()
                     if not isinstance(generate_patch, _ImplementationGenerator):
