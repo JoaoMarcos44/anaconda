@@ -11,6 +11,7 @@ COHORTS = [
     pytest.param([], {}, "cases", id="original"),
     pytest.param(["--methods"], {"methods": True}, "method_cases", id="methods"),
     pytest.param(["--returns"], {"returns": True}, "return_cases", id="returns"),
+    pytest.param(["--awaited"], {"awaited": True}, "awaited_cases", id="awaited"),
 ]
 
 
@@ -80,15 +81,16 @@ def test_cli_passes_valid_budget_to_selected_cohort(
 ):
     calls = []
 
-    def fake_measure(*, methods=False, returns=False, budget_bytes=32_000):
-        calls.append((methods, returns, budget_bytes))
+    def fake_measure(*, methods=False, returns=False, awaited=False, budget_bytes=32_000):
+        calls.append((methods, returns, awaited, budget_bytes))
         return {"orcamento_bytes": budget_bytes}
 
     monkeypatch.setattr(probe, "measure", fake_measure)
     args = cli_options + ([] if option is None else [option, text])
     assert probe.main(args) in (None, 0)
     assert json.loads(capsys.readouterr().out)["orcamento_bytes"] == expected
-    assert calls == [(api_options.get("methods", False), api_options.get("returns", False), expected)]
+    assert calls == [(api_options.get("methods", False), api_options.get("returns", False),
+                      api_options.get("awaited", False), expected)]
 
 
 @pytest.mark.parametrize("option", ["--budget-bytes", "--orcamento-bytes"])
