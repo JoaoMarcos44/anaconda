@@ -503,7 +503,7 @@ def _reexport_calls(index, path, source, name, packages, files, deadline):
 
 def _python_reexports(index, path, source, name, found, checks, files, proofs, deadline):
     """Only offer an import when the actual definition also fits and passes the ordinary checks."""
-    if not name or "." in name:
+    if not name:
         return {}
     packages = {}
     for number, package, symbol, _ in checks:

@@ -1,4 +1,5 @@
-"""Reproduce the 19 synthetic Python context comparisons without a provider."""
+"""Reproduce the original Python context comparisons or the separate method cohort offline."""
+import argparse
 import json
 
 from anaconda_harness.rsi import _reference_digest
@@ -76,11 +77,35 @@ def cases():
         yield _case(f"indep-{i}", query, "retail", {price: independent + PADDING}, {price: [1, 2, 3, 4, 5]})
 
 
-def measure():
+def method_cases():
+    app, package, calc = "shop/app.py", "shop/__init__.py", "shop/calc.py"
+    query = "Explique o método `Cart.checkout` em `shop/app.py`."
+    import_line = "from shop import price"
+    for name, binding, args, body, calls_export in (
+        ("qualified-import", import_line, "self", "price()", True),
+        ("qualified-relative", "from . import price as amount", "self", "amount()", True),
+        ("qualified-module", "import shop", "self", "shop.price()", True),
+        ("parameter", import_line, "self, price", "price()", False),
+        ("receiver", import_line, "price", "price()", False),
+        ("attribute", import_line, "self", "self.price()", False),
+        ("comprehension", import_line, "self", "[price() for price in self.items]", False),
+        ("other-method", import_line, "self", "41\n    def other(self): return price()", False),
+    ):
+        caller = f"{binding}\nclass Cart:\n    def checkout({args}):\n        return {body}\n"
+        files = {app: caller + PADDING, package: "from .calc import total as price\n",
+                 calc: "def total():\n    return 17\ndef unrelated(): return 99\n" + PADDING}
+        required = {app: [2, 3, 4]}
+        if calls_export:
+            required = {app: [1, 2, 3, 4], package: [1], calc: [1, 2]}
+        yield _case(name, query, "Cart.checkout", files, required)
+
+
+def measure(*, methods=False):
     def estimate(text):
         return (len(text.encode("utf-8")) + 3) // 4
 
-    results = [ab.measure_case(case, BUDGET, estimate) for case in cases()]
+    samples = method_cases() if methods else cases()
+    results = [ab.measure_case(case, BUDGET, estimate) for case in samples]
     data = {"orcamento_bytes": BUDGET, "casos": results, "agregados": ab.aggregate(results)}
     metrics = Metrics.from_ab(data)
     check_breakdown(data)
@@ -88,4 +113,6 @@ def measure():
 
 
 if __name__ == "__main__":
-    print(json.dumps(measure(), ensure_ascii=True, indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--methods", action="store_true", help="Measure qualified methods separately.")
+    print(json.dumps(measure(methods=parser.parse_args().methods), ensure_ascii=True, indent=2))
