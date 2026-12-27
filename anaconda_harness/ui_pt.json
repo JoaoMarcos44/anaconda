@@ -1,4 +1,6 @@
 {
+ "Switch to Codex with /provider codex.": "Alterne para o Codex com /provedor codex.",
+ "Use {} to choose a model and reasoning level, or {} to browse models.": "Use {0} para escolher o modelo e o nível de raciocínio, ou {1} para consultar os modelos.",
  "Full diff  /patches {}": "Diff completo  /patches {0}",
  "To choose a level in the console, run": "Para escolher um nível no console, execute",
  "This setting applies only to this command. To start a chat with it, run": "Esta configuração só vale para este comando. Para abrir uma conversa com ela, execute",
@@ -1052,7 +1054,6 @@
  "This runs code from the selected commit in a disposable worktree. No provider is used.": "Esta medição executa código do commit escolhido em uma cópia descartável. Nenhum provedor será usado.",
  "Time limit reached: {} checked. Repeat with --scope PATH to check the rest.": "Limite de tempo atingido: {0} conferidos. Repita com --scope CAMINHO para conferir o resto.",
  "Time limit reached: {} checked. Use /analyze PATH to check one directory.": "Limite de tempo atingido: {0} conferidos. Use /analisar CAMINHO para conferir uma pasta.",
- "To choose an OpenAI model, use {}.": "Para escolher um modelo da OpenAI, use {0}.",
  "To get only an answer in the chat, use /ask TEXT.": "Para receber só uma resposta na conversa, use /perguntar TEXTO.",
  "To open the console with this list, run anaconda --console models.": "Para abrir o console com esta lista, rode anaconda --console modelos.",
  "To read the full line, use {}.": "Para ler a linha inteira, use {0}.",

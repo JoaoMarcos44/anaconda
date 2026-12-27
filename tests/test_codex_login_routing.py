@@ -42,6 +42,7 @@ def test_console_explicit_login_always_targets_codex(command, provider, clients,
     ask.assert_not_called()
     out = capsys.readouterr().out.casefold()
     assert "codex" in out and "/models" in out
+    assert "/effort" in out and "reasoning" in out
     if provider == "claude-code":
         assert "/provider codex" in out
 
@@ -66,6 +67,7 @@ def test_one_shot_explicit_login_routes_to_codex(args, clients, capsys):
     ask.assert_not_called()
     out = capsys.readouterr().out.casefold()
     assert "codex" in out and "anaconda --console models" in out
+    assert "anaconda effort" in out and "--effort" not in out
 
 
 def test_device_login_routes_locally_from_shell_and_console(clients):
@@ -288,6 +290,160 @@ def test_login_from_another_provider_does_not_read_preferences(clients, monkeypa
     state.execute("/login sign-in")
     assert (state.provider, state.model, state.skill) == ("claude-code", "claude-sonnet-4-6", "code-review")
     load.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["status", "status-error", "login", "cancel"])
+@pytest.mark.parametrize("success", ["status", "login"])
+def test_tui_recovers_effort_after_failed_authentication(failure, success, clients, monkeypatch, capsys):
+    from anaconda_harness import console_preferences, i18n
+
+    login, status, _, _ = clients
+    state = terminal.Session(provider="codex", model="gpt-6.3-astra", effort="persistent")
+    state.inline_choices = True
+    state.model_ids = (state.model,)
+    state.model_efforts[state.model] = ("persistent",)
+    load = Mock(side_effect=AssertionError("login must not read preferences"))
+    save = Mock(side_effect=AssertionError("login must not save preferences"))
+    monkeypatch.setattr(console_preferences, "load", load)
+    monkeypatch.setattr(console_preferences, "save_model", save)
+
+    if failure == "status":
+        status.return_value = False
+        with pytest.raises(ValueError):
+            state.execute("/login", interactive=False)
+    elif failure == "status-error":
+        status.side_effect = ProviderError("authentication_rejected", "Synthetic failure.")
+        with pytest.raises(ProviderError):
+            state.execute("/login", interactive=False)
+    else:
+        login.side_effect = (KeyboardInterrupt() if failure == "cancel"
+                             else ProviderError("authentication_rejected", "Synthetic failure."))
+        with pytest.raises(KeyboardInterrupt if failure == "cancel" else ProviderError):
+            state.execute("/login sign-in", interactive=False)
+    assert state.effort is None and not state.model_ids and not state.model_efforts
+
+    status.side_effect = None
+    status.return_value = True
+    login.side_effect = None
+    with i18n.using("en"):
+        state.execute("/login" if success == "status" else "/login device")
+    assert state.effort == "persistent"
+    assert "24 hours" in capsys.readouterr().out
+    load.assert_not_called()
+    save.assert_not_called()
+
+
+def test_repeated_failed_logins_keep_the_pending_effort(clients):
+    login, status, _, _ = clients
+    state = terminal.Session(model="gpt-6.3-astra", effort="high")
+    state.inline_choices = True
+    status.return_value = False
+    with pytest.raises(ValueError):
+        state.execute("/login", interactive=False)
+    login.side_effect = ProviderError("authentication_rejected", "Synthetic failure.")
+    with pytest.raises(ProviderError):
+        state.execute("/login sign-in", interactive=False)
+    assert state.effort is None
+    login.side_effect = None
+    state.execute("/login sign-in")
+    assert state.effort == "high"
+
+
+def test_cancelled_interactive_login_recovers_without_a_new_selection(clients):
+    login, _, _, _ = clients
+    state = terminal.Session(model="gpt-6.3-astra", effort="high")
+    state.inline_choices = True
+    login.side_effect = KeyboardInterrupt
+    state.execute("/login sign-in")
+    assert state.effort is None
+    login.side_effect = None
+    state.execute("/login sign-in")
+    assert state.effort == "high"
+
+
+def test_cancelled_choice_keeps_pending_effort(clients):
+    from anaconda_harness.choice_ui import Picker
+
+    _, status, _, _ = clients
+    state = terminal.Session(model="gpt-6.3-astra", effort="high")
+    state.inline_choices = True
+    status.return_value = False
+    with pytest.raises(ValueError):
+        state.execute("/login", interactive=False)
+    state.picker = Picker("effort", "Choose effort", "", ("auto", "high"), ("", ""), None, state.model)
+    state.execute("")
+    state.execute("/login sign-in")
+    assert state.effort == "high"
+
+
+@pytest.mark.parametrize("one_shot,inline", [(True, True), (False, False)])
+def test_non_tui_login_does_not_recover_an_earlier_effort(one_shot, inline, clients):
+    _, status, _, _ = clients
+    state = terminal.Session(model="gpt-6.3-astra", effort="high", one_shot=one_shot)
+    state.inline_choices = inline
+    status.return_value = False
+    with pytest.raises(ValueError):
+        state.execute("/login", interactive=False)
+    state.execute("/login sign-in")
+    assert state.effort is None
+
+
+@pytest.mark.parametrize("choice,expected", [
+    ("/effort auto", None), ("/effort low", "low"), ("/model gpt-6.3-astra", None),
+])
+def test_confirmed_selection_supersedes_failed_login_effort(choice, expected, clients, monkeypatch):
+    from anaconda_harness import console_preferences
+
+    _, status, _, _ = clients
+    state = terminal.Session(model="gpt-6.3-astra", effort="high")
+    state.inline_choices = True
+    monkeypatch.setattr(console_preferences, "save_model", Mock())
+    status.return_value = False
+    with pytest.raises(ValueError):
+        state.execute("/login", interactive=False)
+    state.execute(choice)
+    state.execute("/login sign-in")
+    assert state.effort == expected
+
+
+def test_provider_switch_discards_failed_login_effort(clients, monkeypatch):
+    from anaconda_harness import console_preferences
+
+    _, status, _, _ = clients
+    state = terminal.Session(model="gpt-6.3-astra", effort="high")
+    state.inline_choices = True
+    remembered = {"model": "gpt-6.3-astra", "effort": None}
+    monkeypatch.setattr(console_preferences, "load", Mock(side_effect=lambda _path, provider: remembered if provider == "codex" else {}))
+    status.return_value = False
+    with pytest.raises(ValueError):
+        state.execute("/login", interactive=False)
+    state.execute("/provider claude-code")
+    state.execute("/provider codex")
+    state.execute("/login sign-in")
+    assert state.model == "gpt-6.3-astra" and state.effort is None
+
+
+@pytest.mark.parametrize("models,expected", [
+    (["gpt-6.3-astra"], "high"),
+    (["gpt-6.2-astra", "gpt-6.3-astra"], None),
+])
+def test_resume_preserves_pending_effort_only_for_compatible_models(models, expected, clients, monkeypatch):
+    from anaconda_harness import terminal_dispatch
+
+    _, status, _, _ = clients
+    state = terminal.Session(model="gpt-6.3-astra", effort="high")
+    state.inline_choices = True
+    status.return_value = False
+    with pytest.raises(ValueError):
+        state.execute("/login", interactive=False)
+    records = [{"scope": ".", "model": model, "budget_tokens": 32000, "audit_id": None,
+                "provider": "codex", "blue": False, "skill": None, "use_sources": False, "stale": False}
+               for model in models]
+    monkeypatch.setattr(terminal_dispatch, "resume", Mock(side_effect=records))
+    for _ in models:
+        state.execute("/resume")
+    state.execute("/login sign-in")
+    assert state.model == "gpt-6.3-astra" and state.effort == expected
 
 
 def test_cancelled_browser_login_returns_to_the_console(clients, monkeypatch, capsys):
