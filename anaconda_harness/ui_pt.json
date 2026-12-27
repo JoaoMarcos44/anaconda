@@ -1449,6 +1449,7 @@
  "check the local self-improvement log": "conferir o diário local de autoaprimoramento",
  "code review": "revisão",
  "collect_suite must be a boolean and requires require_complete.": "collect_suite deve ser um valor booleano e só pode ser ativado com require_complete.",
+ "discover_files requires a bounded collection of distinct files on the patched checkout.": "discover_files exige uma lista limitada de arquivos distintos na cópia com o patch aplicado.",
  "compare the Merkle root (saved report's fingerprint) with an independent copy": "comparar a raiz Merkle (impressão digital do relatório salvo) com uma cópia independente",
  "compare two measurements by run start, baseline or cycle entry number": "comparar medições pelo número do registro de início, de base ou de ciclo",
  "confirm authorization for the scope and, for online audits, sending to the provider": "confirmar a autorização para o escopo e, em revisões online, o envio ao provedor",
