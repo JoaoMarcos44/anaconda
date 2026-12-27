@@ -137,3 +137,54 @@ def test_python_module_index_is_shared_by_names_but_not_by_inventories(monkeypat
     assert sorted(scanned) == ["loja.pedido", "loja.taxa"]
     assert not omitted
     assert found == [("TAXA", (("loja/taxa.py", "TAXA"),)), ("calcular", (("loja/taxa.py", "calcular"),))]
+
+
+def test_question_index_tracks_path_changes_scope_and_ambiguity():
+    path = "loja/app.py"
+    entries = {path, "loja/preco.py"}
+    request = [Unresolved("calcular", "chamada", "preco")]
+
+    def matches(scope):
+        found, _ = cross_file.resolve(path, request, entries, scope)
+        return [item.options for item in found]
+
+    with cross_file.question_cache():
+        assert matches("loja") == [(("loja/preco.py", "calcular"),)]
+        assert matches(".") == []
+        entries.remove("loja/preco.py")
+        entries.add("loja/outro.py")
+        assert matches("loja") == []
+        entries.add("loja/preco/__init__.py")
+        assert matches("loja") == [(("loja/preco/__init__.py", "calcular"),)]
+        entries.add("loja/preco.py")
+        assert matches("loja") == []
+
+
+def test_alias_index_is_lazy_and_released_even_in_a_copied_context(monkeypatch):
+    from contextvars import copy_context
+    from anaconda_harness import dependency_paths
+
+    visits = []
+    aliases = dependency_paths._aliases
+
+    def count(module, scope):
+        visits.append(module)
+        return aliases(module, scope)
+
+    monkeypatch.setattr(dependency_paths, "_aliases", count)
+    entries = {"loja/app.py", "loja/fatura.py", "loja/preco.py"}
+
+    def resolve_price(path):
+        found, _ = _resolve(path, "", [("total", "chamada", ".preco")], entries)
+        assert found == [("total", (("loja/preco.py", "total"),))]
+
+    with cross_file.question_cache():
+        saved = copy_context()
+        _resolve("loja/app.py", "", [("local", "chamada", "")], entries)
+        assert visits == []
+        resolve_price("loja/app.py")
+        resolve_price("loja/fatura.py")
+        assert len(visits) == len(entries)
+    saved.run(resolve_price, "loja/app.py")
+    saved.run(resolve_price, "loja/app.py")
+    assert len(visits) == 3 * len(entries)

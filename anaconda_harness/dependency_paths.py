@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from pathlib import PurePosixPath
@@ -19,6 +22,20 @@ NOT_IMPORTED = "sem import explícito"
 AMBIGUOUS = "ambíguo"
 EXTERNAL = "pacote externo ou fora da v1"
 UNSUPPORTED = "linguagem sem resolvedor"
+
+_CACHE: ContextVar[Callable[[], dict | None]] = ContextVar("cross_file_cache", default=lambda: None)
+
+
+@contextmanager
+def question_cache():
+    """Share dependency rows and module indexes only while answering one question."""
+    cache: dict | None = {}
+    token = _CACHE.set(lambda: cache)
+    try:
+        yield
+    finally:
+        cache = None  # Release the rows and indexes in copied contexts too.
+        _CACHE.reset(token)
 
 
 @dataclass(frozen=True)
@@ -55,13 +72,19 @@ class _Cited:
 
     @cached_property
     def python_modules(self):
-        """Build the alias index once for this resolution, never across inventories."""
+        """Only the effective import root and authorized paths determine the aliases."""
         scope = (self.scope.rpartition("/")[0] or ".") if self.scope in self.entries else self.scope
+        cache = _CACHE.get()()
+        key = ("python_modules", scope, self.entries)
+        if cache is not None and key in cache:
+            return cache[key]
         modules = {}
         for path in self.entries:
             if path.casefold().endswith(".py"):
                 for alias in _aliases(_module(path), scope):
                     modules.setdefault(alias, set()).add(path)
+        if cache is not None:
+            cache[key] = modules
         return modules
 
 

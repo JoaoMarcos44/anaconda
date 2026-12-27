@@ -225,3 +225,29 @@ def test_only_a_simple_returned_call_extends_the_chain(tmp_path, cost):
     result = context(project(tmp_path, cost=cost))
     assert set(result.paths) == {APP, COST}
     assert "return 17" not in result.text
+
+
+@pytest.mark.parametrize("reexport", [False, True], ids=["returned", "reexported"])
+def test_a_question_builds_one_python_module_index(tmp_path, monkeypatch, reexport):
+    from anaconda_harness import dependency_paths
+
+    if reexport:
+        package = "shop/__init__.py"
+        scope = project(tmp_path, app=APP_SOURCE.replace(".cost", "shop"),
+                        extra={package: "from .cost import calc\n" + PADDING})
+        paths = {APP, package, COST}
+    else:
+        scope = project(tmp_path)
+        paths = {APP, COST, TAX}
+    visited = []
+    aliases = dependency_paths._aliases
+
+    def count(module, directory):
+        visited.append(module)
+        return aliases(module, directory)
+
+    monkeypatch.setattr(dependency_paths, "_aliases", count)
+    result = context(scope)
+    assert set(result.paths) == paths
+    expected = ["shop.app", "shop.cost", "shop.tax"]
+    assert sorted(visited) == (["shop"] if reexport else []) + expected

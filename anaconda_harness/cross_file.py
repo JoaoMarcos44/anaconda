@@ -7,9 +7,6 @@ from __future__ import annotations
 
 import ast
 import time
-from collections.abc import Callable
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from importlib import import_module
@@ -19,8 +16,8 @@ from . import lazy_re as re
 from .architecture import _module, _relative_base
 from .dependency_paths import (
     AMBIGUOUS, EXTERNAL as EXTERNAL, NOT_IMPORTED as NOT_IMPORTED, OUTSIDE as OUTSIDE, UNSUPPORTED as UNSUPPORTED,
-    Candidate as Candidate, Omission, Unresolved, _Cited, _safe, _typescript as _typescript,
-    resolve, script_links as script_links,
+    Candidate as Candidate, Omission, Unresolved, _CACHE, _Cited, _safe, _typescript as _typescript,
+    question_cache as question_cache, resolve, script_links as script_links,
 )
 from .languages import SCRIPT_SUFFIXES
 from .privacy import privacy_flags
@@ -151,7 +148,7 @@ def _reexport_calls(index, path, source, name, packages, files, deadline):
         _, _, tree, _, function, _, _ = _closure_parts(source, name)
     except _CLOSURE_ERRORS:
         return {}
-    modules = _Cited(path, _resolution_paths(index, path), index.scope).python_modules
+    modules = _Cited(path, frozenset(_resolution_paths(index, path)), index.scope).python_modules
     trees, possible = {}, set()
     for package in packages:
         _in_time(deadline)
@@ -294,7 +291,7 @@ def _returned_chain(index, path, source, name, first, middle, deadline, target_r
     if kind != "chamada" or not symbol.isidentifier() or "import" not in middle:
         return first
     _in_time(deadline)
-    modules = _Cited(path, _resolution_paths(index, path), index.scope).python_modules
+    modules = _Cited(path, frozenset(_resolution_paths(index, path)), index.scope).python_modules
     second = _returned_import(modules, first.path, middle, symbol)
     if not second:
         return first
@@ -433,25 +430,12 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
 
 _FAMILIES = {".py": (".py",), ".rs": (".rs",), ".go": (".go",), ".java": (".java",),
              **dict.fromkeys(SCRIPT_SUFFIXES, SCRIPT_SUFFIXES)}
-_CACHE: ContextVar[Callable[[], dict | None]] = ContextVar("cross_file_cache", default=lambda: None)
 
 
 def has_candidates(path, entries):
     """Another inventory file of the same language must exist before any target analysis pays off."""
     family = _FAMILIES.get(PurePosixPath(path).suffix.casefold())
     return bool(family) and any(other != path and other.casefold().endswith(family) for other in entries)
-
-
-@contextmanager
-def question_cache():
-    """Within one question, the same (source, name) is analyzed once."""
-    cache: dict | None = {}
-    token = _CACHE.set(lambda: cache)
-    try:
-        yield
-    finally:
-        cache = None  # Release the rows in copied contexts too.
-        _CACHE.reset(token)
 
 
 def _cache_key(kind, path, source, name):
