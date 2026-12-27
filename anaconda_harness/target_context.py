@@ -418,6 +418,9 @@ def _covered_imports(path, source, rows, dependencies):
     used = set(re.findall(r"[\w$]+", "\n".join(text for n, text in rows.items() if n not in import_lines)))
     covered = set()
     for numbers, names in layout.imports:
+        # A dependency definition cannot show a local binding or an import guard.
+        if numbers[0] in layout.scoped_imports:
+            continue
         if not names or not names & defined or (names - defined) & used:
             continue
         if any(n > len(lines) or _ALIASED_IMPORT.search(lines[n - 1]) for n in numbers):

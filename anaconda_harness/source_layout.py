@@ -39,6 +39,7 @@ class _Layout:
     protected: frozenset[int]
     comments: frozenset[int]
     imports: tuple[tuple[tuple[int, ...], frozenset[str] | None], ...]
+    scoped_imports: frozenset[int] = frozenset()
 
 
 def _normalized(source):
@@ -69,13 +70,17 @@ def _python_layout(source):
             opened.append(token.start[0])
         elif token.type in ends and opened:
             protected.update(range(opened.pop() + 1, token.end[0] + 1))
-    imports = []
+    imports, scoped = [], set()
+    top_level = set(tree.body)
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if node not in top_level:
+                # Keep the closing delimiter when a scoped import spans several rows.
+                scoped.update(range(node.lineno, node.end_lineno + 1))
             names = {alias.asname or (alias.name if isinstance(node, ast.ImportFrom) else alias.name.split(".")[0])
                      for alias in node.names}
             imports.append((tuple(range(node.lineno, node.end_lineno + 1)), None if "*" in names else frozenset(names)))
-    return _Layout(frozenset(protected), frozenset(comments - code), tuple(imports))
+    return _Layout(frozenset(protected | scoped), frozenset(comments - code), tuple(imports), frozenset(scoped))
 
 
 def _skip_literal(line, index, state):
