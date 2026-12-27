@@ -156,7 +156,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         fragments.append(("", "\n"))
 
     values = picker.values
-    answer = text.partition(" ")[0]
+    answer, _, level = text.partition(" ")
     matches = picker.matches(answer)
     choice = matches[0] if matches else picker.pending_model
     focus = choice or (picker.current if picker.current in values else values[0])
@@ -184,6 +184,14 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         if not text or matches:
             description = theme.wrap(hints[index], detail_width)
         hints = [""] * len(values)
+    paired = bool(picker.model_levels and level)
+    if paired and (levels := picker.paired_levels(answer, level.strip())):
+        from .model_ui import EFFORT_HINTS
+
+        if len(levels) == 1:
+            description = theme.wrap(f"{levels[0]}  {tr(EFFORT_HINTS[levels[0]])}", detail_width)
+        else:
+            description = theme.wrap(tr("Levels") + "  " + ", ".join(levels), detail_width)
     guide = theme.wrap(tr(picker.guide), width) if available >= 8 else []
     if len(guide) > 2:
         guide = []
@@ -193,7 +201,10 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         "model": "Use /effort to choose a model and reasoning level together.",
         "effort": "Changing models starts a new chat." if picker.current is None else "Changing effort keeps this chat.",
     }[picker.kind])
-    if get_cwidth(footer) > width:
+    if paired:
+        footer = tr("Changing effort keeps this chat." if focus == picker.current else
+                    "Changing models starts a new chat.")
+    elif get_cwidth(footer) > width:
         if picker.kind == "effort-model":
             example = picker.defaults[index] or "auto"
             footer = shown_usage(f"/effort {index + 1} {example}")

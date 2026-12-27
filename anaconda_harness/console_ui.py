@@ -276,8 +276,9 @@ class _ConsoleCompleter(Completer):
 
     def _picker_completions(self, picker: Picker, text: str) -> Iterator[Completion]:
         """Unprefixed Tab stays in the current list. A slash still opens command completion."""
-        if picker.kind in {"model", "effort-model"} and (pair := re.fullmatch(r"(\S+)\s+(\S*)", text)):
-            yield from self._paired_efforts(*pair.groups(), include_auto=picker.kind == "effort-model")
+        if picker.model_levels and (pair := re.fullmatch(r"(\S+)\s+(\S*)", text)):
+            for level in picker.paired_levels(*pair.groups()):
+                yield Completion(level, start_position=-len(pair[2]), display_meta=tr(EFFORT_HINTS[level]))
             return
         choices = list(zip(picker.values, picker.hints))
         if action := picker.action:
@@ -578,6 +579,17 @@ class _ConsoleUI:
             buffer = event.current_buffer
             items = self._picker.values
             step = 1 if event.key_sequence[-1].key == "down" else -1
+            if self._picker.model_levels and (pair := re.fullmatch(r"(\S+)\s+(\S*)", buffer.text.lstrip())):
+                model, prefix = pair.groups()
+                levels = self._picker.paired_levels(model)
+                if prefix.casefold() in levels:
+                    value = levels[(levels.index(prefix.casefold()) + step) % len(levels)]
+                elif matches := self._picker.paired_levels(model, prefix):
+                    value = matches[0 if step == 1 else -1]
+                else:
+                    return
+                buffer.document = Document(f"{model} {value}")
+                return
             text = buffer.text.strip()
             if text and not text.isdecimal() and text not in items:
                 matches = self._picker.matches(text)
@@ -710,6 +722,7 @@ class _ConsoleUI:
         sep = ("class:bottom-toolbar.muted", " · ")
         text = self._session.default_buffer.text.lstrip()
         if self._picker and self._picker.accepts(text):
+            paired = bool(self._picker.model_levels) and " " in text
             text = text.rstrip()
             if text.isdecimal() and model_by_number(self._picker.values, text) is None:
                 return bar([(1, [("class:warn", tr("Invalid number"))])], width)
@@ -717,6 +730,12 @@ class _ConsoleUI:
             arrows = "↑↓" if self._mode().unicode else "Up/Down"
             matches = self._picker.matches(text)
             cancel = (3, [(key, "Esc"), ("", " " + tr("Cancel"))])
+            if paired and " " in text:
+                model, prefix = text.split(maxsplit=1)
+                matches = self._picker.paired_levels(model, prefix)
+                if not matches:
+                    hint = "No matching level" if len(self._picker.matches(model)) == 1 else "Choose a model"
+                    return bar([(4, [("class:warn", tr(hint))]), cancel], width)
             if text and not matches and (action := self._picker.action):
                 name, purpose = action
                 if name.startswith(text.casefold()):
@@ -729,7 +748,7 @@ class _ConsoleUI:
                 return bar([(2, [(key, arrows), ("", " " + tr("Move"))]),
                             (4, [(key, "Tab"), ("", " " + tr("Next match"))]),
                             cancel], width)
-            move = ("Tab", tr("Next")) if self._choice_cycle else (arrows, tr("Move"))
+            move = ("Tab", tr("Next")) if self._choice_cycle else (arrows, tr("Levels" if paired else "Move"))
             controls = [(2, [(key, move[0]), ("", " " + move[1])]),
                         (4, [(key, "Enter" if text else "N+Enter"), ("", " " + tr("Select"))]),
                         cancel]

@@ -19,6 +19,7 @@ class Picker:
     effort: str = ""
     defaults: tuple[str | None, ...] = ()
     windows: tuple[tuple[str, str], ...] = ()
+    model_levels: tuple[tuple[str, ...], ...] = ()
 
     @property
     def action(self) -> tuple[str, str] | None:
@@ -50,6 +51,15 @@ class Picker:
                 return (value,)
         return matches
 
+    def paired_levels(self, model: str, prefix: str = "") -> tuple[str, ...]:
+        """Use the same model and level matches for navigation, preview and confirmation."""
+        names = self.matches(model)
+        if not self.model_levels or len(names) != 1:
+            return ()
+        levels = self.model_levels[self.values.index(names[0])]
+        prefix = prefix.casefold()
+        return tuple(level for level in levels if level.startswith(prefix))
+
     def accepts(self, text: str) -> bool:
         """A question can follow /models, even if its opening word matches a model."""
         text = text.strip()
@@ -70,10 +80,12 @@ class Picker:
             return None
         first, *rest = line.split(maxsplit=1)
         matches = self.matches(first)
-        if len(matches) > 1:
+        levels = self.paired_levels(first, rest[0]) if rest and self.model_levels else ()
+        if len(matches) > 1 or len(levels) > 1:
             raise ValueError("Several options match. Use Tab or the arrow keys to choose one.")
-        if matches and not first.isdecimal():
-            line = " ".join((matches[0], *rest))
+        if matches:
+            name = first if first.isdecimal() else matches[0]
+            line = " ".join((name, *(levels or rest)))
         if self.kind == "model":
             if matches or first.isdecimal():
                 return f"/model {line}"
