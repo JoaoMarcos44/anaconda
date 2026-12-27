@@ -101,6 +101,64 @@ def test_source_preview_prioritizes_the_requested_line_or_function(tmp_path, req
     assert all(lines[n - 1] == text for n, text in sample)
 
 
+@pytest.mark.parametrize("reference", [
+    "cart.py:18", r"shop\cart.py:18", r"C:\workspace\src\shop\cart.py:18:2",
+    'File "src/shop/cart.py", line 18', "src/shop/cart.py(18,3)",
+])
+def test_current_code_follows_the_cited_target_in_a_multi_file_change(tmp_path, reference):
+    repo = tmp_path / "shop"
+    path = "src/shop/cart.py"
+    lines = [f"item_{n} = {n}" for n in range(1, 28)]
+    fixture_repository(repo, {"app.py": "def run(): pass\n", path: "\n".join(lines) + "\n"}, "base")
+    prepared = implementation.prepare(repo, ".", tmp_path / "profile", f"Update app.py after fixing {reference}.",
+                                      target_paths=("app.py", path))
+    assert prepared.targets == ("app.py", path)
+    selected, rows = prepared.source_sample
+    assert selected == path and (18, "item_18 = 18") in rows
+    assert len(rows) == 7 and all(lines[n - 1] == value for n, value in rows)
+
+
+def test_source_preview_shows_the_requested_function_before_a_call_site():
+    from anaconda_harness.patch_sources import preview_rows
+
+    source = "def run():\n    return total()\n" + "\n" * 12 + "def total():\n    return 0\n"
+    rows = preview_rows("cart.py", source, "Fix the total function in cart.py", None)
+    assert (15, "def total():") in rows and len(rows) == 7
+    rows = preview_rows("cart.py", source, "Fix the call to total at cart.py:2", None)
+    assert (2, "    return total()") in rows
+
+
+def test_source_preview_prefers_the_failing_python_frame_to_the_entry_point():
+    from anaconda_harness.patch_sources import preview_source
+
+    paths = ("app.py", "src/shop/cart.py")
+    files = {path: "\n".join(f"item_{n} = {n}" for n in range(1, 24)) for path in paths}
+    request = ('Fix this error\nTraceback (most recent call last):\n  File "app.py", line 3, in main\n'
+               '  File "src/shop/cart.py", line 18, in total\nValueError: invalid price')
+    path, rows = preview_source(files, request, {}, paths)
+    assert path == paths[1] and (18, "item_18 = 18") in rows
+    assert preview_source(files, request, {paths[1]: (4, 5)}, paths)[0] == paths[0]
+
+
+@pytest.mark.parametrize("location", ["cart.py:18-20", "src/shop/cart.py: 18-20, 22"])
+def test_preview_follows_a_cited_range_and_skips_out_of_bounds_locations(location):
+    from anaconda_harness.patch_sources import preview_source
+
+    files = {"first.py": "pass", "src/shop/cart.py": "\n".join(f"value = {n}" for n in range(1, 24))}
+    path, rows = preview_source(files, f"Review first.py:602 and fix {location}", {}, tuple(files))
+    assert path == "src/shop/cart.py" and (18, "value = 18") in rows
+
+
+def test_preview_uses_only_authorized_targets_and_skips_an_ambiguous_basename():
+    from anaconda_harness.patch_sources import preview_source
+
+    files = {"main.py": "run()", "a/cart.py": "one", "b/cart.py": "two"}
+    selected = preview_source(files, "Fix elsewhere.py:2 or cart.py:1", {}, ("main.py",))
+    assert selected == ("main.py", ((1, "run()"),))
+    assert preview_source({}, "Fix cart.py:1", {}, ()) is None
+    assert preview_source(files, "Fix a/cart.py:1", {"a/cart.py": ()}, ("a/cart.py",)) is None
+
+
 def test_preview_never_fills_gaps_from_outside_the_approved_excerpt():
     from anaconda_harness.patch_sources import preview_rows
 

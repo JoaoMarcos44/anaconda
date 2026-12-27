@@ -205,7 +205,9 @@ def test_a_long_error_keeps_its_start_its_end_and_each_kind():
     assert left_out > 600 and shorter.count("CS0103") == 11 and shorter.count("\n") + 1 + left_out == text.count("\n") + 1 + shorter.count("[… ")
 
 
-@pytest.mark.parametrize("text", ["def f():\n    return 1\n" * 4_000, "explique o que é uma falha " * 800, "ValueError: x\n" * 20, "", "ValueError: x"])
+@pytest.mark.parametrize("text", [
+    "def f():\n    return 1\n" * 4_000, "explique o que é uma falha " * 800, "ValueError: x\n" * 20, "", "ValueError: x",
+], ids=["long-code", "long-question", "repeated-error", "empty", "single-error"])
 def test_other_texts_are_not_shortened(text):
     assert error_text.shortened(text, 8_000) == (text, 0)
 

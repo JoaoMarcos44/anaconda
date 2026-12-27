@@ -311,11 +311,7 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
     named = [path for path in targets if any(f"/{path}".endswith(f"/{name}") for name in patch_sources._WRITTEN_FILE.findall(request.replace("\\", "/")))]
     prompt = build_request(request, targets, neighbors, "\n".join(mapping), True, new_files=new_files,
                            repair_diff=repair.diff if repair else "", kind=kind, excerpts=excerpts)
-    sample = None
-    if targets:
-        path = named[0] if named else next(iter(targets))
-        if rows := patch_sources.preview_rows(path, targets[path], request, excerpts.get(path)):
-            sample = path, rows
+    sample = patch_sources.preview_source(targets, request, excerpts, named)
     return Preparation(root, index.commit, request, prompt, tuple(sorted(targets)), frozenset({*overall.entries, *snapshot.large_files(overall)}),
                        policy, tests, location, mapping, new_files, tuple(sorted(neighbors)), suggestions, preview,
                        repair=repair, withheld=withheld, kind=kind, has_python=any(path.casefold().endswith(".py") for path in overall.entries),

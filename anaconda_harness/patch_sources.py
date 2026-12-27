@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from . import engineering_context, error_places, file_overview, name_definitions, question_focus, scope_lookup, snapshot, word_ranking
+from . import engineering_context, error_places, error_text, file_overview, name_definitions, question_focus, scope_lookup, snapshot, word_ranking
 from . import lazy_re as re
 from .patching import _protected
 from .policy import ScopePolicy
@@ -22,6 +22,8 @@ _LEAST = 8_000
 _MARGIN = 3  # lines around each part, which a diff needs as context
 _LONGEST_FUNCTION = 48 * 1024
 _CALLED = re.compile(r"(?<![\w$])([A-Za-z_$][\w$]*)[ \t]*\(")
+_DECLARED = re.compile(r"^\s*(?:(?:pub|export|default|async|public|private|static)\s+)*"
+                       r"(?:def|class|function|func|fn|fun)\s+([A-Za-z_$][\w$]*)")
 
 
 class Chosen(NamedTuple):
@@ -118,17 +120,49 @@ def _written_lines(path: str, request: str) -> list[int]:
     return found
 
 
-def preview_rows(path: str, text: str, request: str, excerpt_rows: tuple[int, ...] | None) -> tuple[tuple[int, str], ...]:
+def preview_source(targets: dict[str, str], request: str, excerpts: dict[str, tuple[int, ...]],
+                   named: list[str] | tuple[str, ...]) -> tuple[str, tuple[tuple[int, str], ...]] | None:
+    """Prefer a location in the request over the first file, without opening any new source."""
+    if not targets:
+        return None
+    path = named[0] if named else next(iter(targets))
+    line = None
+    known = error_places._by_name(targets)
+    # Normalize review ranges to a single location for the preview only.
+    locations = re.sub(r"(\.[a-zA-Z]\w{0,9}):[ \t]*(\d{1,7})(?:-\d{1,7})?(?!\d)", r"\1:\2", request)
+    written = error_text.written(locations)
+    places = reversed(list(written)) if error_text.PYTHON in locations else written
+    lengths = {}
+    for place in places:
+        match = error_places._committed(place.path, known)
+        if not match or place.line <= 0:
+            continue
+        if match not in lengths:
+            lengths[match] = lines_in(targets[match])
+        if place.line > lengths[match] or (match in excerpts and place.line not in excerpts[match]):
+            continue
+        path, line = match, place.line
+        break
+    rows = preview_rows(path, targets[path], request, excerpts.get(path), line=line)
+    return (path, rows) if rows else None
+
+
+def preview_rows(path: str, text: str, request: str, excerpt_rows: tuple[int, ...] | None, *,
+                 line: int | None = None) -> tuple[tuple[int, str], ...]:
     """Show the requested location using only lines already included in the checked prompt."""
     lines = physical_lines(text)
     numbers = range(1, len(lines) + 1) if excerpt_rows is None else excerpt_rows
     if len(numbers) > 7:
-        places = set(_written_lines(path, request.replace("\\", "/")))
+        places = {line} if line else set(_written_lines(path, request.replace("\\", "/")))
         index = next((i for i, number in enumerate(numbers) if number in places), None)
         if index is None:
             words = set(re.findall(r"[\w$]+", request))
-            index = next((i for i, number in enumerate(numbers)
-                          if words.intersection(_CALLED.findall(lines[number - 1]))), 0)
+            for pattern in (_DECLARED, _CALLED):
+                index = next((i for i, number in enumerate(numbers)
+                              if words.intersection(pattern.findall(lines[number - 1]))), None)
+                if index is not None:
+                    break
+            index = index or 0
         start = min(max(0, index - 2), len(numbers) - 7)
         numbers = numbers[start:start + 7]
     return tuple((n, lines[n - 1][:512]) for n in numbers)
