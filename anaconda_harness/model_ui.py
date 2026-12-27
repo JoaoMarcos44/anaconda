@@ -19,6 +19,19 @@ EFFORT_HINTS = {
     "ultra": "Spend more time on multi-step tasks.",
     "persistent": "Work up to 24 hours. Ctrl+C cancels.",
 }
+
+EFFORT_SUMMARIES = {
+    "auto": "Use Codex settings",
+    "none": "Direct answers",
+    "minimal": "Quick edits",
+    "low": "Small fixes",
+    "medium": "Everyday coding",
+    "high": "Debug across files",
+    "xhigh": "Check edge cases",
+    "max": "Weigh design tradeoffs",
+    "ultra": "Long multi-step tasks",
+    "persistent": "Run for up to 24 hours",
+}
 _EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and tokens."
 _NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
 _UNLISTED = "Choose a listed model with /effort, or use /model ID for a custom model."
@@ -141,7 +154,8 @@ def _choose_effort(session, model):
     if (default := session.model_defaults.get(model)) in levels:
         hints = (tr(f"Follow Codex settings (listed default {default})."), *hints[1:])
     if not session.one_shot:
-        session.picker = Picker("effort", "Choose effort", _EFFORT_GUIDE, levels, hints, current, model)
+        session.picker = Picker("effort", "Choose effort", _EFFORT_GUIDE, levels, hints, current, model,
+                                summaries=tuple(tr(EFFORT_SUMMARIES[level]) for level in levels))
         if session.inline_choices:
             return
     rows = tuple((f"{'*' if level == current else ' '} {number}. {level}", hint)
