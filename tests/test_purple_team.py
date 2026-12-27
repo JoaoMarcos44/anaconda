@@ -581,6 +581,21 @@ def test_text_replay_shows_the_first_caller_that_fits_each_budget(capsys):
     assert "shop/calc.py (full)" in text
 
 
+def test_full_caller_pair_fits_exactly_at_the_recorded_byte_boundary(capsys):
+    report = _run(capsys, "--scenario", "two-callers", "--budget-bytes", "2207", "--budget-bytes", "2208")
+    controls = report["evidence"]["controls"]
+    previews = controls["positive"]["previews"]
+    both = {"shop/calc.py": None, "shop/cart.py": [1, 2, 3, 5], "shop/app.py": [1, 2]}
+    assert previews["2208"]["selected_lines"] == both
+    assert previews["2208"]["prompt_bytes"] == 2208
+    assert previews["2207"]["prompt_bytes"] <= 2207
+    assert previews["2207"]["selected_lines"] != both
+    for budget, row in controls["negative"]["previews"].items():
+        assert row["prompt_bytes"] == 2085 <= int(budget)
+        assert row["selected_lines"] == {"shop/calc.py": None, "shop/cart.py": [1, 2, 3, 5]}
+    assert report["model_calls"] == 0
+
+
 def test_locals_suite_resolves_the_value_before_and_after_each_rebinding(capsys):
     reference = Path(__file__).resolve().parents[1] / "benchmarks" / "purple-team-6cd5721.json"
     options = ["--suite", "locals", "--breakdown", "--strict"]
