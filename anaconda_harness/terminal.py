@@ -678,8 +678,9 @@ class Session:
             self.failed_line = ""
             raise prompt_privacy.SensitivePrompt()
         if self.failed_line and retry_line.asked(line):
-            self.picker = None  # Replay with confirmed settings, outside any unfinished selection.
             line = self.failed_line
+            if not retry_line.is_setting(line):
+                self.picker = None  # Replay a question outside the menu, using only confirmed choices.
             emit(Line(tr("Repeating: ") + retry_line.shown(line), "muted", data=True))
         pending = self.failed_line
         if not (pending and line.startswith("/login")):  # a login that fails is a step of the question that waits for it
