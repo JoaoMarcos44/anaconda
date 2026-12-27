@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -46,6 +47,63 @@ def text(fragments):
 
 def styled(fragments, style):
     return "".join(value for name, value in fragments if name == f"class:{style}")
+
+
+def proposal(diff, state="VALIDADO"):
+    return SimpleNamespace(patch_id="patch_" + "c" * 32, state=state, response=None, reasons=[],
+                           diff=diff, tests=None)
+
+
+def test_initial_proposal_shows_paths_once_and_keeps_the_code_and_git_metadata(rich_tty, capsys):
+    rich_tty(width=80)
+    patch_ui._show_result(proposal(DIFF))
+    out = capsys.readouterr().out
+    assert out.count("src/alpha.py") == out.count("other.txt") == 1
+    assert "src/alpha.py  +3 -2" in out and "other.txt  +1 -1" in out
+    assert "diff --git" not in out and "--- a/" not in out and "+++ b/" not in out
+    assert "index 1111111..2222222 100644" in out and "@@ -9,3 +9,4 @@ function" in out
+    assert "  10    -old" in out and "     10 +new" in out and "     11 +again" in out
+    assert "\\ No newline at end of file" in out
+    assert re.search(r"\+final\n\n +.*other\.txt", out)
+    assert "/patches cccccccc" in out and "Nothing was applied" in out
+
+
+@pytest.mark.parametrize("width", [40, 80])
+def test_compact_proposal_keeps_header_like_code_and_new_file_status(rich_tty, capsys, width):
+    rich_tty(width=width)
+    diff = ("diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1 +1 @@\n"
+            "--- a/q.sql\n+++ b/q.sql\n"
+            "diff --git a/new.py b/new.py\nnew file mode 100644\n--- /dev/null\n+++ b/new.py\n"
+            "@@ -0,0 +1 @@\n+value = 1\n")
+    patch_ui._show_result(proposal(diff))
+    out = capsys.readouterr().out
+    assert out.count("--- a/q.sql") == out.count("+++ b/q.sql") == 1
+    assert "new file mode 100644" in out and "+value = 1" in out
+    assert out.count("new.py") == 1 and "/dev/null" not in out
+    assert "/patches cccccccc" in out
+    assert all(theme.cells(line) <= width for line in out.splitlines())
+
+
+def test_deleted_file_keeps_mode_and_removed_lines_in_a_proposal(rich_tty, capsys):
+    rich_tty(width=40)
+    diff = ("diff --git a/old.py b/old.py\ndeleted file mode 100644\n--- a/old.py\n+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n-old\n")
+    patch_ui._show_result(proposal(diff))
+    out = capsys.readouterr().out
+    assert "deleted file mode 100644" in out and "old.py  +0 -1" in out
+    assert "  1   -old" in out and "/dev/null" not in out
+    assert "/patches cccccccc" in out
+
+
+@pytest.mark.parametrize("rich, state", [(False, "VALIDADO"), (False, "REJEITADO"), (True, "REJEITADO")])
+def test_redirected_and_rejected_results_keep_git_headers(rich, state, request, capsys):
+    if rich:
+        request.getfixturevalue("rich_tty")(width=80)
+    assert theme.mode().rich == rich
+    patch_ui._show_result(proposal(DIFF, state))
+    out = capsys.readouterr().out
+    assert "diff --git a/src/alpha.py b/src/alpha.py" in out and "--- a/src/alpha.py" in out
+    assert "+++ b/other.txt" in out and "+final" in out
 
 
 def test_file_summaries_line_numbers_and_original_headers(rich_tty, monkeypatch):
