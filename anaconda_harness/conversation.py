@@ -42,8 +42,8 @@ from .context_files import (
     _whole_files_context, _with_referenced_data, _without_frames,
 )
 from .partial_sources import (
-    _attach_citations, _large_review, _named_in_file, _oversized_context, _overview, _plain_name, _usage_context, _with_compared,
-    _with_oversized,
+    _attach_citations, _focus_candidate, _focused_name, _large_review, _named_in_file, _oversized_context, _overview,
+    _plain_name, _usage_context, _with_compared, _with_oversized,
 )
 from .question_changes import asked_changes
 from .question_target import (
@@ -135,6 +135,13 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
     unresolved = None
     java_methods = {}
     python_trees = {}
+    if (not functions and len(filenames) == len(snapshot.files) == 1 and question
+            and not (scoped_java or oversized) and declared):
+        # Reuse the captured file and the same proof and fallback as a backquoted name.
+        with suppress(ValueError, SyntaxError, RecursionError, OSError, RuntimeError, OverflowError):
+            if name := _focused_name(question, filenames[0], snapshot.files):
+                functions = _AdjacentNames((name,))
+                adjacent = True
     if functions and not language_qualified:
         try:
             java_methods, functions, python_trees = _resolve_named_targets(
@@ -465,6 +472,7 @@ class Conversation:
 
     _meant: dict[str, str] = field(default_factory=dict, init=False, repr=False)  # the last questions, with the names that the search used
     _frames: line_context.Locations | None = field(default=None, init=False, repr=False)
+    _file_focus: bool = field(default=False, init=False, repr=False)
 
     def compact(self, *, keep: int = 1, preview: bool = False) -> chat_history.Compaction:
         plan, excerpts = chat_history.compact(self.history, self.excerpts, keep=keep, max_pairs=MAX_PAIRS,
@@ -480,6 +488,7 @@ class Conversation:
 
     def clear(self, *, preserve_last_response: bool = False) -> None:
         self._frames = self.subject = None
+        self._file_focus = False
         self.binding = None
         self.target = ((), ())
         self.context = None
@@ -559,7 +568,12 @@ class Conversation:
         if not revision.policy.allow_send or not revision.policy.includes(revision.scope):
             raise ValueError("A política deste repositório bloqueia o contexto solicitado.")
         context, new_subject, other_subject = self.context, False, False
-        resolve_again = compare_caller or (bool(paths) and frames != self._frames)
+        # A bare name can narrow a file without changing its explicit target.
+        # Keep this key across follow-ups and cancelled turns with no history.
+        file_focus = (len(paths) == 1 and not symbols and not frames
+                      and _focus_candidate(question, paths[0]) is not None)
+        revisit_file = same_target and question != last_question and (file_focus or self._file_focus)
+        resolve_again = compare_caller or (bool(paths) and (frames != self._frames or revisit_file))
         if repeats_approved_symbols and context is not None:
             # A new caller can change the evidence even when the operator omits the approved path.
             target, frames = self.target, self._frames
@@ -603,6 +617,7 @@ class Conversation:
         if self.context is None or resolve_again:
             self.target = target
             self._frames = frames
+            self._file_focus = file_focus
         rebuilt = self.context is None
         if rebuilt:
             self.context = context

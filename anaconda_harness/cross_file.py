@@ -244,7 +244,7 @@ class _ReturnedImport:
 
 
 def _returned_import(modules, path, source, name, *, selected=None) -> _ReturnedImport | None:
-    """Prove a direct return through one explicit, unshadowed from-import."""
+    """Prove a direct return through an explicit function or module import."""
     from .python_aliases import _import_lines
     from .python_bindings import _standalone_span
     from .python_calls import _CallScope, _ImportIndex
@@ -263,22 +263,36 @@ def _returned_import(modules, path, source, name, *, selected=None) -> _Returned
         if not isinstance(call, ast.Await):
             return None
         call = call.value
-    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+    if not isinstance(call, ast.Call):
         return None
-    local = call.func.id
+    if isinstance(call.func, ast.Name):
+        local, member = call.func.id, None
+    elif isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
+        local, member = call.func.value.id, call.func.attr
+    else:
+        return None
     if local not in used or bindings[local] != 1:
         return None
     for position, node in enumerate(tree.body):
-        if not isinstance(node, ast.ImportFrom) or not _standalone_span(tree.body, position):
+        if not isinstance(node, (ast.ImportFrom, ast.Import)) or not _standalone_span(tree.body, position):
             continue
         for alias in node.names:
             if (alias.asname or alias.name) != local:
                 continue
-            base = _relative_base(path, _module(path), node)
-            dest = _imported_module(base, modules, relative=bool(node.level)) if base else None
+            if isinstance(node, ast.ImportFrom):
+                base = _relative_base(path, _module(path), node)
+                if not base:
+                    return None
+                module = f"{base}.{alias.name}" if member else base
+                relative = bool(node.level)
+            elif member:
+                module, relative = alias.name, False
+            else:
+                return None  # An imported module alone is not a proven function.
+            dest = _imported_module(module, modules, relative=relative)
             if not dest or dest == path:
                 return None
-            site = dest, alias.name
+            site = dest, member or alias.name
             imports = _ImportIndex(modules, {site}, lambda _: None)
             scope = _CallScope(imports.bindings(path, tree), path, function, imports)
             origin = scope.origin(local, call)
@@ -301,7 +315,10 @@ def _returned_chain(index, path, source, name, first, middle, deadline, target_r
     from . import snapshot
     from .python_closure import _closure_parts
 
-    symbol, kind = first.names[0]
+    label, kind = first.names[0]
+    # The inventory may label a call "module.function". Both the receiver and
+    # the exact module path must still be proved at the call site below.
+    symbol = label.rpartition(".")[2]
     if kind != "chamada" or not symbol.isidentifier() or "import" not in middle:
         return first
     _in_time(deadline)
@@ -342,6 +359,14 @@ def _returned_chain(index, path, source, name, first, middle, deadline, target_r
     last = Dependency(dest, tuple(sorted(rows.items())), ((target, "chamada"),), group)
     # A smaller prompt may not restore unrelated names from the same multiline import.
     return replace(first, rows=linked.rows if had_import else first.rows, expanded=(linked, last))
+
+
+def _single_source(found, extra, path):
+    """Extra aliases from the same file cost no additional inventory read."""
+    if not found or len(found[0].options) != 1 or found[0].options[0][0] != path:
+        return False
+    return all((item.name, item.kind) in extra and len(item.options) == 1 and item.options[0][0] == path
+               for item in found[1:])
 
 
 def collect(index, path, source, unresolved, root, *, name=None, question="", deadline=None, target_rows=None):
@@ -414,10 +439,14 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
             else:
                 add(dependency.path, dict(dependency.rows), label)
     layout = _layout(PurePosixPath(path).suffix.casefold(), source)
-    import_lines = {n for lines, _ in layout.imports for n in lines} if layout else set()
+    ignored_lines = {n for lines, _ in layout.imports for n in lines} if layout else set()
+    if layout and path.casefold().endswith(".py"):
+        # A comment alone does not reference a constant. Explicit questions
+        # and uses outside the imports (including siblings) still count.
+        ignored_lines.update(layout.comments)
     reach = set(re.findall(r"[\w$]+", question)) | {
         word for option in selected for text in selected[option].values() for word in re.findall(r"[\w$]+", text)
-    } | {word for number, text in enumerate(_normalized(source).split("\n"), 1) if number not in import_lines
+    } | {word for number, text in enumerate(_normalized(source).split("\n"), 1) if number not in ignored_lines
          for word in re.findall(r"[\w$]+", text)}
     for item, candidates in zip(found, proofs):
         first = [entry for entry in candidates if entry[0] == min(item.stages)]
@@ -437,7 +466,7 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
                                {name.split(".")[-1] for name, _ in labels})
         dependencies.append(Dependency(option, tuple(sorted(rows.items())), labels, groups.get(option, frozenset())))
     if (name and path.casefold().endswith(".py") and MAX_FILES >= 2 and len(dependencies) == 1
-            and len(found) == 1 and len(found[0].options) == 1 and producers is _NO_PRODUCERS
+            and producers is _NO_PRODUCERS and _single_source(found, extra, dependencies[0].path)
             and len(dependencies[0].names) == 1 and not dependencies[0].together):
         from .python_closure import _CLOSURE_ERRORS
         first = dependencies[0]

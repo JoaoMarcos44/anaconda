@@ -86,6 +86,10 @@ def _python_layout(source):
             if node not in top_level:
                 # Keep the closing delimiter when a scoped import spans several rows.
                 scoped.update(range(node.lineno, node.end_lineno + 1))
+            elif isinstance(node, ast.ImportFrom) and node.end_lineno > node.names[-1].end_lineno:
+                # A retained parenthesized import needs its closing line. An
+                # unused import is still dropped as one unit in lean_rows().
+                protected.add(node.end_lineno)
             names = {alias.asname or (alias.name if isinstance(node, ast.ImportFrom) else alias.name.split(".")[0])
                      for alias in node.names}
             imports.append((tuple(range(node.lineno, node.end_lineno + 1)), None if "*" in names else frozenset(names)))
