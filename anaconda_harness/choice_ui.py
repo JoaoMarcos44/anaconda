@@ -13,7 +13,7 @@ class Picker:
     title: str
     guide: str
     values: tuple[str, ...]
-    hints: tuple[str, ...]
+    hints: tuple[str, ...]  # Localized once when the menu opens.
     current: str | None
     model: str = ""  # provisional until a level is chosen
     effort: str = ""

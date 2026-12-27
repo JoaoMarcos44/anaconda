@@ -117,11 +117,12 @@ def welcome_actions(provider: str, width: int):
 
 def _model_rows(picker: Picker, index: int, room: int, width: int) -> tuple[list[str], list[str]]:
     """Align reported capacities, keeping the focused model's full levels below the list."""
-    hints = [f"{word('default')} {safe_text(level)}" if level else "" for level in picker.defaults]
+    default = word("default")
+    hints = [f"{default} {safe_text(level)}" if level else "" for level in picker.defaults]
     offset = max(map(get_cwidth, hints)) + 3
     detail = safe_text(picker.hints[index])
     if picker.defaults[index] and get_cwidth(hints[index]) <= room:
-        detail = detail.replace(f" ({word('default')})", "")
+        detail = detail.replace(f" ({default})", "")
     if detail != tr("No levels reported"):
         detail = tr("Levels") + "  " + detail
     description = theme.wrap(detail, width)
@@ -167,7 +168,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     if picker.effort:
         detail += dot + safe_text(picker.effort)
     labels = [("/" if picker.kind == "skill" else "") + safe_text(value) for value in values]
-    hints = [safe_text(tr(hint)) for hint in picker.hints]
+    hints = [safe_text(hint) for hint in picker.hints]
     column = max(map(get_cwidth, labels))
     # Prefer the full row. A single long list of levels shouldn't hide the other models' defaults.
     digits = len(str(len(values)))
