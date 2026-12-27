@@ -119,16 +119,40 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
     return body, body_size, external, body
 
 
-def _returned_helper(node, definitions, *, through_local=False):
-    """One local callee that contributes to an unconditional return."""
+def _forwarded_parameter(node):
+    """A single positional parameter passed unchanged in the final return call."""
+    args = node.args
+    positional = [*args.posonlyargs, *args.args]
+    if len(positional) != 1 or args.vararg or args.kwarg or args.kwonlyargs:
+        return None
+    match node.body[-1]:
+        case ast.Return(value=ast.Call(func=ast.Name(), args=[ast.Name(id=name)], keywords=[])):
+            if name == positional[0].arg:
+                return name
+    return None
+
+
+def _guarded_forward(caller, node, guard):
+    """Only extend caller(x) → helper(x) → leaf(x) past a literal None-case return."""
+    match guard:
+        case ast.If(test=ast.Compare(left=ast.Name(id=name), ops=[ast.Is()], comparators=[ast.Constant(value=None)]),
+                    body=[ast.Return(value=ast.Constant())], orelse=[]):
+            return _forwarded_parameter(node) == name and _forwarded_parameter(caller) is not None
+    return False
+
+
+def _returned_helper(node, definitions, *, caller=None):
+    """One local callee contributing to a return, with a narrow guard allowed on the second hop."""
     if node is None or node.decorator_list or getattr(node, "type_params", ()):
         return None
     body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
     if not body or not isinstance(body[-1], ast.Return):
         return None
+    if caller is not None and len(body) == 2 and _guarded_forward(caller, node, body[0]):
+        body = body[1:]
     assigned = None
     if len(body) != 1:
-        if not through_local or len(body) != 2:
+        if caller is None or len(body) != 2:
             return None
         first, returned = body
         if (not isinstance(first, ast.Assign) or len(first.targets) != 1
@@ -179,7 +203,7 @@ def _additional_python_rows(source, name, selected, tree, *, bounded):
         if helper is not None and helper.lineno not in selected:
             # Never rebuild a subset of a direct helper tier that was already dropped.
             return {}, set()
-        leaf = _returned_helper(helper, definitions, through_local=True)
+        leaf = _returned_helper(helper, definitions, caller=target)
         if leaf is not None and leaf.lineno in selected:
             leaf = None
         # Only the bounded tier can lack the ordinary module state of the direct readers.
