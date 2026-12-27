@@ -741,3 +741,28 @@ def test_console_rejects_incompatible_override_before_the_initial_request(tmp_pa
     args = ["--console", "--ledger-dir", str(profile), "--effort", "persistent", "--prompt", "Write a test"]
     assert cli.main(args) == 1
     assert console_preferences.load(profile, "codex") == {"model": "gpt-small", "effort": "low"}
+
+
+@pytest.mark.parametrize("options, model, effort, skill", [
+    (["--model", "gpt-6.3-astra"], "gpt-6.3-astra", "high", "code-review"),
+    (["--model", "gpt-6.3-astra", "--skill", "context-builder"], "gpt-6.3-astra", "high", "context-builder"),
+    (["--model", "gpt-6.3-astra", "--effort", "low"], "gpt-6.3-astra", "low", "code-review"),
+    (["--model", "other-model"], "other-model", None, "code-review"),
+])
+def test_startup_model_reuses_only_its_own_saved_effort(tmp_path, monkeypatch, options, model, effort, skill):
+    from anaconda_harness import cli, console_preferences
+
+    profile = tmp_path / "profile"
+    console_preferences.save_model(profile, "codex", "gpt-6.3-astra", "high")
+    console_preferences.save_skill(profile, "codex", "code-review")
+    ui = Mock(inline_choices=True)
+    ui.read.return_value = "/exit"
+    monkeypatch.setattr(terminal, "repository_context", lambda _: (None, None))
+    monkeypatch.setattr(terminal, "interactive_console", lambda _: ui)
+    assert cli.main(["--console", "--ledger-dir", str(profile), *options]) == 0
+    for view in (ui.welcome, ui.read):
+        first = view.call_args
+        assert (first.args[2], first.kwargs["effort"], first.kwargs["skill"]) == (model, effort, skill)
+    assert console_preferences.load(profile, "codex") == {
+        "model": "gpt-6.3-astra", "effort": "high", "skill": "code-review",
+    }

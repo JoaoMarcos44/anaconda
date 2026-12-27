@@ -521,17 +521,15 @@ class Session:
     def restore_effort(self) -> None:
         """A login or checkpoint can select the model independently of console preferences."""
         if self.inline_choices and self.provider == "codex" and self.effort is None:
-            saved = self._saved_choices()
-            if saved.get("model") == self.model:
-                self.effort = saved["effort"]
+            self.restore_choices(model=False, skill=False)
 
     def restore_choices(self, *, model: bool = True, skill: bool = True) -> None:
         """Only interactive selections persist. Explicit startup options take precedence."""
         saved = self._saved_choices()
         if model and "model" in saved:
             self.model = saved["model"]
-            if self.effort is None:
-                self.effort = saved["effort"]
+        if self.effort is None and saved.get("model") == self.model:
+            self.effort = saved["effort"]
         if skill and "skill" in saved:
             self.skill = saved["skill"]
 
