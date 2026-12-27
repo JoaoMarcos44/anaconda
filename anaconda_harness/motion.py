@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import deque
 from contextlib import contextmanager, suppress
 import os
+import re
 import sys
 import threading
 import time
@@ -228,6 +229,74 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
     return fit(leading + icon + parts)
 
 
+def _fragment_slice(parts: theme.Fragments, start: int, end: int) -> theme.Fragments:
+    """Take a character range without discarding its original styles."""
+    result: theme.Fragments = []
+    position = 0
+    for style, text in parts:
+        stop = position + len(text)
+        if stop > start and position < end:
+            result.append((style, text[max(0, start - position):min(len(text), end - position)]))
+        position = stop
+        if position >= end:
+            break
+    return result
+
+
+def _fit_preview_heading(parts: theme.Fragments, width: int, m: theme.Mode) -> theme.Fragments:
+    """Favor the filename in the two known preview headings, retaining styled details when they fit."""
+    from .console_hints import fit_fragments, fit_left
+
+    text = "".join(value for _, value in parts)
+    mark = "…" if m.unicode else "."
+    if theme.cells(text) <= width:
+        return list(parts)
+    if not parts or "class:brand" not in parts[0][0].split():
+        return fit_fragments(parts, width, ellipsis=mark)
+
+    draft, current = tr("Draft") + "  ", tr("Current code") + "  "
+    if text.startswith(draft):
+        prefix = draft
+        counts = re.search(r"  \+\d+ -\d+$", text)
+        if counts is None:
+            return fit_fragments(parts, width, ellipsis=mark)
+        path_end = counts.start()
+    elif text.startswith(current):
+        prefix = current
+        path_end = len(text)
+    else:
+        return fit_fragments(parts, width, ellipsis=mark)
+
+    path_start = len(prefix)
+    path = text[path_start:path_end]
+    basename_start = path_start + max(path.rfind("/"), path.rfind("\\")) + 1
+    basename = text[basename_start:path_end]
+    if not basename:
+        return fit_fragments(parts, width, ellipsis=mark)
+
+    name_width = theme.cells(basename)
+    prefix_width = theme.cells(prefix)
+    counts_width = theme.cells(text[path_end:])
+    keep_prefix = keep_counts = False
+    if name_width + prefix_width + counts_width <= width:
+        keep_prefix, keep_counts = True, bool(counts_width)
+    elif counts_width and name_width + counts_width <= width:
+        keep_counts = True
+    elif name_width + prefix_width <= width:
+        keep_prefix = True
+
+    path_width = width - (prefix_width if keep_prefix else 0) - (counts_width if keep_counts else 0)
+    path_parts = _fragment_slice(parts, path_start, path_end)
+    if theme.cells(path) <= path_width:
+        fitted_path = path_parts
+    elif name_width == path_width:
+        fitted_path = _fragment_slice(parts, basename_start, path_end)
+    else:
+        fitted_path = fit_left(path_parts, path_width, ellipsis=mark)
+    return ([*_fragment_slice(parts, 0, path_start)] if keep_prefix else []) + fitted_path + (
+        _fragment_slice(parts, path_end, len(text)) if keep_counts else [])
+
+
 def _preview_lines(fragments: theme.Fragments, width: int, rows: int, m: theme.Mode) -> list[theme.Fragments]:
     """Keep the supplied header and last code lines within the available screen."""
     if not fragments or width < 2 or rows < 2:
@@ -259,7 +328,8 @@ def _preview_lines(fragments: theme.Fragments, width: int, rows: int, m: theme.M
         return fit_fragments(parts, width - 1, ellipsis="…" if m.unicode else ".")
 
     room = min(7, rows - 2)
-    return [fit(header), *(fit(parts) for parts in list(lines)[-room:])] if room else [fit(header)]
+    heading = _fit_preview_heading(header, width - 1, m)
+    return [heading, *(fit(parts) for parts in list(lines)[-room:])] if room else [heading]
 
 
 class Waiting:

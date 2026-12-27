@@ -6,7 +6,7 @@ import pytest
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.output.vt100 import Vt100_Output
 
-from anaconda_harness import motion, theme
+from anaconda_harness import i18n, motion, theme
 
 
 class Screen:
@@ -95,6 +95,113 @@ def test_header_can_span_styled_fragments():
         progress.preview([("class:muted", "Draft "), ("class:label", "file.py\n"),
                           ("class:diff.add", "+ code\n")])
         assert screen.visible()[:2] == ["Draft file.py", "+ code"]
+
+
+@pytest.mark.parametrize("width", [18, 30, 40, 72, 100])
+@pytest.mark.parametrize("kind", ["draft", "current"])
+def test_long_preview_paths_keep_the_filename_and_fitting_details(width, kind):
+    path = "src/" + "deeply-nested-directory/" * 8 + "invoice.py"
+    if kind == "draft":
+        prefix = "Draft  "
+        suffix = "  +12 -3"
+        header = [("class:brand", prefix), ("class:title", path), ("", "  "),
+                  ("class:diff.add", "+12"), ("", " "), ("class:diff.del", "-3")]
+    else:
+        prefix, suffix = "Current code  ", ""
+        header = [("class:brand", prefix + path)]
+    screen = Screen(columns=width)
+    with waiting(screen) as progress:
+        progress.preview([*header, ("", "\n"), ("class:diff.add", "+ line\n")])
+        shown = screen.visible()[0]
+        assert theme.cells(shown) < width
+        assert "invoice.py" in shown
+        if theme.cells(prefix + "invoice.py" + suffix) < width:
+            assert prefix.strip() in shown
+            assert not suffix or ("+12" in shown and "-3" in shown)
+    assert screen.visible() == []
+
+
+@pytest.mark.parametrize("language,label", [("en", "Current code"), ("pt", "Código atual")])
+def test_current_code_heading_keeps_localized_label_and_wide_filename(language, label):
+    path = "src/" + "directory/" * 8 + "preço界.py"
+    with i18n.using(language):
+        header = [("class:brand", label + "  " + path), ("", "\n")]
+        line = motion._preview_lines(header, 40, 24, theme.Mode(rich=True))[0]
+    shown = "".join(text for _, text in line)
+    assert label in shown and "preço界.py" in shown
+    assert theme.cells(shown) < 40
+
+
+@pytest.mark.parametrize("language,label", [("en", "Draft"), ("pt", "Rascunho")])
+def test_draft_heading_keeps_localized_label_and_counts(language, label):
+    path = "src/" + "directory/" * 8 + "invoice.py"
+    header = [("class:brand", label + "  "), ("class:title", path), ("", "  "),
+              ("class:diff.add", "+12"), ("", " "), ("class:diff.del", "-3"), ("", "\n")]
+    with i18n.using(language):
+        line = motion._preview_lines(header, 40, 24, theme.Mode(rich=True))[0]
+    shown = "".join(text for _, text in line)
+    assert label in shown and "invoice.py" in shown and "+12" in shown and "-3" in shown
+
+
+def test_narrow_draft_header_preserves_fragment_styles():
+    header = [("class:brand", "Draft  "), ("class:title", "src/very/long/"),
+              ("class:label", "invoice.py"), ("", "  "), ("class:diff.add", "+12"),
+              ("", " "), ("class:diff.del", "-3"), ("", "\n")]
+    line = motion._preview_lines(header, 30, 24, theme.Mode(rich=True))[0]
+    assert ("class:label", "invoice.py") in line
+    assert ("class:diff.add", "+12") in line
+    assert ("class:diff.del", "-3") in line
+    assert any(style == "class:brand" and "Draft" in text for style, text in line)
+
+
+def test_exact_filename_fit_has_priority_over_the_ellipsis():
+    header = [("class:brand", "Current code  src/long/invoice.py\n")]
+    line = motion._preview_lines(header, 11, 24, theme.Mode(rich=True))[0]
+    assert "".join(text for _, text in line) == "invoice.py"
+
+
+def test_filename_longer_than_the_terminal_keeps_its_extension():
+    header = [("class:brand", "Current code  src/long/a-very-long-module-name.py\n")]
+    line = motion._preview_lines(header, 18, 24, theme.Mode(rich=True))[0]
+    shown = "".join(text for _, text in line)
+    assert shown.endswith(".py") and theme.cells(shown) < 18
+
+
+def test_short_preview_heading_is_unchanged():
+    header = [("class:brand", "Draft  "), ("class:title", "src/file.py"), ("", "  "),
+              ("class:diff.add", "+1"), ("", " "), ("class:diff.del", "-2")]
+    line = motion._preview_lines([*header, ("", "\n")], 72, 24, theme.Mode(rich=True))[0]
+    assert line == header
+
+
+def test_unrelated_headers_keep_the_existing_truncation():
+    from anaconda_harness.console_hints import fit_fragments
+
+    header = [("class:brand", "Other heading  "), ("class:title", "src/long/path/file.py")]
+    line = motion._preview_lines([*header, ("", "\n")], 18, 24, theme.Mode(rich=True))[0]
+    assert line == fit_fragments(header, 17)
+
+
+@pytest.mark.parametrize("width", [18, 30, 40, 72, 100])
+@pytest.mark.parametrize("kind", ["draft", "current"])
+def test_no_color_still_shows_the_filename(monkeypatch, width, kind):
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("TERM", "xterm")
+    mode = theme.mode(Terminal())
+    assert mode.rich and not mode.color
+    screen = Screen(columns=width)
+    path = "C:\\src\\" + "long\\" * 20 + "invoice.py"
+    header = ([("class:brand", "Draft  "), ("class:title", path), ("", "  "),
+               ("class:diff.add", "+12"), ("", " "), ("class:diff.del", "-3")]
+              if kind == "draft" else [("class:brand", "Current code  " + path)])
+    with motion.Waiting("Working", output=screen, m=mode, delay=60) as progress:
+        progress.preview([*header, ("", "\n")])
+        assert "invoice.py" in screen.visible()[0]
+        assert theme.cells(screen.visible()[0]) < width
 
 
 @pytest.mark.parametrize("rows, columns", [(24, 80), (5, 12), (3, 6), (2, 20), (24, 1)])
