@@ -136,6 +136,19 @@ def test_version_matches_parser_without_distribution_or_with_long_version(entry,
         assert actual.stdout.replace(b"\r\n", b"\n") == b"anaconda (checkout\nlocal)\n"
 
 
+@pytest.mark.parametrize("entry", [SCRIPTS["anaconda"], SCRIPTS["anaconda-audit"], "module", "anaconda_harness.cli:main"])
+@pytest.mark.parametrize("language,expected", [(None, b"local checkout"), ("en", b"local checkout"), ("pt", b"checkout local")])
+def test_version_without_installed_metadata_uses_the_interface_language(entry, language, expected, monkeypatch):
+    monkeypatch.setenv("LANG", "pt_BR.UTF-8")
+    if language:
+        monkeypatch.setenv("ANACONDA_LANG", language)
+    else:
+        monkeypatch.delenv("ANACONDA_LANG", raising=False)
+    result = run_entry(entry, ["--version"], version="missing", track_import=entry != "anaconda_harness.cli:main")
+    assert result.returncode == 0 and not result.stderr
+    assert result.stdout.strip() == b"anaconda (" + expected + b")"
+
+
 @pytest.mark.parametrize("complete", [False, True], ids=["interrupted", "intact"])
 def test_version_and_diagnostics_survive_interrupted_metadata(tmp_path, monkeypatch, capsys, complete):
     from anaconda_harness import launcher
