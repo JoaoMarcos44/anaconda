@@ -13,6 +13,15 @@ from .i18n import tr, usage as shown_usage, word
 from .privacy import display_path
 
 
+def _prefix(text: str, room: int) -> str:
+    """Zero-width marks following the final visible cell are still part of the prefix."""
+    for index, char in enumerate(text):
+        room -= get_cwidth(char)
+        if room < 0:
+            return text[:index]
+    return text
+
+
 def _fit(text: str, width: int, *, ellipsis: str = "…") -> str:
     """Fit a single, already-safe line to terminal cells."""
     if width <= 0:
@@ -21,21 +30,18 @@ def _fit(text: str, width: int, *, ellipsis: str = "…") -> str:
         return text
     if width == 1:
         return ellipsis
-    result = []
-    used = 0
-    for char in text:
-        cells = get_cwidth(char)
-        if used + cells > width - 1:
-            break
-        result.append(char)
-        used += cells
-    return "".join(result) + ellipsis
+    return _prefix(text, width - 1) + ellipsis
 
 
 def fit_fragments(fragments: list[tuple[str, str]], width: int, *, ellipsis: str = "…") -> list[tuple[str, str]]:
     """Fit styled, already-safe fragments to ``width`` cells with a one-cell truncation mark."""
+    if width <= 0:
+        return []
     if get_cwidth("".join(text for _, text in fragments)) <= width:
         return list(fragments)
+    if width == 1:
+        style = next(style for style, text in fragments if get_cwidth(text))
+        return [(style, ellipsis)]
     result, used = [], 0
     for style, text in fragments:
         cells = get_cwidth(text)
@@ -43,41 +49,52 @@ def fit_fragments(fragments: list[tuple[str, str]], width: int, *, ellipsis: str
             result.append((style, text))
             used += cells
             continue
-        result.append((style, _fit(text + ellipsis, width - used, ellipsis=ellipsis)))
+        result.append((style, _prefix(text, width - used - 1) + ellipsis))
         break
     return result
 
 
 def fit_left(fragments: list[tuple[str, str]], width: int, *, ellipsis: str = "…") -> list[tuple[str, str]]:
     """Fit one line of styled, already-safe fragments, cutting from the left behind ``…``."""
+    if width <= 0:
+        return []
     if get_cwidth("".join(text for _, text in fragments)) <= width:
         return list(fragments)
     result: list[tuple[str, str]] = []
-    used = 1
+    room = width - 1
     for style, text in reversed(fragments):
-        kept = ""
-        for char in reversed(text):
-            if used + get_cwidth(char) > width:
+        start = len(text)
+        while start:
+            cells = get_cwidth(text[start - 1])
+            if cells > room:
                 break
-            kept, used = char + kept, used + get_cwidth(char)
-        if kept:
-            result.insert(0, (style, kept))
-        if kept != text:
+            room -= cells
+            start -= 1
+        if start < len(text):
+            result.append((style, text[start:]))
+        if start:
             break
-    return [("class:muted", ellipsis), *result]
+    # The first retained accent may be in a different fragment from the
+    # letter that was just removed. Do not apply the accent to the marker.
+    while result:
+        style, text = result[-1]
+        start = 0
+        while start < len(text) and not get_cwidth(text[start]):
+            start += 1
+        if start < len(text):
+            result[-1] = (style, text[start:])
+            break
+        result.pop()
+    return [("class:muted", ellipsis), *reversed(result)]
 
 
 def cut_right(text: str, room: int, *, left: bool = False, ellipsis: str = "…") -> str:
     """``text`` within ``room`` cells, cut at the end (or at the start with ``left``) behind ``…``."""
-    if get_cwidth(text) <= room:
+    if not left:
+        return _fit(text, room, ellipsis=ellipsis)
+    if room > 0 and get_cwidth(text) <= room:
         return text
-    chars = reversed(text) if left else iter(text)
-    kept = ""
-    for char in chars:
-        if get_cwidth(kept + char) > room - 1:
-            break
-        kept = char + kept if left else kept + char
-    return ellipsis + kept if left else kept + ellipsis
+    return "".join(part for _, part in fit_left([("", text)], room, ellipsis=ellipsis))
 
 
 def fit_model_label(label: str, room: int, separator: str, ellipsis: str) -> str:

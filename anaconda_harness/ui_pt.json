@@ -1608,6 +1608,7 @@
  "require the exact manifest digest shown by the preview": "exigir o mesmo SHA-256 do manifesto exibido na prévia",
  "require the reference results measured by the baseline": "exigir os resultados de referência medidos na base",
  "require_complete must be a boolean.": "require_complete deve ser um valor booleano.",
+ "require_each_red must be a boolean and requires require_red.": "require_each_red deve ser um valor booleano e só pode ser ativado com require_red.",
  "require_red must be a boolean.": "require_red deve ser um valor booleano.",
  "require_red requires pytest and the same nonempty files in must_pass and case_files.": "require_red exige pytest e a mesma lista não vazia de arquivos em must_pass e case_files.",
  "reserve this many output tokens per cycle": "reservar esta quantidade de tokens de saída por ciclo",
