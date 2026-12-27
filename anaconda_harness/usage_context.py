@@ -211,6 +211,8 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     if declared and not defined and not _declaration(search.files, name):
         return None
     here = [d for d in defined if d.path == path]
+    if path and declared and explain == "function" and len(here) != 1:
+        return None  # A plain subject needs one exact definition in the cited file.
     if path and not here:
         only = _files_using(index, name, only=path)
         if only is None or not only.files:
@@ -262,11 +264,19 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
             context = _with_companions(context, [(here[0], rows, source)], budget)
         # A plain import is useful only with an included call. Never displace a caller or setup to fit it.
         sent = dict(context.lines_by_path)
-        imports = [(site.definition, dict(site.rows.direct_imports), site.source) for site in places
-                   if isinstance(site.rows, question_focus.CallSite) and site.rows.direct_imports
-                   and not site.lines.isdisjoint(sent.get(site.definition.path) or ())]
-        if imports:
-            context = _with_companions(context, imports, budget)
+        imports, owners = [], {}
+        for site in places:
+            definition, evidence = site.definition, site.rows
+            if not isinstance(evidence, question_focus.CallSite) or site.lines.isdisjoint(sent.get(definition.path) or ()):
+                continue
+            if evidence.direct_imports:
+                imports.append((definition, dict(evidence.direct_imports), site.source))
+            if evidence.owner_header:
+                line, text = evidence.owner_header
+                owners.setdefault((definition.path, line), (definition, {line: text}, site.source))
+        # Restore the class name only after all calls, dependencies and import bindings fit.
+        if imports or owners:
+            context = _with_companions(context, [*imports, *owners.values()], budget)
     absent = ""
     if not defined:
         with suppress(ValueError):

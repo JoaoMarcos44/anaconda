@@ -424,6 +424,17 @@ def _python_caller_rows(function, rows, lines, calls, question, after):
     return {n: rows[n] for n in rows if n not in unused}, frozenset(optional), results
 
 
+def _owner_header(tree, function, owner, lines):
+    """A simple one-line class declaration for this exact method, without comments or executable bases."""
+    for cls in tree.body:
+        if isinstance(cls, ast.ClassDef) and cls.name == owner and function in cls.body:
+            text = lines[cls.lineno - 1]
+            if len(text) <= _MAX_LINE and re.fullmatch(r"[ \t]*class[ \t]+\w+[ \t]*(?:\([\w., \t]*\)[ \t]*)?:[ \t]*", text):
+                return cls.lineno, text
+            break
+    return None
+
+
 @dataclass(frozen=True)
 class CallSite:
     """The caller, its import proof, optional text and results to drop only as a last resort."""
@@ -432,6 +443,7 @@ class CallSite:
     optional: frozenset[int]
     results: frozenset[int] = frozenset()
     direct_imports: tuple[tuple[int, str], ...] = ()
+    owner_header: tuple[int, str] | None = None
 
     def required_rows(self, *, include_results=True):
         omit = self.optional if include_results else self.optional | self.results
@@ -480,11 +492,12 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
         rows, optional, results = _python_caller_rows(function, rows, lines, calls, question, after)
     # Blank lines participate in a complete literal span. Keep them when restoring it.
     rows = {n: rows[n] for n in sorted(rows) if rows[n].strip() or n in optional}
-    if not exports and not optional and not results and not direct:
+    header = _owner_header(tree, function, caller.owner, lines) if function and caller.owner and with_direct_imports else None
+    if not exports and not optional and not results and not direct and not header:
         return rows
     links = {}
     for path, numbers in exports.items():
         text = targets.files[path]
         original = _normalized(text).split("\n")
         links[path] = ({n: original[n - 1] for n in sorted(numbers) if original[n - 1].strip()}, text)
-    return CallSite(rows, links, optional, results, tuple(sorted(direct.items())) if direct else ())
+    return CallSite(rows, links, optional, results, tuple(sorted(direct.items())) if direct else (), header)
