@@ -211,6 +211,9 @@ class ConsoleDisplayTests(unittest.TestCase):
                 ("rsi status", "anaconda rsi status"),
                 ("/rsi ciclo", "anaconda rsi ciclo"),
                 ("anaconda rsi status", "anaconda rsi status"),
+                ("anaconda.exe rsi cycle --preview", "anaconda rsi cycle"),
+                ("anaconda-audit rsi ciclo --repo .", "anaconda rsi ciclo"),
+                ("ANACONDA-AUDIT.EXE rsi status", "anaconda rsi status"),
             ):
                 console._session.default_buffer.reset(document=Document(command))
                 toolbar = "".join(text for _, text in console._toolbar())

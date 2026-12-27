@@ -524,11 +524,15 @@ def unknown_command(name: str, *, legacy_help: bool = False) -> ValueError:
     return ValueError(f"Comando desconhecido.{hint} Digite /ajuda.")
 
 
+def _shell_program(name: str) -> bool:
+    return name.removesuffix(".exe") in {"/anaconda", "/anaconda-audit"}
+
+
 def rsi_shell_action(name: str, value: str) -> str | None:
-    if name not in {"/rsi", "/anaconda"}:
+    if name != "/rsi" and not _shell_program(name):
         return None
     words = value.casefold().split(maxsplit=2)
-    if name == "/anaconda":
+    if name != "/rsi":
         if not words or words[0] != "rsi":
             return None
         words = words[1:]
@@ -583,7 +587,7 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return name, value
     if _budget_preview(name, value):
         return name, _english_arguments("/budget", value)
-    if name.removesuffix(".exe") in {"/anaconda", "/anaconda-audit"} and value:
+    if value and _shell_program(name):
         if name == "/anaconda" and value.casefold().split() in (["update"], ["update", "main"]):
             return "/update", " ".join(value.casefold().split()[1:])
         _check_shell_command(value)

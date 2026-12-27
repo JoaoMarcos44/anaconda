@@ -670,7 +670,7 @@ class _ConsoleUI:
         elif codex_action == "login":
             parts = [("", " "), ("class:bottom-toolbar.key", "codex login"), ("", " [status]"), sep,
                      ("", tr("sign in or check login status") + " ")]
-        elif name in {"/rsi", "/anaconda"} and (action := rsi_shell_action(name, text[len(words[0]):])):
+        elif name and (action := rsi_shell_action(name, text[len(words[0]):])):
             parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
                      ("", tr("execute no terminal") + " ")]
         elif name and text.startswith(("/", "-")):
