@@ -92,9 +92,15 @@ def _usage_context(index, revision, budget, filenames, question):
         if len(matches) != 1:
             return None  # The usual route says which file is absent or ambiguous.
         path, = matches
+    explain = None
+    if filenames and len(question) <= 600 and _EXPLANATION.match(question):
+        if _MODULE_SCOPE.search(question.replace(filenames[0], "\0")):
+            explain = "file"
+        elif _focus_candidate(question, filenames[0]) == name:
+            explain = "function"
     try:
         selected = usage_context.select(index, revision, budget - _NOTE_BYTES, name, path, declared=not written_as_code,
-                                       tests=asks_about_tests(question))
+                                       tests=asks_about_tests(question), explain=explain)
     except Exception:  # noqa: BLE001 - a refinement over untrusted text: the usual routes answer instead
         return None
     if selected is None:
@@ -138,7 +144,11 @@ _EXPLANATION = re.compile(
     r"^\s*(?:explain|how|why|what does|explique|explica|como|por que|o que)\b", re.I)
 _BROADER_REQUEST = re.compile(
     r"[.?!;]\s*\S|\n|\b(?:whole|entire|all|every|full|overview|summari[sz]e|rest|other|imports?|"
-    r"tod[oa]s?|inteir[oa]|complet[oa]|geral|resum[oa]|restante|outr[oa]s?|importa[^\W\d]*)\b", re.I)
+    r"remaining|demais|tod[oa]s?|inteir[oa]|complet[oa]|geral|resum[oa]|restante|outr[oa]s?|importa[^\W\d]*)\b", re.I)
+# "The file shop.py" is a citation. "How the file is organized" asks about the module.
+_MODULE_SCOPE = re.compile(
+    r"\b(?:(?:the|this|that)[ \t]+(?:file|module)|(?:o|do|no|este|esse|deste|desse|neste|nesse)[ \t]+(?:arquivo|m[óo]dulo))"
+    r"\b(?![ \t]*[\"'`“‘]?\0)|\b(?:file|module) (?:structure|layout|organi[sz]ation|purpose|overview)\b", re.I)
 _FOCUS_SUFFIXES = {".py", ".ts", ".tsx", ".java", ".go", ".rs"}
 
 
@@ -148,7 +158,7 @@ def _focus_candidate(question, filename):
             or PurePosixPath(filename).suffix.casefold() not in _FOCUS_SUFFIXES or not _EXPLANATION.match(question)):
         return None
     text = question.replace(filename, "\0")
-    if _BROADER_REQUEST.search(text) or asks_comparison(question):
+    if _BROADER_REQUEST.search(text) or _MODULE_SCOPE.search(text) or asks_comparison(question):
         return None
     words = named_words(text)
     if len(words) != 1 or not words[0].isidentifier():
@@ -159,7 +169,7 @@ def _focus_candidate(question, filename):
 
 def _focused_name(question, filename, files):
     """Keep the file route unless the question names exactly one definition in the captured text."""
-    if not (name := _focus_candidate(question, filename)):
+    if not (name := _focus_candidate(question, filename)) or asked_usage(question):
         return None
     (path, source), = files.items()
     # A second definition can have an ordinary name such as total. Do not hide it,
