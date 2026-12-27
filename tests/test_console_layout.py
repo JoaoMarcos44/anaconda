@@ -270,6 +270,100 @@ def test_retired_destination_shows_the_active_language(width):
                 assert "codex or claude-code" in hint
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("provider, model, effort", [
+    ("codex", "gpt-6.3-astra", "persistent"), ("claude-code", "claude-sonnet-4-6", None),
+])
+def test_active_focus_stays_visible_across_resizes_without_moving_the_editor(monkeypatch, language, provider, model, effort):
+    width, rows = 40, 18
+    out = Vt100_Output(io.StringIO(), lambda: Size(rows=rows, columns=width))
+    with i18n.using(language), create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=out)
+        monkeypatch.setattr(ui._session, "prompt", lambda **kw: "")
+        for skill in (*terminal.SKILLS, None):
+            ui.read("work", ".", model, provider=provider, effort=effort, skill=skill)
+            for width in (40, 100, 40):
+                frames = []
+                for question in ("", "Explain this", "/help", ""):
+                    ui._session.default_buffer.reset(Document(question))
+                    lines = "".join(text for _, text in ui._message()).splitlines()
+                    assert all(get_cwidth(line) <= width - 4 for line in lines)
+                    assert "work" in lines[0] and model in lines[0]
+                    if effort:
+                        assert effort in lines[0]
+                    if skill:
+                        assert "\n".join(lines).count(i18n.tr(f"Focus {skill}")) == 1
+                    assert len(lines) == (3 if skill and width == 40 else 2)
+                    frames.append((lines[:-1], get_cwidth(lines[-1])))
+                assert all(frame == frames[0] for frame in frames)
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width", [23, 24, 26, 28, 30, 32])
+def test_narrow_headers_identify_every_active_skill_and_use_real_shortcuts(monkeypatch, language, width):
+    from anaconda_harness.commands import parse_command
+
+    out = Vt100_Output(io.StringIO(), lambda: Size(rows=16, columns=width))
+    with i18n.using(language), create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=out)
+        monkeypatch.setattr(ui._session, "prompt", lambda **kw: "")
+        for skill in terminal.SKILLS:
+            ui.read("repo", ".", "gpt-6.3-astra", effort="high", skill=skill)
+            lines = "".join(text for _, text in ui._message()).splitlines()
+            assert 3 <= len(lines) <= 4 and all(get_cwidth(line) <= width - 4 for line in lines)
+            focus = "".join(line.strip() for line in lines[1:-1])
+            assert focus in {skill, "/" + skill, i18n.tr(f"Focus {skill}")}, (skill, lines)
+            if focus.startswith("/"):
+                assert parse_command(focus) == ("/skill", skill)
+            if len(lines) == 4:
+                assert lines[1].endswith("-"), lines
+
+
+@pytest.mark.parametrize("height", [8, 12, 15, 17, 18, 20, 24])
+def test_focus_row_reserves_room_for_the_complete_prompt(monkeypatch, height):
+    width = 40
+    out = Vt100_Output(io.StringIO(), lambda: Size(rows=height, columns=width))
+    with i18n.using("en"), create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=out)
+        monkeypatch.setattr(ui._session, "prompt", lambda **kw: "")
+        monkeypatch.setattr(motion, "intro_allowed", lambda _: False)
+        drawn = []
+        monkeypatch.setattr(ui, "_print", lambda parts, **kw: drawn.extend(parts))
+        args = ("work", ".", "claude-sonnet-4-6")
+        options = dict(provider="claude-code", skill="regression-review")
+        ui.welcome(*args, **options)
+        ui.read(*args, **options)
+        prompt = "".join(text for _, text in ui._message()).splitlines()
+        assert len(prompt) == (2 if height == 8 else 3)
+        welcome = "".join(text for _, text in drawn).strip().splitlines()
+        assert len(welcome) + len(prompt) + 4 <= height
+        assert all(get_cwidth(line) <= width for line in welcome)
+
+
+def test_focus_is_visible_after_help_and_not_retained_after_enter():
+    frames = []
+    stream = io.StringIO()
+    out = Vt100_Output(stream, lambda: Size(rows=18, columns=40))
+    with i18n.using("en"), create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=out)
+        ui.welcome("work", ".", "claude-sonnet-4-6", after_command=True, provider="claude-code", skill="regression-review")
+
+        def observe(app):
+            screen = app.renderer.last_rendered_screen
+            if app.is_done:  # prompt_toolkit has already released the rendered screen.
+                frames.append((True, "".join(text for _, text in ui._message())))
+            elif screen is not None:
+                frames.append((False, "\n".join("".join(row[x].char for x in range(40))
+                                                  for _, row in sorted(screen.data_buffer.items()))))
+
+        ui._session.app.after_render += observe
+        pipe.send_text("Follow up\r")
+        assert ui.read("work", ".", "claude-sonnet-4-6", provider="claude-code", skill="regression-review") == "Follow up"
+    live = [text for done, text in frames if not done]
+    assert live and all("Focus regression-review" in text and "claude-sonnet-4-6" in text for text in live)
+    assert frames[-1][0] and "Focus regression-review" not in frames[-1][1]
+
+
 def test_continuing_after_an_initial_command_leaves_the_result_visible():
     stream = io.StringIO()
     output = Vt100_Output(stream, lambda: Size(rows=24, columns=80))
