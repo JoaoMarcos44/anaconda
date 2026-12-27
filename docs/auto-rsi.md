@@ -154,7 +154,7 @@ Cada alvo de produção pode ter até 768 KiB no commit escolhido. A prévia con
 
 Para executar, retire `--previa`. Confira o commit, o manifesto, o diff e o aviso de isolamento. Digite `EXECUTAR` seguido de um espaço e dos 12 primeiros caracteres do SHA-256 mostrado. Essa confirmação autoriza o código da base e do candidato em cópias descartáveis. No Windows e no macOS, o código pode acessar a rede e os arquivos locais. Se recusar, a execução termina antes da medição e da abertura do diário.
 
-O RSI usa a cópia do diff lida para revisão, mesmo que alguém substitua o arquivo. O prazo padrão é de 7.200 segundos. Para exigir uma prova com teste novo, adicione `--exigir-red-green`. Toda avaliação exige uma melhora estrita, preserva os casos completos e deixa o patch validado para revisão. A árvore de trabalho original permanece intacta.
+O RSI usa a cópia do diff lida para revisão, mesmo que alguém substitua o arquivo. O prazo padrão é de 7.200 segundos. O RSI sempre verifica os testes novos. Para exigir que o diff inclua um arquivo pytest novo, adicione `--exigir-red-green`. Toda avaliação exige uma melhora estrita, preserva os casos completos e deixa o patch validado para revisão. A árvore de trabalho original permanece intacta.
 
 Com `--format json`, a revisão aparece na saída de erro e o relatório na saída padrão. O resultado traz `source` igual a `local_diff`, consumo do provedor zerado, `patch_id`, métricas e variações. A prévia válida e o resultado `validated` retornam código 0. A rejeição, o cancelamento, o prazo esgotado ou a falha retornam 1. Erros de argumentos podem retornar 2. Para uma rejeição, consulte `reason`. Por exemplo, `red_unproven` significa que não houve prova de falha na base e `green_unproven` indica que não houve prova de sucesso no candidato. Consulte o registro depois com `anaconda rsi status --execucao ultima --tentativas` no mesmo perfil.
 
@@ -205,7 +205,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
 | `--preserve-complete` ou `--preservar-completos` | sempre ativa | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |
 | `--no-new-failures` ou `--sem-novas-falhas` | sempre ativa | Rejeitar o candidato se um caso que rodou sem erro na base passar a falhar. |
-| `--require-red-green` ou `--exigir-red-green` | desligada | Exigir que testes novos demonstrem uma falha na base e passem no candidato. |
+| `--require-red-green` ou `--exigir-red-green` | desligada | Exigir que o patch inclua ao menos um arquivo pytest novo. |
 | `--alvo CAMINHO` ou `--target CAMINHO` | seleção do escopo | Restringir a edição a um arquivo de produção existente. Repita para selecionar outros arquivos. |
 | `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
 | `--max-tokens N` | `200000` | Teto de tokens somados de todos os ciclos. |
@@ -221,7 +221,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 
 Com `--alvo`, o ciclo só aceita mudanças nos arquivos indicados e testes Python novos em `tests/`. O programa rejeita alterações em dependências de leitura antes de pedir a revisão. Se o commit ou a seleção mudar entre a estimativa e a geração, repita o planejamento. Para pedir um módulo de produção novo, use [`implementar --novo`](anaconda.md#desenvolver-com-patches).
 
-Para exigir a prova **RED/GREEN**, passe `--exigir-red-green` na prévia e no ciclo. A prévia e a consulta `status --run latest` mostram `require_red_green` com valor `true` no JSON quando a opção está ativa. A prova complementa as regras obrigatórias de comparação.
+Todo patch que acrescenta arquivos pytest em `tests/` precisa comprovar **RED/GREEN**. A prévia e a consulta `status --run latest` identificam essa regra com `prove_new_tests` igual a `true`. A opção `--exigir-red-green` também exige a presença de um arquivo novo e aparece como `require_red_green` igual a `true`. Sem a opção, mudanças apenas em produção continuam sujeitas à suíte e à comparação A/B.
 
 Após a aprovação do diff, o RSI aplica somente os arquivos pytest novos de `tests/` ao commit de base. Pelo menos um teste precisa falhar durante a execução do caso. Uma falha de coleta, preparação ou limpeza não comprova RED. Um caso obrigatório pulado ou excluído também invalida a prova. Se o teste importa um módulo que só existirá após a mudança, faça essa importação dentro do teste para que a coleta possa terminar.
 

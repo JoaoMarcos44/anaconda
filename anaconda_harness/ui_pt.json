@@ -42,6 +42,7 @@
  "Review and apply.": "Revisar e aplicar.",
  "Discard this proposal.": "Descartar esta proposta.",
  "RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.": "RED/GREEN obrigatório. Os testes novos precisam falhar na base e passar no candidato com os mesmos casos.",
+ "New pytest files require RED/GREEN proof with the same cases and parameters.": "Arquivos pytest novos exigem prova RED/GREEN com os mesmos casos e parâmetros.",
  "To choose a level in the console, run": "Para escolher um nível no console, execute",
  "This setting applies only to this command. To start a chat with it, run": "Esta configuração só vale para este comando. Para abrir uma conversa com ela, execute",
  "Check how code enforces safeguards.": "Confira as proteções no código.",

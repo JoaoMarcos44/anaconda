@@ -379,7 +379,8 @@ def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_comple
         lines.append("RED/GREEN: crie um arquivo pytest em tests/. O teste precisa ser coletado e falhar "
                      "na base e passar no candidato com os mesmos casos e parâmetros.")
     else:
-        lines.append("Inclua um teste novo em tests/ que falhe sem a mudança.")
+        lines.append("Inclua um teste novo em tests/ que falhe sem a mudança. Os mesmos casos e parâmetros "
+                     "precisam passar com a mudança.")
     lines += ["", "Métricas agregadas atuais:", _aggregate_line("geral", aggregates["geral"][ARM])]
     lines += [_aggregate_line(f"linguagem {lang}", arms[ARM])
                for lang, arms in sorted(aggregates.get("por_linguagem", {}).items()) if ARM in arms]
@@ -487,9 +488,9 @@ def _test_receipts(result, code, files):
 
 def _test_candidate(ctx, diff, new_tests):
     """Run the same selection on both copies, then any distinct suite on a clean candidate."""
-    if ctx.require_red_green:
-        if not new_tests:
-            return [NEW_TEST_REQUIRED]
+    if ctx.require_red_green and not new_tests:
+        return [NEW_TEST_REQUIRED]
+    if new_tests:
         proof = {"must_pass": new_tests, "case_files": new_tests}
         targeted = _pytest_command(*new_tests)
         reasons, red = _test_patch(ctx, implementation._blocks_of(diff, new_tests), targeted,
@@ -665,7 +666,8 @@ def _measure_base(ctx: _Context) -> tuple[_Context, dict, Metrics]:
 
 
 _REQUIRED_CHECKS = {"preservar_completos": True, "sem_novas_falhas": True, "preservar_precisao": True,
-                    "preservar_recall_por_caso": True, "preservar_precisao_por_caso": True}
+                    "preservar_recall_por_caso": True, "preservar_precisao_por_caso": True,
+                    "provar_novos_testes": True}
 
 
 def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], Proposal] | LocalDiff, evaluate: Callable,

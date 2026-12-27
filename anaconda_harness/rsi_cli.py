@@ -228,7 +228,7 @@ def _show_budget(max_cycles, max_tokens, max_cost, deadline) -> None:
 
 
 _MANDATORY_RULES = {"preserve_complete": True, "no_new_failures": True, "preserve_precision": True,
-                    "preserve_case_recall": True, "preserve_case_precision": True}
+                    "preserve_case_recall": True, "preserve_case_precision": True, "prove_new_tests": True}
 
 
 def _show_rules(rules):
@@ -244,6 +244,8 @@ def _show_rules(rules):
         say("Precision must not decrease for any case.")
     if rules.get("require_red_green"):
         say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
+    elif rules.get("prove_new_tests"):
+        say("New pytest files require RED/GREEN proof with the same cases and parameters.")
 
 
 def _show_prompt_budget(budget_bytes: int | None, *, file=None) -> None:
