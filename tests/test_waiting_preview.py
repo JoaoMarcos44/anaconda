@@ -1,4 +1,5 @@
 """The temporary code preview shares the waiting indicator's terminal lifecycle."""
+from contextlib import nullcontext
 import io
 import threading
 
@@ -317,6 +318,50 @@ def test_preview_output_failure_does_not_escape_or_block_cleanup(monkeypatch):
     with progress:
         monkeypatch.setattr(screen, "write", lambda _: (_ for _ in ()).throw(OSError("disconnected")))
         progress.preview(draft(("class:diff.add", "+ code\n")))
+    assert screen.cursor_visible
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("failed_row", [2, 3])
+def test_flush_after_newline_erases_preview_without_touching_previous_line(error, failed_row):
+    class FailingScreen(Screen):
+        failed = False
+
+        def flush(self):
+            if self.row == failed_row and not self.failed:
+                self.failed = True
+                raise error("flush interrupted")
+            super().flush()
+
+    screen = FailingScreen()
+    screen.lines, screen.row = ["previous user line", ""], 1
+    context = pytest.raises(KeyboardInterrupt) if error is KeyboardInterrupt else nullcontext()
+    with context:
+        with waiting(screen) as progress:
+            progress.preview(draft(("class:diff.add", "+ first\n+ second\n")))
+    assert screen.failed
+    assert screen.visible() == ["previous user line"]
+    assert screen.cursor_visible
+
+
+@pytest.mark.parametrize("failure", ["during_text", "before_newline"])
+def test_write_before_newline_does_not_erase_previous_line(failure):
+    class FailingScreen(Screen):
+        failed = False
+
+        def write(self, text):
+            if not self.failed and (failure == "during_text" or "\n" in text):
+                self.failed = True
+                super().write(text[:3] if failure == "during_text" else text.split("\r")[0])
+                raise OSError("write interrupted before newline")
+            super().write(text)
+
+    screen = FailingScreen()
+    screen.lines, screen.row = ["previous user line", ""], 1
+    with waiting(screen) as progress:
+        progress.preview(draft(("class:diff.add", "+ first\n")))
+    assert screen.failed
+    assert screen.visible() == ["previous user line"]
     assert screen.cursor_visible
 
 

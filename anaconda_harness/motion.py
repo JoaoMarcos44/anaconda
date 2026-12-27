@@ -500,8 +500,11 @@ class Waiting:
             self.output.hide_cursor()
             self._drawn = True
             for line in preview:
-                self._write([*line, ("", "\n")])
+                self._write(line)
+                self.output.write("\r\n")
+                # A successful newline write must be counted even if its flush fails.
                 self._drawn_lines += 1
+                self.output.flush()
             self._write(fragments)
 
     def _write(self, fragments) -> None:
