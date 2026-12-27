@@ -142,22 +142,76 @@ def return_cases():
         yield _case("guard-" + key, query, "invoice", {path: source + PADDING}, {path: range(1, last + 1)})
 
 
-def _samples(methods, returns):
-    if methods and returns:
+def awaited_cases():
+    """Independent positives and controls for returned awaited Python calls."""
+    app, cost, tax, fallback = "shop/app.py", "shop/cost.py", "shop/tax.py", "shop/fallback.py"
+    target = "from .cost import calc\nasync def checkout():\n    return await calc()\n"
+    middle = "from .tax import rate\nasync def calc():\n    return await rate()\nunused = 0\n"
+    leaf = "async def rate():\n    return 17\nunused = 99\n"
+    alias = "from shop.cost import calc as total\nasync def checkout():\n    return await total()\n"
+    grouped = ("from .tax import (\n    unused,\n    rate as fee,\n)\n"
+               "async def calc():\n    return await fee()\nunused = 0\n")
+    method = "from .cost import calc\nclass Cart:\n    async def checkout(self):\n        return await calc()\n"
+    module = "from . import cost as pricing\nasync def checkout():\n    return await pricing.calc()\n"
+    module_middle = "from . import tax as levies\nasync def calc():\n    return await levies.rate()\nunused = 0\n"
+    grouped_target = ("from .cost import (\n    unused,\n    calc as total,\n)\n"
+                      "async def checkout():\n    return await total()\n")
+    method_module = ("from . import cost as pricing\nclass Cart:\n"
+                     "    async def checkout(self):\n        return await pricing.calc()\n")
+    caller_param = ("from .cost import calc\nasync def fallback():\n    return 23\n"
+                    "async def checkout(calc=fallback):\n    return await calc()\n")
+    middle_param = ("from .tax import rate\nasync def fallback():\n    return 29\n"
+                    "async def calc(rate=fallback):\n    return await rate()\nunused = 0\n")
+    caller_local = ("from .cost import calc\nasync def checkout():\n    async def calc():\n"
+                    "        return 31\n    return await calc()\n")
+    middle_local = ("from .tax import rate\nasync def calc():\n    async def rate():\n"
+                    "        return 37\n    return await rate()\nunused = 0\n")
+    method_attribute = ("from .cost import calc\nclass Cart:\n    async def checkout(self):\n"
+                        "        return await self.calc()\n    async def calc(self):\n        return 41\n")
+    other_module = "from . import fallback as service\nasync def checkout():\n    return await service.calc()\n"
+    for key, caller, helper, needed in (
+        ("yes-relative", target, middle, {app: [1, 2, 3], cost: [1, 2, 3], tax: [1, 2]}),
+        ("yes-alias", alias, grouped, {app: [1, 2, 3], cost: [1, 3, 4, 5, 6], tax: [1, 2]}),
+        ("yes-method", method, middle, {app: [1, 2, 3, 4], cost: [1, 2, 3], tax: [1, 2]}),
+        ("yes-module", module, module_middle, {app: [1, 2, 3], cost: [1, 2, 3], tax: [1, 2]}),
+        ("yes-grouped-caller", grouped_target, middle,
+         {app: [1, 3, 4, 5, 6], cost: [1, 2, 3], tax: [1, 2]}),
+        ("yes-method-module", method_module, grouped,
+         {app: [1, 2, 3, 4], cost: [1, 3, 4, 5, 6], tax: [1, 2]}),
+        ("no-caller-param", caller_param, middle, {app: [2, 3, 4, 5]}),
+        ("no-middle-param", target, middle_param, {app: [1, 2, 3], cost: [2, 3, 4, 5]}),
+        ("no-caller-local", caller_local, middle, {app: [2, 3, 4, 5]}),
+        ("no-middle-local", target, middle_local, {app: [1, 2, 3], cost: [2, 3, 4, 5]}),
+        ("no-method-attribute", method_attribute, middle, {app: [2, 3, 4, 5, 6]}),
+        ("no-module-homonym", other_module, middle, {app: [1, 2, 3], fallback: [1, 2]}),
+    ):
+        symbol = "Cart.checkout" if "method" in key else "checkout"
+        call = "Cart().checkout()" if symbol == "Cart.checkout" else "checkout()"
+        files = {app: caller + PADDING, cost: helper + PADDING, tax: leaf + PADDING}
+        if key == "no-module-homonym":
+            files[fallback] = "async def calc():\n    return 43\n" + PADDING
+        query = f"Explique o valor retornado por `{symbol}` em `{app}` ao executar `await {call}`."
+        yield _case("await-" + key, query, symbol, files, needed)
+
+
+def _samples(methods, returns, awaited):
+    if sum(map(bool, (methods, returns, awaited))) > 1:
         raise ValueError("Choose one Python context cohort.")
+    if awaited:
+        return awaited_cases()
     if returns:
         return return_cases()
     return method_cases() if methods else cases()
 
 
-def measure(*, methods=False, returns=False, budget_bytes=BUDGET):
+def measure(*, methods=False, returns=False, awaited=False, budget_bytes=BUDGET):
     if type(budget_bytes) is not int or not 1 <= budget_bytes <= MAX_BUDGET:
         raise ValueError(f"Choose a byte budget from 1 to {MAX_BUDGET}.")
 
     def estimate(text):
         return (len(text.encode("utf-8")) + 3) // 4
 
-    samples = _samples(methods, returns)
+    samples = _samples(methods, returns, awaited)
     results = [ab.measure_case(case, budget_bytes, estimate) for case in samples]
     data = {"orcamento_bytes": budget_bytes, "casos": results, "agregados": ab.aggregate(results)}
     metrics = Metrics.from_ab(data)
@@ -202,6 +256,7 @@ def main(argv=None):
     cohort = parser.add_mutually_exclusive_group()
     cohort.add_argument("--methods", action="store_true", help="Select qualified methods.")
     cohort.add_argument("--returns", action="store_true", help="Select returned calls and their negative controls.")
+    cohort.add_argument("--awaited", action="store_true", help="Select awaited Python calls and their controls.")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--export", type=Path, metavar="DIR", help="Write the selected dataset without measuring it.")
     action.add_argument("--budget-bytes", "--orcamento-bytes", type=_budget_argument, default=BUDGET, metavar="N",
@@ -209,11 +264,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.export is not None:
         try:
-            result = _export(args.export, _samples(args.methods, args.returns))
+            result = _export(args.export, _samples(args.methods, args.returns, args.awaited))
         except ValueError as error:
             parser.error(str(error))
     else:
-        result = measure(methods=args.methods, returns=args.returns, budget_bytes=args.budget_bytes)
+        result = measure(methods=args.methods, returns=args.returns, awaited=args.awaited,
+                         budget_bytes=args.budget_bytes)
     print(json.dumps(result, ensure_ascii=True, indent=2))
     return 0
 
