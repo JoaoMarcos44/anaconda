@@ -220,6 +220,9 @@ def configure_model(session, command, arg):
             if not session.model_ids:
                 raise ValueError(_NO_MODELS)
         model = resolve_model(session, words[0])
+        if paired and words[0].isdecimal() and session.failed_line:
+            # Login can reorder the catalog. Replay the resolved ID and check its levels again.
+            session.failed_line = f"/effort {model} {words[1]}"
         if effort_menu and session.model_ids and model not in session.model_ids:
             raise ValueError(_UNLISTED)
         validate_settings(session.provider, model, session.blue, session.skill)
