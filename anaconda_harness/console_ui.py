@@ -282,10 +282,10 @@ class _ConsoleCompleter(Completer):
             return
         choices = list(zip(picker.values, picker.hints))
         if action := picker.action:
-            choices.append(action)
+            choices.append((action[0], tr(action[1])))
         for value, hint in choices:
             if value.casefold().startswith(text.casefold()):
-                yield Completion(value, start_position=-len(text), display=_safe(value), display_meta=_safe(tr(hint)))
+                yield Completion(value, start_position=-len(text), display=_safe(value), display_meta=_safe(hint))
 
     def _development_completions(self, argument: str, *, english: bool, creating: bool) -> Iterator[Completion]:
         position = 0

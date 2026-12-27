@@ -406,6 +406,44 @@ def test_model_menu_compares_reported_windows_with_the_focused_levels(session, c
     catalog.assert_called_once_with()
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_menu_redraw_does_not_retranslate_an_entire_model_catalog(session, catalog, language):
+    from anaconda_harness import console_hints, i18n
+
+    catalog.return_value["models"].extend(
+        {"id": f"gpt-example-{n}", "reasoning_efforts": ["low", "high"], "default_reasoning_effort": "high"}
+        for n in range(200)
+    )
+    session.inline_choices = True
+    with i18n.using(language):
+        session.execute("/effort")
+        mode = theme.Mode(rich=True, color=False, width=80)
+        with patch.object(console_hints, "tr", wraps=i18n.tr) as translate:
+            frame = console_hints.picker_lines(session.picker, "202", mode, 76, 16)
+        view = "".join(text for _, text in frame)
+        assert "gpt-example-199" in view and i18n.word("default") + " high" in view
+        assert "low, high" in view and "gpt-example-100" not in view
+        assert translate.call_count <= 16  # Limit translation work to the visible screen.
+    catalog.assert_called_once_with()
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_skill_menu_and_tab_use_the_same_localized_purpose(session, language):
+    from anaconda_harness import console_hints, i18n
+
+    session.inline_choices = True
+    with i18n.using(language):
+        session.execute("/skill")
+        hint = i18n.tr(SKILL_HINTS["code-review"])
+        frame = console_hints.picker_lines(session.picker, "4", theme.Mode(rich=True), 36, 16)
+        assert hint in " ".join("".join(part for _, part in frame).split())
+        completer = console_ui._ConsoleCompleter(terminal.completion_commands())
+        completer.picker = session.picker
+        item, = completer.get_completions(Document("code-r"), CompleteEvent(completion_requested=True))
+        assert item.display_meta_text == hint and item.text == "code-review"
+
+
 def test_model_text_view_distinguishes_normal_from_maximum_window(session, catalog, capsys):
     catalog.return_value["models"][1]["max_context_window"] = 256000
     session.execute("/models")

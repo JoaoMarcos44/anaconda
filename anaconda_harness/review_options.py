@@ -23,7 +23,7 @@ def configure(session, command: str, arg: str) -> None:
             return
         guide = "Changing focus starts a new chat." if session.chat.history else "Choose a focus for questions and reviews."
         session.picker = Picker("skill", "Review skills", guide,
-                                tuple(SKILLS), tuple(SKILL_HINTS[name] for name in SKILLS), session.skill)
+                                tuple(SKILLS), tuple(tr(SKILL_HINTS[name]) for name in SKILLS), session.skill)
         if not session.inline_choices:
             show_catalog(session.skill)
         return
