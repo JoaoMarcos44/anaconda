@@ -155,11 +155,18 @@ def _returned_helper(node, definitions, *, caller=None):
         if caller is None or len(body) != 2:
             return None
         first, returned = body
-        if (not isinstance(first, ast.Assign) or len(first.targets) != 1
-                or not isinstance(first.targets[0], ast.Name) or not isinstance(first.value, ast.Call)
-                or not isinstance(first.value.func, ast.Name) or first.targets[0].id not in _value_reads(returned)):
+        if isinstance(first, ast.Assign) and len(first.targets) == 1:
+            target = first.targets[0]
+        elif isinstance(first, ast.AnnAssign):
+            target = first.target
+        else:
+            return None
+        if (not isinstance(target, ast.Name) or not isinstance(first.value, ast.Call)
+                or not isinstance(first.value.func, ast.Name) or target.id not in _value_reads(returned)):
             return None
         assigned = first.value.func.id
+        # A local variable annotation is not evaluated, even when it contains a call.
+        body = [first.value, returned]
     calls = set()
     for child in chain.from_iterable(map(ast.walk, body)):
         if (isinstance(child, (ast.IfExp, ast.BoolOp, ast.Lambda, ast.comprehension, ast.NamedExpr,
