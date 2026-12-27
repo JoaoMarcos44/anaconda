@@ -35,11 +35,12 @@ def showing(waiting, *, patch: bool = False, source=None):
     try:
         if preview and source:
             path, rows = source
-            preview.code(tr("Current code") + "  " + safe_text(path), rows)
+            waiting.preview(_code(tr("Current code") + "  " + safe_text(path), rows))
         yield preview
     finally:
         if preview:
             preview.closed = True
+            waiting.defer_preview(None)
         _current.reset(token)
 
 
@@ -58,6 +59,17 @@ def _patch(text: str, complete: bool) -> str:
     return diff if complete else diff[:diff.rfind("\n") + 1]
 
 
+def _code(heading, rows, *, diff=False) -> theme.Fragments:
+    from .answer_ui import diff_style
+
+    parts = [("class:brand", heading), ("", "\n")]
+    for number, line in rows:
+        style = diff_style(line) if diff else ""
+        parts.extend([("class:muted", f"{number:>4}  "),
+                      ("class:" + style if style else "", safe_text(readable(line))), ("", "\n")])
+    return parts
+
+
 class Preview:
     """Show only checked code, never a provider event, private turn, rationale or prose."""
 
@@ -66,26 +78,11 @@ class Preview:
         self.patch = patch
         self.closed = False
         self._next = 0.0
-        self._last: theme.Fragments = []
-
-    def _draw(self, parts: theme.Fragments) -> None:
-        if not self.closed and parts != self._last:
-            self._last = parts
-            self.waiting.preview(parts)
 
     def clear(self) -> None:
-        self._draw([])
-        self._next = 0.0
-
-    def code(self, heading, rows, *, diff=False) -> None:
-        from .answer_ui import diff_style
-
-        parts = [("class:brand", heading), ("", "\n")]
-        for number, line in rows:
-            style = diff_style(line) if diff else ""
-            parts.extend([("class:muted", f"{number:>4}  "),
-                          ("class:" + style if style else "", safe_text(readable(line))), ("", "\n")])
-        self._draw(parts)
+        if not self.closed:
+            self.waiting.preview([])
+            self._next = 0.0
 
     def update(self, text: str, *, complete: bool = True) -> None:
         if self.closed:
@@ -95,38 +92,47 @@ class Preview:
             self.clear()
             return
         if self.patch and not complete and "diff --git " not in text:
+            self.waiting.defer_preview(None)
             return  # Keep the original excerpt in view while the response header arrives.
         now = time.monotonic()
         if not complete and self._next > now:
+            # The provider may pause here. Render only its newest snapshot on the next frame.
+            self.waiting.defer_preview(lambda: self._parts(text, False))
             return
         self._next = now + 0.12
+        if (parts := self._parts(text, complete)) is not None:
+            self.waiting.preview(parts)
+        else:
+            self.waiting.defer_preview(None)
+
+    def _parts(self, text: str, complete: bool) -> theme.Fragments | None:
+        """None leaves the source in view, an empty list clears an invalid or withdrawn draft."""
+        if self.closed:
+            return None
         try:
             if self.patch:
                 from .patch_ui import _diff_fragments
                 diff = _patch(text, complete)
                 if not diff:
-                    return
+                    return None
                 _, sep, tail = diff.rpartition("\ndiff --git ")
                 section = "diff --git " + tail if sep else diff
                 fragments = _diff_fragments(section, self.waiting.m, preview=True)
-                if fragments:
-                    self._draw([("class:brand", tr("Draft") + "  ")] + fragments)
-            else:
-                from .answer_ui import CodeBlock, sections
-                if not complete:
-                    text = text.rpartition("\n")[0].removesuffix("\r")
-                number, block = 0, None
-                for part in sections(text):
-                    if isinstance(part, CodeBlock):
-                        number, block = number + 1, part
-                if not block or not any(row.strip() for row in block.rows) or prompt_privacy.sensitive(text):
-                    self.clear()
-                    return
-                heading = f"{tr('Draft code')}  #{number}"
-                if language := block.language:
-                    heading += f" {theme.glyph('dot', self.waiting.m)} {language}"
-                rows = enumerate(block.rows[-7:], max(1, len(block.rows) - 6))
-                self.code(heading, rows, diff=block.diff)
+                return [("class:brand", tr("Draft") + "  ")] + fragments if fragments else None
+            from .answer_ui import CodeBlock, sections
+            if not complete:
+                text = text.rpartition("\n")[0].removesuffix("\r")
+            number, block = 0, None
+            for part in sections(text):
+                if isinstance(part, CodeBlock):
+                    number, block = number + 1, part
+            if not block or not any(row.strip() for row in block.rows) or prompt_privacy.sensitive(text):
+                return []
+            heading = f"{tr('Draft code')}  #{number}"
+            if language := block.language:
+                heading += f" {theme.glyph('dot', self.waiting.m)} {language}"
+            rows = enumerate(block.rows[-7:], max(1, len(block.rows) - 6))
+            return _code(heading, rows, diff=block.diff)
         except (ValueError, UnicodeError, RecursionError):
             # Incomplete or sensitive responses never become terminal content.
-            self.clear()
+            return []

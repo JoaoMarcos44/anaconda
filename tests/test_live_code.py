@@ -498,3 +498,75 @@ def test_live_patch_preview_precedes_validation_and_never_applies(tmp_path, wait
     text = capsys.readouterr().out
     assert "Proposed diff" in text and "Nothing was applied" in text
     assert text.count("return sum(items)") == 1
+
+
+def _burst_update(value, patch=False):
+    if patch:
+        return json.dumps(HEADER) + "\n<<<PATCH\n" + DIFF.replace("return sum(items)", f"return {value}") + "+ unfinished"
+    return f"Example\n~~~python\nprint({value})\nunfinished"
+
+
+@pytest.mark.parametrize("patch", [False, True], ids=["chat", "patch"])
+def test_paused_codex_stream_shows_the_last_complete_row_of_a_burst(monkeypatch, patch):
+    from types import SimpleNamespace
+
+    from anaconda_harness import live_code
+    from tests.test_waiting_preview import Screen, waiting
+
+    now = 1.0
+    monkeypatch.setattr(live_code, "time", SimpleNamespace(monotonic=lambda: now))
+    screen = Screen()
+    events = stream(*(event(_burst_update(value, patch), "item.updated") for value in (101, 102, 103)),
+                    {"type": "turn.completed"})
+
+    class Paused:
+        def readline(self, size):
+            nonlocal now
+            line = events.readline(size)
+            if b"turn.completed" in line:
+                assert "101" in "".join(screen.visible())
+                now += 1
+                progress.tick()
+                shown = "\n".join(screen.visible())
+                assert "103" in shown and "101" not in shown and "102" not in shown, shown
+                assert "unfinished" not in shown and "Example" not in shown
+            else:
+                now += 0.02
+            return line
+
+    with waiting(screen) as progress, live_code.showing(progress, patch=patch) as preview:
+        assert codex._read_events(Paused(), Reply(), preview=preview)
+    assert not screen.visible() and screen.cursor_visible
+
+
+@pytest.mark.parametrize("outcome", ["cleared", "complete", "closed", "oversized", "sensitive"])
+def test_pending_code_cannot_overwrite_a_newer_result_or_reappear_after_exit(monkeypatch, outcome):
+    from types import SimpleNamespace
+
+    from anaconda_harness import live_code
+    from tests.test_waiting_preview import Screen, waiting
+
+    now = 1.0
+    monkeypatch.setattr(live_code, "time", SimpleNamespace(monotonic=lambda: now))
+    screen = Screen()
+    with waiting(screen) as progress:
+        with live_code.showing(progress) as preview:
+            preview.update(_burst_update(101), complete=False)
+            preview.update(_burst_update(102), complete=False)
+            if outcome == "cleared":
+                preview.clear()
+            elif outcome == "complete":
+                preview.update("~~~python\nprint(103)\n~~~")
+            elif outcome == "oversized":
+                preview.update("x" * (live_code.MAX_REPLY_BYTES + 1), complete=False)
+            elif outcome == "sensitive":
+                preview.update(_burst_update('password = "synthetic-value-password"'), complete=False)
+            if outcome != "closed":
+                now += 1
+                progress.tick()
+        now += 1
+        progress.tick()
+        shown = "".join(screen.visible())
+        assert "102" not in shown and "synthetic-value" not in shown
+        assert ("print(103)" in shown) == (outcome == "complete")
+        assert ("print(101)" in shown) == (outcome == "closed")
