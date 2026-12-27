@@ -341,11 +341,7 @@ class _ConsoleUI:
         return "" if is_done() else frame_inset(self._width() - 4)
 
     def _message(self):
-        """One context line above the prompt: ``repo · scope · model`` and the active focus if it fits.
-
-        When it does not fit, the model is cut first, then the scope (from the left); the repository
-        name stays whole unless it alone is wider than the line.
-        """
+        """Keep the active context above the editor, or replace it with the open picker."""
         mode = self._mode()
         if is_done():  # Keep only the submitted line in terminal scrollback.
             return self._prompt_fragments(mode)
@@ -354,10 +350,19 @@ class _ConsoleUI:
                                  max(1, min(theme.MAX_WIDTH, self._width() - 4)), self._output.get_size().rows,
                                  model_label=self._context[2], framed=True)
             return [*lines, *self._prompt_fragments(mode)]
+        return [*self._context_header(mode, self._context, self._skill), *self._prompt_fragments(mode)]
+
+    def _context_values(self, repo, scope, model, effort):
+        label = f"{model} {theme.glyph('dot', self._mode())} {effort}" if effort else model
+        return display_path(str(repo)), display_path(str(scope)), label
+
+    def _context_header(self, mode, context, skill):
+        """Keep the model and level together. Put the focus below them if the line is full."""
         ellipsis = "…" if mode.unicode else "."
         inset = self._inset()
         width = max(1, self._width() - 4 - len(inset))
-        repo, scope, model = self._context
+        repo, scope, model = context
+        focus = tr(f"Focus {skill}") if skill else ""
         root_scope = scope == "."
         scope, model = tr_field("Scope", "root")[1] if root_scope else _safe(scope), _safe(model)
         separator = ("class:muted", " " + theme.glyph("dot", mode) + " ")
@@ -370,13 +375,22 @@ class _ConsoleUI:
             room -= get_cwidth(scope) + 3
         if room >= 2 or room >= get_cwidth(model):
             line += [separator, ("class:muted", fit_model_label(model, room, separator[1], ellipsis))]
-            if self._skill:
-                focus = tr(f"Focus {self._skill}")
-                if room >= get_cwidth(model) + 3 + get_cwidth(focus):
-                    line += [separator, ("class:accent", focus)]
-        mark = [("class:accent", inset + theme.glyph("diamond", mode) + " ")]
-        return [*mark, *fit_left(line, max(1, width - 2), ellipsis=ellipsis),
-                ("", "\n" + inset), *self._prompt_fragments(mode)]
+            if focus and room >= get_cwidth(model) + 3 + get_cwidth(focus):
+                line += [separator, ("class:accent", focus)]
+                focus = ""
+        mark = ("class:accent", inset + theme.glyph("diamond", mode) + " ")
+        header = [mark, *fit_left(line, avail, ellipsis=ellipsis)]
+        if focus and (rows := self._output.get_size().rows) >= 10:
+            label = next((text for text in (focus, f"/{skill}", skill) if get_cwidth(text) <= avail), None)
+            parts = [label] if label else []
+            if not parts and rows >= 12:
+                start, dash, end = skill.rpartition("-")
+                split = [f"/{start}-", f" {end}"]
+                if dash and all(get_cwidth(text) <= avail for text in split):
+                    parts = split
+            for part in parts:
+                header += [("", "\n" + inset + "  "), ("class:accent", part)]
+        return [*header, ("", "\n" + inset)]
 
     def _placeholder(self):
         """Fit the hint after the prompt, keeping the frame within the terminal width."""
@@ -598,7 +612,10 @@ class _ConsoleUI:
         def intro_room():
             # The session prints these localized notices immediately above the prompt.
             notice_lines = theme.render_text(notices, theme.mode()).count("\n") if notices else 0
-            return self._output.get_size().rows - 6 - notice_lines  # gap, frame, context, input and toolbar
+            context = self._context_values(repo, scope, model, effort)
+            header = self._context_header(self._mode(), context, skill if skill in SKILLS else None)
+            header_rows = sum(text.count("\n") for _, text in header)
+            return self._output.get_size().rows - 5 - header_rows - notice_lines  # gap, frame, input and toolbar
 
         mode = self._mode()
         room_for_intro = intro_room()
@@ -661,6 +678,10 @@ class _ConsoleUI:
         fields = theme.render(blocks, mode)
         used = sum(value.count("\n") for _, value in wordmark)
         field_rows = sum(value.count("\n") for _, value in fields)
+        if len(wordmark) > 2 and used + field_rows == room_for_intro:
+            # Give the last row to the shortcuts instead of the decorative rule.
+            wordmark = wordmark[:-2]
+            used -= 1
         if used + field_rows > room_for_intro:
             fields = []
         else:
@@ -714,8 +735,7 @@ class _ConsoleUI:
              repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None, menu=None,
              picker: Picker | None = None) -> str:
         self._claim_terminal()
-        label = f"{model} {theme.glyph('dot', self._mode())} {effort}" if effort else model
-        self._context = (display_path(str(repo)), display_path(str(scope)), label)
+        self._context = self._context_values(repo, scope, model, effort)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources
         self._context_indicator = tr(context_indicator)
