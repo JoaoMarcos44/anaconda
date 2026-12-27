@@ -33,8 +33,8 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
                        shown_description, shown_english_help, shown_param)
 from .console_completion import _ConsoleCompleter, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION, _PATH_COMMANDS
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
-                            fit_model_label, frame_inset, idle_toolbar, picker_lines, question_toolbar, shell_toolbar,
-                            welcome_actions, welcome_links, welcome_path)
+                            fit_model_label, frame_inset, idle_toolbar, picker_lines, question_toolbar, quick_help_lines,
+                            shell_toolbar, welcome_actions, welcome_links, welcome_path)
 from .i18n import language, tr, tr_field, usage as shown_usage, word
 from .choice_ui import Picker
 from .model_ui import EFFORT_HINTS, model_by_number
@@ -181,6 +181,8 @@ class _ConsoleUI:
             output=self._output,
         )
         menu.watch(self._session)
+        self._quick_help = False
+        self._help_bindings(bindings, menu)
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         editor = self._session.app.layout.current_window
         editor.dont_extend_height = to_filter(True)
@@ -191,6 +193,37 @@ class _ConsoleUI:
         self._session.app.on_reset += self._watch_first_resize
         self._session.app.before_render += self._finish_choice
         self._session.app.before_render += self._update_snake
+
+    def _can_show_help(self) -> bool:
+        buffer = self._session.default_buffer
+        return (not self._session.masked and self._picker is None and not self._choosing_model
+                and not self._repository_choices and self._session.app.current_buffer is buffer
+                and buffer.complete_state is None)
+
+    def _hide_help(self, _) -> None:
+        self._quick_help = False
+
+    def _help_bindings(self, bindings: KeyBindings, menu: MenuGuard) -> None:
+        @bindings.add("f1", filter=Condition(self._can_show_help))
+        def toggle(event):
+            if not menu.cancelled:
+                self._ctrl_c.disarm()
+                self._quick_help = not self._quick_help
+
+        # A queued Enter must never submit the draft when the guide is open.
+        active = Condition(lambda: self._quick_help and self._can_show_help())
+        for key in ("escape", "enter", "c-j"):
+            bindings.add(key, filter=active, eager=key == "escape")(self._hide_help)
+
+        def after_key(_):
+            if self._quick_help and (self._ctrl_c.armed_at is not None or not self._can_show_help()):
+                self._quick_help = False
+
+        session = self._session
+        session.app.key_processor.after_key_press += after_key
+        session.default_buffer.on_text_changed += self._hide_help
+        session.default_buffer.on_cursor_position_changed += self._hide_help
+        session.app.on_reset += self._hide_help
 
     def _watch_first_resize(self, app) -> None:
         """Catch an idle resize before prompt_toolkit establishes its polling baseline."""
@@ -349,6 +382,9 @@ class _ConsoleUI:
         mode = self._mode()
         if is_done():  # Keep only the submitted line in terminal scrollback.
             return self._prompt_fragments(mode)
+        if self._quick_help and self._can_show_help():
+            lines = quick_help_lines(max(1, self._width() - 4), self._output.get_size().rows, unicode=mode.unicode)
+            return [*lines, *self._prompt_fragments(mode)]
         if self._picker and not self._session.masked and self._picker.accepts(self._session.default_buffer.text):
             lines = picker_lines(self._picker, self._session.default_buffer.text.strip(), mode,
                                  max(1, min(theme.MAX_WIDTH, self._width() - 4)), self._output.get_size().rows,
@@ -405,6 +441,9 @@ class _ConsoleUI:
         if self._session.masked:
             return bar([(1, [("class:warn", tr("Possible sensitive data. Press Ctrl+C to clear this line."))])], width)
         sep = ("class:bottom-toolbar.muted", " · ")
+        if self._quick_help and self._can_show_help():
+            close = "Esc / Enter" if width >= 20 else "Esc"
+            return bar([(2, [("class:bottom-toolbar.key", close)]), (1, [("", tr("Back"))])], width)
         text = self._session.default_buffer.text.lstrip()
         if self._picker and self._picker.accepts(text):
             paired = bool(self._picker.model_levels) and " " in text
@@ -468,7 +507,8 @@ class _ConsoleUI:
             choose_provider = bar([(2, [("", word("Escolha") + " "), ("class:bottom-toolbar.key", shown_usage("/provedor"))]),
                                     (1, [("", tr("codex ou claude-code"))])], width)
         if not text:
-            return choose_provider or idle_toolbar(width, self._destination, self._sources, self._context_indicator)
+            return choose_provider or idle_toolbar(width, self._destination, self._sources, self._context_indicator,
+                                                   quick_help=self._can_show_help())
         words = text.split(maxsplit=2)
         name = command_name(words[0])
         alias = english_alias(words[0])
@@ -743,6 +783,7 @@ class _ConsoleUI:
             accepted = True
             return line
         finally:
+            self._quick_help = False
             self._session.history.again = ""
             if self._session.forget_sensitive_input():
                 # Typeahead belongs to the terminal. Drop a rejected or interrupted
