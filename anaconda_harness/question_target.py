@@ -422,6 +422,27 @@ class _AdjacentNames(tuple):
     """Try these names in order in the cited file, then fall back to the file."""
 
 
+class _ComparedNames(tuple):
+    """Both names in an explicit comparison refer to the cited Python file."""
+
+
+_PYTHON_OPERAND = r"(`[^\W\d]\w*(?:\(\))?`|[^\W\d]\w*\(\))"
+_PYTHON_COMPARISON = re.compile(
+    rf"\s*(?:compare|comparar|diferen[çc]a entre|difference between)\s+{_PYTHON_OPERAND}"
+    rf"\s+(?:e|com|and|with|to|vs\.?|versus)\s+{_PYTHON_OPERAND}", re.I)
+
+
+def _compared_names(question, span):
+    start, end = span
+    match = _PYTHON_COMPARISON.match(question, 0, start)
+    if (not match or match.end() == start or not _ADJACENT_BEFORE.fullmatch(question, match.end(), start)
+            or question[end:].strip(" \t.?!")):
+        return None
+    names = {operand.strip("`").removesuffix("()") for operand in match.groups()}
+    if len(names) == 2 and all(name.isidentifier() for name in names):
+        return _ComparedNames(sorted(names))
+
+
 def _single_symbol(names):
     return len(names) == 1 or isinstance(names, _AdjacentNames)
 
@@ -667,6 +688,9 @@ def _question_target(question, *, java_scope="", go_scope=""):
         _IS_METHOD_LABEL.fullmatch(match[1]) for match in definitions
     )
     new_positions = set()
+    if (suffix == ".py" and len(path_spans) == 1 and not isinstance(cited, _Frame)
+            and (pair := _compared_names(question, path_spans[0]))):
+        return (cited,), pair
     adjacent, explicit = _adjacent_target(question, path_spans, suffix) if len(paths) == 1 else ("", False)
     if (method_requested and "." not in adjacent
             or suffix == ".java" and _NEW_JAVA_METHOD_PREFIX.search(question)):

@@ -24,7 +24,7 @@ from .policy import ScopePolicy as ScopePolicy
 from .privacy import privacy_flags as privacy_flags
 from .review import DEFAULT_MODELS as DEFAULT_MODELS, MAX_REPLY_BYTES
 from .python_parsing import reuse_module_trees
-from .slicing import committed_slice
+from .slicing import committed_slice, compared_function_rows
 from .snapshot import MAX_FILE_BYTES, SOURCE_EXTENSIONS, inventory, read_inventory as read_inventory
 
 from .chat_context import (
@@ -47,7 +47,7 @@ from .partial_sources import (
 )
 from .question_changes import asked_changes
 from .question_target import (
-    _AdjacentNames, _Frame, _InvalidTraceLine, _LANGUAGE_QUALIFIED_SUFFIXES, _NEW_JAVA_METHOD_PREFIX,
+    _AdjacentNames, _ComparedNames, _Frame, _InvalidTraceLine, _LANGUAGE_QUALIFIED_SUFFIXES, _NEW_JAVA_METHOD_PREFIX,
     _SOURCE_SUFFIXES, _frame_file as _frame_file, _frame_match as _frame_match,
     _guard_java_signature, _question_target, _reordered_caller, _single_symbol,
     quote_paths, separate_scripts,
@@ -56,7 +56,7 @@ from .question_usage import packaged_name, usage_key
 from .target_context import (
     _UnresolvedName, _WholeFile, _covered_imports as _covered_imports, _cross_file_context,
     _dependency_payload as _dependency_payload, _java_excerpt as _java_excerpt, _java_reference_context,
-    _qualified_java_target, _resolve_named_targets, _single_target_context, _source_json,
+    _qualified_java_target, _resolve_named_targets, _single_target_context, _source_json, _target_context_variants,
     _with_dependencies as _with_dependencies, _without_sent_names as _without_sent_names, _with_python_support,
 )
 
@@ -168,6 +168,12 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
         budget = min(budget, MAX_FILE_BYTES)
     if not qualified and not oversized:
         text = _source_json(files, _FULL_HEADER)
+        if unresolved is None and isinstance(functions, _ComparedNames) and len(files) == 1:
+            (path, source), = files.items()
+            rows = compared_function_rows(source, functions)
+            if rows and (pair := _target_context_variants(revision, path, source, [rows], budget)):
+                if pair.size_bytes < _sized(text):
+                    return pair, functions
         if len(text.encode("utf-8")) <= budget:
             if unresolved is None and not len(files) == len(functions) == 1:
                 return _whole_files_context(index, revision, files, text, budget, question), functions
@@ -589,7 +595,8 @@ class Conversation:
         frames = line_context.locations(question, paths)
         # A pair of alternatives and two explicitly requested functions can spell the same names.
         last_symbols = self.target[1]
-        same_symbols = symbols == last_symbols and _single_symbol(symbols) == _single_symbol(last_symbols)
+        same_symbols = (symbols == last_symbols and _single_symbol(symbols) == _single_symbol(last_symbols)
+                        and isinstance(symbols, _ComparedNames) == isinstance(last_symbols, _ComparedNames))
         repeats_approved_symbols = (self.approved and not paths and bool(symbols) and same_symbols
                                      and not (self.target[0] and packaged_name(question)))
         # A pasted trace may spell the same path differently. Resolve the new

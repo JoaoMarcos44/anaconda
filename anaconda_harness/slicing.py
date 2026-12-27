@@ -229,6 +229,21 @@ def target_closure_dependencies(source, name):
         return None
 
 
+def compared_function_rows(source, names):
+    """Combine proven, local definitions without silently dropping either operand."""
+    rows = {}
+    try:
+        for name in names:
+            selected, _, tree, bindings, node, owner, used = _closure_parts(source, name)
+            if (bindings[name] != 1 or "*" in bindings or node.decorator_list
+                    or _unresolved_names(tree, bindings, node, owner, used)):
+                return {}
+            rows.update(selected)
+    except _CLOSURE_ERRORS:
+        return {}
+    return dict(sorted(rows.items()))
+
+
 def dependency_rows(source, name, members: frozenset[str] | None = None):
     """A function, Class.member, class (only `members` when given and proven) or module constant with its
     same-file closure; {} when unproven."""
