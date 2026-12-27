@@ -484,7 +484,7 @@ if sys.path[:1] == [""]:
     del sys.path[0]
 import dataclasses, enum, hashlib, inspect, json, os, pathlib, pytest, struct, types
 sys.path.insert(0, os.getcwd())
-offset, required, case_files, receipt = json.loads(sys.argv.pop(1))
+offset, required, case_files, receipt, require_red = json.loads(sys.argv.pop(1))
 if not required:
     raise SystemExit(offset + int(pytest.main(sys.argv[1:])))
 
@@ -653,6 +653,8 @@ class Results:
         report = yield
         if report.skipped:
             self.skips.add(canonical(collector.path))
+        if require_red and report.failed:
+            self.errors.add(canonical(collector.path))
         return report
 
     def pytest_exception_interact(self, node, call):
@@ -708,6 +710,8 @@ class Results:
             self.invalid.add(node)
 
     def proven(self, code):
+        if require_red and (code != 1 or self.errors):
+            return False
         if self.interrupted or self.finished != code or self.selected is None or (code == 2 and not self.errors):
             return False
         self.invalid.update(node for node, phase in self.calls)
@@ -727,7 +731,7 @@ class Results:
     def signature(self, path):
         # A new module may not yet exist on the base. Only that file can lack a case list.
         nodes = [node for node, file in self.files.items() if file == path]
-        if not nodes and path in self.errors:
+        if not nodes and (require_red or path in self.errors):
             return %r
         digest = hashlib.sha256()
         for node in sorted(nodes):
@@ -753,12 +757,19 @@ raise SystemExit(offset + code)
 
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                      evaluation: tuple[Path, Path, Path] | None = None,
-                     must_pass: tuple[str, ...] = (), case_files: tuple[str, ...] = ()) -> Outcome:
+                     must_pass: tuple[str, ...] = (), case_files: tuple[str, ...] = (),
+                     require_red: bool = False) -> Outcome:
     """Require complete pytest results for each named file, directory or node selector.
 
-    Only reviewed patches compare case identities. The child writes one binary digest per new
-    file to a private, already open file in the disposable checkout, independent of stdout.
+    The child writes one binary digest per case file to a private, already open file in the
+    disposable checkout, independent of stdout. Strict RED compares whole files only. It
+    requires a failed test call, no collection errors and comparable case identities.
     """
+    if type(require_red) is not bool:
+        raise ValueError("require_red must be a boolean.")
+    if require_red and (cmd[1:3] != ["-m", "pytest"] or not case_files
+                        or set(must_pass) != set(case_files) or any("::" in path for path in case_files)):
+        raise ValueError("require_red requires pytest and the same nonempty files in must_pass and case_files.")
     if cmd[1:3] != ["-m", "pytest"]:
         if must_pass or case_files:
             raise ValueError("must_pass requires a python -m pytest command.")
@@ -771,7 +782,7 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                if size else nullcontext())
     with receipt as stream:
         name = Path(stream.name).name if stream else None
-        runner = [cmd[0], "-c", _PYTEST, json.dumps([offset, must_pass, case_files, name])]
+        runner = [cmd[0], "-c", _PYTEST, json.dumps([offset, must_pass, case_files, name, require_red])]
         result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
         if result.timed_out:
             return result
@@ -789,6 +800,8 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
             # None means collection failed. An empty digest means comparison is unavailable.
             cases = tuple(None if digest == _NO_COLLECTION else b"" if digest == _UNKNOWN_INPUT else digest
                           for digest in chunks)
+            if require_red and any(not case for case in cases):
+                return replace(result, code=UNPROVEN_CODE)
             if code == 0 and None in cases:
                 return replace(result, code=UNPROVEN_CODE)
             return replace(result, code=code, cases=cases)
