@@ -178,6 +178,21 @@ def test_accepted_gain_reports_only_changed_cases_in_line_order(improved_details
     _assert_private(trial, out + err)
 
 
+def test_precision_loss_precedes_gains_in_bounded_case_details(improved_details, capsys):
+    trial = improved_details
+    row = next(row for row in trial.candidate["casos"] if row["id"] == "private-case-six")
+    row["bracos"]["anaconda"]["precisao_relevantes"] = 0.25
+    _aggregate(trial.candidate)
+    code = cli.main(_command(trial.repo, trial.dataset, trial.profile, trial.diff,
+                             "evaluate-diff", "--show-cases", "1"))
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert code == 1 and report["status"] == "rejected" and report["reason"] == "case_precision_lost"
+    assert report["case_details"] == [{**EXPECTED[9], "candidate": _side(0, 1.0, 0.25, 48, False)}]
+    assert trial.evaluate.call_count == 2
+    _assert_private(trial, out + err)
+
+
 @pytest.mark.parametrize("option", ["--preserve-complete", "--no-new-failures"])
 def test_measured_rejection_still_shows_changes(local_details, capsys, option):
     trial = local_details
