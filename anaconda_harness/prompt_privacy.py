@@ -807,19 +807,41 @@ def _private_question(text: str, spans: list[tuple[int, int]] | None = None) -> 
     return question
 
 
+def _copy_form(value: str) -> str:
+    normalized = _INVISIBLE.sub("", unicodedata.normalize("NFKC", value))
+    return " ".join(privacy.unaccented(normalized).casefold().split())
+
+
+def _repeated_passage(question: str, text: str, spans: list[tuple[int, int]]) -> bool:
+    visible = _copy_form(question).replace(MASK, "\0")
+    for start, end in spans:
+        passage = _copy_form(whole_characters(text[start:end]))
+        if passage in ("", "...", "{}", MASK) or passage not in visible:
+            continue
+        # Match ordinary words as units, including one-letter keys. A fixed
+        # regex keeps all private values out of the pattern cache.
+        if passage.isascii() and passage.isalpha():
+            if not any(word[0] == passage for word in re.finditer(r"[^\W_]+", visible)):
+                continue
+        return True
+    return False
+
+
 def without_private(text: str) -> str:
     """Omit marked spans without collecting their contents."""
-    return _private_question(text)
+    spans = []
+    question = _private_question(text, spans)
+    if spans and _repeated_passage(question, text, spans):
+        # The exception can outlive the hidden turn.
+        del text, question, spans
+        raise SensitivePrompt()
+    return question
 
 
 def has_private_copy(question: str, texts: tuple[str, ...]) -> bool:
     """Check for repeated confidential passages outside the marked spans."""
-    def comparable(value: str) -> str:
-        normalized = _INVISIBLE.sub("", unicodedata.normalize("NFKC", value))
-        return " ".join(privacy.unaccented(normalized).casefold().split())
-
-    visible = comparable(question).replace(MASK, "\0")
-    return any(comparable(text) in visible for text in texts)
+    visible = _copy_form(question).replace(MASK, "\0")
+    return any(_copy_form(text) in visible for text in texts)
 
 
 def split_private(text: str) -> tuple[str, tuple[str, ...]]:

@@ -69,16 +69,23 @@ def _show(data_dir, ident: str) -> None:
         console_ui.discard_pending_input()
 
 
+def _hidden(prompt: str) -> str:
+    try:
+        return _read(private_prompt.read_hidden, prompt)
+    except (EOFError, KeyboardInterrupt):
+        say("No text was saved.")
+        raise
+
+
 def _save(data_dir, marked: bool) -> tuple[tuple[str, ...], str | None]:
     if marked:
-        question, texts = prompt_privacy.split_private(_read(
-            private_prompt.read_hidden, "Question with [confidential]...[/confidential] (hidden, one line): "))
+        question, texts = prompt_privacy.split_private(_hidden(
+            "Question with [confidential]...[/confidential] (hidden, one line): "))
         if not texts or prompt_privacy.has_private_copy(question, texts):
             raise ValueError("Mark each confidential passage and remove any copy outside the marks.")
     else:
         try:
-            text = whole_characters(_read(
-                private_prompt.read_hidden, "Confidential text (hidden, one line): "), strict=True)
+            text = whole_characters(_hidden("Confidential text (hidden, one line): "), strict=True)
         except UnicodeDecodeError:
             raise ValueError("O prompt contém texto UTF-8 inválido.") from None
         question, texts = None, (text,)
@@ -88,6 +95,7 @@ def _save(data_dir, marked: bool) -> tuple[tuple[str, ...], str | None]:
 def _offer_question(session, question: str) -> None:
     from .terminal import client_present
 
+    say("The passages are saved. Cancelling the send leaves them in this vault.")
     settings = session.chat_settings()
     emit(Field("Chat destination", DESTINATIONS[settings.provider]),
          Field("Model", safe_text(settings.model), data=True))

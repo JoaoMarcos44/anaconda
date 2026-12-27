@@ -64,6 +64,8 @@ def initial_command(state: Session, command: tuple[str, str], console, *, author
                 with git_cache.during(state.git_cache):
                     return state.execute_command(*command, authorized=authorized) is False
     except EOFError:
+        if command[0] == "/cofre":
+            raise ValueError("Vault input closed.") from None
         raise ValueError("Input closed before confirmation. Nothing was sent.") from None
     except (LedgerError, ValueError, OSError, RuntimeError, KeyboardInterrupt) as exc:
         if not interactive:
