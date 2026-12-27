@@ -340,7 +340,7 @@ def _opened(session, root: Path, path: str) -> _File:
     return _File(path, text, data.startswith(b"\xef\xbb\xbf"))
 
 
-def _answer_text(session, root: Path, path: str) -> str | None:
+def _answer_text(session, root: Path, path: str, *, required: bool = False) -> str | None:
     """Read the file at the revision of the answer. Local edits must not change target selection."""
     context = session.answer_sources
     if context is None:
@@ -360,14 +360,15 @@ def _answer_text(session, root: Path, path: str) -> str | None:
                 source = snapshot.read_inventory(index, [path]).files.get(path)
         except (OSError, ValueError):
             pass
-    if source is None and path in context.paths:
+    if source is None and (required or path in context.paths):
         raise ValueError(f"Não consegui comparar {_path_label(path)} com o commit da conversa. Pergunte de novo.")
     return source
 
 
-def _edited_since(session, root: Path, file: _File, change: Change) -> str:
+def _edited_since(session, root: Path, file: _File, change: Change, code: str) -> str:
     """Refuse edits to the target or a change in the set of declarations that could match."""
-    source = _answer_text(session, root, file.path)
+    # An explicitly named draft may receive new code. Replacing any function needs a baseline.
+    source = _answer_text(session, root, file.path, required=change.symbols != change.inserted)
     if source is None:
         return ""
     original, current = _lf(source.removeprefix("\ufeff")), _lf(file.text)
@@ -386,7 +387,12 @@ def _edited_since(session, root: Path, file: _File, change: Change) -> str:
                 matches.setdefault(key, []).append(body)
         return matches
     before, now = texts(original), texts(current)
-    return next((key[1] for key in (*now, *before) if before.get(key) != now.get(key)), "")
+    edited = next((key[1] for key in (*now, *before) if before.get(key) != now.get(key)), "")
+    if not edited and any(owner for owner, _ in change.inserted):
+        # A bare method must resolve to the same class before and after the local edit.
+        _, previous = replaced(file.path, original, code, allow_insert=True)
+        edited = next((name for owner, name in change.inserted if (owner, name) not in previous.inserted), "")
+    return edited
 
 
 def _targets(session, root: Path, suffix: str, code: str, cited: str, number: int) -> list[str]:
@@ -394,6 +400,7 @@ def _targets(session, root: Path, suffix: str, code: str, cited: str, number: in
     context = session.answer_sources
     paths = context.paths if context else ()
     found, possible = [], []
+    compatible = False
     candidates = (cited,) if cited else dict.fromkeys(paths)
     for path in candidates:
         kind = PurePosixPath(path).suffix.casefold()
@@ -401,6 +408,7 @@ def _targets(session, root: Path, suffix: str, code: str, cited: str, number: in
             continue
         if cited and path in paths:
             return [path]
+        compatible = True
         if not (wanted := {place.name for place in _places(kind, code)}):
             continue
         if cited:
@@ -418,6 +426,8 @@ def _targets(session, root: Path, suffix: str, code: str, cited: str, number: in
         return found
     if cited:
         raise ValueError(f"Não consegui usar o arquivo citado. Indique o destino com aplique o código {number} em ARQUIVO.")
+    if compatible and suffix and not possible:
+        raise ValueError("Esse código não tem uma função inteira para trocar.")
     if len(possible) > 1:
         raise ValueError(f"Para inserir a função, indique o arquivo com aplique o código {number} em ARQUIVO.")
     return possible
@@ -452,7 +462,10 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
     prompt_privacy.check(session.last_answer)
     blocks = _blocks(session.last_answer, complete=True)
     chosen = [(at, block) for at, block in enumerate(blocks, 1) if number in (None, at)]
-    if path.casefold().endswith(".py") or not chosen or all(suffix == ".py" for _, (suffix, *_) in chosen):
+    kind = PurePosixPath(path).suffix.casefold()
+    if not chosen or (kind == ".py" and any(suffix in {"", ".py"} for _, (suffix, *_) in chosen)):
+        return None
+    if not path and all(suffix == ".py" for _, (suffix, *_) in chosen):
         return None
     root, commit = snapshot.repository_revision(session.repo)
     planned = Planned({}, [], [], (root, commit))
@@ -464,10 +477,9 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
     has_target = bool(path)
     conflicts = set()
     for at, (suffix, code, cited) in chosen:
-        if suffix == ".py":
+        if suffix == ".py" and not path:
             continue
         try:
-            kind = PurePosixPath(path).suffix.casefold()
             if path and (kind not in _SUFFIXES or suffix and kind not in _related(suffix)):
                 raise ValueError("A linguagem do código não corresponde à do arquivo.")
             try:
@@ -491,7 +503,7 @@ def plan(session, number: int | None = None, path: str = "") -> Planned | None:
             if len(file.contents(changed)) > _MAX_FILE:
                 raise ValueError("O arquivo ficaria maior que 1 MiB. Nada foi gravado.")
             _check_insertions(root, change.path, changed, [*prior, change])
-            if edited := _edited_since(session, root, file, change):
+            if edited := _edited_since(session, root, file, change, code):
                 raise ValueError(f"{edited} mudou em {_path_label(found[0])} depois do commit que o modelo leu. Faça o commit e pergunte de novo.")
         except ValueError as reason:
             planned.refused.append((at, str(reason)))
@@ -520,6 +532,12 @@ def run(session, number: int | None = None, path: str = "") -> bool:
     from .display import Cancelled
     from .patch_ui import _show_diff
     if (planned := plan(session, number, path)) is None:
+        if number is not None:
+            count = len(answer_ui.codes(session.last_answer))
+            if not 1 <= number <= count:
+                from .terminal_chat import missing_block
+                emit(Note(missing_block(count), "warn"))
+                return True
         return False
     for at, reason in planned.refused:
         emit(Note(f"Código {at}: {reason}", "warn"))

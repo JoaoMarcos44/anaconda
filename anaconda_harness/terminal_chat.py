@@ -182,6 +182,12 @@ def _copy_chat(session: Session, path: str) -> None:
         emit(Note(f"Chat copied to the clipboard: {_count(len(session.transcript), 'question', 'questions')}.", "ok"))
 
 
+def missing_block(count: int) -> str:
+    if not count:
+        return "The last answer has no code block. Use /copy to copy the whole answer."
+    return f"The last answer has {_count(count, 'code block', 'code blocks')}. Use /copy N with the number above the code."
+
+
 def copy_answer(session: Session, value: str) -> None:
     """Put the last answer, one code block of it, the whole chat or the diff of a patch in the clipboard or in a new file."""
     what, _, rest = value.strip().partition(" ")
@@ -210,8 +216,7 @@ def copy_answer(session: Session, value: str) -> None:
     else:
         path = value
     if number < 0:
-        raise ValueError(f"The last answer has {_count(len(blocks), 'code block', 'code blocks')}. Use /copy N with the number above the code." if blocks
-                         else "The last answer has no code block. Use /copy to copy the whole answer.")
+        raise ValueError(missing_block(len(blocks)))
     text = clipboard.clean(blocks[number - 1] if number else session.last_answer)
     if destination := _argument(path):
         _save(text, destination, code=number)
