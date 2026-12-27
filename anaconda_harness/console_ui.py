@@ -280,10 +280,8 @@ class _ConsoleCompleter(Completer):
             yield from self._paired_efforts(*pair.groups(), include_auto=picker.kind == "effort-model")
             return
         choices = list(zip(picker.values, picker.hints))
-        if picker.kind == "skill":
-            choices.append(("off", "Return to general assistance."))
-        elif picker.kind == "effort":
-            choices.append(("back", "Choose a model"))
+        if action := picker.action:
+            choices.append(action)
         for value, hint in choices:
             if value.casefold().startswith(text.casefold()):
                 yield Completion(value, start_position=-len(text), display=_safe(value), display_meta=_safe(tr(hint)))
@@ -531,9 +529,11 @@ class _ConsoleUI:
         if app.is_done:
             entry = self._session.default_buffer.text.strip()
             first = entry.partition(" ")[0]
-            app.erase_when_done = self._picker is not None and self._picker.accepts(entry) and (
-                not entry or first.isdecimal() or bool(self._picker.matches(first))
-                or (self._picker.kind, entry.casefold()) in {("effort", "back"), ("skill", "off")})
+            picker = self._picker
+            action = picker.action if picker else None
+            app.erase_when_done = picker is not None and picker.accepts(entry) and (
+                not entry or first.isdecimal() or bool(picker.matches(first))
+                or (action is not None and entry.casefold() == action[0]))
 
     def _choosing(self) -> bool:
         buffer = self._session.default_buffer
@@ -710,18 +710,29 @@ class _ConsoleUI:
         sep = ("class:bottom-toolbar.muted", " · ")
         text = self._session.default_buffer.text.lstrip()
         if self._picker and self._picker.accepts(text):
+            text = text.rstrip()
             if text.isdecimal() and model_by_number(self._picker.values, text) is None:
                 return bar([(1, [("class:warn", tr("Invalid number"))])], width)
             key = "class:bottom-toolbar.key"
             arrows = "↑↓" if self._mode().unicode else "Up/Down"
-            if len(self._picker.matches(text)) > 1:
+            matches = self._picker.matches(text)
+            cancel = (3, [(key, "Esc"), ("", " " + tr("Cancel"))])
+            if text and not matches and (action := self._picker.action):
+                name, purpose = action
+                if name.startswith(text.casefold()):
+                    button, label = ("Enter", tr(purpose)) if name == text.casefold() else ("Tab", name)
+                    return bar([(4, [(key, button), ("", " " + label)]), cancel], width)
+                if command_name(text.split()[0]) not in COMMANDS:
+                    hint = "No matching skill" if self._picker.kind == "skill" else "No matching level"
+                    return bar([(4, [("class:warn", tr(hint))]), cancel], width)
+            if len(matches) > 1:
                 return bar([(2, [(key, arrows), ("", " " + tr("Move"))]),
                             (4, [(key, "Tab"), ("", " " + tr("Next match"))]),
-                            (3, [(key, "Esc"), ("", " " + tr("Cancel"))])], width)
+                            cancel], width)
             move = ("Tab", tr("Next")) if self._choice_cycle else (arrows, tr("Move"))
             controls = [(2, [(key, move[0]), ("", " " + move[1])]),
                         (4, [(key, "Enter" if text else "N+Enter"), ("", " " + tr("Select"))]),
-                        (3, [(key, "Esc"), ("", " " + tr("Cancel"))])]
+                        cancel]
             if not text:
                 controls.insert(1, (1, [(key, "Tab"), ("", " " + tr("Complete"))]))
             if self._picker.kind == "effort" and not text:

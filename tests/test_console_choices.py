@@ -736,7 +736,8 @@ def test_choices_do_not_leave_isolated_numbers_in_scrollback(session, catalog):
     session.inline_choices = True
     with create_pipe_input() as source:
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=DummyOutput())
-        for entry, transient in (("/effort", False), ("2", True), ("high", True),
+        for entry, transient in (("/effort", False), ("2", True), ("back", True), ("2", True), ("high", True),
+                                 ("/skill", False), ("off", True),
                                  ("/skill", False), ("4", True), ("/skill", False), ("/help effort", False)):
             source.send_text(entry + "\r")
             line = ui.read("shop", ".", session.model, picker=session.picker, model_ids=session.model_ids)
@@ -1069,6 +1070,34 @@ def test_picker_toolbar_offers_tab_instead_of_enter_for_ambiguous_text(session, 
         bar = "".join(text for _, text in ui._toolbar())
     assert "Tab" in bar and "Esc" in bar and "Enter" not in bar
     assert theme.cells(bar) <= 40
+
+
+@pytest.mark.parametrize("command, typed, expected", [
+    ("/skill", "off", "Enter Clear focus"),
+    ("/skill", "of", "Tab off"),
+    ("/skill", "code-reivew", "No matching skill"),
+    ("/effort 2", "BACK", "Enter Back to models"),
+    ("/effort 2", "ba", "Tab back"),
+    ("/effort 2", "hgh", "No matching level"),
+])
+def test_compact_menu_follows_special_actions_and_typos(session, catalog, command, typed, expected):
+    from prompt_toolkit.data_structures import Size
+
+    session.inline_choices = True
+    session.execute(command)
+    output = DummyOutput()
+    output.get_size = lambda: Size(rows=16, columns=40)
+    with create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=output)
+        ui._picker = session.picker
+        ui._session.default_buffer.reset(Document(typed))
+        bar = "".join(value for _, value in ui._toolbar())
+        menu = " ".join("".join(value for _, value in ui._message()).split())
+    assert expected in bar and "Esc" in bar and "Select" not in bar
+    assert theme.cells(bar) <= 40
+    assert session.picker.hints[0] not in menu
+    assert session.chat.history and not session.data_dir.exists()
+    session.ask.assert_not_called()
 
 
 @pytest.mark.parametrize("line", [
