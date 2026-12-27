@@ -10,7 +10,7 @@ from tests.test_implementation import console
 
 @pytest.mark.parametrize("path", [
     "icon@2x.png", "assets/logo@3x.png", "ios/App/Splash@1x.jpg", "img/photo@2x.webp", "Package@swift-6.2.swift", "Package@swift-5.swift",
-    "vendor/lib@1.4.0.tgz", "vendor/lib@1.4.0.tar.gz", "src/chart@2.js", "src/chart@v2.1.ts",
+    "vendor/lib@1.4.0.tgz", "vendor/lib@1.4.0.tar.gz", "vendor/chart@3.9.1.js",
 ])
 def test_a_scale_or_a_version_is_shown(path):
     assert privacy.display_path(path) == path
@@ -19,7 +19,7 @@ def test_a_scale_or_a_version_is_shown(path):
 
 
 @pytest.mark.parametrize("path", [
-    "ana@gmail.com.txt", "ana@empresa.com.br/notas.md", "ana.souza@empresa.py", "backup-ana@uol.com.br.zip", "ana@2x.com", "ana@1.2.example.org", "ana@v2.io", "ana@swift.org.png",
+    "ana@gmail.com.txt", "ana@empresa.com.br/notas.md", "ana.souza@empresa.py", "backup-ana@uol.com.br.zip", "ana@2x.com", "ana@1.2.example.org", "ana@v2.io", "ana@v2.py", "ana@1.2.js", "ana@swift-6.com", "ana@swift.org.png",
 ])
 def test_an_address_is_still_hidden(path):
     assert privacy.display_path(path) == "[caminho oculto]"

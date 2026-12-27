@@ -60,9 +60,10 @@ _EMAIL = re.compile(
     rf"(?<!{_MAIL_CHAR}){_MAIL_CHAR}++@" + r"(?P<domain>[\w-]{1,63}(?:\.[\w-]{1,63}){0,10}\.[a-z]{2,63})(?:\b|(?=_))", re.I)
 # A version marker at the end of a complete source operand can follow a space in the file name.
 _REVISION = re.compile(r"(?:v|rev|r)[0-9]{1,9}\.[a-z0-9]{1,16}", re.I)
-# `icon@2x.png`, `Package@swift-6.2.swift` and `lib@1.4.0.tgz` carry a scale or a version where an address has its domain.
+# `icon@2x.png`, `Package@swift-6.2.swift` and `lib@1.4.0.tgz` carry a scale or a full version where an address has its domain.
 _FILE_VERSION = re.compile(
-    r"(?:[1-4]x|(?:[a-z]{1,16}-)?v?\d{1,3}(?:\.\d{1,3}){0,3})\.(?:png|jpe?g|webp|gif|svg|avif|pdf|(?:tar\.)?(?:gz|xz|bz2|zst)|tgz|zip|whl|jar|json|md|txt|(?P<source>[a-z]{1,8}))", re.I)
+    r"[1-4]x\.(?:png|jpe?g|webp|gif|svg|avif|pdf)|swift-\d{1,2}(?:\.\d{1,2}){0,2}\.swift|"
+    r"v?\d{1,3}(?:\.\d{1,3}){2,3}\.(?:tgz|zip|whl|jar|js|json|(?:tar\.)?(?:gz|xz|bz2))", re.I)
 _FILE_PREFIX = re.compile(
     r"(?:(?:/?(?:ler|read|buscar|search)[ \t]++)(?:(?:defs|callers|calls|imports):[\w.$:#?!*()-]{1,128}@)?)?"
     r"(?:(?:[a-z]:)?[/\\])?[\w.-]++[/\\][\w.+/\\() -]*+", re.I)
@@ -469,7 +470,7 @@ def _contact(text: str) -> bool:
             or match.end() == len(text) and _REVISION.fullmatch(match["domain"]) and _FILE_PREFIX.fullmatch(text, 0, start)
         ):
             continue
-        if (version := _FILE_VERSION.fullmatch(match["domain"])) and (not version["source"] or language_for("file." + version["source"])):
+        if _FILE_VERSION.fullmatch(match["domain"]):
             continue
         return True
     return False
