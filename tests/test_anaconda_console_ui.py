@@ -267,7 +267,7 @@ class ConsoleDisplayTests(unittest.TestCase):
         with console_input(columns=100) as (console, _, _):
             console._context = ("C:/projetos/repo", "src", "modelo")
             message = "".join(text for _, text in console._message())
-        self.assertEqual(message, "◆ repo · src · modelo\n◢•▼•◣ › ")
+        self.assertEqual(message, " ◆ repo · src · modelo\n ◢•▼•◣ › ")
 
     def test_idle_crow_is_still_and_preserves_error_marker(self):
         with console_input(columns=40) as (console, _, _):
