@@ -712,7 +712,7 @@ def test_paused_codex_stream_shows_the_last_complete_row_of_a_burst(monkeypatch,
     assert not screen.visible() and screen.cursor_visible
 
 
-@pytest.mark.parametrize("outcome", ["cleared", "complete", "closed", "oversized", "sensitive"])
+@pytest.mark.parametrize("outcome", ["cleared", "complete", "closed", "oversized", "sensitive", "new-message"])
 def test_pending_code_cannot_overwrite_a_newer_result_or_reappear_after_exit(monkeypatch, outcome):
     from types import SimpleNamespace
 
@@ -728,6 +728,11 @@ def test_pending_code_cannot_overwrite_a_newer_result_or_reappear_after_exit(mon
             preview.update(_burst_update(102), complete=False)
             if outcome == "cleared":
                 preview.clear()
+            elif outcome == "new-message":
+                preview.start_message()
+                assert "101" not in "".join(screen.visible())
+                preview.update(_burst_update(103), complete=False)
+                assert "print(103)" in "".join(screen.visible())
             elif outcome == "complete":
                 preview.update("~~~python\nprint(103)\n~~~")
             elif outcome == "oversized":
@@ -741,5 +746,5 @@ def test_pending_code_cannot_overwrite_a_newer_result_or_reappear_after_exit(mon
         progress.tick()
         shown = "".join(screen.visible())
         assert "102" not in shown and "synthetic-value" not in shown
-        assert ("print(103)" in shown) == (outcome == "complete")
+        assert ("print(103)" in shown) == (outcome in ("complete", "new-message"))
         assert ("print(101)" in shown) == (outcome == "closed")
