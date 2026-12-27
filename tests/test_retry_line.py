@@ -121,6 +121,7 @@ def test_choosing_settings_does_not_lose_a_failed_question(failed_question, step
 @pytest.mark.parametrize("menu, mistake, correction", [
     ("/skill", "99", "4"), ("/skill", "re", "code-review"), ("/models", "99", "2"),
     ("/effort", "2 low", "2 high"), ("/effort 2", "hgh", "high"), ("/effort 2", "0", ""),
+    ("/skill", "skill 99", "4"), ("/effort", "effort 09", "1 low"),
 ])
 def test_a_menu_mistake_and_correction_keep_the_pending_question(failed_question, menu, mistake, correction):
     state, asked, question = failed_question
@@ -143,6 +144,22 @@ def test_retry_inside_a_picker_repeats_the_question_with_confirmed_settings(fail
     state.execute("try again")
     assert asked == [question, question] and not state.failed_line and state.picker is None
     assert (state.model, state.effort, state.skill) == before and not state.data_dir.exists()
+
+
+@pytest.mark.parametrize("question", ["effort estimates for testing", "model selection tutorial", "skills available?"])
+def test_a_failed_question_that_starts_like_a_setting_still_retries_outside_the_menu(
+        session, question, tmp_path):
+    state, asked, failures = session
+    state.data_dir = tmp_path / "profile"
+    state.inline_choices = True
+    failures.append(ProviderError("network_error", "offline"))
+    with pytest.raises(ProviderError):
+        state.execute(question)
+    state.execute("/skill")
+    assert state.picker is not None
+    state.execute("try again")
+    assert asked == [question, question] and state.picker is None
+    assert not state.failed_line and not state.data_dir.exists()
 
 
 @pytest.mark.parametrize("wrong", ["99", "re"])
