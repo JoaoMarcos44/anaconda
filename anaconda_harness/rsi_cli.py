@@ -136,9 +136,10 @@ def parse_args(argv, *, max_output, usd_per_mtok):
         command.add_argument("--check-cases", "--validar-casos", action="store_true",
                              help=tr("validate A/B cases before opening the profile"))
         command.add_argument("--scope", required=command is local)
-        command.add_argument("--preserve-complete", "--preservar-completos", action="store_true",
+        # Existing invocations can still request these checks explicitly.
+        command.add_argument("--preserve-complete", "--preservar-completos", action="store_true", default=True,
                              help=tr("reject any candidate that loses a previously complete case"))
-        command.add_argument("--no-new-failures", "--sem-novas-falhas", action="store_true",
+        command.add_argument("--no-new-failures", "--sem-novas-falhas", action="store_true", default=True,
                              help=tr("reject any new case failure even when another case recovers"))
         command.add_argument("--require-red-green", "--exigir-red-green", action="store_true",
                              help=tr("require a new pytest file to prove a failure on the baseline and a pass on the candidate"))
@@ -224,12 +225,20 @@ def _show_budget(max_cycles, max_tokens, max_cost, deadline) -> None:
         f"deadline {_budget_number(deadline, 0)} s.")
 
 
-def _show_rules(preserve_complete, no_new_failures, require_red_green):
-    if preserve_complete:
+_MANDATORY_RULES = {"preserve_complete": True, "no_new_failures": True,
+                    "preserve_case_recall": True, "preserve_precision": True}
+
+
+def _show_rules(rules):
+    if rules.get("preserve_complete"):
         say("Every case complete in the baseline must stay complete.")
-    if no_new_failures:
+    if rules.get("no_new_failures"):
         say("No case that ran without errors in the baseline may fail.")
-    if require_red_green:
+    if rules.get("preserve_case_recall"):
+        say("Essential recall must not decrease for any case.")
+    if rules.get("preserve_precision"):
+        say("Mean precision must not decrease.")
+    if rules.get("require_red_green"):
         say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
 
 
@@ -245,8 +254,7 @@ def local_plan(args, local, digest, manifest, new_tests) -> dict:
         **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
         "targets": [display_path(path) for path in local.targets],
         "new_tests": [display_path(path) for path in new_tests],
-        "preserve_complete": args.preserve_complete, "require_red_green": args.require_red_green,
-        "no_new_failures": args.no_new_failures,
+        **_MANDATORY_RULES, "require_red_green": args.require_red_green,
         "provider_calls": 0, "tokens": 0, "cost_usd": 0.0,
     }
 
@@ -263,7 +271,7 @@ def show_local_plan(plan: dict, *, preview: bool) -> None:
             say(title)
             for path in plan[key]:
                 print(f"  - {safe_text(path)}")
-    _show_rules(plan["preserve_complete"], plan["no_new_failures"], plan["require_red_green"])
+    _show_rules(plan)
     if preview:
         say("Preview complete. Nothing was sent or executed.")
 
@@ -302,8 +310,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
             print(json.dumps({
                 "status": "preview", "commit": preparation.commit, "manifest_sha256": manifest,
                 **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
-                **({"preserve_complete": True} if args.preserve_complete else {}),
-                **({"no_new_failures": True} if args.no_new_failures else {}),
+                **_MANDATORY_RULES,
                 **({"require_red_green": True} if args.require_red_green else {}),
                 "provider": args.provider, "model": model, "effort": args.effort,
                 "targets": targets, "tests": tests, "neighbors": neighbors,
@@ -328,7 +335,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
         say("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
     _show_budget(budget.max_cycles, budget.max_tokens, budget.max_cost_usd, budget.timeout_s)
     _show_prompt_budget(args.budget_bytes)
-    _show_rules(args.preserve_complete, args.no_new_failures, args.require_red_green)
+    _show_rules({**_MANDATORY_RULES, "require_red_green": args.require_red_green})
     if args.effort is not None:
         say(f"Requested effort: {safe_text(args.effort)}.")
         if args.effort == "persistent":
@@ -540,7 +547,7 @@ def show_run(run: dict) -> None:
         say("Baseline metrics")
         _show_prompt_budget(run.get("budget_bytes"))
         _metrics(run["baseline"])
-    _show_rules(run.get("preserve_complete"), run.get("no_new_failures"), run.get("require_red_green"))
+    _show_rules(run)
     say(f"Cycles {run['cycles']} · validated {run['validated']} · rejected {run['rejected']}")
     _usage(run["tokens"], run["cost_usd"])
     if run["cycles"] != run["recorded_cycles"]:

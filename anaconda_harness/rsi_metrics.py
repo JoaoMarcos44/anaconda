@@ -93,8 +93,9 @@ class Metrics:
         # Check ranges before converting. A valid JSON number can be too large for a float.
         if not isinstance(overall, dict) or not _consistent(overall, lines):
             raise InconsistentMetrics("JSON do avaliador incoerente: agregados não batem com os casos.")
+        # A rounded evaluator aggregate must not hide a real loss in the measured precision.
         return cls(overall["completos"], float(overall["recall_essenciais_medio"]),
-                   float(overall["precisao_relevantes_media"]), overall["bytes_total"],
+                   statistics.fmean(line["precisao_relevantes"] for line in lines), overall["bytes_total"],
                    overall["falhas"], overall["casos"])
 
     def key(self) -> tuple:
@@ -138,6 +139,12 @@ def check_breakdown(data: dict) -> CaseOutcomes:
                 or not isinstance(aggregate, dict) or not _consistent(aggregate, lines)):
             raise InconsistentMetrics(error)
     return outcomes
+
+
+def case_recalls(data: dict):
+    """Yield the unrounded essential recall by ID after validating the case breakdown."""
+    for case in data["casos"]:
+        yield case.get("id"), case["bracos"][ARM]["recall_essenciais"]
 
 
 def case_transitions(base: CaseOutcomes, candidate: CaseOutcomes) -> dict[str, int]:

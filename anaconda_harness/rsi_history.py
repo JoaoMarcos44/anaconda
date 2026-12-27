@@ -209,6 +209,10 @@ class RunSummary:
                 self._summary["preserve_complete"] = True
             if data.get("sem_novas_falhas") is True:
                 self._summary["no_new_failures"] = True
+            if data.get("preservar_recall_por_caso") is True:
+                self._summary["preserve_case_recall"] = True
+            if data.get("preservar_precisao") is True:
+                self._summary["preserve_precision"] = True
             if data.get("exigir_red_green") is True:
                 self._summary["require_red_green"] = True
         elif not self._active:
