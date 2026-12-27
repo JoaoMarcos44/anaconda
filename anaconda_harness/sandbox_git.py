@@ -25,7 +25,8 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
     from .processes import ProcessLimits, owned_process, process_alive, temporary_workdir
     from .sandbox_io import OUTPUT_LIMIT, _output_text, _read_bounded, minimal_environment
     from .snapshot import _environment, _git_executable
-    from .rsi_suite_evidence import MAX_SUITE_CASES, SuiteEvidence, read_suite
+    from .rsi_suite_evidence import (MAX_CASE_FILES, MAX_SUITE_CASES, NO_COLLECTION, UNKNOWN_INPUT,
+                                     SuiteEvidence, read_cases, read_suite)
 
 
 SANDBOX_RAM_LIMIT = 2 * 2**30
@@ -472,10 +473,6 @@ def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path
 UNFINISHED_CODE = -2
 UNPROVEN_CODE = 6  # A required selection lacks evidence for the reported outcome.
 _PYTEST_OFFSETS = range(200, 250)
-_CASE_BYTES = 32
-_CASE_LIMIT = 1024  # 32 new test files, above the normal patch limit.
-_NO_COLLECTION = bytes([1]) * _CASE_BYTES
-_UNKNOWN_INPUT = bytes([2]) * _CASE_BYTES
 _PYTEST = """
 import sys
 if sys.path[:1] == [""]:
@@ -840,7 +837,7 @@ class Results:
     def signature(self, path):
         # A new module may not yet exist on the base. Only that file can lack a case list.
         nodes = [node for node, file in self.files.items() if file == path]
-        if not nodes and (require_red or path in self.errors):
+        if not nodes and (require_red or collect_suite or path in self.errors):
             return %r
         digest = hashlib.sha256()
         for node in sorted(nodes):
@@ -864,17 +861,18 @@ if code in (0, 1, 2) or (collect_suite and code == 5):
         code = %d
     elif receipt:
         with open(receipt, "r+b") as stream:
-            if require_complete:
+            if require_complete and not case_files:
                 stream.write(len(results.selected).to_bytes(4, "big"))
                 for node in results.selected:
                     params = results.parameters.get(node, bytes(32))
                     digest = hashlib.sha256(node.encode("utf8", "surrogatepass") + params).digest()
                     stream.write(bytes([node in results.conditional_skips]) + digest)
+            if collect_suite:
                 code = 0
             for path in case_files:
                 stream.write(results.signature(path))
 raise SystemExit(offset + code)
-""" % (MAX_SUITE_CASES, _NO_COLLECTION, _UNKNOWN_INPUT, UNPROVEN_CODE)
+""" % (MAX_SUITE_CASES, NO_COLLECTION, UNKNOWN_INPUT, UNPROVEN_CODE)
 
 
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
@@ -882,7 +880,7 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                      must_pass: tuple[str, ...] = (), case_files: tuple[str, ...] = (),
                      require_red: bool = False, require_each_red: bool = False,
                      require_complete: bool = False, collect_suite: bool = False,
-                     added_tests: tuple[str, ...] = ()) -> Outcome:
+                     added_tests: tuple[str, ...] = (), discover_files: tuple[str, ...] = ()) -> Outcome:
     """Require complete pytest results for each named file, directory or node selector.
 
     The child writes one binary digest per case file to a private, already open file in the
@@ -890,7 +888,8 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
     requires a failed test call, no collection errors and comparable case identities.
     require_each_red requires at least one such failure in every required file.
     Full-suite mode checks every collected test and requires at least one actual pass.
-    collect_suite only inventories the baseline's cases and active conditional skips.
+    collect_suite inventories cases without executing them. With discover_files it
+    returns a digest per module, or None for a module with no collected tests.
     """
     if type(require_red) is not bool:
         raise ValueError("require_red must be a boolean.")
@@ -900,7 +899,12 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
         raise ValueError("require_complete must be a boolean.")
     if type(collect_suite) is not bool or collect_suite and not require_complete:
         raise ValueError("collect_suite must be a boolean and requires require_complete.")
-    if added_tests and (not collect_suite or len(added_tests) * _CASE_BYTES > _CASE_LIMIT
+    if type(discover_files) is not tuple or discover_files and (
+            not collect_suite or added_tests or len(discover_files) > MAX_CASE_FILES
+            or any(type(path) is not str or not path or "::" in path for path in discover_files)
+            or len(set(discover_files)) != len(discover_files)):
+        raise ValueError("discover_files requires a bounded collection of distinct files on the patched checkout.")
+    if added_tests and (not collect_suite or len(added_tests) > MAX_CASE_FILES
                         or any(not path or "::" in path for path in added_tests)):
         raise ValueError("added_tests requires a bounded list of new test files for baseline collection.")
     if require_complete and (cmd[1:3] != ["-m", "pytest"] or must_pass or case_files or require_red):
@@ -912,15 +916,15 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
         if must_pass or case_files:
             raise ValueError("must_pass requires a python -m pytest command.")
         return _execute_isolated(cmd, cwd, timeout_s, evaluation)
-    size = _CASE_BYTES * len(case_files)
-    if size > _CASE_LIMIT or not set(case_files) <= set(must_pass):
+    files = discover_files or case_files
+    if len(files) > MAX_CASE_FILES or not set(case_files) <= set(must_pass):
         raise ValueError("case_files must be a bounded subset of must_pass.")
     offset = secrets.choice(_PYTEST_OFFSETS)
     receipt = (tempfile.NamedTemporaryFile(dir=cwd, prefix=".anaconda-cases-", delete_on_close=False)
-               if size or require_complete else nullcontext())
+               if files or require_complete else nullcontext())
     with receipt as stream:
         name = Path(stream.name).name if stream else None
-        options = [offset, must_pass, case_files, name, require_red, require_each_red,
+        options = [offset, must_pass, files, name, require_red, require_each_red,
                    require_complete, collect_suite, added_tests]
         runner = [cmd[0], "-c", _PYTEST, json.dumps(options)]
         result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
@@ -930,7 +934,7 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
         if not 0 <= code <= UNPROVEN_CODE:
             note = f"\n[o processo terminou com código {result.code} antes de o pytest concluir]"
             return replace(result, code=UNFINISHED_CODE, output=result.output + note)
-        if require_complete:
+        if require_complete and not discover_files:
             if code:
                 return replace(result, code=code)
             suite = read_suite(stream)
@@ -938,18 +942,12 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                 return replace(result, code=UNPROVEN_CODE)
             return replace(result, code=0, suite=suite)
         if stream and code in (0, 1, 2):
-            data = stream.read(size + 1)
-            if len(data) != size:
+            cases = read_cases(stream, len(files))
+            if cases is None or discover_files and b"" in cases:
                 return replace(result, code=UNPROVEN_CODE)
-            chunks = [data[i:i + _CASE_BYTES] for i in range(0, size, _CASE_BYTES)]
-            if bytes(_CASE_BYTES) in chunks:
-                return replace(result, code=UNPROVEN_CODE)
-            # None means collection failed. An empty digest means comparison is unavailable.
-            cases = tuple(None if digest == _NO_COLLECTION else b"" if digest == _UNKNOWN_INPUT else digest
-                          for digest in chunks)
             if require_red and any(not case for case in cases):
                 return replace(result, code=UNPROVEN_CODE)
-            if code == 0 and None in cases:
+            if code == 0 and None in cases and not discover_files:
                 return replace(result, code=UNPROVEN_CODE)
             return replace(result, code=code, cases=cases)
         return replace(result, code=code)
