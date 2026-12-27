@@ -136,7 +136,33 @@ def test_each_code_block_has_its_number():
     text = theme.render_text(answer_blocks(answer, COLOUR, copy_command="/copiar"), COLOUR)
     assert [line.strip() for line in text.splitlines() if "/copiar" in line] == ["go  /copiar 1", "/copiar 2", "diff  /copiar 3", "py  /copiar 4"]
     assert codes(answer) == ["func A() {\n\treturn 1\n}\n", "x\n  y\n", "-a\n", "sem fim\n"] and codes("nada") == [] and codes("```\n```") == [""]
-    assert codes("\t```\n\tx\n\t\ty\n\t```") == ["x\n\ty\n"] and codes("  ```\n\tx\n  ```") == ["x\n"]  # a tab before the fence, or inside a list
+    assert codes("\t```\n\tx\n\t\ty\n\t```") == ["x\n\ty\n"]
+    assert codes("  ```\n\tx\n  ```") == ["  x\n"]
+
+
+@pytest.mark.parametrize("indent,whitespace,expected", [
+    ("  ", "\t", "  "), (" ", "\t", "   "), ("   ", " \t", " "),
+    ("  ", "  \t", "\t"), ("  ", "\t\t", "  \t"), ("\t", "\t\t", "\t"),
+])
+def test_display_and_copy_agree_when_a_tab_crosses_the_list_indent(indent, whitespace, expected):
+    answer = f"1. Try this\r\n{indent}```python\r\n{indent}if ready:\r\n{whitespace}run()\r\n{indent}```"
+    block, = codes(answer)
+    assert block == f"if ready:\n{expected}run()\n"
+    compile(block, "<copied Python>", "exec")
+    for mode in (COLOUR, PLAIN):
+        lines = shown(answer, mode).splitlines()
+        assert "    " + expected.expandtabs(4) + "run()" in lines
+
+
+def test_tab_indented_blocks_use_the_same_language_and_number_for_a_proposal():
+    from anaconda_harness import apply_answer
+
+    answer = "One src/a.go\n\t~~~go\n\tfunc main() {}\n\t~~~\nTwo src/b.ts\n```ts\nconst x = 1\n```"
+    assert codes(answer) == ["func main() {}\n", "const x = 1\n"]
+    assert apply_answer._blocks(answer, complete=True) == [
+        (".go", "func main() {}\n", "src/a.go"),
+        (".ts", "const x = 1\n", "src/b.ts"),
+    ]
 
 
 def test_a_code_block_ends_a_table():

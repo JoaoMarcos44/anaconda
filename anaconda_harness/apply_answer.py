@@ -90,7 +90,7 @@ def _blocks(answer: str, *, complete: bool = False) -> list[tuple[str, str, str]
     found, fence, prose = [], "", ""
     codes = iter(answer_ui.codes(answer))
     for line in answer.replace("\r\n", "\n").split("\n"):
-        mark = answer_ui._FENCE.fullmatch(line)
+        mark = answer_ui._fence(line)
         if fence:
             fence = "" if mark and mark[2].startswith(fence) and not mark[3].strip() else fence
         elif mark:
