@@ -285,3 +285,102 @@ def test_an_inconsistent_baseline_aborts_before_any_proposal(trial):
     entries = journal(trial.profile)
     assert [e["tipo"] for e in entries] == ["inicio", "abortado"]
     assert entries[-1]["dados"] == {"erro": "InconsistentMetrics", "ciclos": 0, "tokens": 0, "custo_usd": 0.0}
+
+
+def _two_languages(complete):
+    data = ab(complete, 0.8, 0.5, 1000)
+    groups = data["agregados"]["por_linguagem"]
+    groups.clear()
+    for start, lang in [(0, "C#"), (5, "Português")]:
+        cases = data["casos"][start:start + 5]
+        for case in cases:
+            case["linguagem"] = lang
+        group = [case["bracos"][rsi.ARM] for case in cases]
+        groups[lang] = {rsi.ARM: {"casos": len(group), "completos": sum(line["completo"] for line in group),
+                                  "recall_essenciais_medio": sum(line["recall_essenciais"] for line in group) / 5,
+                                  "precisao_relevantes_media": 0.5, "falhas": 0, "bytes_total": 500}}
+    return data
+
+
+@pytest.mark.parametrize("field,value", [
+    ("completos", 0), ("casos", 10), ("bytes_total", 501), ("falhas", False),
+    ("precisao_relevantes_media", 0.50000000051), ("recall_essenciais_medio", 1),
+    ("bytes_total", "[privado]fixture-summary[/privado]"),
+])
+@pytest.mark.parametrize("baseline", [True, False])
+def test_per_language_results_must_agree_with_the_cases_even_when_global_scores_match(trial, field, value, baseline):
+    broken = _two_languages(6)
+    broken["agregados"]["por_linguagem"]["Português"][rsi.ARM][field] = value
+    trial.evaluate.side_effect = [broken] if baseline else [_two_languages(5), broken]
+    if baseline:
+        with pytest.raises(rsi.InconsistentMetrics):
+            trial.run(2)
+        trial.generate.assert_not_called()
+        trial.review.assert_not_called()
+        trial.apply.assert_not_called()
+        assert ledger.patches(trial.profile) == []
+        assert [entry["tipo"] for entry in journal(trial.profile)] == ["inicio", "abortado"]
+    else:
+        result = trial.run(1)
+        outcome, = result.cycles
+        assert (outcome.state, outcome.reasons, outcome.candidate) == ("REJEITADO", (rsi.METRICS_INCONSISTENT,), None)
+        row, = ledger.patches(trial.profile)
+        assert transitions(row) == ["PROPOSTO", "REJEITADO"]
+        assert (result.tokens, result.cost_usd) == (17, 0.01)
+    assert "fixture-summary" not in rsi.journal_path(trial.profile).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", [
+    "duplicate-id", "blank-id", "one-id-missing", "non-text-id", "one-language-missing", "extra-language",
+    "missing-anaconda", "group-not-a-map", "groups-not-a-map", "label-line", "label-private", "swapped",
+])
+def test_incomplete_or_ambiguous_baseline_never_generates_a_request(trial, change):
+    base = _two_languages(5)
+    cases, groups = base["casos"], base["agregados"]["por_linguagem"]
+    if change == "duplicate-id":
+        cases[1]["id"] = cases[2]["id"]
+    elif change == "blank-id":
+        cases[1]["id"] = " \t"
+    elif change == "one-id-missing":
+        del cases[0]["id"]
+    elif change == "non-text-id":
+        cases[0]["id"] = ["fixture-field"]
+    elif change == "one-language-missing":
+        del groups["Português"]
+    elif change == "extra-language":
+        groups["extra"] = groups["C#"]
+    elif change == "missing-anaconda":
+        groups["C#"] = {}
+    elif change == "groups-not-a-map":
+        base["agregados"]["por_linguagem"] = None
+    elif change == "group-not-a-map":
+        groups["C#"] = []
+    elif change == "swapped":
+        groups["C#"], groups["Português"] = groups["Português"], groups["C#"]
+    else:
+        name = "C#\nfixture-field" if change == "label-line" else "[privado]fixture-field[/privado]"
+        for case in cases[:5]:
+            case["linguagem"] = name
+        groups[name] = groups.pop("C#")
+    trial.evaluate.return_value = base
+    with pytest.raises(rsi.InconsistentMetrics):
+        trial.run(1)
+    trial.generate.assert_not_called()
+    trial.review.assert_not_called()
+    trial.suite.assert_not_called()
+    assert ledger.patches(trial.profile) == []
+    assert journal(trial.profile)[-1]["dados"] == {"erro": "InconsistentMetrics", "ciclos": 0, "tokens": 0, "custo_usd": 0.0}
+    assert "fixture-field" not in rsi.journal_path(trial.profile).read_text(encoding="utf-8")
+
+
+def test_measured_groups_follow_the_language_even_when_the_cases_are_interleaved(trial):
+    baseline, candidate = _two_languages(5), _two_languages(6)
+    records = candidate["casos"]
+    candidate["casos"] = [case for pair in zip(records[5:], records[:5], strict=True) for case in pair]
+    trial.evaluate.side_effect = [baseline, candidate]
+    result = trial.run(1)
+    assert result.cycles[0].state == "VALIDADO" and result.cycles[0].candidate.complete == 6
+    request, = trial.generate.call_args.args
+    assert "linguagem C#: completos 5/5, recall essencial médio 1.000" in request
+    assert "linguagem Português: completos 0/5, recall essencial médio 0.600" in request
+    assert all(case["id"] not in request for case in records)

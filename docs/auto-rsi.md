@@ -112,6 +112,8 @@ Na API Python, `approve_patch(diff, sha256)` deve retornar `True` para autorizar
 
 A guarda exige melhora estrita. Para o recall essencial e a precisão, a média informada e a média recalculada a partir dos casos precisam coincidir nas nove casas decimais usadas na comparação. Se divergirem, o RSI rejeita o candidato ou, se a divergência estiver na base, interrompe a execução antes da primeira proposta.
 
+Ao comparar vários casos, o RSI exige um identificador de texto não vazio e único para cada um. Quando o avaliador inclui resultados por linguagem, o RSI confere cada grupo contra seus próprios casos, inclusive as contagens, os bytes e as médias. Os nomes das linguagens aparecem no pedido e passam pela verificação de privacidade. Um grupo ausente, extra ou trocado interrompe a medição da base ou rejeita o candidato, mesmo que o total geral esteja correto.
+
 Se a verificação de privacidade detectar dados sensíveis na proposta, o ciclo a rejeita antes de mostrá-la ao revisor. O registro mantém o motivo e o consumo da chamada. O diff e a explicação ficam de fora.
 
 Cada candidato passa pela mesma máquina de estados do modo implementação:

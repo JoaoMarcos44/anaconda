@@ -16,7 +16,6 @@ import io
 import json
 import math
 from pathlib import Path
-import statistics
 import sys
 import time
 from typing import Callable, Sequence
@@ -37,12 +36,12 @@ from .processes import temporary_workdir
 from .review import ProviderError, validate_settings
 from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_estimates, validate_spending
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
+from .rsi_metrics import ARM, InconsistentMetrics, Metrics, check_breakdown
 from .sandbox_git import SandboxError, _git, apply_patch, execute_reviewed as execute, with_worktree
 from .snapshot import repository_root, tree_paths
 
 
 EVALUATOR = "benchmarks/ab_contexto.py"
-ARM = "anaconda"
 GENESIS = "0" * 64
 SUITE_TIMEOUT_S = 600.0
 EVALUATOR_TIMEOUT_S = 1800.0
@@ -97,78 +96,6 @@ _EVALUATOR_CODE = (
 
 class OutsideWorktree(IntegrityViolation):
     """Evaluator exit code 97. A candidate returning this code rejects only that candidate."""
-
-
-class InconsistentMetrics(ValueError):
-    """Aggregates disagree with individual cases or exceed their valid ranges."""
-
-
-def _integer(value) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
-def _fraction(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
-
-
-def _valid_case(line) -> bool:
-    return (isinstance(line, dict) and _fraction(line.get("recall_essenciais"))
-            and _fraction(line.get("precisao_relevantes")) and _integer(line.get("bytes"))
-            and line.get("completo") is (line["recall_essenciais"] == 1))
-
-
-def _score(value: float) -> float:
-    return round(value, 9)
-
-
-def _consistent_mean(reported, measured: float) -> bool:
-    # A difference within the tolerance must not change the guard's decision.
-    return (_fraction(reported) and math.isclose(reported, measured, abs_tol=1e-9)
-            and _score(reported) == _score(measured))
-
-
-def _consistent(overall: dict, lines: list) -> bool:
-    """Recompute arm aggregates from individual cases and check counts and ranges."""
-    if not lines or not all(_valid_case(line) for line in lines):
-        return False
-    integers = {"casos": len(lines), "completos": sum(line["completo"] for line in lines),
-                "falhas": sum("erro" in line for line in lines),
-                "bytes_total": sum(line["bytes"] for line in lines)}
-    averages = {"recall_essenciais_medio": "recall_essenciais", "precisao_relevantes_media": "precisao_relevantes"}
-    return (all(_integer(overall.get(k)) and overall[k] == v for k, v in integers.items())
-            and all(_consistent_mean(overall.get(k), statistics.fmean(line[c] for line in lines))
-                    for k, c in averages.items()))
-
-
-@dataclass(frozen=True)
-class Metrics:
-    complete: int
-    essential_recall: float
-    precision: float
-    bytes: int
-    failures: int = 0
-    cases: int = 0
-
-    def to_record(self) -> dict:
-        return {"completos": self.complete, "recall_essencial": self.essential_recall,
-                "precisao": self.precision, "bytes": self.bytes, "falhas": self.failures, "casos": self.cases}
-
-    @classmethod
-    def from_ab(cls, data: dict, arm: str = ARM) -> "Metrics":
-        try:
-            overall = data["agregados"]["geral"][arm]
-            lines = [case["bracos"][arm] for case in data["casos"]]
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(f"JSON do avaliador sem as métricas agregadas do braço {arm}.") from exc
-        # Check ranges before converting. A valid JSON number can be too large for a float.
-        if not isinstance(overall, dict) or not _consistent(overall, lines):
-            raise InconsistentMetrics("JSON do avaliador incoerente: agregados não batem com os casos.")
-        return cls(overall["completos"], float(overall["recall_essenciais_medio"]),
-                   float(overall["precisao_relevantes_media"]), overall["bytes_total"],
-                   overall["falhas"], overall["casos"])
-
-    def key(self) -> tuple:
-        return self.complete, _score(self.essential_recall), _score(self.precision), -self.bytes
 
 
 @dataclass(frozen=True)
@@ -541,6 +468,7 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             data, metrics = _measure(ctx, worktree)
             if _reference_digest(data) != ctx.reference_sha:
                 return [SCALE_CHANGED], None
+            check_breakdown(data)
             return [], metrics
         except OutsideWorktree:  # A candidate may exit with 97. Reject only that candidate.
             return [OUTSIDE_WORKTREE], None
@@ -641,6 +569,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             _remaining()
             with with_worktree(ctx.root, ctx.commit) as worktree:
                 data_base, base = _measure(ctx, worktree)
+            check_breakdown(data_base)
             ctx = replace(ctx, reference_sha=_reference_digest(data_base))
             journal_hash = record(data_dir, "base", {
                 "commit": ctx.commit, "avaliador_sha256": ctx.evaluator_sha, "manifesto_sha256": ctx.manifest_sha,
