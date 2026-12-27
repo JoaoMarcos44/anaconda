@@ -32,8 +32,9 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
                        command_name, english_alias, parse_command, english_name, rsi_shell_action,
                        shown_description, shown_english_help, shown_param)
 from .console_completion import _ConsoleCompleter, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION, _PATH_COMMANDS
-from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left, frame_inset,
-                            idle_toolbar, picker_lines, question_toolbar, welcome_actions, welcome_links, welcome_path)
+from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
+                            fit_model_label, frame_inset, idle_toolbar, picker_lines, question_toolbar,
+                            welcome_actions, welcome_links, welcome_path)
 from .i18n import language, tr, tr_field, usage as shown_usage, word
 from .choice_ui import Picker
 from .model_ui import EFFORT_HINTS, model_by_number
@@ -368,7 +369,7 @@ class _ConsoleUI:
             line += [separator, ("", cut_right(scope, room, left=True, ellipsis=ellipsis))]
             room -= get_cwidth(scope) + 3
         if room >= 2 or room >= get_cwidth(model):
-            line += [separator, ("class:muted", cut_right(model, room, ellipsis=ellipsis))]
+            line += [separator, ("class:muted", fit_model_label(model, room, separator[1], ellipsis))]
             if self._skill:
                 focus = tr(f"Focus {self._skill}")
                 if room >= get_cwidth(model) + 3 + get_cwidth(focus):
@@ -714,7 +715,7 @@ class _ConsoleUI:
              repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None, menu=None,
              picker: Picker | None = None) -> str:
         self._claim_terminal()
-        label = f"{model} · {effort}" if effort else model
+        label = f"{model} {theme.glyph('dot', self._mode())} {effort}" if effort else model
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources

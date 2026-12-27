@@ -80,6 +80,21 @@ def cut_right(text: str, room: int, *, left: bool = False, ellipsis: str = "…"
     return ellipsis + kept if left else kept + ellipsis
 
 
+def fit_model_label(label: str, room: int, separator: str, ellipsis: str) -> str:
+    """Keep the level intact when shortening the model in the prompt."""
+    if get_cwidth(label) <= room:
+        return label
+    model, _, effort = label.partition(separator)
+    suffix = ""
+    if effort and room - get_cwidth(effort) - 1 >= min(5, get_cwidth(model)):
+        suffix = " " + effort
+        room -= get_cwidth(suffix)
+    if get_cwidth(model) <= room:
+        return model + suffix
+    shown = cut_right(model, room, ellipsis=ellipsis)
+    return shown.removesuffix(ellipsis).rstrip(".-") + ellipsis + suffix
+
+
 def basename(path: str) -> str:
     return re.split(r"[\\/]+", path.rstrip("\\/"))[-1] or path
 
