@@ -158,7 +158,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     values = picker.values
     answer = text.partition(" ")[0]
     matches = picker.matches(answer)
-    choice = matches[0] if matches else None
+    choice = matches[0] if matches else picker.pending_model
     focus = choice or (picker.current if picker.current in values else values[0])
     index = values.index(focus)
     step = {"effort-model": "1/2  ", "effort": "2/2  "}.get(picker.kind, "")
@@ -203,7 +203,10 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     end = min(len(values), start + count)
     page = f"  {start + 1}-{end}/{len(values)}" if count < len(values) else ""
     if get_cwidth(step + title + page + dot + detail) > width:
-        detail = picker.effort or detail
+        if picker.effort:
+            detail = tr("Effort") + " " + safe_text(picker.effort)
+            if get_cwidth(step + title + dot + detail) > width:
+                detail = safe_text(picker.effort)
         if get_cwidth(step + title + dot + detail) <= width:
             page = ""
         else:
