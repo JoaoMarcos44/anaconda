@@ -333,6 +333,48 @@ def test_joined_provider_errors_keep_the_whole_message_in_english(english, conso
         "--preview and --new-file require anaconda create or implement.")
 
 
+@pytest.mark.parametrize("rich", [False, True], ids=["plain", "rich"])
+@pytest.mark.parametrize("field", ["arquivos_tocados", "testes_novos", "riscos"])
+def test_rejected_patch_with_duplicate_items_is_explained_in_english(english, request, capsys, rich, field):
+    from anaconda_harness import implementation, patch_prompt, patch_ui
+
+    if rich:
+        request.getfixturevalue("rich_tty")
+    payload = {"justificativa": "A small change.", "arquivos_tocados": ["src/soma.py"],
+               "testes_novos": ["tests/test_soma.py"], "riscos": ["A small risk."],
+               "patch": "diff --git a/src/soma.py b/src/soma.py\n"}
+    payload[field].append(payload[field][0])
+    with pytest.raises(ValueError) as rejected:
+        patch_prompt.extract_response(json.dumps(payload))
+    assert str(rejected.value) == f"{field} tem itens repetidos."
+    result = implementation.Result("patch_" + "a" * 32, "REJEITADO", (str(rejected.value),), "", None, None)
+    patch_ui._show_result(result)
+    shown = capsys.readouterr().out
+    assert f"{field} has duplicate items." in shown
+    assert "tem itens repetidos" not in shown
+    assert i18n.tr("Minha nota tem itens repetidos.") == "Minha nota tem itens repetidos."
+
+
+@pytest.mark.parametrize("rich", [False, True], ids=["plain", "rich"])
+def test_rejected_incomplete_patch_is_explained_in_english(english, request, capsys, rich):
+    from anaconda_harness import implementation, patch_ui, patching
+
+    if rich:
+        request.getfixturevalue("rich_tty")
+    literal = 'mensagem = "riscos tem itens repetidos."'
+    diff = ("diff --git a/src/ação.py b/src/ação.py\n"
+            "--- a/src/ação.py\n+++ b/src/ação.py\n@@ -1,2 +1,2 @@\n"
+            f"-{literal}\n")
+    validation = patching.validate_patch(diff, (), None)
+    assert validation.reasons == ("hunk incompleto",)
+    result = implementation.Result("patch_" + "a" * 32, "REJEITADO", validation.reasons, diff, None, None)
+    patch_ui._show_result(result)
+    shown = capsys.readouterr().out
+    assert "incomplete hunk" in shown
+    assert "hunk incompleto" not in shown
+    assert "src/ação.py" in shown and literal in shown
+
+
 def test_every_command_spelling_works_in_both_languages(monkeypatch):
     for language in i18n.LANGUAGES:
         monkeypatch.setenv(i18n.ENVIRONMENT, language)
