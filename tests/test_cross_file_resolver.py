@@ -116,20 +116,24 @@ def test_relative_import_from_parent_does_not_probe_another_source_root():
 
 
 def test_python_module_index_is_shared_by_names_but_not_by_inventories(monkeypatch):
-    aliases = cross_file._aliases
+    from anaconda_harness import dependency_paths
+
+    aliases = dependency_paths._aliases
     scanned = []
 
     def track(module, scope):
         scanned.append(module)
         return aliases(module, scope)
 
-    monkeypatch.setattr(cross_file, "_aliases", track)
+    monkeypatch.setattr(dependency_paths, "_aliases", track)
     names = [("TAXA", "constante", ".taxa"), ("calcular", "chamada", "loja.taxa")]
     entries = {"loja/pedido.py", "src/loja/taxa.py"}
     found, omitted = _resolve("loja/pedido.py", "", names, entries)
-    assert len(scanned) <= len(entries)
+    assert len(scanned) == len(entries)
     assert found == [("calcular", (("src/loja/taxa.py", "calcular"),))]
     assert omitted == {"TAXA": cross_file.OUTSIDE}
+    scanned.clear()
     found, omitted = _resolve("loja/pedido.py", "", names, {"loja/pedido.py", "loja/taxa.py"})
+    assert sorted(scanned) == ["loja.pedido", "loja.taxa"]
     assert not omitted
     assert found == [("TAXA", (("loja/taxa.py", "TAXA"),)), ("calcular", (("loja/taxa.py", "calcular"),))]
