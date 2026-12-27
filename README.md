@@ -26,13 +26,33 @@ Use **`/help keys`** for keyboard shortcuts and accessibility settings. In the s
 
 [Full skill tutorial and context guide](docs/skills.md)
 
+## Encrypt a local profile
+
+Encryption is opt-in. To create an encrypted profile or convert the current project's `.anaconda` folder, close the other windows using it and **back up the whole folder to protected storage**. Run this in the project directory.
+
+```sh
+anaconda --encrypt-profile
+```
+
+Check the displayed folder. Confirm and enter a unique passphrase of at least 15 characters twice. The terminal hides both entries. Store it in a password manager. **There is no password reset or recovery key.** For a different profile, add `--ledger-dir PATH` to this command and to subsequent commands. Use an interactive terminal. Never put the passphrase in a command, prompt, file, environment variable or pipe.
+
+The next command that opens the profile asks for its passphrase. The console asks once per session. Commands such as `anaconda --help` stay available without it. Run `anaconda rsi status` to verify the journal.
+
+SQLCipher 4 protects the Ledger database and RSI journal with AES-256-CBC, HMAC-SHA512 per page and PBKDF2-HMAC-SHA512 with 256,000 iterations and a random database salt. Conversion verifies the encrypted copy before replacing the original. The RSI chain moves from `rsi/diario.jsonl` into the database. Keep `.anaconda-sqlcipher` with the database when backing up or moving a profile.
+
+Private input controls remain active. Encryption covers these files at rest. Keep exports, Git, shell history, provider records, older backups and filesystem snapshots secure separately. Replacing a file cannot guarantee physical erasure of its old contents. [Recovery and migration details in Portuguese](docs/anaconda.md#criptografia-do-perfil).
+
 ## Private questions
 
 Start **`anaconda private`** in your shell or type **`/private`** alone in the console. Wait for the hidden input prompt. The console clears queued input when this prompt opens and closes, including on cancellation. Wrap confidential parts in `[private]…[/private]` on a single line. Press Enter to submit the line or Ctrl+C to cancel. On Linux, keep the entire line within 4,094 UTF-8 bytes, including the markers and their contents. Wait for the confirmation prompt before typing again. For example, `How do I change the account [private]demo[/private]?` becomes `How do I change the account <redacted>?`. Only the remaining question goes to the selected provider. The command requires an interactive terminal and never includes Git sources, prior messages or the private turn in `/copy`. With Codex, the harness reads the private reply from the event stream in memory, without requesting a temporary answer file. A local receipt records execution metadata.
 
+If a private request is still pending after cancellation, `try again` reopens hidden input. Enter the question again. The console keeps only the command for that retry. A separate successful private question can leave an earlier public question pending.
+
 All questions are checked locally, including when `--authorized` is set. Direct calls to the Python clients also check the prompt before starting the client. The harness checks operator messages and Git sources separately so that code can refer to an environment variable without exposing its value. ANACONDA rejects recognized credentials and common personal data before sending. Detection is heuristic. Keep real values out of shell arguments such as `--prompt`, which can be recorded before ANACONDA starts. Terminal scrollback, external logs and provider retention are outside this control.
 
 When selected Git sources contain literal text inside a `[private]…[/private]` or `[privado]…[/privado]` pair, ANACONDA flags that source and blocks its submission. It leaves the file on disk unchanged. Empty templates and examples with ellipses remain available for review.
+
+For selected files, the filter checks nested JSON and TOML lists, common YAML lists and records, and labelled columns in CSV, TSV and Markdown. A reference such as `${DB_PASS}` can stay in the example. Remove literal values from the entire example, including other cells and fallback values. In JSON and TOML, the numeric check for ordinary credential keys starts at four digits for bare integers. The filter checks quoted text and personal fields such as PIN separately. Treat even short codes as confidential.
 
 The check also covers common field names in pasted CSV, spreadsheets and Markdown tables, including tables inside JSON logs. It checks common command arguments such as `docker login -p` and `redis-cli -a` without running the command. Replace values with `<redacted>` before pasting. If the visual console masks a line, press Ctrl+C to clear it. Removing just a label such as `password=` leaves the value protected. Use `/private` for one-line questions that should stay out of chat history.
 

@@ -14,7 +14,9 @@ anaconda rsi ciclo --previa --repo . --scope anaconda_harness --alvo anaconda_ha
 
 `--previa` ou `--preview` mostra o commit, o modelo solicitado, os arquivos selecionados, as dependências usadas apenas pelas assinaturas, a política de envio, a estimativa de tokens e o orçamento. A prévia exige `--repo` e `--scope`. Se você informar `--dev-set`, o programa também confere o selo e mostra o SHA-256 de `MANIFESTO.sha256`. A prévia não chama o provedor, não inicia a suíte ou o avaliador e não grava uma execução no diário, mesmo com `--authorized`.
 
-A prévia e a execução são comandos independentes. Compare o SHA-256 exibido na prévia com o da estimativa antes de confirmar a execução. Se forem diferentes, repita o planejamento com a versão desejada do conjunto.
+A prévia e a execução são comandos independentes. Use o mesmo `--ledger-dir` na prévia, no ciclo e em `rsi status`. Se o perfil estiver criptografado, cada comando pede a senha no terminal, inclusive a prévia, que consulta a política de envio.
+
+Compare o SHA-256 exibido na prévia com o da estimativa antes de confirmar a execução. Se forem diferentes, repita o planejamento com a versão desejada do conjunto.
 
 A prévia avisa se a reserva do primeiro ciclo ultrapassar `--max-tokens` ou `--max-custo`. Uma reserva igual ao limite cabe no orçamento. O console mostra também valores menores que um centavo de dólar ou um segundo.
 
@@ -96,11 +98,17 @@ anaconda rsi status --ledger-dir .anaconda --format json
 
 O prazo inclui a espera pelo perfil em uso por outro terminal. Se o prazo vencer durante essa espera, o resultado é `prazo` com zero ciclos. O diário do outro processo permanece intacto. Se o limite de espera do perfil vencer antes, a CLI informa que o perfil está ocupado.
 
-Depois de obter acesso exclusivo, cada execução registra entradas encadeadas por hash em `.anaconda/rsi/diario.jsonl`, dentro do diretório informado em `--ledger-dir`. O comando confere a cadeia inteira. Se ela estiver íntegra, mostra o total de entradas e as dez últimas, com número de sequência, tipo (`inicio`, `base`, `ciclo`, `fim` ou `abortado`), ID do patch e estado, motivo de parada ou erro.
+Depois de obter acesso exclusivo, cada execução registra entradas encadeadas por hash. No perfil comum, o diário fica em `rsi/diario.jsonl` dentro da pasta do perfil. No perfil criptografado, fica no banco SQLCipher `review-ledger.sqlite3`.
 
-Se a sequência ou os hashes divergirem, a saída começa com `Diário RSI: ADULTERADO` e o comando termina com código 1. Em JSON, `status` vale `invalid` quando a cadeia diverge e `unreadable` quando o arquivo não pode ser lido. Em caso de sucesso, inclui `total`, as últimas entradas em `recent` e o hash da última entrada em `last_sha256`, nulo quando não há entradas. Guarde uma cópia desse hash fora do diário para comparar com uma leitura posterior da mesma execução. A cadeia por si só não detecta a perda de entradas no fim do arquivo.
+Para converter o perfil padrão, feche as outras sessões, faça uma cópia de segurança da pasta inteira e execute `anaconda --encrypt-profile --ledger-dir .anaconda`. A conversão verifica e incorpora o diário existente ao banco. Ao concluir, remove o JSONL original. A conversão não altera as cópias anteriores.
 
-Uma última entrada válida pode terminar sem quebra de linha. Ao acrescentar a próxima entrada, o ANACONDA inclui o separador necessário. Se a última entrada estiver incompleta, a gravação para e preserva o arquivo.
+`rsi status` confere a cadeia inteira. Em texto, mostra o caminho do arquivo ou do banco, o total de entradas e até dez registros recentes, com número de sequência, tipo (`inicio`, `base`, `ciclo`, `fim` ou `abortado`), ID do patch e estado, motivo de parada ou erro.
+
+Com `--format json`, uma verificação bem-sucedida retorna `status` igual a `verified` e inclui `total`, as últimas entradas em `recent` e o hash da última entrada em `last_sha256`, nulo quando o diário está vazio. Guarde esse hash separadamente para comparar com uma leitura posterior da mesma execução. A cadeia por si só não detecta a perda das últimas entradas.
+
+Se a sequência ou os hashes divergirem, o comando termina com código 1 e o campo `status` vale `invalid`. Um erro de leitura do diário pode resultar em `unreadable`. Se o desbloqueio do perfil falhar, a CLI informa o erro no terminal antes de produzir qualquer JSON.
+
+Uma última entrada válida pode terminar sem quebra de linha. Ao acrescentar a próxima entrada, o ANACONDA inclui o separador necessário. Se a última entrada estiver incompleta, o ANACONDA interrompe a gravação e preserva o diário.
 
 Em uma entrada `abortado`, `ciclos` conta os ciclos concluídos. Os totais de tokens e de custo incluem os recibos já recebidos, mesmo se houver interrupção ao interpretar a resposta, durante a revisão do diff, nos testes ou na avaliação. Se a resposta vier vazia ou pertencer a outro modelo, os contadores e custos válidos ainda entram na conta. O RSI usa os subtotais informados de cache ou raciocínio quando faltam os totais correspondentes e evita somá-los duas vezes.
 
@@ -207,4 +215,4 @@ Patches que tocam arquivos protegidos são rejeitados antes de qualquer execuç�
 - Numa máquina com pouca RAM, não rode a suíte inteira nem os benchmarks manualmente. Rode só os arquivos de teste relevantes, um por vez, com `-p no:cacheprovider`. O próprio ciclo já roda a suíte e o avaliador no worktree descartável.
 - Use sempre o Python do ambiente virtual pelo caminho absoluto.
 - Não guarde o conjunto de desenvolvimento nem o gabarito dentro do repositório.
-- Guarde uma cópia de `.anaconda/rsi/diario.jsonl` fora da máquina se precisar provar o histórico depois.
+- Para arquivar o histórico, feche as sessões e guarde uma cópia protegida da pasta inteira do perfil fora da máquina. Nos perfis criptografados, inclua o arquivo oculto `.anaconda-sqlcipher` junto com o banco.

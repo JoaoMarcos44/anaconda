@@ -677,6 +677,30 @@ Quando um nome sensível aparece em um arquivo dentro de um escopo maior, `--ana
 
 Se o banco do histórico local estiver danificado, os comandos informam o caminho e param sem alterar o arquivo. Restaure uma cópia ou mova o arquivo para começar outro histórico. O histórico novo não contém a política anterior. Defina a política de novo antes de permitir envios.
 
+### Criptografia do perfil
+
+A proteção é opcional. O mesmo comando cria um perfil criptografado ou converte o banco e o diário do RSI de um perfil já existente. Antes de converter, feche as outras janelas que usam o perfil e faça uma cópia protegida de toda a pasta. Reserve espaço para a cópia criptografada. Na pasta do projeto, execute o comando abaixo.
+
+```sh
+anaconda --encrypt-profile
+```
+
+1. Confira a pasta mostrada na tela. O padrão é `.anaconda` no diretório atual. Para escolher outra, use `anaconda --encrypt-profile --ledger-dir CAMINHO` e repita `--ledger-dir CAMINHO` nos próximos comandos.
+2. Confirme com `sim` em português ou `yes` em inglês. Digite duas vezes uma senha exclusiva, de pelo menos 15 caracteres. O terminal oculta a digitação e preserva espaços. Evite o prefixo reservado `x'`. Guarde a senha num gerenciador de senhas. **Não há recuperação de senha nem chave de emergência.**
+3. Execute `anaconda rsi status` para conferir a cadeia do diário. O console pede a senha uma vez por sessão. Cada processo que precisa do perfil pede a senha pelo terminal. A ajuda e a versão continuam disponíveis. Jamais inclua a senha em argumentos, arquivos, variáveis de ambiente ou perguntas ao modelo. A entrada por pipe é recusada.
+
+O SQLCipher 4 usa AES-256-CBC e autentica cada página com HMAC-SHA512. A derivação da chave usa PBKDF2-HMAC-SHA512 com 256.000 iterações e um valor aleatório por banco. O driver nativo recebe a senha diretamente na memória, sem inseri-la em comandos SQL. Um perfil protegido exige o driver `sqlcipher3` incluído na instalação.
+
+O banco `review-ledger.sqlite3` guarda histórico, políticas, propostas, recibos e o diário do RSI. A conversão confere o esquema e a integridade do banco, preserva a cadeia de registros e verifica a cópia criptografada antes de substituir o original. O arquivo `rsi/diario.jsonl` é removido depois da troca se continuar inalterado. Use `anaconda rsi status --format json` para consultar o resumo. Perfis sem criptografia continuam usando o arquivo JSONL.
+
+#### Cópia, mudança de pasta e interrupção
+
+- Feche o console e copie a pasta inteira, inclusive o marcador oculto `.anaconda-sqlcipher`. Depois de mover o projeto, abra o console, digite a senha e confira a origem antes de aceitar a mudança.
+- Se o programa indicar que a conversão foi interrompida antes da troca, feche os demais processos e repita `--encrypt-profile` na mesma pasta. Se ainda houver um diário externo depois da troca, preserve esse arquivo em local seguro fora do perfil antes de continuar. Confira a cadeia no banco e guarde a cópia externa para comparar eventuais registros mais recentes.
+- Se a senha falhar, confira o perfil escolhido e a digitação. Se o banco ou o marcador estiver ausente ou danificado, restaure a pasta inteira de uma cópia protegida. Não apague arquivos para tentar liberar o acesso.
+
+A proteção da entrada privada continua ativa. A criptografia cobre os dados locais em repouso. Proteja separadamente os arquivos exportados, o repositório Git, o histórico do shell, as cópias antigas, os registros dos provedores e as cópias automáticas do sistema. A substituição do arquivo não garante o apagamento físico de blocos antigos. Use criptografia de disco para proteger também esses vestígios e a memória virtual.
+
 ### Pergunta privada
 
 1. Digite `/privado` sem argumentos no console ou rode `anaconda privado`. Aguarde o aviso de entrada oculta em um terminal interativo. O harness descarta as teclas pendentes ao entrar e sair desse modo, inclusive após um cancelamento.
@@ -684,6 +708,8 @@ Se o banco do histórico local estiver danificado, os comandos informam o caminh
 3. O programa remove os trechos marcados antes de preparar a pergunta. Nesse exemplo o provedor recebe `Como trocar a senha de <redacted>?`. Confira o destino antes de confirmar. A opção `--authorized` dispensa a confirmação, mantendo a verificação local.
 
 Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto restante bloqueia o pedido. A pergunta usa o modelo e o foco escolhidos, sem anexar as fontes Git ou as mensagens anteriores. Na pergunta privada ao Codex, o Anaconda lê a resposta em memória, sem solicitar um arquivo temporário. O console exibe a resposta permitida uma vez. A pergunta e a resposta ficam fora de `/copiar`, da compactação, das novas tentativas e do histórico. O recibo local contém metadados da execução, sem o texto da conversa. A conversa anterior continua disponível.
+
+Se a pergunta privada ficar pendente após um cancelamento, digite `tente de novo`. O console reabre a entrada oculta e você digita uma nova pergunta. Só o comando fica disponível para essa repetição. Uma pergunta privada concluída à parte pode manter pendente uma pergunta pública anterior.
 
 ### Proteção automática de entradas
 
@@ -725,6 +751,10 @@ O filtro pode deixar passar um valor sem formato conhecido ou sinalizar um exemp
 ### Verificação de fontes
 
 Quando uma fonte Git selecionada contém um valor literal marcado com `[privado]…[/privado]` ou `[private]…[/private]`, o filtro sinaliza a linha inicial com a regra `private_span` e impede o envio desse conteúdo. O arquivo local permanece intacto. Isso pode excluir da análise até um teste que use um valor fictício. Exemplos com reticências, o marcador `<redacted>` e modelos ainda vazios continuam disponíveis. Confira os arquivos selecionados na prévia antes de autorizar.
+
+A verificação das fontes inclui listas aninhadas em JSON e TOML, sequências e registros usuais em YAML, propriedades e colunas identificadas em CSV, TSV e tabelas Markdown. Ao preparar exemplos, confira também os itens seguintes da lista, os valores padrão e as células de outras linhas. Uma referência como `${DB_PASS}` pode permanecer no exemplo. Substitua os valores literais por `<redacted>`.
+
+Nos campos comuns de credencial em JSON e TOML, a regra de números inteiros sem aspas considera códigos a partir de quatro dígitos. Textos entre aspas e campos pessoais, como PIN, passam por verificações próprias. Remova também os códigos curtos. Se o filtro só reconhecer o campo depois de interpretar o arquivo, o alerta pode omitir o número da linha.
 
 A prévia de privacidade e a auditoria verificam o texto e os caminhos selecionados para o prompt. Um formato de credencial reconhecido no nome de arquivo ou de diretório também bloqueia o envio. A prévia oculta esse caminho. Para identificadores específicos da organização, configure exclusões no escopo. Cabeçalhos de chave privada, alguns formatos conhecidos de token e atribuições literais suspeitas bloqueiam o lote inteiro. Também bloqueiam o envio credenciais embutidas em URLs e DSNs (como `postgres://usuario:senha@host` ou `usuario:senha@tcp(host)`), senhas em strings de conexão (`;Password=…`) e chaves cujo último segmento é `pwd`, `pass` ou `passphrase`, inclusive em atribuições sem aspas de arquivos `.properties`, `.env`, `.ini`, `.cfg` e `.conf`. Marcadores, referências como `${DB_PASS}` ou `<senha>` e credenciais padrão em que a senha repete o usuário não bloqueiam. Os alertas mostram caminho, linha e regra. A operação online repete a verificação sobre o próprio lote antes de chamar o Codex. Os detectores são heurísticos e podem omitir formatos desconhecidos ou sinalizar exemplos sintéticos.
 

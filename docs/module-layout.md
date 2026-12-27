@@ -126,11 +126,13 @@ When changing selection, compare the final prompt at several budgets. Include a 
 
 ## Local ledger
 
-Use `ledger.py` to save or load a report. It also exports the existing names for recording attempts, patch transitions and labels. Each operation uses the profile's existing SQLite file.
+Use `ledger.py` to save or load a report. It also exports the existing names for recording attempts, patch transitions and labels. The profile uses SQLite by default and SQLCipher when encrypted.
 
 | Task | Starting point |
 | --- | --- |
 | Open a profile, check the base schema or serialize one value | `ledger_store.py` |
+| Prompt for a profile password and open an encrypted session | `profile_cli.py`, `encrypted_profile.py` |
+| Convert an existing profile and move its RSI journal into the database | `profile_conversion.py`, `encrypted_journal.py` |
 | Continue with the history of a project that changed folder | `moved_profile.py` |
 | Create a table or change one that is already in use | `ledger_schema.py`. Append a numbered step and never edit a published one |
 | Record an audit attempt, a conversation receipt or an interrupted operation | `ledger_attempts.py` |
