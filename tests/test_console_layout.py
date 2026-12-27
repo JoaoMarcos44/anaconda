@@ -36,6 +36,23 @@ def test_welcome_leaves_room_for_the_complete_prompt(width, provider):
     assert [line.split()[0] for line in actions] == ["/login", "/analyze", "/skill", "/help"]
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_welcome_sizes_paths_with_the_translated_label_column(monkeypatch, language):
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=23, columns=48))
+    fragments = []
+    path = "p" * 30 + "/src"
+    with i18n.using(language), create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        monkeypatch.setattr(ui, "_print", lambda parts, **kw: fragments.extend(parts))
+        ui.welcome(path, path, "gpt-6.3-astra")
+        lines = "".join(text for _, text in fragments).splitlines()
+        for label in ("Repository", "Scope"):
+            line = next(line for line in lines if line.strip().startswith(i18n.tr(label)))
+            assert line.endswith("/src") and get_cwidth(line) <= 48
+            if language == "en":
+                assert path in line
+
+
 def test_input_frame_uses_one_editing_row_at_rest_and_expands_for_wrapped_text():
     output = Vt100_Output(io.StringIO(), lambda: Size(rows=32, columns=40))
     heights = []

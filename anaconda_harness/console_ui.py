@@ -613,7 +613,7 @@ class _ConsoleUI:
             room_for_intro = intro_room() - sum(text.count("\n") for _, text in title)
             wordmark = wordmark[-1:]
         label = "Repository" if mode.width >= 30 else "Folder"
-        room = mode.width - max(6, get_cwidth(label)) - 4
+        room = mode.width - max(6, get_cwidth(tr(label))) - 4
         blocks = [
             theme.Field(label, welcome_path(repo, room, mode), indent="  ", data=True),
             theme.Field("Scope", "root" if scope == "." else welcome_path(scope, room, mode), indent="  ", data=scope != "."),
