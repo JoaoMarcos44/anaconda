@@ -316,11 +316,11 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
                 raise ProviderError("invalid_response", "Bloco textual inválido do Claude Code.")
             last_text = texts[0] if len(texts) == 1 else None
             last_model = message.get("model")
-            if preview and texts:
+            if preview:
                 if last_text:
                     preview.update(last_text)
                 else:
-                    # Never join separate blocks into code. Wait for the validated public result.
+                    # An empty or multi-block message replaces the previous draft.
                     preview.clear()
         elif kind == "system" and event.get("subtype") == "init":
             _model(reply, event.get("model"), requested, observed=False)
