@@ -1,12 +1,19 @@
 """Check that benchmarked Python lines are present in the captured conversation prompt."""
 from dataclasses import replace
+import importlib.util
 import json
+from pathlib import Path
 
 import pytest
 
 from anaconda_harness import chat_context, conversation, envelope
 from anaconda_harness.target_context import _source_json
-from benchmarks import ab_contexto as ab
+
+# The installed-wheel runner imports tests outside the checkout. The evaluator lives in this tree.
+_SCRIPT = Path(__file__).resolve().parents[1] / "benchmarks" / "ab_contexto.py"
+_SPEC = importlib.util.spec_from_file_location("ab_contexto_prompt_lines", _SCRIPT)
+ab = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(ab)
 
 
 PATH = "shop/precos.py"
