@@ -965,6 +965,46 @@ def _prompt_timeout(source):
         timeout.join()
 
 
+@pytest.mark.parametrize("start,end", [(28, 78), (78, 28)])
+def test_idle_effort_picker_redraws_if_resized_before_the_first_poll(session, catalog, start, end):
+    from prompt_toolkit.data_structures import Size
+
+    session.inline_choices = True
+    session.execute("/effort 2")
+    output = DummyOutput()
+    size = Size(rows=16, columns=start)
+    output.get_size = lambda: size
+    screens = []
+
+    def resize():
+        nonlocal size
+        size = Size(rows=16, columns=end)
+
+    with patch.object(console_ui.motion, "reduced_motion", return_value=True), create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=output)
+        app = ui._session.app
+        app.terminal_size_polling_interval = 0.2
+
+        def observe(app):
+            if app.is_done:
+                return
+            if not screens:
+                app.loop.call_later(0.04, resize)
+                app.loop.call_later(0.8, lambda: app.exit(result="stale"))
+            screens.append("".join(text for _, text in ui._message()).splitlines())
+            if size.columns == end:
+                app.exit(result="")
+
+        app.after_render += observe
+        with _prompt_timeout(source):
+            result = ui.read("shop", ".", session.model, picker=session.picker, model_ids=session.model_ids)
+    assert result == ""
+    assert "gpt-6.3-astra" in screens[0][int(start == 28)]
+    assert "gpt-6.3-astra" in screens[-1][int(end == 28)]
+    assert all(theme.cells(line) <= end - 4 for line in screens[-1])
+    assert not session.data_dir.exists() and session.model == "gpt-small"
+
+
 def _prefix_regression_read(session, prefix, action):
     from prompt_toolkit.data_structures import Size
 

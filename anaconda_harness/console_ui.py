@@ -522,8 +522,23 @@ class _ConsoleUI:
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
         self._session.default_buffer.on_text_changed += self._reset_choice_cycle
         self._session.default_buffer.on_cursor_position_changed += self._reset_choice_cycle
+        self._session.app.on_reset += self._watch_first_resize
         self._session.app.before_render += self._finish_choice
         self._session.app.before_render += self._update_snake
+
+    def _watch_first_resize(self, app) -> None:
+        """Catch an idle resize before prompt_toolkit establishes its polling baseline."""
+        interval = app.terminal_size_polling_interval
+        if interval is None or not app.is_running:
+            return
+        initial = app.output.get_size()
+
+        async def check_first_size():
+            await asyncio.sleep(interval)
+            if app.output.get_size() != initial:
+                app.invalidate()
+
+        app.create_background_task(check_first_size())
 
     def _finish_choice(self, app) -> None:
         """Keep commands and their named results in scrollback, without the menu keystrokes."""
