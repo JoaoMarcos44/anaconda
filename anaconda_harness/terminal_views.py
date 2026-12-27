@@ -233,6 +233,25 @@ _HELP_GROUPS_FOOTER = "Use /ajuda COMANDO ou /ajuda GRUPO para os detalhes, /aju
 _WHOLE_HELP = {"tudo", "todos", "all"}
 
 
+def patch_actions(reference: str, *, documents: bool, show_diff: bool) -> list[theme.Block]:
+    """Keep each review command copyable, dropping help before wrapping an ID."""
+    actions = []
+    if show_diff:
+        actions.append(("/patches", "Show the full diff."))
+    if not documents:
+        actions.append(("/test", "Test in a temporary copy."))
+    actions.extend((("/apply", "Review and apply."), ("/discard", "Discard this proposal.")))
+    rows = [(tr_usage(name), tr(description)) for name, description in actions]
+    column = max(theme.cells(name) for name, _ in rows) + 1 + theme.cells(reference)
+    width = theme.mode().width
+    if width >= column + 4 + max(theme.MIN_DESCRIPTION, *(theme.cells(desc) for _, desc in rows)):
+        commands = tuple((f"{name} {reference}", desc) for name, desc in rows)
+        return [Commands(commands, column=column, data=True)]
+    indent = "  " if column + 2 <= width else ""
+    return [Spans((("", indent), ("accent", name), ("muted", " " + reference)), data=True)
+            for name, _ in rows]
+
+
 def command_index(names) -> Spans:
     """One group in the short help: the names only, so the whole index fits a screen."""
     parts = [part for name in names for part in (("", "  "), ("accent", name))]
