@@ -11,6 +11,7 @@ from anaconda_harness import claude_code, codex, ledger, rsi
 from anaconda_harness.circuit_breaker import CircuitBreaker
 from anaconda_harness.provenance import Reply
 from anaconda_harness.review import ProviderError
+from tests.rsi_suite_support import PASSED_SUITE
 from tests.test_rsi import Fakes, diff_level, environment, journal
 from tests.test_rsi_accounting_edges import cycle
 from tests.test_rsi_usage import generator
@@ -150,7 +151,7 @@ def test_evaluation_failure_refunds_nothing_before_a_corrected_proposal(environm
     send = Mock(side_effect=[proposal(6), proposal(7)])
     monkeypatch.setattr(rsi.implementation, "prepare", prepare)
     monkeypatch.setattr(rsi.implementation, "send", send)
-    monkeypatch.setattr(rsi, "execute", Mock(return_value=SimpleNamespace(code=0, timed_out=False)))
+    monkeypatch.setattr(rsi, "execute", Mock(return_value=PASSED_SUITE))
     generate = rsi.implementation_generator(repo, ".", profile, provider="codex", model="example-1", max_output=10)
 
     def run():

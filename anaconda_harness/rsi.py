@@ -516,10 +516,26 @@ def _test_candidate(ctx, diff, new_tests):
         _check_manifest(ctx)
 
     suite_checks = {"require_complete": True} if ctx.command_suite[1:3] == ("-m", "pytest") else {}
-    reasons, suite = _test_patch(ctx, diff, ctx.command_suite, **suite_checks)
+    reasons, execution = _test_patch(ctx, diff, ctx.command_suite, **suite_checks)
     if reasons:
         return reasons
-    return [SUITE_FAILED] if suite.code != 0 or suite.timed_out else []
+    if execution.code != 0 or execution.timed_out:
+        return [SUITE_FAILED]
+    if suite_checks:
+        if execution.suite is None:
+            return [SUITE_FAILED]
+        # Collect on the untouched commit. A fix may repair a failing test, but
+        # it must not remove that test or arrange for it to be skipped.
+        _check_manifest(ctx)
+        _remaining()
+        with with_worktree(ctx.root, ctx.commit) as worktree:
+            added = {"added_tests": new_tests} if new_tests else {}
+            baseline = _run_timed(list(ctx.command_suite), worktree, SUITE_TIMEOUT_S,
+                                  require_complete=True, collect_suite=True, **added)
+        if (baseline.code != 0 or baseline.timed_out or baseline.suite is None
+                or not execution.suite.preserves(baseline.suite)):
+            return [SUITE_FAILED]
+    return []
 
 
 def _validate_candidate(diff: str, inventory, policy, target_paths) -> tuple[Validation, tuple[str, ...]]:

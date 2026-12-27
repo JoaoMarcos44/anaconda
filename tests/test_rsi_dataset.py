@@ -9,6 +9,7 @@ import pytest
 
 from anaconda_harness import i18n, ledger, rsi
 from anaconda_harness.provenance import Reply
+from tests.rsi_suite_support import PASSED_SUITE
 from tests.test_rsi import CASE_SECRET, Fakes, ab, diff_level, environment, journal
 from tests.test_rsi_focus import planning
 
@@ -193,7 +194,8 @@ def test_change_during_request_preparation_stops_before_submission(environment, 
                              "tokens": 20 * completed, "custo_usd": 0.01 * completed}
 
 
-@pytest.mark.parametrize("stage", ["empty", "reply", "decline", "approve", "suite", "candidate", "unreadable"])
+@pytest.mark.parametrize("stage", ["empty", "reply", "decline", "approve", "suite", "collection",
+                                  "candidate", "unreadable"])
 def test_dataset_changes_abort_the_attempt_and_keep_the_receipt(environment, monkeypatch, stage):
     _, dev, profile = environment
     expected = rsi.verify_seal(dev)
@@ -213,12 +215,13 @@ def test_dataset_changes_abort_the_attempt_and_keep_the_receipt(environment, mon
             update_dataset(dev)
         return stage != "decline"
 
-    def suite(*args, require_complete):
+    def suite(*args, require_complete, collect_suite=False):
         assert require_complete is True
-        steps.append("suite")
-        if stage == "suite":
+        assert collect_suite is ("suite" in steps)
+        steps.append("collection" if collect_suite else "suite")
+        if stage == steps[-1]:
             update_dataset(dev)
-        return SimpleNamespace(code=int(stage == "suite"), timed_out=False)
+        return SimpleNamespace(code=1, timed_out=False) if stage == "suite" else PASSED_SUITE
 
     def measure(*args):
         if fake.evaluations:
@@ -233,7 +236,7 @@ def test_dataset_changes_abort_the_attempt_and_keep_the_receipt(environment, mon
     monkeypatch.setattr(rsi, "execute", suite)
     with pytest.raises(rsi.IntegrityViolation):
         run(environment, fake, review=review)
-    phases = ["reply", "review", "suite", "candidate"]
+    phases = ["reply", "review", "suite", "collection", "candidate"]
     last = {"empty": "reply", "approve": "review", "decline": "review", "unreadable": "candidate"}.get(stage, stage)
     assert steps == phases[:phases.index(last) + 1]
     assert len(fake.requests) == 1

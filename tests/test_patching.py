@@ -151,6 +151,7 @@ def test_inventory_requires_existing_file_or_parent_for_new_file() -> None:
     "anaconda_harness/policy.py", "anaconda_harness/patching.py", "anaconda_harness/rsi.py",
     "anaconda_harness/rsi_protegidos.json", "anaconda_harness/schema.json", "anaconda_harness/experiment_tokens.py",
     "anaconda_harness/experiment-novo.json", "Benchmarks/x.json", "anaconda_harness/rsi_future.py",
+    "anaconda_harness/rsi_suite_evidence.py",
 ])
 def test_reject_protected_paths(path: str) -> None:
     inventory = INVENTORY | {path}

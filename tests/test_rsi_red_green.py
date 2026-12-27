@@ -9,6 +9,7 @@ import pytest
 
 from anaconda_harness import i18n, ledger, rsi, sandbox_git
 from anaconda_harness.sandbox_git import Outcome
+from tests.rsi_suite_support import PASSED_SUITE
 from tests.test_rsi import (BASE, Fakes, GENEROUS_BUDGET, SUITE_OK, args_cycle, call,
                             diff_level, environment, git, journal)
 
@@ -58,6 +59,8 @@ def run_proof(environment, monkeypatch, *, red=None, green=None, suite=SUITE_OK,
     def execute(command, cwd, timeout_s, **kwargs):
         assert reviewed and reviewed[-1][2] is True
         phase = "red" if kwargs.get("require_red") is True else "green" if kwargs.get("case_files") else "suite"
+        if kwargs.get("collect_suite"):
+            phase = "collection"
         worktree = Path(cwd)
         marker = worktree / "prior-check.txt"
         assert not marker.exists()
@@ -65,7 +68,7 @@ def run_proof(environment, monkeypatch, *, red=None, green=None, suite=SUITE_OK,
         calls.append({"phase": phase, "command": list(command), "kwargs": dict(kwargs),
                       "complete": json.loads((worktree / "nivel.json").read_text("utf-8"))["completos"],
                       "test_files": {name: (worktree / name).is_file() for name in tests}})
-        return red if phase == "red" else green if phase == "green" else outcome(0, cases=())
+        return red if phase == "red" else green if phase == "green" else PASSED_SUITE
 
     monkeypatch.setattr(rsi, "execute", execute)
     budget = rsi.Budget(cycles, GENEROUS_BUDGET.max_tokens, GENEROUS_BUDGET.max_cost_usd,
@@ -90,8 +93,8 @@ def test_default_suite_runs_unchanged_after_targeted_green(environment, monkeypa
     [cycle] = report.cycles
     assert cycle.state == "VALIDADO" and cycle.candidate is not None
     assert reviewed == [(PROPOSAL, rsi._sha(PROPOSAL), True)]
-    assert [item["phase"] for item in calls] == ["red", "green", "suite"]
-    red, green, suite = calls
+    assert [item["phase"] for item in calls] == ["red", "green", "suite", "collection"]
+    red, green, suite, collection = calls
     assert red["kwargs"]["require_red"] is True
     assert_proof_receipts(red, (NEW_TEST,))
     assert_proof_receipts(green, (NEW_TEST,))
@@ -99,6 +102,9 @@ def test_default_suite_runs_unchanged_after_targeted_green(environment, monkeypa
     assert red["command"] == green["command"] == [*DEFAULT_SUITE[:-1], NEW_TEST]
     assert suite["command"] == DEFAULT_SUITE
     assert suite["kwargs"] == {"require_complete": True}
+    assert collection["command"] == DEFAULT_SUITE
+    assert collection["kwargs"] == {"require_complete": True, "collect_suite": True, "added_tests": (NEW_TEST,)}
+    assert collection["test_files"] == {NEW_TEST: False} and collection["complete"] == BASE["completos"]
     assert len(fake.evaluations) == 2
     assert all("RED" in request and "GREEN" in request for request in fake.requests)
     assert journal(environment[2])[0]["dados"]["exigir_red_green"] is True

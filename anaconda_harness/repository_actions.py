@@ -379,9 +379,10 @@ def _audit(request, context, selected, options, destination, selection_id, base,
         except (ValueError, RecursionError):
             raise ProviderError("invalid_response", "A resposta do modelo veio incompleta ou fora do formato, então nada foi gravado. Repita a revisão. Se continuar, escolha um escopo menor.") from None
         try:
-            answer = review_answer.settled(answer, selected)
+            excerpt = base.get("source_excerpt")
+            answer = review_answer.settled(answer, selected, first_line=excerpt["first_line"] if excerpt else 1)
             verify(answer, selected)
-            if excerpt := base.get("source_excerpt"):
+            if excerpt:
                 review_excerpt.original_lines(answer, excerpt)
         except ValueError as exc:
             raise ProviderError("invalid_response", str(exc)) from None
