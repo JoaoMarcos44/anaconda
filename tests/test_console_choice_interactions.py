@@ -736,6 +736,39 @@ def test_console_resume_uses_the_checkpoint_model_before_choosing_effort(
     assert console_preferences.load(profile, "codex") == original
 
 
+@pytest.mark.parametrize("options, expected", [
+    ([], ("gpt-6.3-astra", "high", "code-review")),
+    (["--model", "other-model"], ("other-model", None, "code-review")),
+    (["--effort", "persistent"], ("gpt-6.3-astra", "persistent", "code-review")),
+    (["--skill", "context-builder"], ("gpt-6.3-astra", "high", "context-builder")),
+    (["--model", "other-model", "--effort", "low", "--skill", "context-builder"],
+     ("other-model", "low", "context-builder")),
+])
+def test_console_without_a_checkpoint_falls_back_to_the_normal_startup_choices(
+        tmp_path, monkeypatch, options, expected):
+    from anaconda_harness import cli, console_preferences, terminal_dispatch
+
+    profile = tmp_path / "profile"
+    saved = {"model": "gpt-6.3-astra", "effort": "high", "skill": "code-review"}
+    load = Mock(return_value=saved)
+    monkeypatch.setattr(console_preferences, "load", load)
+    monkeypatch.setattr(terminal.moved_profile, "offer", lambda _: True)
+    monkeypatch.setattr(terminal_dispatch, "resume", Mock(side_effect=ValueError("No checkpoint")))
+    ui = Mock(inline_choices=True)
+    ui.read.return_value = "/exit"
+    monkeypatch.setattr(terminal, "interactive_console", lambda _: ui)
+    assert cli.main(["--console", "--ledger-dir", str(profile), *options, "resume"]) == 0
+    ui.mark_error.assert_called_once_with(True)
+    for view in (ui.welcome, ui.read):
+        call = view.call_args
+        assert (call.args[2], call.kwargs["effort"], call.kwargs["skill"]) == expected
+    if all(flag in options for flag in ("--model", "--effort", "--skill")):
+        load.assert_not_called()
+    else:
+        load.assert_called_once_with(profile, "codex")
+    assert not profile.exists()
+
+
 def test_console_rejects_incompatible_override_before_the_initial_request(tmp_path, monkeypatch):
     from anaconda_harness import cli, console_preferences
 

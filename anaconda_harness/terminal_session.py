@@ -50,6 +50,7 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
     resuming = command is not None and command[0] == "/retomar"
     check_profile = state.inline_choices and (not command or command[0] not in {"/privado", "/cofre", "/sair"})
     profile_ready = False
+    needs_choices = model is None or skill is None or (provider == "codex" and effort is None)
     if check_profile:
         from . import console_ui
         try:
@@ -58,8 +59,7 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
         except EOFError:
             t.emit(t.Line("\nSession closed.", "muted"))
             return 0
-        use_saved_effort = provider == "codex" and effort is None
-        if profile_ready and not resuming and (model is None or skill is None or use_saved_effort):
+        if profile_ready and not resuming and needs_choices:
             state.restore_choices(model=model is None, skill=skill is None)
     if effort is not None and model is None and not resuming:
         from .codex_models import validate_effort
@@ -72,11 +72,14 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
         if finished or not keep_open:
             return 0
         if resuming:
+            if profile_ready and finished is None and needs_choices:
+                # No checkpoint was restored. Use the same choices as a normal console startup.
+                state.restore_choices(model=model is None, skill=skill is None)
             if effort is not None:
                 from .codex_models import validate_effort
                 validate_effort(state.provider, state.model, effort)
                 state.effort = effort
-            elif profile_ready:
+            elif profile_ready and finished is not None:
                 state.restore_effort()
         welcome_state = t.repository_state(state.repo)
     notices = []
