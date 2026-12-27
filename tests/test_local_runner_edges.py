@@ -439,3 +439,67 @@ def test_ok():
     only, = result["batches"]
     assert only["exit_code"] == 0 and only["accepted"] is True
     assert only["pytest"]["passed"] == only["pytest"]["selected"] == 1
+
+
+_HIDDEN_CLASS = _PASS + """class TestReport:
+    def __new__(cls): return super().__new__(cls)
+    def test_total(self): assert 7 == 8
+"""
+
+
+@pytest.mark.parametrize("options, environment", [
+    ("-W ignore", ""),
+    ("-W error -W ignore:cannot", ""),
+    ("-p no:warnings", ""),
+    ("", "ignore"),
+    ("-p no:warnings -W ignore", "ignore"),
+    ("-o filterwarnings=ignore::pytest.PytestCollectionWarning", ""),
+])
+def test_collection_omissions_are_observed_despite_warning_filters(batch, monkeypatch, options, environment):
+    monkeypatch.setenv("PYTHONWARNINGS", environment)
+    monkeypatch.setenv("PYTHON_CONTEXT_AWARE_WARNINGS", "1")
+    strict = batch(_HIDDEN_CLASS, _PASS, options=options, size=1, strict=True)
+    assert strict["complete"] is False
+    only, = strict["batches"]
+    assert only["exit_code"] == 0 and only["accepted"] is False
+    assert only["pytest"]["collection_warnings"] == 1
+    assert only["pytest"]["passed"] == only["pytest"]["selected"] == 1
+
+    normal = batch(_HIDDEN_CLASS, options=options)
+    assert normal["complete"] is True
+    assert normal["batches"][0]["pytest"] == only["pytest"]
+
+
+@pytest.mark.parametrize("options, environment", [
+    ("-W error", ""),
+    ("-W ignore -W error::pytest.PytestCollectionWarning", ""),
+    ("-W ignore -W error:cannot", ""),
+    ("-o filterwarnings=error", ""),
+    ("", "error"),
+])
+def test_collection_warning_errors_remain_errors(batch, monkeypatch, options, environment):
+    monkeypatch.setenv("PYTHONWARNINGS", environment)
+    monkeypatch.setenv("PYTHON_CONTEXT_AWARE_WARNINGS", "1")
+    normal = batch(_HIDDEN_CLASS, options=options)
+    assert normal["complete"] is False
+    only, = normal["batches"]
+    assert only["exit_code"] != 0 and only["accepted"] is False
+    assert only["pytest"]["collection_errors"] == 1
+    assert only["pytest"]["passed"] == 0
+
+
+def test_collection_filter_does_not_affect_test_warnings_or_ordinary_import_warnings(batch):
+    source = """import warnings, pytest
+warnings.warn("ordinary import warning", UserWarning)
+
+class TestPrices:
+    def test_total(self):
+        warnings.warn("outside collection", pytest.PytestCollectionWarning)
+        assert 7 + 1 == 8
+"""
+    result = batch(source, options="-W error -W ignore::UserWarning", strict=True)
+    assert result["complete"] is True
+    only, = result["batches"]
+    assert only["exit_code"] == 0 and only["accepted"] is True
+    assert only["pytest"]["collection_warnings"] == 0
+    assert only["pytest"]["passed"] == only["pytest"]["selected"] == 1

@@ -162,6 +162,7 @@ def _pytest_worker():
     if sys.path[:1] == [""]:
         sys.path[0] = os.getcwd()
     import pytest
+    import warnings
     from unittest import SkipTest
 
     receipt = Path(sys.argv.pop(1))
@@ -185,6 +186,19 @@ def _pytest_worker():
         def pytest_collection_finish(self, session):
             self.selected.update(item.nodeid for item in session.items)
             self.modules.update(item.path for item in session.items)
+
+        @pytest.hookimpl(wrapper=True)
+        def pytest_collection(self):
+            # pytest has installed its filters by now. Narrow each ignore rule only
+            # for collection warnings, keeping earlier rules (especially -W error).
+            with warnings.catch_warnings():
+                # Python 3.14 can store the active filters in a context variable.
+                filters = warnings._get_filters() if hasattr(warnings, "_get_filters") else warnings.filters
+                for index in reversed(range(len(filters))):
+                    action, message, category, module, line = filters[index]
+                    if action == "ignore" and issubclass(pytest.PytestCollectionWarning, category):
+                        filters.insert(index, ("always", message, pytest.PytestCollectionWarning, module, line))
+                return (yield)
 
         def pytest_warning_recorded(self, warning_message, when):
             if when == "collect" and issubclass(warning_message.category, pytest.PytestCollectionWarning):
@@ -302,6 +316,8 @@ def _pytest_worker():
 
     results = Results()
     options = ["-q", "-rs", "--tb=short", "-p", "no:cacheprovider", "--strict-config", "--strict-markers"]
+    # A project can turn the built-in warning recorder off in addopts.
+    options.extend(["-p", "warnings"])
     if sys.flags.isolated:
         options.append("--import-mode=importlib")
     status = pytest.main([*options, *sys.argv[1:]], plugins=[results])
