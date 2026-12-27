@@ -128,6 +128,7 @@ class Session:
     started: float = field(default_factory=time.monotonic)
     identity_warned: bool = False  # the inconclusive-identity warning was shown in full once
     effort: str | None = None
+    _login_effort: tuple[str, str] | None = field(default=None, init=False, repr=False, compare=False)
 
     def chat_settings(self) -> ChatSettings:
         return ChatSettings(self.provider, self.model, self.blue, self.skill, self.budget, self.effort)
@@ -150,6 +151,27 @@ class Session:
     def reset_models(self) -> None:
         self.clear_model_catalog()
         self.effort = None
+        self._login_effort = None
+
+    def failed_codex_login(self, provider: str, model: str, effort: str | None) -> None:
+        pending = self._login_effort
+        if self.inline_choices and not self.one_shot and provider == self.provider == "codex" and self.model == model:
+            if effort is not None:
+                pending = (model, effort)
+            elif pending is not None and pending[0] != model:
+                pending = None
+        else:
+            pending = None
+        self.reset_models()
+        self._login_effort = pending
+
+    def recover_codex_login_effort(self) -> bool:
+        pending, self._login_effort = self._login_effort, None
+        if (pending is None or not self.inline_choices or self.one_shot or self.provider != "codex"
+                or self.model != pending[0] or self.effort is not None):
+            return False
+        self.effort = pending[1]
+        return True
 
     def chat_source(self) -> GitScope | None:
         if self.use_sources:
@@ -475,6 +497,8 @@ class Session:
     def configure_review(self, command, arg):
         from .review_options import configure
         configure(self, command, arg)
+        if command in {"/modelo", "/esforco"} and arg and not self.picker:
+            self._login_effort = None
         if not self.inline_choices or not arg or self.picker or command not in {"/modelo", "/esforco", "/skill"}:
             return
         from . import console_preferences

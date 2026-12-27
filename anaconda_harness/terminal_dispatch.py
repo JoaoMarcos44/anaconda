@@ -99,15 +99,19 @@ def _initial_failure(session: Session, command: tuple[str, str], console, exc: B
         console.bring_back(session.failed_line)
 
 
-def _codex_login_ready(session: Session) -> None:
+def _codex_login_ready(session: Session, *, kept_effort: bool = False) -> None:
+    recovered_effort = session.recover_codex_login_effort()
     if session.one_shot:
-        command = "anaconda --console models"
-    elif session.provider == "codex":
-        command = usage("/models")
+        choose, listing = "anaconda effort", "anaconda --console models"
     else:
-        command = "/provider codex and then /models"
-    emit(Note("Codex confirmed the local ChatGPT login.", "ok"),
-         Line(f"To choose an OpenAI model, use {command}.", "muted"))
+        choose, listing = usage("/effort"), usage("/models")
+    emit(Note("Codex confirmed the local ChatGPT login.", "ok"))
+    if not session.one_shot and session.provider != "codex":
+        emit(Line("Switch to Codex with /provider codex.", "muted"))
+    emit(Line(f"Use {choose} to choose a model and reasoning level, or {listing} to browse models.", "muted"))
+    if (kept_effort or recovered_effort) and session.effort == "persistent":
+        from .model_ui import effort_blocks
+        emit(*effort_blocks(session.effort))
     if session.failed_line and not session.failed_line.startswith("/login") and not prompt_privacy.sensitive_entry(session.failed_line):
         emit(Line(tr("Type try again to repeat: ") + retry_line.shown(session.failed_line), "muted", data=True))
 
@@ -118,19 +122,23 @@ def _login(session: Session, arg):
         validate_settings(session.provider, session.model, session.blue, session.skill)
     if login_args in (["entrar"], ["codex", "entrar"], ["dispositivo"], ["codex", "dispositivo"]):
         provider, model, effort = session.provider, session.model, session.effort
-        session.reset_models()
-        if login_args[-1] == "dispositivo":
-            codex.login_chatgpt(device=True)
-        else:
-            emit(Note("Starting sign-in through the official Codex client.", "info"))
-            codex.login_chatgpt()
+        session.clear_model_catalog()
+        session.effort = None
+        confirmed = False
+        try:
+            if login_args[-1] == "dispositivo":
+                codex.login_chatgpt(device=True)
+            else:
+                emit(Note("Starting sign-in through the official Codex client.", "info"))
+                codex.login_chatgpt()
+            confirmed = True
+        finally:
+            if not confirmed:
+                session.failed_codex_login(provider, model, effort)
         restored = provider == "codex" and (session.provider, session.model) == (provider, model) and session.effort is None
         if restored:
             session.effort = effort
-        _codex_login_ready(session)
-        if restored and effort == "persistent":
-            from .model_ui import effort_blocks
-            emit(*effort_blocks(effort))
+        _codex_login_ready(session, kept_effort=restored)
     elif login_args not in ([], ["codex"], ["claude-code"]):
         raise ValueError(f"Use {'anaconda login' if session.one_shot else '/login'} {ENGLISH_HELP['/login'][0]}.")
     elif (login_args[0] if login_args else session.provider) == "claude-code":
@@ -139,12 +147,13 @@ def _login(session: Session, arg):
         _fields(claude_code.authentication_status())
         emit(Line("To sign in to Claude Code, run claude auth login in your shell.", "muted"))
     else:
+        provider, model, effort = session.provider, session.model, session.effort
         confirmed = False
         try:
             confirmed = codex.logged_in()
         finally:
             if not confirmed:
-                session.reset_models()
+                session.failed_codex_login(provider, model, effort)
         if confirmed:
             _codex_login_ready(session)
             emit(Line("To start sign-in, use /login sign-in or anaconda codex login.", "muted"))
