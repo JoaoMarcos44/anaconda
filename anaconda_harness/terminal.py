@@ -699,7 +699,9 @@ class Session:
 
     def execute_command(self, command: str, value: str, *, authorized: bool = False):
         prompt_privacy.check(value)
-        return terminal_dispatch.execute_command(self, command, value, authorized=authorized)
+        # Report commands can resolve a private project or list private Git paths before filtering.
+        with git_cache.during(git_cache.GitCache()) if command in {"/comparar", "/relatorio", "/exportar"} else nullcontext():
+            return terminal_dispatch.execute_command(self, command, value, authorized=authorized)
 
     def _unlink_case(self, why: str, back: str) -> None:
         """Say that the selected case no longer applies, and how to come back to it."""

@@ -609,9 +609,17 @@ def compare_evidence(report: dict, snapshot) -> dict:
     # The local AST records physical source lines; extra references keep their existing rules.
     local_ast = report.get("provider") == "local" and report.get("method") in LOCAL_METHODS
     originals = source_digests(report)
-    if originals is not None:
-        files = {path: source for path, source in files.items()
-                 if path in originals and covered(path) and not privacy_flags({path: source})}
+    # A current source can become private even if the saved review only recorded quotes.
+    skipped = dict(skipped)
+    visible = {}
+    for path, source in files.items():
+        if not covered(path) or originals is not None and path not in originals:
+            continue
+        if privacy_flags({path: source}):
+            skipped["privacy"] = skipped.get("privacy", 0) + 1
+        else:
+            visible[path] = source
+    files = visible
 
     def compare_quote(evidence, *, local_primary=False):
         path, line, quote = evidence.get("path"), evidence.get("line"), evidence.get("quote")
@@ -671,7 +679,7 @@ def compare_evidence(report: dict, snapshot) -> dict:
         "original_commit": original_commit, "current_commit": current_commit,
         "original_scope": original_scope, "current_scope": current_scope,
         **({"source_comparison": _compare_sources(originals, files)} if originals is not None else {}),
-        "coverage": {"submitted": sorted(path for path in files if covered(path)),
+        "coverage": {"submitted": sorted(files),
                      "skipped": dict(sorted(skipped.items()))},
         "limitations": [
             *(["Os hashes cobrem apenas os arquivos originais disponíveis e autorizados em HEAD. "

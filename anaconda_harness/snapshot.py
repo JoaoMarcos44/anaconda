@@ -7,7 +7,7 @@ from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from functools import lru_cache, partial
+from functools import partial
 import ntpath
 import os
 from os.path import abspath
@@ -57,6 +57,7 @@ _SECRET_LABELS = frozenset({
     "auth", "credential", "credentials", "key", "keys", "passwd", "password", "passwords", "secret", "secrets",
     "token", "tokens", "senha", "senhas", "segredo", "segredos", "credencial", "credenciais", "chave", "chaves",
 })
+_SECRET_PREFIXES = tuple(name + "." for name in _SECRET_NAMES)
 _SECRET_SUFFIXES = (".age", ".asc", ".gpg", ".jks", ".kdbx", ".key", ".keystore", ".p12", ".pfx", ".pem")
 _OBJECT_ID = git_batch.OBJECT_ID
 
@@ -445,13 +446,10 @@ def _secret(parts: list[str]) -> bool:
     return any(map(_secret_part, parts))
 
 
-@lru_cache(maxsize=65_536)
 def _secret_part(part: str) -> bool:
-    """Whether a file or folder is named after a credential, alone or before any of its extensions."""
+    """Match a protected name before any extension without caching private path components."""
     name = part.casefold()
-    if name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES):
-        return True
-    return any(name[:position] in _SECRET_NAMES for position, char in enumerate(name) if char == ".")
+    return name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES) or name.startswith(_SECRET_PREFIXES)
 
 
 def secret_name(path: str) -> bool:

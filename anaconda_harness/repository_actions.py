@@ -251,7 +251,11 @@ def _compare(request, context):
         snapshot = read_explicit(index)
     else:
         paths = [p for p in index.entries if recorded is None or p in recorded]
-        snapshot = read_inventory(index, sorted(paths, key=lambda p: p not in cited))
+        # Withhold marked names before reserving any of the file or byte budget.
+        visible = [p for p in paths if display_path(p) == p]
+        snapshot = read_inventory(index, sorted(visible, key=lambda p: p not in cited))
+        if withheld := len(paths) - len(visible):
+            snapshot.skipped["privacy_path"] = snapshot.skipped.get("privacy_path", 0) + withheld
     # Only the local comparison uses the confirmed project location. The sealed report keeps its origin.
     compared = compare_evidence({**original, "repository": str(context.root)}, snapshot)
     compared["repository"] = display_path(compared["repository"])
