@@ -590,13 +590,18 @@ def rsi_shell_action(name: str, value: str) -> str | None:
     return None
 
 
-def numbered_choice[T](items: tuple[T, ...], number: str) -> T | None:
-    """Resolve a displayed one-based choice without parsing unbounded pasted numbers."""
+def choice_number(number: str, count: int) -> int | None:
+    """Validate a one-based choice without converting an unbounded pasted number."""
     digits = number.lstrip("0")
-    if not digits.isascii() or not digits.isdecimal() or len(digits) > len(str(len(items))):
+    if not digits.isascii() or not digits.isdecimal() or len(digits) > len(str(count)):
         return None
-    index = int(digits) - 1
-    return items[index] if index < len(items) else None
+    selected = int(digits)
+    return selected if selected <= count else None
+
+
+def numbered_choice[T](items: tuple[T, ...], number: str) -> T | None:
+    selected = choice_number(number, len(items))
+    return items[selected - 1] if selected else None
 
 
 def _review_range(name: str, value: str) -> bool:
