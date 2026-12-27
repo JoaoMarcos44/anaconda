@@ -338,6 +338,8 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
                 preview.clear()
             if not retries:
                 raise ProviderError("provider_error", "O Claude Code informou uma nova tentativa de transporte.")
+            last_text = last_model = None
+            reply.execution["reported_model"] = None
             attempt, attempts = event.get("attempt"), event.get("max_retries")
             if type(attempt) is int and type(attempts) is int and 0 < attempt <= attempts < 100:
                 motion.reconnecting("Claude Code", attempt, attempts)
