@@ -146,15 +146,17 @@ def _model_rows(picker: Picker, index: int, room: int, width: int) -> tuple[list
 
 
 def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: int, *,
-                 model_label: str = "") -> theme.Fragments:
+                 model_label: str = "", framed: bool = False) -> theme.Fragments:
     """Keep the current row, its purpose and the keyboard prompt in view as the terminal resizes."""
-    fragments = []
+    inset = " " if framed and width >= 36 else ""
+    width -= len(inset)
+    fragments = [("", inset)] if inset else []
     ellipsis = "…" if mode.unicode else "."
     dot = " " + theme.glyph("dot", mode) + " "
 
     def line(*parts):
         fragments.extend(fit_fragments(list(parts), width, ellipsis=ellipsis))
-        fragments.append(("", "\n"))
+        fragments.append(("", "\n" + inset))
 
     values = picker.values
     matches, levels = picker.preview(text)
@@ -171,7 +173,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     column = max(map(get_cwidth, labels))
     # Prefer the full row. A single long list of levels shouldn't hide the other models' defaults.
     digits = len(str(len(values)))
-    room = width - column - digits - 6
+    room = width - column - digits - 5  # at least one space before the hint
     compact = max(map(get_cwidth, hints)) > room or any(size for size, _ in picker.windows)
     available = max(1, rows - 5)
     model_line = ""
@@ -255,6 +257,11 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     if available > 1:
         suffix = dot + detail if detail else ""
         context = safe_text(model_label) if picker.kind == "skill" else ""
+        if detail and picker.kind != "skill":
+            right = (tr("Model") + "  " if picker.kind == "effort" else "* ") + detail
+            space = width - get_cwidth(step + title + page + right)
+            if space >= 6:
+                suffix = " " * space + right
         gap = width - get_cwidth(step + title + page + suffix + context)
         line(("class:brand", step + title), ("class:muted", page), ("class:accent", suffix),
              ("class:muted", " " * gap + context if context and gap >= 3 else ""))
@@ -262,13 +269,18 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         line(("class:accent", model_line))
     for part in guide:
         line(("class:muted", part))
+    spare = count - len(values)
+    if guide and spare >= 1:
+        line()
+    # Budget for the actual defaults and context sizes, not the unabridged level lists.
+    spacing = 1 if any(get_cwidth(hint) == room for hint in hints) else 2
     label_space = width - digits - 4
     for i in range(start, end):
         active = values[i] == picker.current
         selected = values[i] == choice
         marker = theme.glyph("marker", mode) if selected else "*" if active else " "
         style = "class:completion-menu.completion.current" if selected else "class:brand" if active else "class:title"
-        padding = " " * (column - get_cwidth(labels[i]) + 2)
+        padding = " " * (column - get_cwidth(labels[i]) + spacing)
         hint = padding + hints[i] if hints[i] and get_cwidth(hints[i]) <= room else ""
         label = labels[i]
         if picker.model_levels and 8 <= label_space < len(label):
@@ -284,6 +296,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
             for part in description:
                 line(("class:info", indent + part))
     if show_footer:
+        if spare >= 2:
+            line()
         line(("class:muted", footer))
     return fragments
 
