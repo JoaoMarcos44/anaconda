@@ -25,7 +25,7 @@ from .policy import ScopePolicy, policy_for
 from .provenance import Reply, require_identity
 from .review import ProviderError, validate_settings
 from .sandbox_git import (
-    UNFINISHED_CODE, UNPROVEN_CODE, GitWrite, Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree,
+    UNFINISHED_CODE, UNPROVEN_CODE, GitWrite, Outcome, _git, apply_patch, execute_reviewed as execute, index_copy, with_worktree,
 )
 from .snapshot import _repository_location, inventory, read_inventory, repository_root
 
@@ -673,6 +673,7 @@ def _parts(root: Path, files: list[str], existing: list[str], diff: str) -> list
 
 # Without the option, apply.whitespace in the repository could change or refuse content that was already reviewed.
 _APPLY = ("apply", "--whitespace=nowarn")
+_UNCHECKED = "Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado."
 
 
 def _check_tree(root: Path, extra: list[str], existing: list[str]) -> list[str]:
@@ -680,7 +681,7 @@ def _check_tree(root: Path, extra: list[str], existing: list[str]) -> list[str]:
     if existing:
         flags = _git(root, ["--literal-pathspecs", "ls-files", "-v", "-z", "--", *existing])
         if flags.code != 0 or flags.timed_out:
-            raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
+            raise ValueError(_UNCHECKED)
         if any(entry[0] == "S" or entry[0].islower() for entry in flags.output.split("\0") if entry):
             raise ValueError("Arquivos tocados pelo patch estão marcados no Git como assume-unchanged ou skip-worktree, "
                              "que ocultam alterações locais. Remova a marca com git update-index antes. "
@@ -690,13 +691,25 @@ def _check_tree(root: Path, extra: list[str], existing: list[str]) -> list[str]:
 
 def _changes(root: Path, files: list[str], options=(), *, staged=False) -> list[str]:
     """Check for changes without refreshing the index."""
+    changed = _differences(root, files, options, staged=staged, refresh=False)
+    if staged or not changed:
+        return changed
+    # Some versions of Git also list a file that has only a new timestamp, until they can refresh the index.
+    try:
+        with index_copy(root):
+            return _differences(root, changed, options, refresh=True)
+    except OSError as exc:
+        raise ValueError(_UNCHECKED) from exc
+
+
+def _differences(root: Path, files: list[str], options, *, refresh: bool, staged=False) -> list[str]:
     if not files:
         return []
     kind = ["--cached", "--ita-visible-in-index"] if staged else []
-    result = _git(root, ["--literal-pathspecs", "-c", "diff.autoRefreshIndex=false", *options, "diff", *kind,
+    result = _git(root, ["--literal-pathspecs", "-c", f"diff.autoRefreshIndex={str(refresh).lower()}", *options, "diff", *kind,
                          "--exit-code", "--no-renames", "--name-only", "-z", "HEAD", "--", *files])
     if result.timed_out or result.code not in (0, 1):
-        raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
+        raise ValueError(_UNCHECKED)
     if result.code == 0:
         return []
     names = set(result.output.split("\0")) - {""}

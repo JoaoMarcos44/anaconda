@@ -7,7 +7,7 @@ import os
 import sys
 import unicodedata
 
-from . import credential_commands as commands, credential_fields as fields, lazy_re as re, privacy
+from . import credential_commands as commands, credential_fields as fields, credential_text, lazy_re as re, privacy
 from .display import whole_characters
 from .languages import language_for
 
@@ -60,6 +60,10 @@ _EMAIL = re.compile(
     rf"(?<!{_MAIL_CHAR}){_MAIL_CHAR}++@" + r"(?P<domain>[\w-]{1,63}(?:\.[\w-]{1,63}){0,10}\.[a-z]{2,63})(?:\b|(?=_))", re.I)
 # A version marker at the end of a complete source operand can follow a space in the file name.
 _REVISION = re.compile(r"(?:v|rev|r)[0-9]{1,9}\.[a-z0-9]{1,16}", re.I)
+# `icon@2x.png`, `Package@swift-6.2.swift` and `lib@1.4.0.tgz` carry a scale or a full version where an address has its domain.
+_FILE_VERSION = re.compile(
+    r"[1-4]x\.(?:png|jpe?g|webp|gif|svg|avif|pdf)|swift-\d{1,2}(?:\.\d{1,2}){0,2}\.swift|"
+    r"v?\d{1,3}(?:\.\d{1,3}){2,3}\.(?:tgz|zip|whl|jar|js|json|(?:tar\.)?(?:gz|xz|bz2))", re.I)
 _FILE_PREFIX = re.compile(
     r"(?:(?:/?(?:ler|read|buscar|search)[ \t]++)(?:(?:defs|callers|calls|imports):[\w.$:#?!*()-]{1,128}@)?)?"
     r"(?:(?:[a-z]:)?[/\\])?[\w.-]++[/\\][\w.+/\\() -]*+", re.I)
@@ -466,13 +470,31 @@ def _contact(text: str) -> bool:
             or match.end() == len(text) and _REVISION.fullmatch(match["domain"]) and _FILE_PREFIX.fullmatch(text, 0, start)
         ):
             continue
+        if _FILE_VERSION.fullmatch(match["domain"]):
+            continue
         return True
     return False
 
 
-def _personal_number(text: str) -> bool:
+def _checks(digits: str) -> bool:
+    """Whether the last digits confirm the others, as in a card (Luhn) or in a CNPJ. `1735300000000` is a moment in milliseconds."""
+    luhn = sum(sum(divmod(int(digit) * (1 + place % 2), 10)) for place, digit in enumerate(reversed(digits)))
+    if luhn % 10 == 0:
+        return True
+    if len(digits) != 14:
+        return False
+    for size in (12, 13):
+        rest = sum(int(digit) * (2 + place % 8) for place, digit in enumerate(reversed(digits[:size]))) % 11
+        if int(digits[size]) != (0 if rest < 2 else 11 - rest):
+            return False
+    return True
+
+
+def _personal_number(text: str, *, operator: bool = True) -> bool:
     for match in _NUMBERS.finditer(text):
         start = match.start()
+        if not operator and match[0].isdecimal() and len(match[0]) > 11 and not _checks(match[0]):
+            continue
         if match[0].isdecimal():
             # A source reference or a decimal fraction is not an isolated identifier.
             if start >= 2 and text[start - 1] == "." and text[start - 2].isdecimal():
@@ -617,11 +639,12 @@ def _private_marker(text: str) -> bool:
 
 
 def _identifiable(text: str, *, operator: bool = False) -> bool:
-    if next(privacy.configured_positions(text, operator=operator), None) is not None:
+    # The files of a proposal are also checked one by one, with their names.
+    if next(privacy.configured_positions(text, operator=operator, path="" if operator else ".diff"), None) is not None:
         return True
     # Only exact tags may omit a span. A near match must stop the turn instead.
     return bool(_private_marker(text) or privacy.credential_format(text)
-                or "@" in text and _contact(text) or _personal_number(text))
+                or "@" in text and _contact(text) or _personal_number(text, operator=operator))
 
 
 _CODE_REFERENCE = re.compile(
@@ -629,12 +652,12 @@ _CODE_REFERENCE = re.compile(
 _BATCH_VARIABLE = re.compile(r'"%([A-Z_][A-Z0-9_]{0,127})%"')
 
 
-def sensitive_literal(text: str) -> bool:
+def sensitive_literal(text: str, path: str = "") -> bool:
     """Additional checks for proposed code. A reference like token = os.getenv(...) supplies no value."""
     # A quoted Batch variable like "%DB_PASSWORD%" must survive URL decoding in the inspection copy.
     if "%" in text:
         text = _BATCH_VARIABLE.sub(r'"$\1"', text)
-    return any(_has_literal(form) for form in _inspection_forms(text))
+    return any(_has_literal(form, path) for form in _inspection_forms(text))
 
 
 def _environment_reference(text: str, start: int) -> bool:
@@ -662,7 +685,21 @@ def _environment_reference(text: str, start: int) -> bool:
     return end == len(text) or text[end].isspace() or text[end] in ",;)]}"
 
 
-def _has_literal(text: str) -> bool:
+_QUOTED_VALUE = re.compile(r"""(["'\x60])((?:(?!\1)[^\\\r\n]){1,300})\1""")
+
+
+_NAMES_A_FIELD = re.compile(r"(?:header|cookie|scheme|param|field|name)\Z", re.I)
+
+
+def _shown(name: str, value: str, path: str) -> bool:
+    """`errors.password = "Password is required"`, `AUTH_HEADER = "Authorization"` and `password="secret"` in a test, as in the files of a project."""
+    return (credential_text.built_by_the_program(value) or credential_text.fetch_mode(name, value)
+            or privacy.credential_name(name) and credential_text.describes(name, value)
+            or credential_text.in_a_test(path, value)
+            or _NAMES_A_FIELD.search(name) is not None and value.replace("-", "_").isidentifier() and _field_name(value))
+
+
+def _has_literal(text: str, path: str = "") -> bool:
     if _identifiable(text):
         return True
     for match in _LABEL.finditer(text):
@@ -671,6 +708,8 @@ def _has_literal(text: str) -> bool:
             continue
         name = match["name"] or match["flag"]
         if _field_name(name) and _literal(text, start) and not _environment_reference(text, start):
+            if (quoted := _QUOTED_VALUE.match(text, start)) and _shown(name, quoted[2], path) or text[start] in "\"'" and credential_text.closes_a_label(text, start):
+                continue
             if fields.inline_example(text, match, name) or match.start() >= 2 and commands.SHELL_SLICE.match(text, match.start() - 2):
                 continue
             return True

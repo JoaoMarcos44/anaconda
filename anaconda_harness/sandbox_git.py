@@ -195,6 +195,7 @@ _FORBIDDEN_FRAGMENTS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
 _FORBIDDEN_PREFIXES = ("GH_", "GITHUB_", "OPENAI_", "ANTHROPIC_")
 _PINNED_GIT: ContextVar[str | None] = ContextVar("sandbox_git_executable", default=None)
 _GIT_REMAINING: ContextVar[Callable[[], float] | None] = ContextVar("sandbox_git_remaining", default=None)
+_INDEX_COPY: ContextVar[str | None] = ContextVar("sandbox_git_index_copy", default=None)
 
 
 class DeadlineReached(Exception):
@@ -253,6 +254,8 @@ def _git(repo: Path, args: list[str], stdin: bytes | None = None) -> Outcome:
         long_paths = ["-c", "core.longpaths=true"] if os.name == "nt" else []
         command = [executable, "-c", "core.hooksPath=", *long_paths, "-C", str(repo), *args]
         environment = _environment()
+        if index := _INDEX_COPY.get():
+            environment["GIT_INDEX_FILE"] = index
         remaining = _GIT_REMAINING.get()
         timeout = min(GIT_TIMEOUT_S, remaining()) if remaining is not None else GIT_TIMEOUT_S
     except BaseException:
@@ -274,6 +277,22 @@ def _git(repo: Path, args: list[str], stdin: bytes | None = None) -> Outcome:
         remaining()
     output = result.stdout.decode("utf-8", errors="replace")[:OUTPUT_LIMIT]
     return Outcome(result.returncode, output, time.monotonic() - start, False)
+
+
+@contextmanager
+def index_copy(repo: Path) -> Iterator[None]:
+    """Give Git a copy of the index to refresh. The index of the project keeps its bytes."""
+    located = _git(repo, ["rev-parse", "--git-path", "index"])
+    if located.code != 0 or located.timed_out:
+        raise OSError("git rev-parse did not locate the index")
+    with temporary_workdir(prefix="anaconda-index-") as folder:
+        # Keep the timestamp. Git compares the contents of the files that changed at that moment or later.
+        copy = shutil.copy2(repo / located.output.rstrip("\r\n"), Path(folder) / "index")
+        token = _INDEX_COPY.set(str(copy))
+        try:
+            yield
+        finally:
+            _INDEX_COPY.reset(token)
 
 
 def _scan_orphans(repo: Path) -> None:

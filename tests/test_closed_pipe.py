@@ -111,3 +111,30 @@ def test_a_full_nonblocking_pipe_is_not_a_closed_pipe_or_success(tmp_path):
         os.close(reader)
         os.close(writer)
     assert done.returncode == 1 and done.stderr.startswith(b"ANACONDA: ") and b"Traceback" not in done.stderr
+
+
+# What poll() of macOS answers for the writing end of a pipe: nothing if no event is asked for, and POLLHUP instead of POLLERR.
+_MACOS = """
+import select
+class Poll:
+    def register(self, fd, events=0):
+        self.real, self.events = Real(), events
+        self.real.register(fd, select.POLLOUT)
+    def poll(self, timeout=None):
+        found = self.real.poll(timeout) if self.events & select.POLLOUT else []
+        return [(fd, select.POLLHUP if event & select.POLLERR else event) for fd, event in found]
+Real, select.poll = select.poll, Poll
+"""
+
+
+@pytest.mark.parametrize("args", [["--help"], ["--version"], ["--rules"], ["rsi", "--help"]])
+@pytest.mark.parametrize("unbuffered", ["0", "1"])
+def test_a_closed_pipe_is_recognized_as_macos_reports_it(tmp_path, args, unbuffered):
+    done = run(tmp_path, *args, program=[*_RUN[:-1], _MACOS + _RUN[-1]], unbuffered=unbuffered)
+    assert (done.returncode, done.stderr) == (141, "")
+
+
+def test_a_broken_pipe_of_another_program_is_not_a_closed_output(tmp_path):
+    program = _MACOS + "import sys; from anaconda_harness import launcher; print('kept', launcher.reader_left()); sys.stdout.flush()"
+    done = subprocess.run([sys.executable, "-B", "-c", program], cwd=tmp_path, env=_environment(tmp_path, "1"), capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout.strip(), done.stderr) == (0, "kept False", "")
