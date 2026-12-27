@@ -57,6 +57,7 @@
  "No case that ran without errors in the baseline may fail.": "Nenhum caso executado sem erro na base pode passar a falhar.",
  "Essential recall must not decrease for any case.": "O recall essencial de nenhum caso pode diminuir.",
  "Mean precision must not decrease.": "A precisão média não pode diminuir.",
+ "Precision must not decrease for any case.": "A precisão de nenhum caso pode diminuir.",
  "No individual case metrics changed.": "As métricas de todos os casos permaneceram iguais.",
  "Focus": "Foco",
  "Levels": "Níveis",

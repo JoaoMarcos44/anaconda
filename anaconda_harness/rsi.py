@@ -36,9 +36,11 @@ from .rsi_budget import (PROMPT_BUDGET_ERROR, Budget, Proposal, estimated_cost, 
                          validate_estimates, validate_spending)
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .rsi_local import LocalDiff
-from .rsi_metrics import ARM, CaseOutcomes, InconsistentMetrics, Metrics, case_recalls, case_transitions, check_breakdown
-from .rsi_reasons import (CASE_COUNT_CHANGED, CASE_RECALL_LOST, COMPLETE_CASE_LOST, EVALUATOR_FAILED, FEWER_COMPLETE,
-                          GREEN_UNPROVEN, LOWER_PRECISION, LOWER_RECALL, METRICS_INCONSISTENT, MORE_FAILURES, NEW_CASE_FAILURE,
+from .rsi_metrics import (ARM, CaseOutcomes, CaseScores, InconsistentMetrics, Metrics, case_scores,
+                          case_transitions, check_breakdown)
+from .rsi_reasons import (CASE_COUNT_CHANGED, CASE_PRECISION_LOST, CASE_RECALL_LOST, COMPLETE_CASE_LOST,
+                          EVALUATOR_FAILED, FEWER_COMPLETE, GREEN_UNPROVEN, LOWER_PRECISION, LOWER_RECALL,
+                          METRICS_INCONSISTENT, MORE_FAILURES, NEW_CASE_FAILURE,
                           NEW_TEST_REQUIRED, NO_IMPROVEMENT, OUTSIDE_WORKTREE, RED_UNPROVEN, REJECTION_CODES,
                           PROMPT_BUDGET_MISMATCH, REVIEW_REJECTED, SCALE_CHANGED, SUITE_FAILED, TEST_CASES_CHANGED,
                           TIME_EXPIRED)
@@ -371,7 +373,8 @@ def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_comple
               "menos bytes. A precisão média não pode diminuir.",
               "Todo caso completo na base precisa continuar completo.",
               "Nenhum caso sem falha na base pode passar a falhar, mesmo que outro se recupere.",
-              "O recall essencial de cada caso precisa ser igual ou superior ao da base."]
+              "O recall essencial de cada caso precisa ser igual ou superior ao da base.",
+              "A precisão de cada caso precisa ser igual ou superior à da base."]
     if require_red_green:
         lines.append("RED/GREEN: crie um arquivo pytest em tests/. O teste precisa ser coletado e falhar "
                      "na base e passar no candidato com os mesmos casos e parâmetros.")
@@ -423,7 +426,7 @@ class _Context:
     manifest_sha: str
     reference_sha: str = ""
     base_cases: CaseOutcomes = field(default_factory=dict, repr=False)
-    base_recall: dict[str | None, float] = field(default_factory=dict, repr=False)
+    base_scores: CaseScores = field(default_factory=dict, repr=False)
     require_red_green: bool = False
 
 
@@ -528,9 +531,21 @@ def _validate_candidate(diff: str, inventory, policy, target_paths) -> tuple[Val
     return validation, new_tests
 
 
+def _score_loss(base: CaseScores, candidate: CaseScores) -> str | None:
+    """Compare paired IDs before rounding. Recall takes priority regardless of row order."""
+    loss = None
+    for name, (recall, precision) in candidate.items():
+        old_recall, old_precision = base[name]
+        if recall < old_recall:
+            return CASE_RECALL_LOST
+        if precision < old_precision:
+            loss = CASE_PRECISION_LOST
+    return loss
+
+
 def _candidate(ctx: _Context, diff: str, inventory, policy,
                approve_patch: Callable[[str, str], bool], *,
-               target_paths: Sequence[str] = ()) -> tuple[list[str], tuple[Metrics, dict[str, int], bool] | None]:
+               target_paths: Sequence[str] = ()) -> tuple[list[str], tuple[Metrics, dict[str, int], str | None] | None]:
     validation, new_tests = _validate_candidate(diff, inventory, policy, target_paths)
     if not validation.accepted:
         return list(validation.reasons), None
@@ -556,8 +571,7 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             if _reference_digest(data) != ctx.reference_sha:
                 return [SCALE_CHANGED], None
             changes = case_transitions(ctx.base_cases, check_breakdown(data))
-            recall_lost = any(score < ctx.base_recall[name] for name, score in case_recalls(data))
-            return [], (metrics, changes, recall_lost)
+            return [], (metrics, changes, _score_loss(ctx.base_scores, case_scores(data)))
         except OutsideWorktree:  # A candidate may exit with 97. Reject only that candidate.
             return [OUTSIDE_WORKTREE], None
         except (IntegrityViolation, SandboxError, _DeadlineReached):
@@ -585,14 +599,14 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
         reasons, measured = [TIME_EXPIRED], None
     candidate = changes = None
     if measured is not None:
-        candidate, changes, recall_lost = measured
+        candidate, changes, score_loss = measured
         accepted, reason = Guard().decide(base, candidate)
         if accepted and changes["lost"]:
             accepted, reason = False, COMPLETE_CASE_LOST
         if accepted and changes["new_failures"]:
             accepted, reason = False, NEW_CASE_FAILURE
-        if accepted and recall_lost:
-            accepted, reason = False, CASE_RECALL_LOST
+        if accepted and score_loss:
+            accepted, reason = False, score_loss
         reasons = [] if accepted else [reason]
     state = "REJEITADO" if reasons else "VALIDADO"
     outcomes = {"diff": proposal.diff, "motivos": reasons, "metricas_base": base.to_record(),
@@ -646,11 +660,11 @@ def _measure_base(ctx: _Context) -> tuple[_Context, dict, Metrics]:
         data, metrics = _measure(ctx, worktree)
     cases = check_breakdown(data)
     return replace(ctx, reference_sha=_reference_digest(data), base_cases=cases,
-                   base_recall=dict(case_recalls(data))), data, metrics
+                   base_scores=case_scores(data)), data, metrics
 
 
-_REQUIRED_CHECKS = {"preservar_completos": True, "sem_novas_falhas": True,
-                    "preservar_recall_por_caso": True, "preservar_precisao": True}
+_REQUIRED_CHECKS = {"preservar_completos": True, "sem_novas_falhas": True, "preservar_precisao": True,
+                    "preservar_recall_por_caso": True, "preservar_precisao_por_caso": True}
 
 
 def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], Proposal] | LocalDiff, evaluate: Callable,

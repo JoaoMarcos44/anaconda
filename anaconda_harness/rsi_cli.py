@@ -225,8 +225,8 @@ def _show_budget(max_cycles, max_tokens, max_cost, deadline) -> None:
         f"deadline {_budget_number(deadline, 0)} s.")
 
 
-_MANDATORY_RULES = {"preserve_complete": True, "no_new_failures": True,
-                    "preserve_case_recall": True, "preserve_precision": True}
+_MANDATORY_RULES = {"preserve_complete": True, "no_new_failures": True, "preserve_precision": True,
+                    "preserve_case_recall": True, "preserve_case_precision": True}
 
 
 def _show_rules(rules):
@@ -238,6 +238,8 @@ def _show_rules(rules):
         say("Essential recall must not decrease for any case.")
     if rules.get("preserve_precision"):
         say("Mean precision must not decrease.")
+    if rules.get("preserve_case_precision"):
+        say("Precision must not decrease for any case.")
     if rules.get("require_red_green"):
         say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
 

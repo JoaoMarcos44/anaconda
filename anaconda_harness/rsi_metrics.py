@@ -103,6 +103,7 @@ class Metrics:
 
 
 CaseOutcomes = dict[str | None, tuple[bool, bool]]
+CaseScores = dict[str | None, tuple[float, float]]
 
 
 def check_breakdown(data: dict) -> CaseOutcomes:
@@ -141,10 +142,13 @@ def check_breakdown(data: dict) -> CaseOutcomes:
     return outcomes
 
 
-def case_recalls(data: dict):
-    """Yield the unrounded essential recall by ID after validating the case breakdown."""
+def case_scores(data: dict) -> CaseScores:
+    """Keep both unrounded scores by ID after validating the case breakdown."""
+    scores = {}
     for case in data["casos"]:
-        yield case.get("id"), case["bracos"][ARM]["recall_essenciais"]
+        arm = case["bracos"][ARM]
+        scores[case.get("id")] = arm["recall_essenciais"], arm["precisao_relevantes"]
+    return scores
 
 
 def case_transitions(base: CaseOutcomes, candidate: CaseOutcomes) -> dict[str, int]:

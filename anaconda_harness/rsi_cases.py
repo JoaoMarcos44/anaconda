@@ -212,8 +212,10 @@ def _priority(change: dict) -> tuple[int, int]:
         rank = 1
     elif after["missing_lines"] > before["missing_lines"]:
         rank = 2
-    else:
+    elif after["precision"] < before["precision"]:
         rank = 3
+    else:
+        rank = 4
     return rank, change["line"]
 
 
