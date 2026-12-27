@@ -71,55 +71,72 @@ def _skill_guide(active: str | None) -> None:
                    ("/help skills all", "Open the full tutorial.")), column=column, fixed=True))
 
 
+def _guide_rows(rows: tuple[tuple[str, str], ...], *, compact: bool = False) -> tuple[Block, ...]:
+    if theme.mode().rich:
+        return (Commands(rows, indent="" if compact else "  ", compact=compact),)
+    return tuple(_entry(command, hint) for command, hint in rows)
+
+
 def show_tutorial(active: str | None = None) -> None:
     emit(
         Title("Skill tutorial"),
         Field("Active focus", active or "general"),
-        _entry("anaconda --console", "Run this in your shell to use the commands below."),
-        _entry("/skill", COMMANDS["/skill"][1]),
-        _entry("/skill code-review", "Select code review. You can also type /code-review."),
-        _entry("/skill off", "Return to general assistance."),
-        _entry("/help code-review", "Read an example without changing the focus."),
-        _entry("/ask TEXT", "Send a question to the selected provider."),
+        *_guide_rows((
+            ("anaconda --console", "Run this in your shell to use the commands below."),
+            ("/skill", "List skills and choose a review focus."),
+            ("/skill code-review", "Select code review. You can also type /code-review."),
+            ("/skill off", "Return to general assistance."),
+            ("/help code-review", "Read an example without changing the focus."),
+            ("/ask TEXT", "Send a question to the selected provider."),
+        )),
         Line("Changing the focus starts a new chat. Selecting a focus sends nothing.", "muted"),
         Line(f"Try /code-review, then ask “{_EXAMPLES['code-review']}”"),
         Line("Replace TEXT with your request and PATCH_ID with a proposal ID.", "muted"),
         Title("Review focuses", level=2),
         Line("Use one shortcut or /skill NAME for your next questions and reviews."),
-        *(_entry(command, SKILL_HINTS[name]) for command, name in FOCUS_COMMANDS.items()),
+        *_guide_rows(tuple((command, SKILL_HINTS[name]) for command, name in FOCUS_COMMANDS.items())),
         Title("Manage context", level=2),
-        _entry("/context-window", "Show local usage, estimated tokens and model limits."),
-        _entry("/budget tokens TEXT", "Preview your question and token estimate locally."),
-        _entry("/compact preview", "Check the savings without changing the chat."),
-        _entry("/compact", "Shorten old turns locally and keep the latest turn in full."),
-        _entry("/compact keep 2", "Keep two full turns. Older excerpts may omit details."),
-        _entry("/clear keep 0", "Remove all turns and excerpts while keeping the Git context."),
-        _entry("/clear", "Clear the chat and cached context."),
+        *_guide_rows((
+            ("/context-window", "Show local usage, estimated tokens and model limits."),
+            ("/budget tokens TEXT", "Preview your question and token estimate locally."),
+            ("/compact preview", "Check the savings without changing the chat."),
+            ("/compact", "Shorten older turns locally. Keep the latest in full."),
+            ("/compact keep 2", "Keep two full turns. Older excerpts may omit details."),
+            ("/clear keep 0", "Clear all turns and excerpts. Keep the Git context."),
+            ("/clear", "Clear the chat and cached context."),
+        )),
         Title("Choose a Codex model", level=2),
-        _entry("/provider", "Check the current client's chat and formal review support."),
-        _entry("/login sign-in", "Sign in to ChatGPT with the Codex CLI."),
-        _entry("/models", "List models, then type a number and press Enter to select one."),
-        _entry("/model 1", "Select the first listed model. Changing models starts a new chat."),
-        _entry("/effort", "Choose a model and its reasoning level together."),
-        _entry("/help effort", "Compare levels and learn when to use them."),
+        *_guide_rows((
+            ("/provider", "Check the current client's chat and formal review support."),
+            ("/login sign-in", "Sign in to ChatGPT with the Codex CLI."),
+            ("/models", "List models. Type a number and press Enter to select."),
+            ("/model 1", "Select the first model. Switching models starts a new chat."),
+            ("/effort", "Choose a model and its reasoning level together."),
+            ("/effort 2 high", "Use high on model 2 when supported."),
+            ("/help effort", "Compare levels and learn when to use them."),
+        )),
         Title("Work with a repository", level=2),
-        _entry("List local repositories", "Type a project number and press Enter."),
-        _entry("/repo PATH", "Select a Git checkout by path."),
-        _entry("Find files related to cart", "Search committed files locally."),
-        _entry("Read src/cart.py", "Read the committed file. Use /more to continue."),
-        _entry("Fix src/cart.py", "Prepare a patch request. Review it before sending."),
-        _entry("/analyze", "Inspect committed source files locally."),
-        _entry("/forensics --language=Rust", "Limit local source analysis to Rust."),
-        _entry("/search defs:total", "Find declarations named total in the current scope."),
-        _entry("/help history", "Learn how to open a saved analysis and verify its evidence."),
-        _entry("/create --preview shop", "Preview a Python project without writing files."),
-        _entry("/implement --preview TEXT", "Preview a patch request for your task locally."),
-        _entry("/patches PATCH_ID", "Inspect a patch and its recorded test results."),
-        _entry("/test PATCH_ID", "Run a reviewed patch in a disposable copy."),
-        _entry("/apply PATCH_ID", "Repeat the tests and apply the patch if they pass."),
+        *_guide_rows((
+            ("List local repositories", "Type a project number and press Enter."),
+            ("/repo PATH", "Select a Git checkout by path."),
+            ("Find files related to cart", "Search committed files locally."),
+            ("Read src/cart.py", "Read the committed file. Use /more to continue."),
+            ("Fix src/cart.py", "Review a patch request before sending it."),
+            ("/analyze", "Inspect committed source files locally."),
+            ("/forensics --language=Rust", "Limit local source analysis to Rust."),
+            ("/search defs:total", "Find declarations of total in this scope."),
+            ("/help history", "Learn to reopen and verify a saved analysis."),
+            ("/create --preview shop", "Preview a Python project without writing files."),
+            ("/implement --preview TEXT", "Preview a patch request for your task locally."),
+            ("/patches PATCH_ID", "Inspect a patch and its recorded test results."),
+            ("/test PATCH_ID", "Run a reviewed patch in a disposable copy."),
+            ("/apply PATCH_ID", "Rerun tests. Apply the patch only if they pass."),
+        )),
         Title("Get help", level=2),
-        _entry("/help", "Browse the full command list."),
-        _entry("/help keys", "Learn keyboard shortcuts and accessibility settings."),
+        *_guide_rows((
+            ("/help", "Browse the full command list."),
+            ("/help keys", "Learn keyboard shortcuts and accessibility settings."),
+        )),
         Line("Type / and press Tab to see commands and their descriptions.", "muted"),
     )
 
@@ -168,6 +185,52 @@ def _usage(key: str) -> Spans:
     return _entry(f"{key} {syntax}".rstrip(), purpose)
 
 
+def _provider_guide(mode: theme.Mode) -> None:
+    compact = mode.rich and mode.width < 64
+    emit(Title("Providers", note="Both support chat and patches.", lead=False),
+         *_guide_rows((
+             ("/provider", "Check locally" if compact else "Check support locally."),
+             ("/provider codex", "Use /effort" if compact else "Set the model and level with /effort."),
+             ("/provider claude-code", "Formal review" if compact else "Select Claude Code for formal reviews."),
+         ), compact=compact),
+         Line("Switching providers starts a new chat."),
+         Line("The console first loads saved choices or defaults for each provider."),
+         Line("Switching back restores the last choices used in this session."))
+    if compact:
+        emit(Line("Formal reviews require verified model identity. Claude Code reports it. Codex omits it.", "muted"))
+    else:
+        emit(Line("This includes any startup options still in effect.", "muted"),
+             Title("Formal review", note="Requires verified model identity.", level=2),
+             Commands((("Codex", "Unavailable. The client omits the model ID."),
+                       ("Claude Code", "The reply must confirm the requested model.")), data=True))
+
+
+def show_keys() -> None:
+    mode = theme.mode()
+    compact = mode.rich and mode.width < 68
+    keys = (
+        ("Tab", "Complete or cycle matches" if compact else "Complete a command or cycle through matching choices."),
+        ("Shift+Tab", "Previous menu match" if compact else "Go to the previous match in a menu."),
+        ("Up / Down", "Move or recall commands" if compact else "Move through choices or recall recent commands."),
+        ("Enter", "Confirm. Empty cancels." if compact else "Confirm a choice. An empty line cancels the selection."),
+        ("Backspace", "Models if effort is empty" if compact else "Return to the model list from an empty effort prompt."),
+        ("Esc", "Cancel without changes" if compact else "Cancel a selection without changing settings."),
+        ("Ctrl+C", "Clear the line or cancel" if compact else "Clear the current line or cancel the operation."),
+        ("Ctrl+D", "Exit on an empty line" if compact else "Exit on an empty line. You can also press Ctrl+C twice."),
+        ("Ctrl+L", "Clear screen, keep chat" if compact else "Clear the screen without clearing the chat."),
+    )
+    settings = (("NO_COLOR=1", "No colors" if compact else "Disable colors."),
+                ("ANACONDA_REDUCED_MOTION=1", "No motion" if compact else "Disable animations."))
+    if not mode.rich:
+        emit(Title("Keyboard shortcuts and accessibility"), *(_entry(k, hint) for k, hint in keys + settings))
+        return
+    indent = "" if compact else "  "
+    emit(Title("Keyboard shortcuts", lead=False),
+         Commands(keys, indent=indent, compact=compact),
+         Title("Accessibility", note="Environment variables", level=2, lead=not compact),
+         Commands(settings, indent=indent, compact=compact))
+
+
 def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
     full = full_skill_topic(topic)
     key = full or "/" + topic.strip().removeprefix("/").casefold()
@@ -181,18 +244,7 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
         else:
             show_tutorial(active)
     elif key == "/keys":
-        emit(Title("Keyboard shortcuts and accessibility"),
-             _entry("Tab", "Complete a command or cycle through matching choices."),
-             _entry("Shift+Tab", "Go to the previous match in a menu."),
-             _entry("Up / Down", "Move through choices or recall recent commands."),
-             _entry("Enter", "Confirm a choice. An empty line cancels the selection."),
-             _entry("Backspace", "Return to the model list from an empty effort prompt."),
-             _entry("Esc", "Cancel a selection without changing settings."),
-             _entry("Ctrl+C", "Clear the current line or cancel the operation."),
-             _entry("Ctrl+D", "Exit on an empty line. You can also press Ctrl+C twice."),
-             _entry("Ctrl+L", "Clear the screen without clearing the chat."),
-             _entry("NO_COLOR=1", "Disable colors."),
-             _entry("ANACONDA_REDUCED_MOTION=1", "Disable animations."))
+        show_keys()
     elif key in {"/", "/english"}:
         if short and theme.mode().rich:
             from .terminal_views import command_index
@@ -220,15 +272,19 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             key = next((alias for alias in ENGLISH_HELP if command_name(alias) == command_name(key)), "")
         if not key:
             raise ValueError("Unknown help topic. Use /help for commands or /skill for review focuses.")
-        interactive_effort = key == "/effort" and theme.mode().rich
-        if not interactive_effort or original != key:
+        mode = theme.mode()
+        rich_guide = mode.rich and key in {"/model", "/models", "/effort", "/provider"}
+        if original != key or not rich_guide:
             emit(_usage(key))
         if original in COMMANDS and original != key:
             alias = original if language() == "en" else f"{original} {shown_param(original)}".rstrip()
             emit(Line(f"Also accepted as {alias}", "muted"))
-        if interactive_effort:
-            from .model_ui import interactive_effort_guide
-            emit(*interactive_effort_guide())
+        if key in {"/provider", "/audit"}:
+            _provider_guide(mode)
+            return
+        if rich_guide:
+            from .model_ui import interactive_effort_guide, interactive_model_guide
+            emit(*(interactive_effort_guide() if key == "/effort" else interactive_model_guide(mode.width)))
             return
         if key == "/compact":
             emit(_entry("/compact preview keep 2", "Check the savings without changing the chat."),
@@ -248,14 +304,10 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             emit(_entry("/clear keep 2", "Keep the two latest full turns and the Git context."),
                  _entry("/clear keep 0", "Remove all turns and excerpts but keep the Git context."),
                  Line("Use keep in the interactive console. It always discards compacted excerpts.", "muted"))
-        if key in {"/provider", "/audit"}:
-            emit(_entry("/provider", "Check chat and formal review support without contacting a provider."),
-                 Line("Formal reviews require verified model identity. Codex supports chat and patch requests, "
-                      "but its current output cannot confirm the model used for a formal review."),
-                 Line("Claude Code supports formal reviews when the response confirms the requested model."),
-                 Line("Switching providers starts a new chat. The terminal restores saved choices for that provider.", "muted"))
         if key in {"/model", "/models"}:
             emit(Line("After /models, type a number and press Enter. Press Enter alone to cancel."),
+                 _entry("/effort 2 high", "Set the second listed model and its level in one step."),
+                 _entry("/help effort", "Compare levels and learn when to use them."),
                  _entry("/model 1", "Select the first model from the latest list. Changing models starts a new chat."),
                  _entry("/context-window", "See the selected model's window when the catalog reports it."),
                  Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))

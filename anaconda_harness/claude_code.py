@@ -244,6 +244,7 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
                 if not isinstance(message, dict) or message.get("role") != "assistant":
                     raise ProviderError("invalid_response", "Mensagem inválida do Claude Code.")
                 _model(reply, message.get("model"), requested, observed=False)
+                preview.start_message()
                 in_message = True
             elif step == "content_block_start":
                 block = part.get("content_block")
@@ -255,6 +256,8 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
                 draft = block.get("text", "") if text_index is not None else ""
                 if not isinstance(draft, str):
                     raise ProviderError("invalid_response", "Bloco textual inválido do Claude Code.")
+                if "\n" in draft or r"\n" in draft:
+                    preview.update(draft, complete=False)
             elif step == "content_block_delta" and text_index is not None and part.get("index") == text_index:
                 delta = part.get("delta")
                 if isinstance(delta, dict) and delta.get("type") == "text_delta":

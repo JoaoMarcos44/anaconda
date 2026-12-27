@@ -220,9 +220,21 @@ def test_skill_guide_keeps_the_whole_catalog_next_to_its_actions(
         else:
             assert any(line.strip().startswith(full) for line in lines)
         state.execute(full)
-        tutorial = " ".join(capsys.readouterr().out.split())
+        expanded = capsys.readouterr().out
+        rows = expanded.splitlines()
+        tutorial = " ".join(expanded.split())
+        assert " --- " not in expanded and all(get_cwidth(row) <= width for row in rows)
         assert i18n.tr("Skill tutorial") in tutorial
         assert all(i18n.tr(hint) in tutorial for hint in SKILL_HINTS.values())
+        assert i18n.usage("/effort 2 high") in tutorial and i18n.usage("/model 1") in tutorial
+        if width >= 79:
+            offsets = []
+            for name, description in SKILL_HINTS.items():
+                row = next(row for row in rows if row.strip().startswith(f"/{name}  "))
+                offsets.append(get_cwidth(row[:row.index(i18n.tr(description))]))
+            assert len(set(offsets)) == 1
+            if language == "en":
+                assert not [line for line in rows if line.startswith("    ")]  # One row per example at 80 columns.
         assert i18n.usage("/compact preview") in tutorial and i18n.usage("/help effort") in tutorial
         assert i18n.usage("/implement --preview TEXT") in tutorial
         assert state.skill == active and state.chat.history == [("keep", "this")]
@@ -370,6 +382,73 @@ def test_interactive_effort_help_groups_shortcuts_above_comparable_levels(
             assert "catalog" in text.lower()
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width", [38, 39, 48, 64, 79, 120])
+def test_keyboard_guide_keeps_menu_controls_and_display_settings_together(
+        language, width, rich_tty, tmp_path, capsys):
+    from anaconda_harness import i18n
+
+    rich_tty(width=width)
+    state = terminal.Session(data_dir=tmp_path / "profile", skill="code-review")
+    state.chat.history = [("keep", "this")]
+    with i18n.using(language):
+        state.execute("/help keys")
+        text = capsys.readouterr().out
+        lines = text.splitlines()
+        assert i18n.tr("Keyboard shortcuts") in lines[0] and " --- " not in text
+        assert len(lines) <= (13 if width < 68 else 19)
+        assert all(get_cwidth(line) <= width for line in lines)
+        divider = next(i for i, row in enumerate(lines) if i18n.tr("Accessibility") in row)
+        keys = ("Tab", "Shift+Tab", "Up / Down", "Enter", "Backspace", "Esc", "Ctrl+C", "Ctrl+D", "Ctrl+L")
+        for key in keys:
+            assert any(line.strip().startswith(i18n.tr(key) + "  ") for line in lines[:divider]), key
+        for setting in ("NO_COLOR=1", "ANACONDA_REDUCED_MOTION=1"):
+            assert any(line.strip().startswith(setting + "  ") for line in lines[divider + 1:]), setting
+        if language == "en":
+            back = next(row.casefold() for row in lines if row.strip().startswith("Backspace"))
+            assert all(word in back for word in ("model", "effort", "empty"))
+            assert any("Ctrl+L" in line and "chat" in line for line in lines)
+            if width >= 79:
+                assert "empty effort prompt" in text and "Ctrl+C twice" in text
+        assert state.skill == "code-review" and state.chat.history == [("keep", "this")]
+        assert not state.data_dir.exists()
+
+
+@pytest.mark.parametrize("topic", ["model", "models"])
+@pytest.mark.parametrize("width", [38, 39, 48, 64, 79, 100])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_model_guide_leads_with_paired_selection_and_preserves_the_current_chat(
+        topic, width, language, monkeypatch, rich_tty, tmp_path, capsys):
+    from anaconda_harness import codex, codex_models, i18n
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Local model help must work offline")
+
+    monkeypatch.setattr(codex_models, "catalog", unexpected)
+    monkeypatch.setattr(codex, "logged_in", unexpected)
+    rich_tty(width=width)
+    state = terminal.Session(data_dir=tmp_path / "profile", skill="code-review", effort="low")
+    state.chat.history = [("keep", "this")]
+    before = state.chat_settings()
+    with i18n.using(language):
+        state.execute("/help " + topic)
+        text = capsys.readouterr().out
+        rows = text.splitlines()
+        flat = " ".join(text.split())
+        assert " --- " not in text and all(get_cwidth(line) <= width for line in rows)
+        assert "Codex" in rows[0] and "Enter" in text
+        actions = ("/effort", "/effort 2 high", "/help effort", "/models", "/model 1", "/model ID", "/context-window")
+        for command in actions:
+            assert any(line.strip().startswith(i18n.usage(command) + "  ") for line in rows), command
+        assert text.index(i18n.usage("/effort 2 high")) < text.index(i18n.usage("/model 1"))
+        for notice in ("Changing models starts a new chat.", "Changing effort keeps this chat.",
+                       "The catalog can be cached. Listing a model does not verify account access."):
+            assert i18n.tr(notice) in flat
+        assert len(rows) <= (13 if width < 64 and language == "en" else 19)
+        assert state.chat_settings() == before and state.chat.history == [("keep", "this")]
+        assert not state.model_ids and not state.data_dir.exists()
+
+
 def test_model_help_explains_effort_without_checking_login_or_changing_settings(monkeypatch, capsys):
     from anaconda_harness import codex, codex_models
 
@@ -387,7 +466,41 @@ def test_model_help_explains_effort_without_checking_login_or_changing_settings(
     assert "/model gpt-6.3-astra persistent ---" in text and "only" in text
     assert "/effort auto ---" in text and "more tokens" in text and "catalog" in text
     assert "/context-window" in text and "account access" in text
+    assert text.count("/effort 2 high ---") == 2 and "/help effort ---" in text
     assert state.chat_settings() == initial and state.effort is None and not state.model_ids
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width", [38, 39, 48, 64, 79, 120])
+def test_provider_help_distinguishes_saved_choices_from_the_current_session(
+        language, width, rich_tty, tmp_path, capsys, monkeypatch):
+    from anaconda_harness import console_preferences, i18n
+
+    monkeypatch.setattr(console_preferences, "load", lambda *args: pytest.fail("help read the profile"))
+    rich_tty(width=width)
+    state = terminal.Session(data_dir=tmp_path / "profile", skill="code-review", effort="low")
+    state.inline_choices = True
+    state.chat.history = [("keep", "this")]
+    before = state.chat_settings()
+    with i18n.using(language):
+        state.execute("/help provider")
+        text = capsys.readouterr().out
+        rows = text.splitlines()
+        flat = " ".join(text.split())
+        assert " --- " not in text and all(get_cwidth(row) <= width for row in rows)
+        assert len(rows) <= (13 if language == "en" and width < 64 else 19)
+        for action in ("/provider", "/provider codex", "/provider claude-code"):
+            assert any(row.strip().startswith(i18n.usage(action) + "  ") for row in rows)
+        assert i18n.usage("/effort") in text
+        assert i18n.tr("Switching providers starts a new chat.") in flat
+        assert i18n.tr("The console first loads saved choices or defaults for each provider.") in flat
+        assert i18n.tr("Switching back restores the last choices used in this session.") in flat
+        if language == "en":
+            assert "model identity" in flat and "Claude Code" in flat and "Codex" in flat
+            if width >= 64:
+                assert "startup options" in flat
+        assert state.chat_settings() == before and state.chat.history == [("keep", "this")]
+        assert not state.provider_choices and not state.data_dir.exists()
 
 
 def test_provider_guide_explains_review_limits_without_changing_the_session(capsys):
@@ -398,6 +511,8 @@ def test_provider_guide_explains_review_limits_without_changing_the_session(caps
         guide = capsys.readouterr().out
         assert "/provider ---" in guide and "Codex" in guide and "Claude Code" in guide
         assert "model identity" in guide
+        assert "saved choices or defaults" in guide and "last choices used in this session" in guide
+        assert "startup options" in guide
     state.execute("/provider")
     report = capsys.readouterr().out
     assert "Destination: Codex CLI" in report and "Chat: available" in report
@@ -442,6 +557,7 @@ def test_tutorial_help_uses_only_real_commands_and_retains_the_active_focus(caps
     assert actions["/ask TEXT"] == ("/perguntar", "TEXT")
     assert actions["/budget tokens TEXT"] == ("/orcamento", "tokens TEXT")
     assert actions["/login sign-in"] == ("/login", "entrar")
+    assert actions["/effort 2 high"] == ("/esforco", "2 high")
     assert actions["/help keys"] == ("/ajuda", "english keys")
     assert state.skill == "evidence-review"
 

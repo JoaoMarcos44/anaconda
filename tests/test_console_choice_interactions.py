@@ -525,6 +525,26 @@ def test_focused_model_keeps_window_units_and_level_names_together(session, cata
         assert "persistent" in text and "Levels" in text and "400,000" in text
 
 
+@pytest.mark.parametrize("provider", ["codex", "claude-code"])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_idle_shortcuts_are_separate_from_the_context_meter_across_resizes(provider, language):
+    from anaconda_harness import console_hints, i18n
+
+    with i18n.using(language):
+        for sources in (False, True):
+            for width in range(23, 113):
+                parts = console_hints.idle_toolbar(width, provider, sources, "Local 17% | ~1,375/128,000 tokens")
+                line = "".join(value for _, value in parts)
+                assert theme.cells(line) <= width and "Local 17%" in line
+                if "/skill" in line:
+                    assert "  /skill" in line, (width, line)
+                if width >= 40:
+                    assert "/skill" in line
+                    assert (i18n.usage("/effort") in line) == (provider == "codex")
+                if width >= 80:
+                    assert "1,375/128,000 tokens" in line
+
+
 def test_codex_welcome_and_toolbar_make_effort_discoverable(monkeypatch):
     from anaconda_harness import console_hints, i18n
 

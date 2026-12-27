@@ -209,8 +209,11 @@ def _read_events(stream, reply, *, stream_reply=False, preview=None):
                     and item.get("phase") in (None, "final_answer")):
                 if item.get("status") not in (None, "in_progress", "completed"):
                     preview.clear()
-                elif isinstance(item.get("text"), str):
-                    preview.update(item["text"], complete=kind == "item.completed")
+                else:
+                    if kind == "item.started":
+                        preview.start_message()
+                    if isinstance(item.get("text"), str):
+                        preview.update(item["text"], complete=kind == "item.completed")
             if stream_reply and item["type"] == "agent_message":
                 # A later draft or partial update invalidates any earlier message.
                 final = (kind == "item.completed" and item.get("phase") in (None, "final_answer")

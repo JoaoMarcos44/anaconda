@@ -30,16 +30,16 @@ def checking_changes(text: str) -> None:
 def showing(waiting, *, patch: bool = False, source=None):
     preview = None
     if getattr(waiting, "active", False) is True and not prompt_privacy.in_private_turn():
-        preview = Preview(waiting, patch)
+        preview = Preview(waiting, patch, source)
     token = _current.set(preview)
     try:
-        if preview and source:
-            path, rows = source
-            waiting.preview(_code(tr("Current code") + "  " + safe_text(path), rows))
+        if preview and preview.source:
+            waiting.preview(preview.source)
         yield preview
     finally:
         if preview:
             preview.closed = True
+            preview.source, preview.source_path = [], ""
             waiting.defer_preview(None)
         _current.reset(token)
 
@@ -73,15 +73,23 @@ def _code(heading, rows, *, diff=False) -> theme.Fragments:
 class Preview:
     """Show only checked code, never a provider event, private turn, rationale or prose."""
 
-    def __init__(self, waiting, patch: bool):
+    def __init__(self, waiting, patch: bool, source=None):
         self.waiting = waiting
         self.patch = patch
+        self.source_path, rows = source or ("", ())
+        self.source = _code(tr("Current code") + "  " + safe_text(self.source_path), rows) if source else []
         self.closed = False
         self._next = 0.0
 
     def clear(self) -> None:
         if not self.closed:
             self.waiting.preview([])
+            self._next = 0.0
+
+    def start_message(self) -> None:
+        """Discard a previous snapshot and let the new message draw immediately."""
+        if not self.closed and self._next:
+            self.waiting.preview(self.source)
             self._next = 0.0
 
     def update(self, text: str, *, complete: bool = True) -> None:
@@ -92,8 +100,9 @@ class Preview:
             self.clear()
             return
         if self.patch and not complete and "diff --git " not in text:
-            self.waiting.defer_preview(None)
-            return  # Keep the original excerpt in view while the response header arrives.
+            # A replacement snapshot may have withdrawn the previous draft.
+            self.start_message()
+            return
         now = time.monotonic()
         if not complete and self._next > now:
             # The provider may pause here. Render only its newest snapshot on the next frame.
@@ -106,7 +115,7 @@ class Preview:
             self.waiting.defer_preview(None)
 
     def _parts(self, text: str, complete: bool) -> theme.Fragments | None:
-        """None leaves the source in view, an empty list clears an invalid or withdrawn draft."""
+        """A closed preview produces no frame. An invalid draft clears the old one."""
         if self.closed:
             return None
         try:
@@ -114,18 +123,20 @@ class Preview:
                 from .patch_ui import _diff_fragments
                 diff = _patch(text, complete)
                 if not diff:
-                    return None
+                    return self.source
                 _, sep, tail = diff.rpartition("\ndiff --git ")
                 section = "diff --git " + tail if sep else diff
                 fragments = _diff_fragments(section, self.waiting.m, preview=True)
-                if sep and not fragments:
-                    # The next file has started. Retire the previous lines before the new hunk arrives.
-                    heading = tail.partition("\n")[0].removesuffix("\r")
+                if not fragments:
+                    # Show a matching source excerpt or the new heading until its first hunk arrives.
+                    heading = section.partition("\n")[0].removesuffix("\r")
                     path = heading.rpartition(" b/")[2]
-                    if not path or heading != f"a/{path} b/{path}":
+                    if not path or heading != f"diff --git a/{path} b/{path}":
                         return []
+                    if not sep and path == self.source_path:
+                        return self.source
                     fragments = [("class:title", safe_text(path)), ("", "\n")]
-                return [("class:brand", tr("Draft") + "  ")] + fragments if fragments else None
+                return [("class:brand", tr("Draft") + "  ")] + fragments
             from .answer_ui import CodeBlock, sections
             if not complete:
                 text = text.rpartition("\n")[0].removesuffix("\r")

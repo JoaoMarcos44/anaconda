@@ -79,6 +79,48 @@ def test_preview_replaces_source_only_when_code_arrives_and_clears_stale_code(wa
     assert waiting.frames[-1] == ""
 
 
+@pytest.mark.parametrize("wire", ["json", "block"])
+@pytest.mark.parametrize("source", [None, ("cart.py", ((2, "return initial_value"),))], ids=["empty", "source"])
+@pytest.mark.parametrize("delayed", [False, True], ids=["immediate", "queued"])
+def test_replaced_patch_loses_old_lines_while_the_new_snapshot_is_incomplete(monkeypatch, wire, source, delayed):
+    from types import SimpleNamespace
+    from anaconda_harness import live_code
+    from tests.test_waiting_preview import Screen, waiting
+
+    def partial(diff, path="cart.py"):
+        header = {**HEADER, "arquivos_tocados": [path]}
+        if wire == "block":
+            return json.dumps(header) + "\n<<<PATCH\n" + diff
+        return json.dumps({**header, "patch": diff})[:-2]
+
+    clock = 1.0
+    monkeypatch.setattr(live_code, "time", SimpleNamespace(monotonic=lambda: clock))
+    screen = Screen(columns=62)
+    with waiting(screen) as progress, live_code.showing(progress, patch=True, source=source) as preview:
+        def show(text):
+            nonlocal clock
+            clock += 0.01 if delayed else 1
+            preview.update(text, complete=False)
+            progress.tick()
+            return "\n".join(screen.visible())
+
+        assert "return sum(items)" in show(partial(DIFF))
+        reset = show(partial(""))
+        assert "return sum(items)" not in reset and "Draft" not in reset
+        assert ("return initial_value" in reset) == bool(source)
+        assert "return sum(items)" in show(partial(DIFF))
+        same = show(partial(DIFF.partition("@@")[0]))
+        assert "return sum(items)" not in same and ("return initial_value" in same) == bool(source)
+        assert "return sum(items)" in show(partial(DIFF))
+        other = DIFF.replace("cart.py", "tax.py")
+        replaced = show(partial(other.partition("@@")[0], "tax.py"))
+        assert "Draft" in replaced and "tax.py" in replaced
+        assert all(word not in replaced for word in ("cart.py", "return", "Total the items", "---", "+++"))
+        assert "return new_total" in show(partial(other.replace("sum(items)", "new_total"), "tax.py"))
+    assert not screen.visible() and screen.cursor_visible
+    assert not preview.source and not preview.source_path
+
+
 def test_new_source_sample_has_the_same_line_numbers_as_the_prompt(tmp_path):
     repo = tmp_path / "shop"
     fixture_repository(repo, {"cart.py": "def total(items):\n    return 0\n"}, "base")
@@ -408,6 +450,46 @@ def test_codex_withdrawn_draft_disappears_before_the_next_message(waiting, repla
     assert waiting.frames[-1] == ""
 
 
+@pytest.mark.parametrize("mode", ["chat", "patch"])
+@pytest.mark.parametrize("wire", ["codex", "claude"])
+def test_new_public_message_releases_the_previous_draft_before_any_text(waiting, mode, wire):
+    from anaconda_harness import live_code
+
+    def part(kind, **details):
+        return {"type": "stream_event", "event": {"type": kind, "index": 0, **details}}
+
+    new_message = part("message_start", message={"role": "assistant", "model": MODEL})
+    is_patch = mode == "patch"
+    source = ("cart.py", ((2, "return initial_value"),)) if is_patch else None
+    first = _burst_update(101, patch=is_patch)
+    if wire == "codex":
+        events = stream(event(first, "item.updated"), {"type": "item.started", "item": {"type": "agent_message"}},
+                        {"type": "turn.completed"})
+    else:
+        events = stream(new_message, part("content_block_start", content_block={"type": "text"}),
+                        part("content_block_delta", delta={"type": "text_delta", "text": first}),
+                        part("content_block_stop"), part("message_stop"), new_message,
+                        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+                         "stop_reason": "end_turn", "result": "No changes.", "modelUsage": {MODEL: {}}})
+
+    class Observe:
+        def readline(self, size):
+            line = events.readline(size)
+            if b'"type": "turn.completed"' in line or b'"type": "result"' in line:
+                assert any("101" in frame for frame in waiting.frames)
+                assert "101" not in waiting.frames[-1]
+                assert ("return initial_value" in waiting.frames[-1]) == is_patch
+            return line
+
+    reply = Reply()
+    with live_code.showing(waiting, patch=is_patch, source=source) as preview:
+        if wire == "codex":
+            assert codex._read_events(Observe(), reply, preview=preview)
+        else:
+            claude_code._read_events(Observe(), MODEL, reply, preview=preview)
+            assert reply.text == "No changes."
+
+
 def test_claude_deltas_outside_an_assistant_message_stay_hidden(waiting):
     from anaconda_harness import live_code
 
@@ -473,6 +555,39 @@ def test_claude_final_text_replaces_a_superseded_draft(waiting, blocks, result):
         assert "print(101)" not in waiting.frames[-1]
         assert ("print(202)" in waiting.frames[-1]) == ("print(202)" in result)
         assert "not public" not in "".join(waiting.frames) and "No changes." not in "".join(waiting.frames)
+
+
+@pytest.mark.parametrize("patch", [False, True], ids=["chat", "patch"])
+def test_claude_initial_text_block_displays_complete_lines_before_deltas(waiting, patch):
+    from anaconda_harness import live_code
+
+    def part(kind, **details):
+        return {"type": "stream_event", "event": {"type": kind, "index": 0, **details}}
+
+    partial = _burst_update(101, patch=patch)
+    final = (json.dumps(HEADER) + "\n<<<PATCH\n" + DIFF + "PATCH>>>"
+             if patch else "~~~python\nprint(102)\n~~~")
+    events = stream(
+        part("message_start", message={"role": "assistant", "model": MODEL}),
+        part("content_block_start", content_block={"type": "text", "text": partial}),
+        part("content_block_stop"), part("message_stop"),
+        {"type": "assistant", "message": {"model": MODEL, "content": [{"type": "text", "text": final}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "stop_reason": "end_turn",
+         "result": final, "modelUsage": {MODEL: {}}})
+
+    class Observe:
+        def readline(self, size):
+            line = events.readline(size)
+            if b'"content_block_stop"' in line:
+                assert waiting.frames and "101" in waiting.frames[-1]
+                assert "unfinished" not in waiting.frames[-1]
+            return line
+
+    reply = Reply()
+    with live_code.showing(waiting, patch=patch) as preview:
+        claude_code._read_events(Observe(), MODEL, reply, preview=preview)
+    assert reply.text == final and "101" not in waiting.frames[-1]
+    assert ("sum(items)" if patch else "102") in waiting.frames[-1]
 
 
 def test_claude_code_text_deltas_preview_only_finished_lines(waiting):
@@ -630,7 +745,7 @@ def test_paused_codex_stream_shows_the_last_complete_row_of_a_burst(monkeypatch,
     assert not screen.visible() and screen.cursor_visible
 
 
-@pytest.mark.parametrize("outcome", ["cleared", "complete", "closed", "oversized", "sensitive"])
+@pytest.mark.parametrize("outcome", ["cleared", "complete", "closed", "oversized", "sensitive", "new-message"])
 def test_pending_code_cannot_overwrite_a_newer_result_or_reappear_after_exit(monkeypatch, outcome):
     from types import SimpleNamespace
 
@@ -646,6 +761,11 @@ def test_pending_code_cannot_overwrite_a_newer_result_or_reappear_after_exit(mon
             preview.update(_burst_update(102), complete=False)
             if outcome == "cleared":
                 preview.clear()
+            elif outcome == "new-message":
+                preview.start_message()
+                assert "101" not in "".join(screen.visible())
+                preview.update(_burst_update(103), complete=False)
+                assert "print(103)" in "".join(screen.visible())
             elif outcome == "complete":
                 preview.update("~~~python\nprint(103)\n~~~")
             elif outcome == "oversized":
@@ -659,5 +779,5 @@ def test_pending_code_cannot_overwrite_a_newer_result_or_reappear_after_exit(mon
         progress.tick()
         shown = "".join(screen.visible())
         assert "102" not in shown and "synthetic-value" not in shown
-        assert ("print(103)" in shown) == (outcome == "complete")
+        assert ("print(103)" in shown) == (outcome in ("complete", "new-message"))
         assert ("print(101)" in shown) == (outcome == "closed")

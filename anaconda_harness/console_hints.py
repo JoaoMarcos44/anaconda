@@ -80,6 +80,21 @@ def cut_right(text: str, room: int, *, left: bool = False, ellipsis: str = "…"
     return ellipsis + kept if left else kept + ellipsis
 
 
+def fit_model_label(label: str, room: int, separator: str, ellipsis: str) -> str:
+    """Keep the level intact when shortening the model in the prompt."""
+    if get_cwidth(label) <= room:
+        return label
+    model, _, effort = label.partition(separator)
+    suffix = ""
+    if effort and room - get_cwidth(effort) - 1 >= min(5, get_cwidth(model)):
+        suffix = " " + effort
+        room -= get_cwidth(suffix)
+    if get_cwidth(model) <= room:
+        return model + suffix
+    shown = cut_right(model, room, ellipsis=ellipsis)
+    return shown.removesuffix(ellipsis).rstrip(".-") + ellipsis + suffix
+
+
 def basename(path: str) -> str:
     return re.split(r"[\\/]+", path.rstrip("\\/"))[-1] or path
 
@@ -440,6 +455,7 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
     expanded = [shortcuts[0], ("", " " + word("completar")), *shortcuts[1:]]
     provider = [("class:bottom-toolbar.value", destination), sep]
     git = [("", word("Git on" if sources else "Git off"))]
+    layouts = []
     if indicator:
         status = [("class:bottom-toolbar.value", indicator)]
         small = [("class:bottom-toolbar.value", indicator.partition(" | ")[0])]
@@ -447,7 +463,7 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
         if destination.startswith("codex"):
             choices += [sep, (key, shown_usage("/effort"))]
         help_keys = choices + [sep, (key, shown_usage("/context-window"))]
-        for left, right in (
+        layouts = [
             (provider + git + [sep] + status, help_keys),
             (git + [sep] + status, help_keys),
             (provider + git + [sep] + status, choices),
@@ -456,18 +472,17 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
             (small, choices),
             (small, choices[:1]),
             (small, []),
-        ):
-            room = width - sum(get_cwidth(text) for _, text in left + right)
-            if room >= 3:
-                return [("", " "), *left, ("", " " * (room - 2)), *right, ("", " ")]
-    for status, keys in (
+        ]
+    layouts += [
         ([*provider, ("", _git_status(sources))], expanded),
         (provider + git, expanded),
         (provider + git, shortcuts),
         (git, shortcuts),
-    ):
+    ]
+    for status, keys in layouts:
         room = width - sum(get_cwidth(text) for _, text in status + keys)
         if room >= 3:
+            # Keep two cells between the groups, even if the right margin has to go.
             pad = " " if room > 3 else ""
             return [("", " "), *status, ("", " " * (room - 1 - len(pad))), *keys, ("", pad)]
     return bar([(1, [shortcuts[0]]), (2, [shortcuts[-1]])], width)

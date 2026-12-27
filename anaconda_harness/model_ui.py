@@ -38,6 +38,30 @@ _NO_MODELS = "No models were listed by Codex. Check /login or select a known mod
 _UNLISTED = "Choose a listed model with /effort, or use /model ID for a custom model."
 
 
+def interactive_model_guide(width):
+    """Lead with the paired picker, then show how to select just a model."""
+    compact = width < 64
+    rows = (
+        ("/effort", "Model and level" if compact else "Choose a model, then its reasoning level."),
+        ("/effort 2 high", "Model 2, high effort" if compact else "Use high on model 2 when supported."),
+        ("/help effort", "Compare levels" if compact else "Compare levels and learn when to use them."),
+        ("/models", "Browse by number" if compact else "Browse models and their reasoning levels."),
+        ("/model 1", "First listed model" if compact else "Select the first model from the latest list."),
+        ("/model ID", "Use a known ID" if compact else "Select a known model ID directly."),
+        ("/context-window", "Token limits" if compact else "Check the model's reported token limits."),
+    )
+    return [
+        Title("Codex models", note="Choices are saved." if compact else "Confirmed choices are saved for this profile.",
+              lead=False),
+        Commands(rows, indent="" if compact else "  ", compact=compact),
+        Line("Number + Enter to select. Esc cancels." if compact else
+             "Type a number and press Enter. Press Enter alone to cancel.", "muted"),
+        Line("Changing models starts a new chat."),
+        Line("Changing effort keeps this chat."),
+        Line("The catalog can be cached. Listing a model does not verify account access.", "muted"),
+    ]
+
+
 def interactive_effort_guide():
     """Keep the shortcuts and all level descriptions together on a 24-row console."""
     from .codex_models import ASTRA
