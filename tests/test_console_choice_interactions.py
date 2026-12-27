@@ -454,7 +454,8 @@ def test_short_model_hint_shows_a_supported_pair_for_this_row(session, catalog, 
 @pytest.mark.parametrize("kind,choice", [
     ("skill", ""), ("skill", "4"), ("effort", ""), ("effort", "2"),
 ])
-def test_compact_picker_description_follows_its_option_without_active_value(session, catalog, kind, choice):
+@pytest.mark.parametrize("width", [32, 36])
+def test_compact_picker_identifies_its_description_without_an_active_value(session, catalog, kind, choice, width):
     from anaconda_harness import console_hints, i18n
 
     session.inline_choices = True
@@ -469,12 +470,16 @@ def test_compact_picker_description_follows_its_option_without_active_value(sess
         assert picker.kind == kind and picker.current is None
         number = int(choice or "1")
         name, hint = picker.values[number - 1], picker.hints[number - 1]
-        mode = theme.Mode(rich=True, color=False, unicode=False, width=36)
-        lines = "".join(text for _, text in console_hints.picker_lines(picker, choice, mode, 36, 16)).splitlines()
-    assert all(theme.cells(line) <= 36 and "\x1b" not in line for line in lines)
+        mode = theme.Mode(rich=True, color=False, unicode=False, width=width)
+        lines = "".join(text for _, text in console_hints.picker_lines(picker, choice, mode, width, 16)).splitlines()
+    assert all(theme.cells(line) <= width and "\x1b" not in line for line in lines)
     label = "/" + name if kind == "skill" else name
     row = next(i for i, line in enumerate(lines) if f"{number}. {label}" in line)
-    assert " ".join(" ".join(lines[row + 1:]).split()).startswith(" ".join(hint.split()))
+    if kind == "effort" and width == 36:
+        assert lines[row].endswith(picker.summaries[number - 1])
+        assert f"#{number} {hint}" in " ".join(" ".join(lines[row + 1:]).split())
+    else:
+        assert " ".join(" ".join(lines[row + 1:]).split()).startswith(" ".join(hint.split()))
     assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
     session.ask.assert_not_called()
 
