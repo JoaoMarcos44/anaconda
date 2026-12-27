@@ -152,7 +152,7 @@ def test_each_focus_has_a_copyable_example_without_changing_the_chat(name, capsy
 
 
 @pytest.mark.parametrize("name", SKILLS)
-@pytest.mark.parametrize("width", [40, 79])
+@pytest.mark.parametrize("width", [39, 40, 79])
 @pytest.mark.parametrize("language", ["en", "pt"])
 def test_interactive_skill_help_is_short_local_and_shows_the_active_focus(
         name, width, language, rich_tty, capsys, tmp_path):
@@ -179,6 +179,11 @@ def test_interactive_skill_help_is_short_local_and_shows_the_active_focus(
         if width >= 79:
             assert len(lines) <= 11
             assert any(line.strip() == example for line in lines)
+        else:
+            assert len(lines) <= 13  # Leave five rows for input on a 40x18 terminal.
+            for command in (f"/skill {name}", "/skill off", i18n.usage(f"/help {name} all")):
+                assert any(line.strip().endswith(command) for line in lines)
+            assert i18n.tr("Help stays local. /ask sends your question to the selected provider.") in flat
         assert state.skill == "code-review" and state.chat.history == [("previous", "answer")]
         assert not state.data_dir.exists()
 
