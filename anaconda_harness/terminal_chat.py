@@ -7,7 +7,7 @@ import re
 from typing import TYPE_CHECKING
 
 from . import answer_ui, chat_history, clipboard, theme
-from .commands import COMPACT_WORDS, english_name, portuguese_name
+from .commands import COMPACT_WORDS, choice_number, english_name, portuguese_name
 from .conversation import MAX_PAIRS, SourceContext
 from .display import print_answer, safe_text as _safe
 from .i18n import language, tr, word
@@ -210,9 +210,8 @@ def copy_answer(session: Session, value: str) -> None:
     number = 0
     if first.casefold() in {"codigo", "código", "code"}:
         number = 1 if len(blocks) == 1 else -1
-    elif first.isascii() and first.isdecimal():
-        number = int(first[:6])
-        number = number if 1 <= number <= len(blocks) else -1
+    elif re.fullmatch(r"#?[+-]?\d+", first):
+        number = choice_number(first.removeprefix("#"), len(blocks)) or -1
     else:
         path = value
     if number < 0:

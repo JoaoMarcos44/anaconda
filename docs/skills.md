@@ -120,7 +120,7 @@ Use **`/help forensics`** for Java and Rust examples. Static inspection reads co
 
 After you confirm a patch request, **Current code** shows an excerpt from the selected source when available. **Draft** shows the proposed changes as code arrives. Some providers return complete blocks only near the end. The preview is temporary and can change before validation. The final diff shows the path, addition and removal totals, and old and new line numbers. Review the proposal before **`/test`** or **`/apply`**.
 
-For chat answers, **Draft code** shows recent lines, the block number and the language when recognized. For example, **Draft code  #2 · Python** corresponds to **`/copy 2`** after the answer arrives. In a diff, **`+`** marks additions and **`-`** marks removals. Private turns and redirected output skip live previews.
+For chat answers, **Draft code** shows recent lines, the block number and the language when recognized. After the answer arrives, **`/copy 2`** or **`/copy #2`** copies the block shown as **Draft code  #2 · Python**. Use **`/copy 2 example.py`** to save that block to a new file. In a diff, **`+`** marks additions and **`-`** marks removals. Private turns and redirected output skip live previews.
 
 You can describe an edit directly in English or Portuguese. Use a project you are authorized to inspect. Each line below is a separate example for the console.
 
