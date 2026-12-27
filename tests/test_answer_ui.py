@@ -33,6 +33,24 @@ def test_without_colour_the_markers_stay():
         assert marker in text
 
 
+@pytest.mark.parametrize("width", [24, 60])
+@pytest.mark.parametrize("language,command", [("en", "/copy"), ("pt", "/copiar")])
+def test_no_color_chat_keeps_copy_numbers_and_literal_fences(monkeypatch, language, command, width):
+    from anaconda_harness import i18n, terminal_chat
+
+    mode = theme.Mode(rich=True, color=False, unicode=False, width=width)
+    monkeypatch.setattr(theme, "mode", lambda: mode)
+    answer = "First\n```python\nvalue = 2\n```\nSecond\n~~~\n  plain text\n~~~"
+    with i18n.using(language):
+        blocks = terminal_chat._answer_blocks({"answer": answer}, "codex", "demo", first=False)
+        text = theme.render_text(blocks, mode)
+    assert text.count(command + " 1") == text.count(command + " 2") == 1
+    assert text.index(command + " 1") < text.index("value = 2") < text.index(command + " 2") < text.index("plain text")
+    assert "```python" in text and text.count("```") == text.count("~~~") == 2
+    assert all(theme.cells(line) <= width and "\x1b" not in line for line in text.splitlines())
+    assert codes(answer) == ["value = 2\n", "  plain text\n"]
+
+
 @pytest.mark.parametrize("answer", [
     "a*b*c", "2 ** 3 ** 2", "__init__ e _nome_", "** solto", "`aberto", "a ``b` c", "x | y", "#semespaço", "####### sete",
     "-sem espaço", "1.sem espaço", "***", "---", "* ", "| só uma linha |"])
