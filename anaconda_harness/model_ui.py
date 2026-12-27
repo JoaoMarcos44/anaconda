@@ -60,6 +60,11 @@ def _levels(session, model):
                      for level in session.model_efforts[model]) or tr("No levels reported")
 
 
+def _level_choices(session, model):
+    """The catalog already filtered unsupported levels and kept the client's order."""
+    return ("auto", *session.model_efforts[model])
+
+
 def _window(session, model):
     """Keep a maximum distinct from the model's reported context window."""
     window, maximum = session.model_windows.get(model, (None, None))
@@ -88,7 +93,7 @@ def show_models(session, *, with_effort=False):
                                 _EFFORT_GUIDE if with_effort else "Choose a model for this chat.",
                                 models, levels, session.model, model=returning, effort=session.effort or "auto",
                                 defaults=tuple(session.model_defaults.get(model) for model in models),
-                                windows=windows)
+                                windows=windows, model_levels=tuple(_level_choices(session, model) for model in models))
         if session.inline_choices:
             return
     if with_effort:
@@ -128,11 +133,9 @@ def show_models(session, *, with_effort=False):
 
 
 def _choose_effort(session, model):
-    from .codex_models import selectable_efforts
-
     if model not in session.model_ids:
         raise ValueError(_UNLISTED)
-    levels = ("auto", *selectable_efforts(model, session.model_efforts[model]))
+    levels = _level_choices(session, model)
     current = (session.effort or "auto") if model == session.model else None
     hints = tuple(tr(EFFORT_HINTS[level]) for level in levels)
     if (default := session.model_defaults.get(model)) in levels:
@@ -221,7 +224,7 @@ def configure_model(session, command, arg):
         if (paired or level_only) and session.model_ids and model not in session.model_ids:
             raise ValueError(_UNLISTED)
         if model in session.model_efforts and effort not in session.model_efforts[model]:
-            levels = ", ".join(("auto", *session.model_efforts[model]))
+            levels = ", ".join(_level_choices(session, model))
             raise ValueError(f"Choose a supported level for {_safe(model)}. Available levels: {levels}.")
         validate_effort(session.provider, model, effort)
     session.model, session.effort = model, effort

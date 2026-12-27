@@ -1100,6 +1100,56 @@ def test_compact_menu_follows_special_actions_and_typos(session, catalog, comman
     session.ask.assert_not_called()
 
 
+@pytest.mark.parametrize("typed", ["2 hig", "2 HIGH", "gpt-6.3 hig"])
+def test_combined_choice_previews_the_level_it_will_save(session, catalog, typed):
+    from anaconda_harness import console_preferences
+    from anaconda_harness.model_ui import EFFORT_HINTS
+
+    before = _prefix_regression_open(session, catalog, "effort-model")
+    line, samples = _prefix_regression_read(session, typed, "enter")
+    _, menu_open, view, toolbar = samples[0]
+    assert not menu_open and "Enter" in toolbar and "gpt-6.3-astra" in view
+    assert EFFORT_HINTS["high"] in " ".join(view.split())
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    assert not session.data_dir.exists()
+    session.execute(line)
+    assert console_preferences.load(session.data_dir, "codex") == {"model": "gpt-6.3-astra", "effort": "high"}
+    assert session.picker is None and not session.chat.history
+    catalog.assert_called_once_with()
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("typed, direction, result", [
+    ("2 ", "down", "2 auto"), ("2 ", "up", "2 persistent"),
+    ("2 m", "up", "2 medium"), ("2 m", "down", "2 minimal"),
+    ("2 high", "down", "2 xhigh"), ("gpt-6.3 high", "up", "gpt-6.3 medium"),
+])
+def test_arrows_in_the_second_word_keep_the_model_and_move_between_its_levels(
+        session, catalog, typed, direction, result):
+    before = _prefix_regression_open(session, catalog, "effort-model")
+    line, samples = _prefix_regression_read(session, typed, direction)
+    assert line == result
+    if typed == "2 m":
+        assert "Tab" in samples[0][3] and "Enter" not in samples[0][3]
+        with pytest.raises(ValueError, match="Tab"):
+            session.execute(typed)
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.execute(line)
+    assert session.model == "gpt-6.3-astra" and (session.effort or "auto") == result.split()[1]
+    session.ask.assert_not_called()
+
+
+def test_unknown_combined_level_keeps_the_menu_open_and_does_not_offer_confirmation(session, catalog):
+    _prefix_regression_open(session, catalog, "effort-model")
+    line, samples = _prefix_regression_read(session, "2 low", "enter")
+    bar = samples[0][3]
+    assert "No matching level" in bar and "Enter" not in bar and "Esc" in bar
+    with pytest.raises(ValueError, match="supported level"):
+        session.execute(line)
+    assert session.picker.kind == "effort-model" and session.chat.history and not session.data_dir.exists()
+    session.ask.assert_not_called()
+
+
 @pytest.mark.parametrize("line", [
     "gpt-6.3-astra is available?", "gpt- models support this?", "a short question",
 ])
