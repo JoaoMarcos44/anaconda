@@ -40,7 +40,19 @@ The next command that opens the profile asks for its passphrase. The console ask
 
 SQLCipher 4 protects the Ledger database and RSI journal with AES-256-CBC, HMAC-SHA512 per page and PBKDF2-HMAC-SHA512 with 256,000 iterations and a random database salt. Conversion verifies the encrypted copy before replacing the original. The RSI chain moves from `rsi/diario.jsonl` into the database. Keep `.anaconda-sqlcipher` with the database when backing up or moving a profile.
 
+A second layer encrypts confidential text and selected record fields separately with XChaCha20-Poly1305. A random 256-bit key is wrapped with a key derived by Argon2id from the same passphrase, with an independent salt. If the profile uses the earlier single layer, back it up, run `anaconda --encrypt-profile` again and enter its current passphrase once. Keep the upgraded profile with this version of ANACONDA.
+
 Private input controls remain active. Encryption covers these files at rest. Keep exports, Git, shell history, provider records, older backups and filesystem snapshots secure separately. Replacing a file cannot guarantee physical erasure of its old contents. [Recovery and migration details in Portuguese](docs/anaconda.md#criptografia-do-perfil).
+
+## Keep a confidential text locally
+
+The vault requires both encryption layers. Use **`anaconda vault`** or **`/vault`** with no text after the command. Enter the text only at the hidden prompt. The vault never takes a text as an argument.
+
+- **1** saves a line locally after confirmation. No model is involved.
+- **2** saves just the passages inside `[confidential]…[/confidential]` in a one-line question. A separate confirmation lets you send the remaining question with each passage replaced by `<redacted>`. Enter leaves the entries saved and sends nothing. Even `--authorized` requires both decisions.
+- **3** lists IDs and dates. **4** requires confirmation to display one text locally. Enter hides it, or it closes after 30 seconds. Terminal recording and screen sharing can capture it. **5** asks before deleting an entry from the active profile.
+
+Ordinary questions and `/private` never create vault entries. Mark free-form confidential passages yourself. The four names `private`, `privado`, `confidential` and `confidencial` work in both languages. Use the same name in each opening and closing pair.
 
 ## Private questions
 
@@ -190,6 +202,8 @@ anaconda ajuda analisar
 O primeiro comando examina as fontes de `HEAD` localmente, aplica regras aos arquivos Python e imprime o ID da análise. Digite `anaconda` para abrir o [console interativo](docs/anaconda.md#console-interativo). No prompt `◢•▼•◣ ›`, escreva uma pergunta ou um comando. Use a barra inicial para deixar o comando explícito. Por exemplo, `/criar soma` cria um projeto e `criar uma calculadora` é uma mensagem de conversa. Os nomes em português aceitam acento, como `/orçamento` e `/histórico`. No shell, escreva o comando sem a barra.
 
 Uma cobrinha desenha a linha de abertura. Enquanto você digita ou espera uma resposta, ela persegue um ponto dourado no prompt. Para usar o console sem animações, defina `ANACONDA_REDUCED_MOTION=1`.
+
+Para guardar um texto no [cofre local](docs/anaconda.md#cofre-local), proteja o perfil com `anaconda --encrypt-profile`. Abra `anaconda cofre` ou `/cofre` sem argumentos. Escolha **1** para guardar só o texto ou **2** para guardar os trechos marcados de uma pergunta. Aguarde a entrada oculta antes de digitar. Só a pergunta filtrada pode ser enviada, após nova confirmação.
 
 Para fazer uma [pergunta privada](docs/anaconda.md#pergunta-privada), digite **`/privado`** sozinho ou rode **`anaconda privado`** e aguarde a entrada oculta. O terminal não mostra a digitação. Digite uma linha e pressione Enter para concluir ou Ctrl+C para cancelar. No Linux, use até 4.094 bytes em UTF-8, incluindo os marcadores e o texto entre eles. Aguarde o aviso de confirmação antes de responder. O Anaconda substitui cada trecho `[privado]…[/privado]` por `<redacted>` antes do envio. O restante vai ao provedor sem histórico nem fontes Git. Com o Codex, o Anaconda lê a resposta privada em memória, sem solicitar um arquivo temporário. Evite colocar valores reais na linha de comando, que o shell pode gravar. Em fontes Git, o Anaconda bloqueia o envio de trechos com valores literais marcados como privados e mantém o arquivo original no disco.
 

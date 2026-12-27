@@ -693,6 +693,12 @@ O SQLCipher 4 usa AES-256-CBC e autentica cada página com HMAC-SHA512. A deriva
 
 O banco `review-ledger.sqlite3` guarda histórico, políticas, propostas, recibos e o diário do RSI. A conversão confere o esquema e a integridade do banco, preserva a cadeia de registros e verifica a cópia criptografada antes de substituir o original. O arquivo `rsi/diario.jsonl` é removido depois da troca se continuar inalterado. Use `anaconda rsi status --format json` para consultar o resumo. Perfis sem criptografia continuam usando o arquivo JSONL.
 
+A segunda camada cifra o texto do cofre, o conteúdo do diário e campos selecionados de relatórios, achados, propostas, políticas, recibos e sessões. O PyNaCl usa XChaCha20-Poly1305 com um valor aleatório de 24 bytes por gravação. A autenticação vincula o conteúdo ao campo e ao identificador do registro. Um texto idêntico guardado duas vezes produz duas cifras diferentes. Identificadores e datas do cofre ficam sob a proteção do SQLCipher.
+
+Cada perfil gera uma chave aleatória de 256 bits para os campos. Uma segunda chave, derivada da mesma senha pelo Argon2id com sal independente, três passagens e 64 MiB de memória, protege essa chave dentro do banco. Quem conhece a senha pode abrir as duas camadas. A proteção não inclui um segundo fator de autenticação.
+
+Para atualizar um perfil que já usava a primeira camada, faça uma cópia protegida, feche outras sessões e execute `anaconda --encrypt-profile`. Confirme e digite a senha atual uma vez. A atualização confere a cópia antes da troca. Use a versão nova com o perfil convertido. Um perfil antigo continua fechado até que você peça a atualização.
+
 #### Cópia, mudança de pasta e interrupção
 
 - Feche o console e copie a pasta inteira, inclusive o marcador oculto `.anaconda-sqlcipher`. Depois de mover o projeto, abra o console, digite a senha e confira a origem antes de aceitar a mudança.
@@ -700,6 +706,24 @@ O banco `review-ledger.sqlite3` guarda histórico, políticas, propostas, recibo
 - Se a senha falhar, confira o perfil escolhido e a digitação. Se o banco ou o marcador estiver ausente ou danificado, restaure a pasta inteira de uma cópia protegida. Não apague arquivos para tentar liberar o acesso.
 
 A proteção da entrada privada continua ativa. A criptografia cobre os dados locais em repouso. Proteja separadamente os arquivos exportados, o repositório Git, o histórico do shell, as cópias antigas, os registros dos provedores e as cópias automáticas do sistema. A substituição do arquivo não garante o apagamento físico de blocos antigos. Use criptografia de disco para proteger também esses vestígios e a memória virtual.
+
+### Cofre local
+
+**Só o cofre guarda o texto confidencial que você selecionar.** Uma pergunta comum ou `/privado` nunca cria registros no cofre. Marque as informações livres que só você sabe serem confidenciais. O filtro automático tem limites.
+
+Abra um [perfil protegido](#criptografia-do-perfil) em um terminal interativo. Rode `anaconda cofre` ou digite `/cofre` no console. Em inglês, use `anaconda vault` ou `/vault`. Para escolher outro perfil no terminal, use `anaconda --ledger-dir CAMINHO cofre`. Deixe o texto fora do comando, dos argumentos e dos arquivos de configuração. Aguarde a entrada oculta e digite uma linha por vez.
+
+| Escolha | O que acontece |
+| --- | --- |
+| **1** | Confirme com `sim` e digite o texto. O programa guarda a linha inteira localmente, inclusive espaços. Nenhum modelo participa. |
+| **2** | Confirme a gravação e digite uma pergunta com trechos marcados. Cada trecho vira um registro independente. A lista de identificadores confirma a gravação. Uma nova confirmação decide se a pergunta filtrada vai ao modelo. |
+| **3** | Consulte os identificadores e horários em UTC, do registro mais recente para o mais antigo. |
+| **4** | Escolha um número na lista e confirme a exibição. Pressione Enter para ocultar o texto ou aguarde 30 segundos. Use um terminal privado com tela alternativa. Gravações, capturas e compartilhamentos de tela podem mostrar o texto. |
+| **5** | Selecione o registro e confirme a exclusão do perfil atual. Cópias de segurança permanecem inalteradas. |
+
+Por exemplo, na opção **2**, depois da confirmação local, digite `Como organizar [confidencial]projeto de demonstração[/confidencial]?`. O cofre guarda somente `projeto de demonstração`. A pergunta disponível para envio é `Como organizar <redacted>?`. Pressionar Enter na segunda confirmação conserva o registro e cancela o envio. Digitar `sim` envia apenas a versão filtrada, sem fontes Git nem conversa anterior. A opção `--authorized` preserva as duas confirmações.
+
+Os pares de marcações aceitam `confidencial`, `confidential`, `privado` e `private`. Use o mesmo nome para abrir e fechar. Não aninhe trechos, não deixe trechos vazios e mantenha todas as cópias do texto dentro das marcações. Uma pergunta inválida é recusada antes da gravação do conjunto. No Linux, use no máximo 4.094 bytes UTF-8 na linha inteira, incluindo as marcações. O armazenamento limita cada gravação a 64 KiB de texto em UTF-8. O limite menor do terminal prevalece.
 
 ### Pergunta privada
 
