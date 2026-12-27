@@ -25,7 +25,7 @@ from .rsi_reasons import NEW_TEST_REQUIRED
 from .sandbox_git import DeadlineReached as _DeadlineReached, SandboxError
 
 
-def _evaluator_for(checked: rsi_cases.CheckedCases | None):
+def _evaluator_for(checked: rsi_cases.CheckedCases | None, comparison: rsi_cases.CaseComparison | None = None):
     if checked is None:
         return rsi.evaluate_with_ab
 
@@ -33,6 +33,8 @@ def _evaluator_for(checked: rsi_cases.CheckedCases | None):
         data = rsi.evaluate_with_ab(evaluator, worktree, dev_set)
         if not checked.matches(data):
             raise rsi.CaseMismatch
+        if comparison is not None:
+            comparison.add(checked, data)
         return data
 
     return evaluate
@@ -252,7 +254,7 @@ def evaluate_diff(args) -> int:
         return status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
     if args.expected_commit:
         require_commit(rsi._head(root), args.expected_commit)
-    checked = rsi_cases.inspect_cases(args.dev_set) if args.check_cases else None
+    checked = rsi_cases.inspect_cases(args.dev_set) if args.check_cases or args.show_cases else None
     with unlocked(args.ledger_dir):
         local = read_candidate(args, root)
         validation, tests = rsi._validate_candidate(local.diff, rsi._inventory(root, local.commit), local.policy, local.targets)
@@ -290,18 +292,23 @@ def evaluate_diff(args) -> int:
         if not confirmed(local.diff, validation.sha256):
             return status_error(args.format, "invalid", "The commit or scope policy changed after review. Try again.")
         rsi._verify_dev_set(root, args.dev_set, manifest)
+        comparison = rsi_cases.CaseComparison(args.show_cases) if args.show_cases else None
         try:
-            report = rsi.execute_cycle(root, args.dev_set, generate_patch=local, evaluate=_evaluator_for(checked),
+            report = rsi.execute_cycle(root, args.dev_set, generate_patch=local, evaluate=_evaluator_for(checked, comparison),
                                        approve_patch=confirmed, budget=None, data_dir=args.ledger_dir,
                                        target_paths=local.targets, expected_commit=local.commit, expected_manifest=manifest,
                                        preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
                                        no_new_failures=args.no_new_failures)
         except rsi.CaseMismatch as exc:
             return status_error(args.format, "failed", str(exc), reason="case_mismatch")
-        except Exception:
+        except Exception as exc:
+            if comparison is not None and isinstance(exc, InconsistentMetrics):
+                return status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
+                                    reason="inconsistent_metrics")
             # An evaluator exception can contain private case data. Keep its text out of the CLI.
             return status_error(args.format, "failed", "Local evaluation failed. Check the journal and the A/B cases.")
-        return rsi_cli.show_local_result(plan, report, args.format)
+        details = comparison.details if comparison is not None else None
+        return rsi_cli.show_local_result(plan, report, args.format, case_details=details)
 
 
 def cycle(args) -> int:

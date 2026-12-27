@@ -113,6 +113,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
                        help=tr("read a UTF-8 Git diff up to 256 KiB"))
     local.add_argument("--diff-sha256", type=_sha256, metavar="SHA256",
                        help=tr("require the exact diff digest shown by the preview"))
+    local.add_argument("--show-cases", "--mostrar-casos", type=_limit, metavar="N",
+                       help=tr("validate the dataset and compare up to N changed cases, regressions first"))
     cycle = sub.add_parser("cycle", aliases=["ciclo"], help=tr("preview or run a budgeted cycle"))
     for command in (baseline, local, cycle):
         command.add_argument("--expected-commit", "--commit-esperado", type=_commit, metavar="COMMIT",
@@ -250,11 +252,16 @@ def show_local_plan(plan: dict, *, preview: bool) -> None:
         say("Preview complete. Nothing was sent or executed.")
 
 
-def show_local_result(plan: dict, report, output_format: str) -> int:
+def show_local_result(plan: dict, report, output_format: str, *, case_details: list[dict] | None = None) -> int:
     cycle = report.cycles[0] if report.cycles else None
     validated = cycle is not None and cycle.state == "VALIDADO"
+    # Only a comparable candidate survives the evaluator, reference and deadline checks.
+    if cycle is None or cycle.candidate is None:
+        case_details = None
     if output_format == "text":
         show_report(report)
+        if case_details is not None:
+            _show_case_changes(case_details)
     else:
         base = report.base.to_record() if report.base else None
         candidate = cycle.candidate.to_record() if cycle and cycle.candidate else None
@@ -265,6 +272,7 @@ def show_local_result(plan: dict, report, output_format: str) -> int:
             "reason": cycle.reason_code if cycle else status,
             "baseline": base, "candidate": candidate, "delta": metric_delta(base, candidate),
             "case_changes": cycle.case_changes if cycle else None,
+            **({"case_details": case_details} if case_details is not None else {}),
         }, allow_nan=False))
     return 0 if validated else 1
 
@@ -327,14 +335,14 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
         say("Preview complete. Nothing was sent or executed.")
 
 
-def _metrics(data: dict | None) -> None:
+def _metrics(data: dict | None, *, label: str = "") -> None:
     if not data:
         return
 
     def score(key):
         return f"{data[key]:.9f}".rstrip("0").rstrip(".")
 
-    parts = []
+    parts = [label] if label else []
     if "completos" in data or "casos" in data:
         parts.append(tr(f"Complete cases {data.get('completos', '?')}/{data.get('casos', '?')}"))
     if "recall_essencial" in data:
@@ -363,6 +371,22 @@ def baseline_notice(commit: str, digest: str, duration: float, isolation: str) -
     say(f"Baseline deadline: {_budget_number(duration, 0)} s.", file=sys.stderr)
 
 
+def _case_metrics(case: dict, label: str = "") -> None:
+    _metrics({"recall_essencial": case["recall"], "precisao": case["precision"],
+              "bytes": case["bytes"], "falhas": int(case["failed"])}, label=label)
+
+
+def _show_case_changes(changes: list[dict]) -> None:
+    if not changes:
+        say("No individual case metrics changed.")
+    for case in changes:
+        before, after = case["baseline"], case["candidate"]
+        say(f"casos.jsonl line {case['line']} · missing essential lines "
+            f"{before['missing_lines']} → {after['missing_lines']} of {case['essential_lines']}")
+        _case_metrics(before, tr("Baseline metrics"))
+        _case_metrics(after, tr("Candidate metrics"))
+
+
 def show_baseline(report: dict, output_format: str) -> None:
     if output_format == "json":
         print(json.dumps(report, allow_nan=False))
@@ -371,8 +395,7 @@ def show_baseline(report: dict, output_format: str) -> None:
     _metrics(report["metrics"])
     for case in report.get("case_details", ()):
         say(f"casos.jsonl line {case['line']} · missing essential lines {case['missing_lines']}/{case['essential_lines']}")
-        _metrics({"recall_essencial": case["recall"], "precisao": case["precision"],
-                  "bytes": case["bytes"], "falhas": int(case["failed"])})
+        _case_metrics(case)
     say(f"Evaluator SHA-256: {report['evaluator_sha256']}")
     say(f"Reference results SHA-256: {report['reference_sha256']}")
     say("Local measurement complete. No proposal or journal entry was created.")

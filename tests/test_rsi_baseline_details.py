@@ -80,9 +80,7 @@ def measured_cases():
     return {"casos": rows[::-1], "agregados": {"geral": groups, "por_linguagem": {"python": groups}}}
 
 
-@pytest.fixture
-def detailed(baseline, tmp_path, monkeypatch):
-    dataset = tmp_path / "case-details"
+def write_detailed_cases(dataset):
     inputs = [(name, "python", PRIVATE_SOURCE, "x = 1\n" * 20, PRIVATE_QUERY, "private-symbol",
                list(range(1, essential + 1)), [])
               for name, _, essential, _, _, _, _ in CASES]
@@ -95,6 +93,12 @@ def detailed(baseline, tmp_path, monkeypatch):
         physical.append(record)
     (dataset / "casos.jsonl").write_text("\n".join(physical) + "\n", encoding="utf-8")
     rsi.seal_dataset(dataset)
+
+
+@pytest.fixture
+def detailed(baseline, tmp_path, monkeypatch):
+    dataset = tmp_path / "case-details"
+    write_detailed_cases(dataset)
     evaluation = measured_cases()
     evaluate = Mock(return_value=evaluation)
     monkeypatch.setattr(rsi, "evaluate_with_ab", evaluate)

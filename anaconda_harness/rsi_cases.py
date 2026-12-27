@@ -11,7 +11,7 @@ from pathlib import Path, PureWindowsPath
 from . import prompt_privacy
 from .contained_files import regular_file
 from .rsi_dataset import IntegrityViolation, validate_dataset_root
-from .rsi_metrics import ARM, InconsistentMetrics
+from .rsi_metrics import ARM, InconsistentMetrics, _valid_case
 
 
 class CaseError(ValueError):
@@ -179,23 +179,64 @@ class CheckedCases:
                 return False
         return True
 
+    def _scores(self, data: dict):
+        """Use only numeric scores and a failure flag after checking identities."""
+        for row in data["casos"]:
+            case = self.by_id[row["id"]]
+            scores = row["bracos"][ARM]
+            if not _valid_case(scores):
+                raise InconsistentMetrics
+            recall = scores["recall_essenciais"]
+            hits = round(recall * case.essential_lines)
+            # The frozen evaluator reports the exact ratio of two line counts.
+            if hits / case.essential_lines != recall:
+                raise InconsistentMetrics
+            yield case, {"missing_lines": case.essential_lines - hits, "recall": recall,
+                         "precision": scores["precisao_relevantes"], "bytes": scores["bytes"],
+                         "failed": "erro" in scores}
+
     def details(self, data: dict, limit: int) -> list[dict]:
         """Summarize the weakest checked cases by input line, retaining no evaluator text."""
         def rows():
-            for row in data["casos"]:
-                case = self.by_id[row["id"]]
-                scores = row["bracos"][ARM]
-                recall = scores["recall_essenciais"]
-                hits = round(recall * case.essential_lines)
-                # The frozen evaluator reports the exact ratio of two line counts.
-                if hits / case.essential_lines != recall:
-                    raise InconsistentMetrics
-                yield {"line": case.line, "essential_lines": case.essential_lines,
-                       "missing_lines": case.essential_lines - hits, "recall": recall,
-                       "precision": scores["precisao_relevantes"], "bytes": scores["bytes"],
-                       "failed": "erro" in scores}
+            for case, scores in self._scores(data):
+                yield {"line": case.line, "essential_lines": case.essential_lines, **scores}
 
         return nsmallest(limit, rows(), key=lambda r: (not r["failed"], r["recall"], r["precision"], r["line"]))
+
+
+def _priority(change: dict) -> tuple[int, int]:
+    before, after = change["baseline"], change["candidate"]
+    if after["failed"] and not before["failed"]:
+        rank = 0
+    elif before["missing_lines"] == 0 and after["missing_lines"]:
+        rank = 1
+    elif after["missing_lines"] > before["missing_lines"]:
+        rank = 2
+    else:
+        rank = 3
+    return rank, change["line"]
+
+
+@dataclass
+class CaseComparison:
+    """Two measurements of one local diff, kept outside the journal and patch history."""
+    limit: int
+    details: list[dict] | None = field(default=None, init=False)
+    _baseline: dict[int, dict] | None = field(default=None, init=False, repr=False)
+
+    def add(self, checked: CheckedCases, data: dict) -> None:
+        if self._baseline is None:
+            self._baseline = {case.line: scores for case, scores in checked._scores(data)}
+            return
+
+        def changes():
+            for case, candidate in checked._scores(data):
+                baseline = self._baseline[case.line]
+                if baseline != candidate:
+                    yield {"line": case.line, "essential_lines": case.essential_lines,
+                           "baseline": baseline, "candidate": candidate}
+
+        self.details = nsmallest(self.limit, changes(), key=_priority)
 
 
 def inspect_cases(folder: Path) -> CheckedCases:

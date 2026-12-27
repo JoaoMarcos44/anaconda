@@ -140,6 +140,33 @@ O RSI usa a cópia do diff lida para revisão, mesmo que alguém substitua o arq
 
 Com `--format json`, a revisão aparece na saída de erro e o relatório na saída padrão. O resultado traz `source` igual a `local_diff`, consumo do provedor zerado, `patch_id`, métricas e variações. A prévia válida e o resultado `validated` retornam código 0. A rejeição, o cancelamento, o prazo esgotado ou a falha retornam 1. Erros de argumentos podem retornar 2. Para uma rejeição, consulte `reason`. Por exemplo, `red_unproven` significa que não houve prova de falha na base e `green_unproven` indica que não houve prova de sucesso no candidato. Consulte o registro depois com `anaconda rsi status --execucao ultima --tentativas` no mesmo perfil.
 
+### Ver quais casos mudaram
+
+Acrescente `--mostrar-casos N` ou `--show-cases N` a `avaliar-diff`, com N de 1 a 100. O comando valida o conjunto antes de abrir o perfil. A prévia confere os dados sem fazer medições.
+
+```shell
+anaconda rsi avaliar-diff --repo . --scope anaconda_harness --alvo anaconda_harness/retrieval.py --arquivo-diff ../candidato.diff --dev-set ../dev --mostrar-casos 5
+```
+
+O relatório compara os casos pelo ID validado e mostra apenas os que mudaram. Ele prioriza novas falhas, depois perdas de casos completos, outras quedas de recall e as demais mudanças. Dentro de cada grupo, vale a ordem das linhas físicas de `casos.jsonl`, incluindo as linhas em branco.
+
+Por exemplo, `casos.jsonl linha 9 · linhas essenciais ausentes 0 → 2 de 4` indica que a base recuperou as quatro linhas essenciais e o candidato deixou duas de fora. Em seguida aparecem as métricas de cada versão.
+
+Com `--format json`, o campo `case_details` contém uma lista como esta
+
+```json
+[
+  {
+    "line": 9,
+    "essential_lines": 4,
+    "baseline": {"missing_lines": 0, "recall": 1.0, "precision": 0.5, "bytes": 48, "failed": false},
+    "candidate": {"missing_lines": 2, "recall": 0.5, "precision": 0.5, "bytes": 48, "failed": false}
+  }
+]
+```
+
+Uma comparação sem mudanças produz uma lista vazia. Os detalhes aparecem mesmo quando uma regra de aceitação rejeita o candidato medido. O campo fica ausente se a opção foi omitida ou se faltou uma medição comparável, por exemplo, quando os testes falham. Os detalhes individuais ficam fora do diário e do histórico de patches. A saída omite IDs dos casos, perguntas, fontes, gabaritos e mensagens do avaliador.
+
 ## Rodar o ciclo
 
 Também é possível usar `anaconda rsi cycle` com as mesmas opções e confirmações de `anaconda rsi ciclo`.
