@@ -26,6 +26,14 @@ def test_emphasis_code_and_citations_are_drawn_without_their_markers():
     assert "`" not in shown("`total`") and "**" not in shown("**x**")
 
 
+def test_unclosed_strong_markers_still_allow_citations_and_other_inline_styles():
+    prefix = "**a " * 120
+    assert answer_ui._inline(prefix + "mod.py:42", COLOUR) == [("", prefix), ("accent", "mod.py:42")]
+    for markup, part in (("**ok**", ("title", "ok")), ("*ok*", ("emphasis", "ok")),
+                         ("`ok`", ("accent", "ok")), ("[ok](https://example.org)", ("", "ok"))):
+        assert part in answer_ui._inline(markup + " " + prefix, COLOUR)
+
+
 def test_without_colour_the_markers_stay():
     answer = "# Título\n**forte** e `código`\n```python\nx = 1\n```"
     text = shown(answer, PLAIN)
@@ -191,6 +199,24 @@ def test_tab_indented_blocks_use_the_same_language_and_number_for_a_proposal():
         (".go", "func main() {}\n", "src/a.go"),
         (".ts", "const x = 1\n", "src/b.ts"),
     ]
+
+
+def test_repeated_cells_share_wraps_only_for_the_same_style_width_and_table(monkeypatch):
+    calls = []
+    lines = theme._lines
+
+    def count(parts, width, cont):
+        calls.append((tuple(parts), width))
+        return lines(parts, width, cont)
+
+    monkeypatch.setattr(theme, "_lines", count)
+    text = "word " * 6
+    header, body = [("title", text)], [("", text)]
+    grid = [[header, header], [body, body], [body, body]]
+    for _ in range(2):
+        calls.clear()
+        answer_ui._wrapped(grid, [12, 18], COLOUR, ())
+        assert calls == [(tuple(cell), width) for cell in (header, body) for width in (12, 18)]
 
 
 def test_a_code_block_ends_a_table():

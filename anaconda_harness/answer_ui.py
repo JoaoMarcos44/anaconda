@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from functools import lru_cache
 from typing import NamedTuple
 
 from . import theme
@@ -17,6 +18,9 @@ _CITATION = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.\w+:\d+)")
 _FENCE = re.compile(r"( *)(`{3,}|~{3,}) *([^`]*)")
 _HEADING = re.compile(r" {0,3}#{1,6} +(\S.*?)(?: +#+)? *")
 _ITEM = re.compile(r"( *)([-*+]|\d{1,9}[.)]) +(\S.*)")
+# Avoid searching the rest of the line for every unmatched opener. A strong
+# span ends after a non-space, and an emphasis span cannot end after a star.
+_INLINE_END = re.compile(r"`|\)|\S\*\*|[^\s*]\*")
 _INLINE = re.compile(r"(?<!`)(`{1,2})(?!`)(.+?)(?<!`)\1(?!`)|\*\*(?=\S)(.+?)(?<=\S)\*\*|"
                      r"(?<![\w*\\/])\*(?=[^\s*./\\])([^*\n`]{1,200}?)(?<=[^\s*])\*(?![\w*])|"
                      r"(?<![\w!\]])\[([^\[\]\n]{1,200})\]\((https?://[^\s()<>]{1,500})\)")
@@ -42,7 +46,7 @@ def _cited(text: str, style: str = "") -> list[tuple[str, str]]:
 
 def _inline(text: str, m: Mode, style: str = "") -> list[tuple[str, str]]:
     """Styled parts: ``path:line`` and code in accent, strong text in bold."""
-    if not m.color or len(text) > _MAX_INLINE:
+    if not m.color or len(text) > _MAX_INLINE or not _INLINE_END.search(text):
         return _cited(text, style)
     parts, position = [], 0
     for match in _INLINE.finditer(text):
@@ -114,10 +118,15 @@ def _fitted(widths: list[int], room: int) -> list[int] | None:
 
 def _wrapped(grid, widths: list[int], m: Mode, right: tuple[bool, ...]) -> list[Block]:
     """A grid whose cells take as many lines as they need, with a blank line after a row that wrapped."""
+    @lru_cache(maxsize=32)
+    def wrap_cell(cell, width):
+        clean = [(style, safe_text(text)) for style, text in cell]
+        return [parts for _, parts in theme._lines(clean, width, width)]
+
     blocks: list[Block] = []
     right = (*right, *[False] * len(widths))
     for index, row in enumerate(grid):
-        cells = [[parts for _, parts in theme._lines([(style, safe_text(text)) for style, text in cell], width, width)] for cell, width in zip(row, widths)]
+        cells = [wrap_cell(tuple(cell), width) for cell, width in zip(row, widths)]
         height = max(map(len, cells))
         for number in range(height):
             parts: list[tuple[str, str]] = [("", "  ")]
