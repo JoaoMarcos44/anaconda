@@ -257,6 +257,19 @@ def test_chat_previews_only_code_and_escapes_terminal_sequences(waiting):
     assert "Introduction" not in text and "Explanation" not in text and "~~~" not in text
 
 
+def test_quoted_chat_preview_shows_only_completed_code_lines(waiting):
+    from anaconda_harness import live_code
+
+    response = "> Example\n> ```python\n> if ready:\n>     prin"
+    with live_code.showing(waiting) as preview:
+        preview.update(response, complete=False)
+        assert waiting.frames and "if ready:" in waiting.frames[-1]
+        assert "prin" not in waiting.frames[-1]
+        preview.update(response + "t(123)\n> ```\nMore details")
+        assert "2      print(123)" in waiting.frames[-1]
+    assert all(word not in "".join(waiting.frames) for word in ("Example", "More details", ">", "```"))
+
+
 def test_a_literal_backslash_n_does_not_finish_a_partial_patch_line(waiting):
     from anaconda_harness import live_code
 

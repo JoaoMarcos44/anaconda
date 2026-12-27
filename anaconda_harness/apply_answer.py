@@ -87,21 +87,14 @@ def _cited_file(prose: str) -> str:
 
 def _blocks(answer: str, *, complete: bool = False) -> list[tuple[str, str, str]]:
     """[(suffix of its language, code, the file named just before it)] in the order that the answer numbers them."""
-    found, fence, prose = [], "", ""
-    codes = iter(answer_ui.codes(answer))
-    for line in answer.replace("\r\n", "\n").split("\n"):
-        mark = answer_ui._fence(line)
-        if fence:
-            fence = "" if mark and mark[2].startswith(fence) and not mark[3].strip() else fence
-        elif mark:
-            fence = mark[2]
-            found.append((_suffix_of(mark[3]), next(codes, ""), _cited_file(prose)))
+    found, prose = [], ""
+    for part in answer_ui.sections(answer):
+        if isinstance(part, answer_ui.CodeBlock):
+            code = part.text if part.closing or not complete else ""
+            found.append((_suffix_of(part.name), code, _cited_file(prose)))
             prose = ""
-        else:
-            prose = line if line.strip() else prose
-    if fence and complete:
-        suffix, _, cited = found[-1]
-        found[-1] = (suffix, "", cited)
+        elif part.strip():
+            prose = part
     return found
 
 

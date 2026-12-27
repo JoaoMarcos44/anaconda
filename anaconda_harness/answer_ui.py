@@ -6,6 +6,8 @@ place, so ``NO_COLOR`` keeps them, and every other character stays visible. Pipe
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from typing import NamedTuple
 
 from . import theme
 from .display import readable, safe_text
@@ -180,61 +182,95 @@ def _without_indent(line: str, columns: int) -> str:
     return " " * max(0, used - columns) + line[start:]
 
 
-def _fence(line: str) -> re.Match[str] | None:
-    return _FENCE.fullmatch(readable(line))
+class CodeBlock(NamedTuple):
+    fence: str
+    name: str
+    depth: int
+    rows: list[str]
+    closing: str
+
+    @property
+    def text(self) -> str:
+        return "\n".join(self.rows) + "\n" * bool(self.rows)
+
+
+def _unquote(line: str, depth: int) -> str | None:
+    """Remove only the opening fence's quote margin. Extra '>' characters are code."""
+    for _ in range(depth):
+        if not (prefix := re.match(r" {0,3}> ?", line)):
+            return None
+        line = line[prefix.end():]
+    return line
+
+
+def sections(answer: str) -> Iterator[str | CodeBlock]:
+    """Share fence boundaries between display, live previews, copying and proposals."""
+    lines = answer.replace("\r\n", "\n").split("\n")
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        quoted = _QUOTE.fullmatch(line)
+        mark = _FENCE.fullmatch(readable(quoted[2] if quoted else line))
+        if not mark:
+            yield line
+            continue
+        depth = quoted[1].count(">") if quoted else 0
+        indent, fence, name = len(mark[1]), mark[2], mark[3].strip()
+        rows, closing = [], ""
+        while index < len(lines):
+            code = _unquote(lines[index], depth)
+            if code is None:
+                break  # Outside the quote. Reconsider this line as prose or another block.
+            index += 1
+            end = _FENCE.fullmatch(readable(code))
+            if end and end[2].startswith(fence) and not end[3].strip():
+                closing = end[2]
+                break
+            rows.append(_without_indent(code, indent))
+        yield CodeBlock(fence, name, depth, rows, closing)
 
 
 def codes(answer: str) -> list[str]:
     """The code blocks of an answer, in the order that `answer_blocks` numbers them, with their tabs."""
-    found: list[list[str]] = []
-    fence, indent = "", 0
-    for line in answer.replace("\r\n", "\n").split("\n"):
-        mark = _fence(line)
-        if not fence:
-            if mark:
-                fence, indent = mark[2], len(mark[1])
-                found.append([])
-        elif mark and mark[2].startswith(fence) and not mark[3].strip():
-            fence = ""
-        else:
-            found[-1].append(_without_indent(line, indent))
-    return ["\n".join(lines) + "\n" * bool(lines) for lines in found]
+    return [part.text for part in sections(answer) if isinstance(part, CodeBlock)]
+
+
+def _code_blocks(code: CodeBlock, m: Mode, copy_command: str, number: int) -> Iterator[Block]:
+    margin = "  " + ("│ " if m.unicode and m.color else "> ") * code.depth
+    label = f"{copy_command} {number}"
+    if not m.color:
+        if copy_command:
+            yield Line(margin + label, "muted", hard=True)
+        yield Line(margin + code.fence + code.name, "muted", hard=True)
+    elif copy_command:
+        yield Spans((("", margin), ("muted", f"{code.name}  " if code.name else ""), ("muted", label)),
+                    hang=len(margin), data=True)
+    elif code.name:
+        yield Line(margin + code.name, "muted", hard=True)
+    diff = code.name.casefold() in {"diff", "patch"}
+    for row in code.rows:
+        yield Line(margin + "  " + readable(row), _DIFF.get(row[:1], "") if diff else "", hard=True)
+    if not m.color and code.closing:
+        yield Line(margin + code.closing, "muted", hard=True)
 
 
 def answer_blocks(answer: str, m: Mode, *, copy_command: str = "") -> list[Block]:
     """Blocks for ``theme.emit``. The caller adds the header and the footer. ``copy_command`` goes above each code block with its number."""
-    raw = answer.replace("\r\n", "\n").split("\n")
-    lines = [readable(line) for line in raw] if "\t" in answer else raw
+    lines = [readable(part) if isinstance(part, str) else part for part in sections(answer)]
     blocks: list[Block] = []
-    fence, indent, diff, index, codes = "", 0, False, 0, 0
+    index = number = 0
     while index < len(lines):
         line = lines[index]
         index += 1
-        mark = _FENCE.fullmatch(line)
-        if fence:
-            if mark and mark[2].startswith(fence) and not mark[3].strip():
-                if not m.color:
-                    blocks.append(Line("  " + mark[2], "muted", hard=True))
-                fence = ""
-                continue
-            code = readable(_without_indent(raw[index - 1], indent))
-            blocks.append(Line("    " + code, _DIFF.get(code[:1], "") if diff else "", hard=True))
+        if isinstance(line, CodeBlock):
+            number += 1
+            blocks.extend(_code_blocks(line, m, copy_command, number))
             continue
-        if mark:
-            fence, indent, name = mark[2], len(mark[1]), mark[3].strip()
-            diff, codes = name.casefold() in {"diff", "patch"}, codes + 1
-            if not m.color:
-                if copy_command:
-                    blocks.append(Line(f"  {copy_command} {codes}", "muted", hard=True))
-                blocks.append(Line("  " + fence + name, "muted", hard=True))
-            elif copy_command:
-                blocks.append(Spans((("", "  "), ("muted", f"{name}  " if name else ""), ("muted", f"{copy_command} {codes}")), hang=2, data=True))
-            elif name:
-                blocks.append(Line("  " + name, "muted", hard=True))
-            continue
-        if "|" in line and index < len(lines) and "|" in lines[index] and _TABLE_RULE.fullmatch(lines[index]):
+        if ("|" in line and index < len(lines) and isinstance(lines[index], str)
+                and "|" in lines[index] and _TABLE_RULE.fullmatch(lines[index])):
             end = index + 1
-            while end < len(lines) and "|" in lines[end] and end - index <= _MAX_TABLE_ROWS and not _FENCE.fullmatch(lines[end]):
+            while end < len(lines) and end - index <= _MAX_TABLE_ROWS and isinstance(lines[end], str) and "|" in lines[end]:
                 end += 1
             right = tuple(rule.endswith(":") and not rule.startswith(":") for rule in _row(lines[index]))
             blocks += _table([_row(line), *map(_row, lines[index + 1:end])], m, right)
