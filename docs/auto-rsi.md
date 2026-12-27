@@ -64,6 +64,8 @@ Use `verificar` para conferir se os arquivos ainda correspondem ao selo. Um conj
 
 Durante a medição, `--validar-casos` também confere se cada ID de `casos.jsonl` aparece uma única vez no resultado, com a linguagem correta. A ordem pode mudar. Se a base divergir, a execução para antes da primeira proposta e o JSON indica `case_mismatch`. Se apenas o candidato divergir, o RSI rejeita esse patch por métricas inconsistentes. O relatório e o diário não mostram os IDs.
 
+O RSI confere se o recall informado corresponde a uma contagem inteira de linhas do gabarito. Com três linhas essenciais, só são possíveis 0, 1/3, 2/3 e 1. Quando o avaliador informa o total de linhas selecionadas e o recall de linhas relevantes, as contagens precisam concordar com a precisão, com as fontes e entre si. As linhas essenciais também contam como relevantes. Uma combinação impossível gera `inconsistent_metrics` mesmo sem `--mostrar-casos`.
+
 ### Selar e verificar o conjunto
 
 Prepare os arquivos em uma pasta separada. Na raiz do repositório, substitua `../dev` pela pasta do conjunto e execute os comandos no terminal.

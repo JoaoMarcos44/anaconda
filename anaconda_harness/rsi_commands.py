@@ -37,10 +37,16 @@ def _evaluator_for(checked: rsi_cases.CheckedCases | None, budget_bytes: int | N
             data = rsi.evaluate_with_ab(evaluator, worktree, dev_set, budget_bytes=budget_bytes)
             if not matches_prompt_budget(data, budget_bytes):
                 raise rsi.PromptBudgetMismatch
-        if checked is not None and not checked.matches(data):
-            raise rsi.CaseMismatch
-        if comparison is not None:
-            comparison.add(checked, data)
+        if checked is not None:
+            if not checked.matches(data):
+                raise rsi.CaseMismatch
+            try:
+                if comparison is None:
+                    checked.validate_scores(data)
+                else:
+                    comparison.add(checked, data)
+            except InconsistentMetrics:
+                raise InconsistentMetrics("The baseline metrics disagree with the individual cases.") from None
         return data
 
     return evaluate
@@ -315,7 +321,7 @@ def evaluate_diff(args) -> int:
         except rsi.PromptBudgetMismatch as exc:
             return status_error(args.format, "failed", str(exc), reason="budget_mismatch")
         except Exception as exc:
-            if comparison is not None and isinstance(exc, InconsistentMetrics):
+            if checked is not None and isinstance(exc, InconsistentMetrics):
                 return status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
                                     reason="inconsistent_metrics")
             # An evaluator exception can contain private case data. Keep its text out of the CLI.
