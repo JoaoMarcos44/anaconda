@@ -11,7 +11,7 @@ from pathlib import Path, PureWindowsPath
 from . import prompt_privacy
 from .contained_files import regular_file
 from .rsi_dataset import IntegrityViolation, validate_dataset_root
-from .rsi_metrics import ARM, InconsistentMetrics, _fraction, _valid_case
+from .rsi_metrics import ARM, InconsistentMetrics, _fraction, _valid_case, matches_prompt_budget
 
 
 class CaseError(ValueError):
@@ -222,19 +222,25 @@ class CheckedCases:
         for row in data["casos"]:
             self.by_id[row["id"]].checked_scores(row)
 
-    def _scores(self, data: dict):
+    def _scores(self, data: dict, budget_bytes: int | None):
         """Use only numeric scores and a failure flag after checking identities."""
+        if budget_bytes is not None and not matches_prompt_budget(data, budget_bytes):
+            raise InconsistentMetrics
         for row in data["casos"]:
             case = self.by_id[row["id"]]
             scores, hits = case.checked_scores(row)
-            yield case, {"missing_lines": case.essential_lines - hits, "recall": scores["recall_essenciais"],
-                         "precision": scores["precisao_relevantes"], "bytes": scores["bytes"],
-                         "failed": "erro" in scores}
+            values = {"missing_lines": case.essential_lines - hits, "recall": scores["recall_essenciais"],
+                      "precision": scores["precisao_relevantes"], "bytes": scores["bytes"],
+                      "failed": "erro" in scores}
+            if budget_bytes is not None and "bytes_prompt" in scores:
+                size = scores["bytes_prompt"]
+                values.update(prompt_bytes=size, remaining_bytes=budget_bytes - size)
+            yield case, values
 
-    def details(self, data: dict, limit: int) -> list[dict]:
+    def details(self, data: dict, limit: int, *, budget_bytes: int | None = None) -> list[dict]:
         """Summarize the weakest checked cases by input line, retaining no evaluator text."""
         def rows():
-            for case, scores in self._scores(data):
+            for case, scores in self._scores(data, budget_bytes):
                 yield {"line": case.line, "essential_lines": case.essential_lines, **scores}
 
         return nsmallest(limit, rows(), key=lambda r: (not r["failed"], r["recall"], r["precision"], r["line"]))
@@ -259,18 +265,20 @@ def _priority(change: dict) -> tuple[int, int]:
 class CaseComparison:
     """Two measurements of one local diff, kept outside the journal and patch history."""
     limit: int
+    budget_bytes: int | None = None
     details: list[dict] | None = field(default=None, init=False)
     _baseline: dict[int, dict] | None = field(default=None, init=False, repr=False)
 
     def add(self, checked: CheckedCases, data: dict) -> None:
         if self._baseline is None:
-            self._baseline = {case.line: scores for case, scores in checked._scores(data)}
+            self._baseline = {case.line: scores for case, scores in checked._scores(data, self.budget_bytes)}
             return
 
         def changes():
-            for case, candidate in checked._scores(data):
+            for case, candidate in checked._scores(data, self.budget_bytes):
                 baseline = self._baseline[case.line]
-                if baseline != candidate:
+                # Missing optional measurements are unknown, not a change in size.
+                if any(baseline[key] != candidate[key] for key in baseline.keys() & candidate.keys()):
                     yield {"line": case.line, "essential_lines": case.essential_lines,
                            "baseline": baseline, "candidate": candidate}
 

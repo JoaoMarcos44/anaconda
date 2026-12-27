@@ -423,6 +423,8 @@ def baseline_notice(commit: str, digest: str, duration: float, isolation: str, b
 def _case_metrics(case: dict, label: str = "") -> None:
     _metrics({"recall_essencial": case["recall"], "precisao": case["precision"],
               "bytes": case["bytes"], "falhas": int(case["failed"])}, label=label)
+    if "prompt_bytes" in case:
+        say(f"Prompt uses {case['prompt_bytes']} bytes with {case['remaining_bytes']} bytes remaining.")
 
 
 def _show_case_changes(changes: list[dict]) -> None:

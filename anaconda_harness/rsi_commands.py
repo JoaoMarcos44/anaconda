@@ -75,7 +75,7 @@ def baseline(args) -> int:
             ctx = rsi._prepare(repo, args.dev_set, Path(folder), evaluate, (), digest, commit)
             ctx, data, metrics = rsi._measure_base(ctx)
             if args.show_cases:
-                details = checked.details(data, args.show_cases)
+                details = checked.details(data, args.show_cases, budget_bytes=args.budget_bytes)
             rsi._remaining()
     except _DeadlineReached:
         return status_error(args.format, "deadline", "The baseline deadline expired.")
@@ -308,7 +308,7 @@ def evaluate_diff(args) -> int:
         if not confirmed(local.diff, validation.sha256):
             return status_error(args.format, "invalid", "The commit or scope policy changed after review. Try again.")
         rsi._verify_dev_set(root, args.dev_set, manifest)
-        comparison = rsi_cases.CaseComparison(args.show_cases) if args.show_cases else None
+        comparison = rsi_cases.CaseComparison(args.show_cases, args.budget_bytes) if args.show_cases else None
         try:
             evaluate = _evaluator_for(checked, args.budget_bytes, comparison)
             report = rsi.execute_cycle(root, args.dev_set, generate_patch=local, evaluate=evaluate,

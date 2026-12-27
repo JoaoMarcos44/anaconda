@@ -244,6 +244,7 @@
  "A temporary checkout keeps its own scope without changing chat sources.": "Uma cópia temporária mantém seu próprio escopo sem alterar as fontes da conversa.",
  "A/B cases {#} · Files {#} · Languages {#}": "Casos A/B {0} · Arquivos {1} · Linguagens {2}",
  "A/B prompts are limited to {#} UTF-8 bytes.": "Cada prompt da avaliação A/B tem limite de {0} bytes UTF-8.",
+ "Prompt uses {#} bytes with {#} bytes remaining.": "O prompt usa {0} bytes. Saldo restante de {1} bytes.",
  "ANACONDA checks model identity when the response includes it.": "O ANACONDA confere o modelo quando a resposta o informa.",
  "ANACONDA corrected the line number of 1 quote from its text.": "O ANACONDA corrigiu a linha de 1 citação pelo texto dela.",
  "ANACONDA corrected the line numbers of {} quotes from their text.": "O ANACONDA corrigiu a linha de {0} citações pelo texto delas.",

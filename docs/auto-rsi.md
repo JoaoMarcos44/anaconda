@@ -131,6 +131,8 @@ A prévia mostra `expected_reference_sha256` e `reference_check` igual a `pendin
 
 Para investigar o resultado, inclua `--mostrar-casos N` (`--show-cases N`), com N de 1 a 100. Essa opção ativa a validação dos casos. O relatório começa pelas falhas e depois prioriza menor recall, menor precisão e a ordem das linhas de `casos.jsonl`. Os números de linha começam em 1 e incluem linhas em branco.
 
+Ao combinar `--mostrar-casos` com `--orcamento-bytes`, o relatório mostra o tamanho do prompt em `prompt_bytes` e o saldo em `remaining_bytes` quando o avaliador fornece essa medição. No diff local, uma diferença de tamanho aparece mesmo sem alteração da pontuação se os dois lados informarem o tamanho. Se só um lado tiver a medição, ela aparece apenas quando outra métrica do caso mudar. Esses detalhes ficam fora do diário.
+
 ```shell
 anaconda rsi base --repo . --dev-set ../dev --mostrar-casos 5 --format json
 ```
