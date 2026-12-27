@@ -818,6 +818,56 @@ def test_effort_step_identifies_the_pending_model_before_confirmation(session, c
     session.ask.assert_not_called()
 
 
+@pytest.mark.parametrize("unicode", [True, False], ids=["unicode", "ascii"])
+@pytest.mark.parametrize("command,height", [("/effort 2", 10), ("/skill", 9)])
+def test_narrow_picker_shows_each_complete_english_purpose(session, catalog, unicode, command, height):
+    from anaconda_harness import console_hints, i18n
+    from anaconda_harness.model_ui import EFFORT_HINTS
+
+    catalog.return_value["models"][1]["reasoning_efforts"] = list(codex_models.EFFORTS)
+    session.inline_choices = True
+    with i18n.using("en"):
+        session.execute(command)
+        picker = session.picker
+        hints = SKILL_HINTS if picker.kind == "skill" else EFFORT_HINTS
+        mode = theme.Mode(rich=True, color=False, unicode=unicode, width=20)
+        for number, name in enumerate(picker.values, 1):
+            parts = console_hints.picker_lines(picker, str(number), mode, 20, height)
+            lines = "".join(text for _, text in parts).splitlines()
+            assert len(lines) <= height - 5 and all(theme.cells(line) <= 20 and "\x1b" not in line for line in lines)
+            shown = " ".join(text.strip() for style, text in parts if style == "class:info")
+            assert shown == hints[name]
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("unicode,mark", [(True, "…"), (False, ".")])
+def test_hint_reduced_to_one_row_signals_truncation(session, unicode, mark):
+    from anaconda_harness import console_hints
+
+    session.inline_choices = True
+    session.execute("/skill")
+    frame = console_hints.picker_lines(session.picker, "4", theme.Mode(rich=True, unicode=unicode), 20, 8)
+    hint, = (text for style, text in frame if style == "class:info")
+    assert hint.startswith("Review edge cases") and hint.endswith(mark) and theme.cells(hint) <= 20
+
+
+@pytest.mark.parametrize("unicode", [True, False], ids=["unicode", "ascii"])
+def test_narrow_single_option_page_uses_compact_number(session, catalog, unicode):
+    import re
+    from anaconda_harness import console_hints, i18n
+
+    session.inline_choices = True
+    with i18n.using("en"):
+        session.execute("/effort 2")
+        mode = theme.Mode(rich=True, color=False, unicode=unicode, width=20)
+        lines = "".join(text for _, text in console_hints.picker_lines(session.picker, "3", mode, 20, 10)).splitlines()
+    options = [line for line in lines if re.search(r"(?<!\d)\d+\.\s+(?:auto|high|xhigh|persistent)(?:\s|$)", line)]
+    assert len(options) == 1 and "3. xhigh" in options[0]
+    assert "3/4" in lines[0] and "3-3/4" not in lines[0]
+    assert all(theme.cells(line) <= 20 and "\x1b" not in line for line in lines)
+    session.ask.assert_not_called()
+
+
 @pytest.mark.parametrize("unicode,mark", [(True, "…"), (False, ".")])
 def test_compact_effort_header_keeps_the_distinguishing_model_suffix(session, catalog, unicode, mark):
     from anaconda_harness import console_hints
