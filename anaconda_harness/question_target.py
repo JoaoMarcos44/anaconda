@@ -4,6 +4,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from unicodedata import category
 
 from . import lazy_re as re
 from .java_context import is_java_identifier_part, is_java_identifier_start
@@ -66,6 +67,13 @@ _RUST_COMMENT_START = re.compile(
 )
 
 
+def _path_letters(text):
+    """Keep Unicode marks inside words. Match offsets in this view, then slice the literal Git spelling."""
+    if text.isascii():
+        return text
+    return "".join("_" if category(char).startswith("M") else char for char in text)
+
+
 def _unquoted_reference_words(question, start, end):
     segment = question[start:end]
     if "\\" in segment and ('"' in segment or "`" in segment):
@@ -75,8 +83,8 @@ def _unquoted_reference_words(question, start, end):
         if "\\" in word:
             yield word, False, chunk.start(), chunk.end()
         else:
-            for token in _POSIX_WORD.finditer(word):
-                yield token.group(), False, chunk.start() + token.start(), chunk.start() + token.end()
+            for token in _POSIX_WORD.finditer(_path_letters(word)):
+                yield word[token.start():token.end()], False, chunk.start() + token.start(), chunk.start() + token.end()
 
 
 def _reference_words(question):
@@ -104,8 +112,8 @@ def _reference_words(question):
 
 def _separate(text, exists):
     parts, position = [], 0
-    for word in _MIXED_WORD.finditer(text):
-        token = word[0]
+    for word in _MIXED_WORD.finditer(_path_letters(text)):
+        token = text[word.start():word.end()]
         if not _UNSPACED_CHAR.search(token):
             continue
         # `get合計()` is an identifier, and `docs/メモ2.py` can be a real file.

@@ -15,6 +15,7 @@ from typing import NamedTuple
 from . import lazy_re as re
 from . import chat_context, question_focus, snapshot as snapshots
 from .languages import SCRIPT_SUFFIXES
+from .python_parsing import identifier_form
 from .snapshot import MAX_EXCERPT_FILE_BYTES as MAX_EXCERPT_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES
 
 _MAX_BYTES = 64 * 1024 * 1024
@@ -121,11 +122,19 @@ def files_naming(index, paths, names, deadline=None, *, exact=False):
     if known is not None and (known[0] is not None or time.monotonic() - known[1] < _RETRY_SECONDS):
         _SCANS.move_to_end(key)
         return None if known[0] is None else list(known[0])
+    # A Python declaration can have a different spelling in the source and in the parsed tree.
+    canonical = tuple(map(identifier_form, names))
+    python = wanted if canonical == tuple(names) else _Names(canonical)
     found = []
     try:
         for path, contents in snapshots.scan(index, entries, deadline or _deadline()):
-            if wanted.written_in(lowered := contents.lower()) and (not exact or wanted.exact.search(contents)):
-                found.append((path, wanted.may_be_declared_in(path, lowered)))
+            match = wanted
+            if not exact and path.casefold().endswith(".py"):
+                match = python
+                if not contents.isascii():
+                    contents = identifier_form(contents.decode("utf-8", "replace")).encode("utf-8")
+            if match.written_in(lowered := contents.lower()) and (not exact or match.exact.search(contents)):
+                found.append((path, match.may_be_declared_in(path, lowered)))
     except ValueError:
         found = None  # The previous route answers without the lookup.
     _SCANS[key] = found, time.monotonic()

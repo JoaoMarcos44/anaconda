@@ -22,7 +22,7 @@ from .languages import SCRIPT_SUFFIXES
 from .privacy import privacy_flags
 from .python_bindings import parse_source
 from .python_calls import _imported_module, _package_bindings
-from .python_parsing import parse_module
+from .python_parsing import identifier_form, parse_module
 from .review import ProviderError
 from .snapshot import read_inventory
 
@@ -411,7 +411,8 @@ def _checks(found, files, private, package, deadline=None):
                 reasons[number] = UNREADABLE if text is None else PRIVATE
                 continue
             other = _GO_PACKAGE.search(text) if package else None
-            if _mentions(text, symbol) and (package is None or other and other.group(1) == package.group(1)):
+            searchable = identifier_form(text) if option.casefold().endswith(".py") else text
+            if _mentions(searchable, symbol) and (package is None or other and other.group(1) == package.group(1)):
                 checks.append((number, option, symbol, stage))
     return checks, reasons
 

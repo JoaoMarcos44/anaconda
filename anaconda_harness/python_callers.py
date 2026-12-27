@@ -9,7 +9,6 @@ from __future__ import annotations
 import ast
 import re
 import time
-import unicodedata
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterator
@@ -21,6 +20,7 @@ from .architecture import _aliases, _imports, _module
 from .privacy import privacy_flags
 from .python_calls import _CallScope, _ImportIndex
 from .python_flow import _FUNCTION, _IterationScope, _function_body_nodes, _function_calls, _function_locals
+from .python_parsing import identifier_form
 from .slicing import parse_source, physical_lines
 
 MAX_SECONDS = 10.0
@@ -187,11 +187,6 @@ class Resolver:
         return isinstance(item, ast.MatchMapping) and item.rest == name
 
 
-def _normalized(text):
-    """Python compares identifiers in this form."""
-    return text if text.isascii() else unicodedata.normalize("NFKC", text)
-
-
 def _replaced(tree):
     """The attributes a file assigns or deletes. One of them may be a function of an imported module."""
     return frozenset(node.attr for node in ast.walk(tree)
@@ -299,7 +294,7 @@ class ScopeSources:
         pending = {p: entry for p, entry in chain(self.entries.items(), self.large.items()) if p not in seen}
         for path, contents in snapshot.scan(self.index, pending, self.deadline):
             if written.search(contents) or not contents.isascii() and written.search(
-                    _normalized(contents.decode("utf-8", "replace")).encode("utf-8")):
+                    identifier_form(contents.decode("utf-8", "replace")).encode("utf-8")):
                 self._keep(path, contents)
         self._bind()
 
@@ -363,7 +358,7 @@ class Callers(NamedTuple):
             names = "|".join(map(re.escape, sorted(spelled)))
             written = re.compile(rf"(?<!\w)(?:{names})" + ("" if self.prefix else r"(?!\w)"))
             lines = physical_lines(sources.texts[path])
-            marked = [number for number, line in enumerate(lines, 1) if written.search(_normalized(line))]
+            marked = [number for number, line in enumerate(lines, 1) if written.search(identifier_form(line))]
             if not marked and not self.every:
                 continue
             replaced = _replaced(tree)

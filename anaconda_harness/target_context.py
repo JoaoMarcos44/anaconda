@@ -20,7 +20,7 @@ from .python_bindings import (
 )
 from .python_closure import _BLOCKS, _immediate_values
 from .python_flow import _LAZY
-from .python_parsing import parse_module
+from .python_parsing import identifier_form, parse_module
 from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
 
 from .chat_context import (
@@ -65,6 +65,8 @@ class _UnresolvedName(ValueError):
 
 def _resolve_named_targets(files, root, functions, requested):
     """Resolve names and keep the matching Python trees for optional same-file evidence."""
+    if any(not name.isascii() for name in functions) and all(path.casefold().endswith(".py") for path in files):
+        functions = type(functions)(map(identifier_form, functions))
     python_trees = {}
     resolved = {name: set() for name in functions}
     java_sources = {p: s for p, s in files.items() if p.casefold().endswith(".java")}
