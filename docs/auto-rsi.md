@@ -297,6 +297,8 @@ Cada candidato também informa `diff_sha256` quando o ciclo registrou um hash v�
 
 Os commits podem ser distintos. As duas medições precisam ter métricas completas, o mesmo número positivo de casos e os mesmos hashes de manifesto, avaliador e resultados de referência. Um candidato também precisa repetir a base da sua execução. Sem essas garantias, o comando retorna código 1, `status` igual a `incomparable` e um motivo em `reason`, sem calcular a variação. Por exemplo, `reference_mismatch` indica que os resultados de referência ou a régua de avaliação mudaram. Um número inexistente ou de outro tipo retorna `not_found`. Registros antigos sem os hashes continuam disponíveis em `--run`.
 
+Quando o avaliador informa o limite do prompt A/B, a entrada de base guarda o valor em `orcamento_bytes`. O relatório de `--execucao` e os dois lados de `--comparar` mostram esse limite em `budget_bytes`, inclusive quando o avaliador usou seu próprio padrão. Se os dois valores conhecidos diferirem, a consulta retorna `budget_mismatch` sem calcular uma variação. Para diários antigos, a comparação continua exigindo o mesmo hash de referência, que já inclui o limite usado na medição.
+
 ### Integridade do diário
 
 O prazo inclui a espera pelo perfil em uso por outro terminal. Se o prazo vencer durante essa espera, o resultado é `prazo` com zero ciclos. O diário do outro processo permanece intacto. Se o limite de espera do perfil vencer antes, a CLI informa que o perfil está ocupado.

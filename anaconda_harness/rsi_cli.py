@@ -487,6 +487,7 @@ COMPARISON_ERRORS = {
     "missing_identity": "The journal lacks a valid commit, measurement identity or candidate decision.",
     "manifest_mismatch": "The measurements use different dataset manifests.",
     "evaluator_mismatch": "The measurements use different evaluators.",
+    "budget_mismatch": "The measurements use different A/B prompt budgets.",
     "reference_mismatch": "The measurements use different reference results or byte budgets.",
     "baseline_mismatch": "The cycle does not repeat the baseline of its run.",
     "missing_metrics": "The selected entry has missing or invalid metrics.",
@@ -503,6 +504,7 @@ def show_comparison(comparison: dict) -> None:
         if item["kind"] == "candidate":
             details.extend((item["patch_id"] or "?", item["state"]))
         print("  " + " · ".join(details))
+        _show_prompt_budget(item.get("budget_bytes"))
         if item.get("source") == "local_diff":
             say(f"Local diff SHA-256: {item['diff_sha256']}")
         elif "diff_sha256" in item:
@@ -536,6 +538,7 @@ def show_run(run: dict) -> None:
         _show_budget(budget["max_ciclos"], budget["max_tokens"], budget["max_custo_usd"], budget["prazo_s"])
     if run["baseline"]:
         say("Baseline metrics")
+        _show_prompt_budget(run.get("budget_bytes"))
         _metrics(run["baseline"])
     _show_rules(run.get("preserve_complete"), run.get("no_new_failures"), run.get("require_red_green"))
     say(f"Cycles {run['cycles']} · validated {run['validated']} · rejected {run['rejected']}")

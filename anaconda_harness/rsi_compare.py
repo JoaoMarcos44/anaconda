@@ -62,7 +62,11 @@ class Comparison:
         first, second = (item["run"]["identity"] for item in selected)
         for key, reason in (("manifest_sha256", "manifest_mismatch"),
                             ("evaluator_sha256", "evaluator_mismatch"),
+                            ("budget_bytes", "budget_mismatch"),
                             ("reference_sha256", "reference_mismatch")):
+            # Older journals bind the prompt budget only through the reference digest.
+            if key == "budget_bytes" and (key not in first or key not in second):
+                continue
             if first[key] != second[key]:
                 return {"reason": reason}
         endpoints = []
