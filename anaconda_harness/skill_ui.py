@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from . import theme
 from .commands import (COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS, SKILL_SUMMARIES,
-                       command_name, full_skill_topic, shown_description, shown_english_help, shown_param)
+                       command_name, full_help_topic, shown_description, shown_english_help, shown_param)
 from .i18n import language, tr, tr_field, usage as tr_usage
 from .review import SKILLS
 from .theme import Block, Commands, Field, Line, Spans, Title, emit
@@ -232,7 +232,7 @@ def show_keys() -> None:
 
 
 def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
-    full = full_skill_topic(topic)
+    full = full_help_topic(topic)
     key = full or "/" + topic.strip().removeprefix("/").casefold()
     if key == "/all":
         key, short = "/", False
@@ -284,7 +284,10 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             return
         if rich_guide:
             from .model_ui import interactive_effort_guide, interactive_model_guide
-            emit(*(interactive_effort_guide() if key == "/effort" else interactive_model_guide(mode.width)))
+            if key == "/effort":
+                emit(*interactive_effort_guide(mode, short=short and not full))
+            else:
+                emit(*interactive_model_guide(mode.width))
             return
         if key == "/compact":
             emit(_entry("/compact preview keep 2", "Check the savings without changing the chat."),

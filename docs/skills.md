@@ -98,7 +98,7 @@ In a terminal, **`anaconda effort`** opens the model list. **`anaconda effort 2`
 
 To change only the model, open **`/models`**, type its number and press **Enter**. Use **`/model 1`** later to select the first entry from the latest list. If the catalog is empty or your ID is missing, check **`/login`**, refresh **`/models`** or use **`/model ID`** with a known identifier.
 
-**`/model gpt-6.3-astra persistent`** requests the `persistent` reasoning level. ANACONDA accepts it only for that exact model and checks the Codex catalog before sending. It can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel. **`/help effort`** explains the options without checking your account.
+**`/model gpt-6.3-astra persistent`** requests the `persistent` reasoning level. ANACONDA accepts it only for that exact model and checks the Codex catalog before sending. It can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel. **`/help effort`** explains each level without checking your account. On a small screen, it shows a short comparison. Use **`/help effort all`** for the full descriptions and examples.
 
 The official Codex CLI manages your sign-in. Use your own account and keep credentials out of the chat. ANACONDA passes the selected level to Codex as `model_reasoning_effort`. A request for persistent reasoning does not save your chat between sessions or grant permission to apply code. See OpenAI's [long-running work guide](https://learn.chatgpt.com/docs/long-running-work) and [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
 

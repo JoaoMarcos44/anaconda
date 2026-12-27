@@ -413,11 +413,13 @@ def english_alias(word: str) -> str | None:
     return key if key in ENGLISH_COMMANDS else None
 
 
-def full_skill_topic(topic: str) -> str | None:
-    """Recognize the expanded guide only for skill names and their catalog."""
+def full_help_topic(topic: str) -> str | None:
+    """Only guides that have a compact version accept the trailing 'all'."""
     words = topic.casefold().split()
     if len(words) == 2 and words[1] == "all":
         key = "/" + words[0].removeprefix("/")
+        if command_name(key) == "/esforco":
+            return "/effort"
         if key in {"/skill", "/skills"} or key in FOCUS_COMMANDS:
             return key
     return None
