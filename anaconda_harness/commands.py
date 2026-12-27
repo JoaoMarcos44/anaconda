@@ -491,13 +491,14 @@ def effort_model_ref(value: str) -> bool:
     return bool(re.fullmatch(r"[0-9]+|(?:(?:gpt|chatgpt|codex)-[a-z0-9]|o[1-9])[a-z0-9._-]*", value.casefold()))
 
 
-def _effort_shortcut(value: str) -> bool:
+def _model_shortcut(command: str, value: str) -> bool:
+    """A bare model command needs a number or ID. Only effort accepts a level by itself."""
     from .codex_models import EFFORTS
 
-    parts = value.casefold().split()
+    parts = value.casefold().split(maxsplit=2)
     level = parts[-1] == "auto" or parts[-1] in EFFORTS
     if len(parts) == 1:
-        return level or effort_model_ref(parts[0])
+        return effort_model_ref(parts[0]) or (command == "/esforco" and level)
     return len(parts) == 2 and level and effort_model_ref(parts[0])
 
 
@@ -647,7 +648,7 @@ def parse_command(line: str) -> tuple[str, str] | None:
         if language() == "pt":  # /ajuda english still opens the English list
             return "/ajuda", value
         return "/ajuda", "english" if not value else f"english {value}"
-    if name == "/esforco" and value and not parts[0].startswith("/") and _effort_shortcut(value):
+    if name in {"/modelo", "/esforco"} and value and not parts[0].startswith("/") and _model_shortcut(name, value):
         return name, value
     if key == "/skills" and value:
         # A focus ID or isolated number stays local. "skills available?" is a question.

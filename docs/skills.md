@@ -96,7 +96,7 @@ Inside a menu, **Tab** completes the visible options. Start with **`/`** to comp
 
 In a terminal, **`anaconda effort`** opens the model list. **`anaconda effort 2`** opens the levels for the second model. To start a chat with both settings already chosen, use **`anaconda --console --model gpt-6.3-astra --effort high`**. Redirect the output or add **`--format text`** to read the choices without opening a chat. In the chat, shortcuts such as **`effort high`** and **`effort 2 high`** also work without the slash.
 
-To change only the model, open **`/models`**, type its number and press **Enter**. Use **`/model 1`** later to select the first entry from the latest list. If the catalog is empty or your ID is missing, check **`/login`**, refresh **`/models`** or use **`/model ID`** with a known identifier.
+To change only the model, open **`/models`**, type its number and press **Enter**. Use **`/model 1`** later to select the first entry from the latest list. In chat, **`model 1`** and **`model 1 high`** also work without the slash. If the catalog is empty or your ID is missing, check **`/login`**, refresh **`/models`** or use **`/model ID`** with a known identifier.
 
 **`/model gpt-6.3-astra persistent`** requests the `persistent` reasoning level. ANACONDA accepts it only for that exact model and checks the Codex catalog before sending. It can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel. **`/help effort`** explains each level without checking your account. On a small screen, it shows a short comparison. Use **`/help effort all`** for the full descriptions and examples.
 
