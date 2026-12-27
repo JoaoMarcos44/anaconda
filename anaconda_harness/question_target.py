@@ -202,7 +202,8 @@ def quote_paths(question, exists):
             path = name[0].removeprefix("./") if name else ""
             opening = path.startswith("(") and path.count("(") > path.count(")")
             path = path[opening:]
-            if "/" in path and PurePosixPath(path).suffix.casefold() in _SOURCE_SUFFIXES:
+            # `A.java$total()` names a method, and the sign is not in the name of the file.
+            if ("/" in path or _ODD.search(path)) and PurePosixPath(path).suffix.casefold() in _SOURCE_SUFFIXES:
                 checked += 1
                 if exists(path):
                     start = word.start() + word[0].index(path)
