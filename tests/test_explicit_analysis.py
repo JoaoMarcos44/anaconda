@@ -73,7 +73,7 @@ def test_compare_when_only_the_last_line_changes(tmp_path):
     (padded(80_000) + 'password = "synthetic-example-value"\n', "privacy"),
     (padded(80_000) + "def broken(\n", "syntax_error"),
     (padded(80_000) + "\0", "binary"),
-])
+], ids=["file-size", "privacy", "syntax-error", "binary"])
 def test_limits_and_checks_cover_the_end_of_the_source(tmp_path, text, reason):
     repo, profile, run = project(tmp_path, text)
     report = run()
