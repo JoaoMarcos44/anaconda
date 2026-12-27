@@ -285,7 +285,7 @@ def index_copy(repo: Path) -> Iterator[None]:
     located = _git(repo, ["rev-parse", "--git-path", "index"])
     if located.code != 0 or located.timed_out:
         raise OSError("git rev-parse did not locate the index")
-    with tempfile.TemporaryDirectory(prefix="anaconda-index-") as folder:
+    with temporary_workdir(prefix="anaconda-index-") as folder:
         # Keep the timestamp. Git compares the contents of the files that changed at that moment or later.
         copy = shutil.copy2(repo / located.output.rstrip("\r\n"), Path(folder) / "index")
         token = _INDEX_COPY.set(str(copy))
