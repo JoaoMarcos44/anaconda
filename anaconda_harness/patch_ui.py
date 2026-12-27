@@ -9,12 +9,13 @@ import re
 import shlex
 import sys
 
-from . import console_ui, finding_patches, implementation, motion, patch_kind, providers, theme
+from . import console_ui, finding_patches, implementation, motion, patch_checks, patch_kind, providers, theme
 from .display import Cancelled, readable, safe_text as _safe
 from .i18n import tr
 from .ledger import patch_record, patches
 from .ledger_patches import matching_patch_ids
 from .model_ui import effort_blocks
+from .patch_checks import last_check as _last_check
 from .patch_prompt import build_request
 from .privacy import display_path
 from .review import DESTINATIONS, validate_settings
@@ -201,7 +202,6 @@ def _diff_styles(lines: list[str]) -> list[str]:
     return styles
 
 
-_OUTPUT = 1500  # characters of test output shown
 _REASON = 120  # characters of a reason in /patches
 
 
@@ -391,12 +391,6 @@ def _show_diff(diff: str, *, proposal: bool = False) -> None:
     emit(*(Spans((("", "  "), (style, _safe(line))), hang=4, data=True) for line, style in zip(lines, styles)))
 
 
-def _situation(tests: dict) -> Note:
-    situation = "timed out" if tests["estourou_prazo"] else f"exit code {tests['codigo']}"
-    approved = not tests["estourou_prazo"] and tests["codigo"] == 0
-    return Note(f"{situation} in {tests['tempo']:.1f} s", "ok" if approved else "error")
-
-
 def _patch_title(patch_id: str, state: str) -> list:
     """Rich: ``▸ Patch <curto>  ESTADO`` (the state in its tone) and the full ID as a field."""
     m = theme.mode()
@@ -409,21 +403,6 @@ def _patch_title(patch_id: str, state: str) -> list:
 def _working(label: str):
     """Show progress while the provider or tests run in a rich terminal."""
     return motion.Waiting(f"{label} · {motion.HINT}")
-
-
-def _show_output(tests: dict, label: str) -> None:
-    """Show the test exit code, elapsed time and escaped output tail."""
-    note = _situation(tests)
-    output = readable(tests.get("saida") or "")[-_OUTPUT:]
-    clipped = len(tests.get("saida") or "") > _OUTPUT
-    emit(Note(f"{label}: {note.text}", note.kind))
-    if _rich():
-        from .terminal import code_fragments
-        if clipped:
-            emit(Line(f"  (last {_OUTPUT} characters)", "muted"))
-        theme.emit_fragments(code_fragments([(line, "muted") for line in output.splitlines()], indent=2))
-    else:  # Line keeps the output's line breaks (safe_text with keep_newlines)
-        emit(*([Line(f"(last {_OUTPUT} characters)", "muted")] if clipped else []), Line(output, "muted"))
 
 
 def _show_result(result, kind: str = patch_kind.CHANGE, *, data_dir=None) -> None:
@@ -443,7 +422,7 @@ def _show_result(result, kind: str = patch_kind.CHANGE, *, data_dir=None) -> Non
              else Line("Proposed diff:", "title"))
         _show_diff(result.diff, proposal=result.state == "VALIDADO")
     if result.tests:
-        _show_output(result.tests, "Tests")
+        patch_checks.show_output(result.tests, "Tests")
     if result.state == "VALIDADO":
         short = implementation.short_id(result.patch_id)
         if data_dir is not None and any(pid != result.patch_id for pid in matching_patch_ids(data_dir, short)):
@@ -616,16 +595,6 @@ def _confirm_application(session, patch_id: str, *, test_only: bool = False, doc
         raise ValueError("The full patch ID does not match. Nothing was executed.")
 
 
-def _last_check(check: dict) -> Field:
-    """When the reviewed tests ran here, and how each side ended (the new test must fail on the base)."""
-    dot = f" {theme.glyph('dot', theme.mode())} "
-    parts = [_when(check["em"])]
-    for code, place in ((check["base"], "on the base"), (check["candidato"], "with the patch")):
-        if code is not None:
-            parts.append(tr(f"passed {place}" if code == 0 else f"failed {place} (exit code {code})"))
-    return Field("Last local check", dot.join(parts))
-
-
 def _inspect(session, arg: str) -> None:
     """Display the sealed local record without requiring a checkout or starting tests."""
     patch_id = implementation.resolve_id(session.data_dir, arg)
@@ -639,21 +608,19 @@ def _inspect(session, arg: str) -> None:
     if receipt.get("requested_reasoning_effort"):
         blocks.append(Field("Requested effort", _safe(receipt["requested_reasoning_effort"])))
     if record["motivo"]:
-        blocks.append(Field("Reason", _record_reason(record["motivo"]), data=True))
+        blocks.append(Field("Reason", _record_reason(record["motivo"]),
+                            tone="error" if record["estado"] == "REJEITADO" else "", data=True))
     if previous := outcomes.get("corrige"):
         blocks.append(Field("Repairs proposal", _safe(previous)))
     if check := outcomes.get("ultima_verificacao"):
-        blocks.append(_last_check(check))
+        blocks.append(_last_check(check, historical=record["estado"] == "REJEITADO"))
     emit(*blocks)  # together, so that the values share one column
     if diff:
         emit(Title("Recorded diff", note=_diff_summary(_lines(diff)), level=2))
         _show_diff(diff)
     else:
         emit(Note("This record does not contain a diff.", "info"))
-    if tests := outcomes.get("testes"):
-        _show_output(tests, "Candidate tests")
-    elif record["estado"] == "REJEITADO" and (base := outcomes.get("testes_base")):
-        _show_output(base, "New tests on the base")
+    patch_checks.show_recorded(outcomes, rejected=record["estado"] == "REJEITADO")
 
 
 def _apply(session, arg: str, *, test_only: bool = False) -> None:
@@ -703,17 +670,21 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         reasons, verification = implementation.verify_after_review(session.data_dir, session.repo, patch_id, **options)
     if reasons:
         if verification.get("testes"):
-            _show_output(verification["testes"], "Tests after review")
+            patch_checks.show_output(verification["testes"], "Tests after review")
         elif verification.get("testes_base"):  # the new tests on the base commit (they must fail there)
-            _show_output(verification["testes_base"], "New tests on the base")
+            patch_checks.show_output(verification["testes_base"], "New tests on the base")
         next_step = "/implement again, adjusting the request or --tests=PATH."
         if implementation.failed_on_base_and_candidate({**outcomes, **verification}):
             command = "anaconda implement" if session.one_shot else "/implement"
             next_step = f"{command} --preview --repair={implementation.command_id(session.data_dir, patch_id)} REQUEST."
-        raise ValueError("Patch REJECTED after reviewed tests: " + "; ".join(map(tr, reasons))
+        stopped = (verification.get("aplicacao") or verification.get("aplicacao_base")
+                   or not (verification.get("testes") or verification.get("testes_base")))
+        headline = ("Patch REJECTED during verification: " if stopped
+                    else "Patch REJECTED after reviewed tests: ")
+        raise ValueError(headline + "; ".join(map(tr, reasons))
                          + ". Next: " + next_step)
     if tests_reviewed := verification.get("testes"):
-        note = _situation(tests_reviewed)
+        note = patch_checks.situation(tests_reviewed)
         emit(Note(f"Tests after review: {note.text}", note.kind))
     if test_only:
         emit(Note("Tests completed in the disposable copy without applying the patch to the project.", "ok"),

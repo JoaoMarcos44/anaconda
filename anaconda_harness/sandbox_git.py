@@ -13,17 +13,17 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
     from contextlib import contextmanager, nullcontext
     from contextvars import ContextVar
     from dataclasses import dataclass, field, replace
-    import locale
     from pathlib import Path
     import re
     import secrets
     import shutil
     import tempfile
     from threading import Thread
-    from typing import Callable, Iterator, Mapping
+    from typing import Callable, Iterator
     import warnings
 
     from .processes import ProcessLimits, owned_process, process_alive, temporary_workdir
+    from .sandbox_io import OUTPUT_LIMIT, _output_text, _read_bounded, minimal_environment
     from .snapshot import _environment, _git_executable
     from .rsi_suite_evidence import MAX_SUITE_CASES, SuiteEvidence, read_suite
 
@@ -174,7 +174,6 @@ if __name__ == "__main__":
     raise SystemExit(_supervise_linux(float(sys.argv[1]), sys.argv[2:]))
 
 
-OUTPUT_LIMIT = 64_000
 GIT_TIMEOUT_S = 60.0
 # Default Windows Job Object limits can be overridden in execute().
 # On Windows with Python 3.14 on 2026-12-09, running tests/test_sandbox_git.py through
@@ -190,10 +189,6 @@ MAX_SANDBOX_PROCESSES = 1 + SLOTS_PER_VENV_PYTHON * CONCURRENT_PYTHONS
 _BWRAP = "/usr/bin/bwrap"
 _WORKTREE_PREFIX = "anaconda-worktree-"
 _ORPHAN = re.compile(r"anaconda-worktree-p?(\d+)-")
-_TRUNCATION_MARKER = "\n[saída truncada]\n"
-_ALLOWED_NAMES = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL", "TZ"})
-_FORBIDDEN_FRAGMENTS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
-_FORBIDDEN_PREFIXES = ("GH_", "GITHUB_", "OPENAI_", "ANTHROPIC_")
 _PINNED_GIT: ContextVar[str | None] = ContextVar("sandbox_git_executable", default=None)
 _GIT_REMAINING: ContextVar[Callable[[], float] | None] = ContextVar("sandbox_git_remaining", default=None)
 _INDEX_COPY: ContextVar[str | None] = ContextVar("sandbox_git_index_copy", default=None)
@@ -221,26 +216,6 @@ class Outcome:
     timed_out: bool
     cases: tuple[bytes | None, ...] = field(default=(), repr=False)
     suite: SuiteEvidence | None = field(default=None, repr=False)
-
-
-def _forbidden(name: str) -> bool:
-    uppercase = name.upper()
-    return any(t in uppercase for t in _FORBIDDEN_FRAGMENTS) or uppercase.startswith(_FORBIDDEN_PREFIXES)
-
-
-def minimal_environment(origin: Mapping[str, str], temporary: str) -> dict[str, str]:
-    environment = {
-        name: value for name, value in origin.items()
-        if name.upper() in _ALLOWED_NAMES and not _forbidden(name)
-    }
-    environment.update(TEMP=temporary, TMP=temporary, TMPDIR=temporary)
-    # Exclude the user profile and fix hash order so iteration noise cannot count as improvement.
-    environment.update(
-        HOME=temporary, USERPROFILE=temporary, PYTHONNOUSERSITE="1", PYTHONHASHSEED="0",
-        GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
-        COLUMNS="76",  # the console shows this output with a margin inside 80 columns
-    )
-    return environment
 
 
 class GitWrite(list[str]):
@@ -419,29 +394,6 @@ def apply_patch(worktree: Path, diff: str) -> Outcome:
     if verified.code != 0 or verified.timed_out:
         return verified
     return _git(worktree, ["apply", "-"], data)
-
-
-def _read_bounded(stream, parts: list[bytes]) -> None:
-    bytes_read = 0
-    while block := stream.read(65536):
-        if bytes_read < OUTPUT_LIMIT:
-            parts.append(block[:OUTPUT_LIMIT - bytes_read])
-        bytes_read += len(block)
-    if bytes_read > OUTPUT_LIMIT:
-        parts.append(_TRUNCATION_MARKER.encode())
-
-
-def _output_text(raw: bytes, *, windows: bool) -> str:
-    """The output of the tests. On Windows a program writes accents to a pipe in the code page of the system, unless it chose UTF-8."""
-    if not windows:
-        return raw.decode("utf-8", errors="replace")
-    lines = []
-    for line in raw.split(b"\n"):
-        try:
-            lines.append(line.decode("utf-8"))
-        except UnicodeDecodeError:
-            lines.append(line.decode(locale.getencoding(), errors="replace"))
-    return "\n".join(lines)
 
 
 def execute(cmd: list[str], cwd: Path, timeout_s: float, *, cap_ram: int = SANDBOX_RAM_LIMIT,
