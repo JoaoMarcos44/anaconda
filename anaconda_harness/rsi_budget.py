@@ -45,6 +45,26 @@ class Budget:
         if not all(_count(n) and n > 0 for n in counts) or not all(_amount(n) and n > 0 for n in amounts):
             raise ValueError("O orçamento exige ciclos, tokens, custo e prazo positivos e finitos.")
 
+    def projection(self, reserve_tokens: int, reserve_cost_usd: float) -> dict:
+        """Project the reserved cycles that fit, and the limits on the next one."""
+        validate_spending(reserve_tokens, reserve_cost_usd)
+        reserve_cost = Fraction(str(reserve_cost_usd))
+        max_cost = Fraction(str(self.max_cost_usd))
+        cycles = self.max_cycles
+        if reserve_tokens:
+            cycles = min(cycles, self.max_tokens // reserve_tokens)
+        if reserve_cost:
+            cycles = min(cycles, max_cost // reserve_cost)
+
+        limits = []
+        if cycles < self.max_cycles:
+            if (cycles + 1) * reserve_tokens > self.max_tokens:
+                limits.append("max_tokens_previsto")
+            if (cycles + 1) * reserve_cost > max_cost:
+                limits.append("max_custo_previsto")
+        return {"cycles": cycles, "tokens": cycles * reserve_tokens,
+                "cost_usd": float(cycles * reserve_cost), "limits": limits}
+
 
 @dataclass(frozen=True)
 class Proposal:

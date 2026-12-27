@@ -2,6 +2,7 @@
 from contextlib import closing, nullcontext
 from hashlib import sha256
 import json
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -143,3 +144,33 @@ def test_status_reports_the_full_count_last_digest_and_ten_recent_entries(
         }
         assert len(prompts) == (attempt if protect else 0)
         assert storage.read_bytes() == before and path.exists() == (not protect)
+
+
+def test_selected_run_and_checkpoint_survive_profile_conversion(profile, password, capsys, monkeypatch):
+    rsi.record(profile, "inicio", {"orcamento": rsi.Budget(3, 500, 1, 60).to_record()})
+    rsi.record(profile, "ciclo", {"estado": "REJEITADO", "tokens": 15, "motivos": ["hidden"]})
+    checkpoint = rsi.record(profile, "fim", {"parada": "prazo", "ciclos": 1, "tokens": 15, "custo_usd": 0.01})
+    rsi.record(profile, "inicio", {})
+    tip = rsi.record(profile, "base", {"commit": "b" * 40, "suite": ["hidden"]})
+    path = rsi.journal_path(profile)
+    args = ["rsi", "status", "--ledger-dir", str(profile), "--format", "json", "--run", "0",
+            "--checkpoint", f"2:{checkpoint}", "--limit", "1"]
+    prompt = Mock(return_value=password)
+    monkeypatch.setattr(profile_cli, "_password", prompt)
+    assert cli.main(args) == 0
+    expected = json.loads(capsys.readouterr().out)
+    assert expected["run"]["state"] == "finished" and expected["run"]["tokens"] == 15
+    assert expected["last_sha256"] == tip and expected["checkpoint"]["sha256"] == checkpoint
+    prompt.assert_not_called()
+
+    encrypted_profile.protect(profile, password)
+    storage = profile / "review-ledger.sqlite3"
+    before = storage.read_bytes()
+    opened = Mock(wraps=rsi.journal_stream)
+    monkeypatch.setattr(rsi, "journal_stream", opened)
+    assert cli.main(args) == 0
+    out, err = capsys.readouterr()
+    assert not err and "hidden" not in out and json.loads(out) == expected
+    prompt.assert_called_once()
+    opened.assert_called_once()
+    assert storage.read_bytes() == before and not path.exists()

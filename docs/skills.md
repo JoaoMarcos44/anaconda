@@ -178,4 +178,8 @@ anaconda rsi cycle --preview --repo . --scope anaconda_harness --target anaconda
 
 The preview shows the selected sources, model and estimated request size. It uses the current commit. It makes no model request, runs no tests and writes no patch. A real evaluation cycle requires a separate sealed development set and explicit approval. An accepted proposal still needs a human review before application.
 
+To prepare an existing development set outside the checkout, run `anaconda rsi seal --dev-set ../dev --repo .`. Check it with `anaconda rsi verify --dev-set ../dev --repo . --format json`. Pass its `manifest_sha256` as `--manifest-sha256` along with `--dev-set ../dev` to require that same set in the preview or the real cycle.
+
+Add `--format json` to the preview to inspect how many cycles fit the estimated token and cost budget. After a run, `anaconda rsi status --run latest` shows the recorded decisions and usage. Use the same `--ledger-dir` throughout. See the [RSI operator guide](auto-rsi.md) for historical runs and journal checkpoints.
+
 Use **`anaconda rsi cycle --help`** to see the options. For session commands, **`anaconda search --help`** displays the same explanation as **`/help search`**.

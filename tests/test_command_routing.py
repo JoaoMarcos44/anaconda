@@ -84,7 +84,7 @@ def test_portuguese_commands_accept_their_accented_spelling(line, expected):
 
 
 @pytest.mark.parametrize("program", ["anaconda", "ANACONDA.EXE", "anaconda-audit", "anaconda-audit.exe"])
-@pytest.mark.parametrize("action", ["status", "ciclo", "cycle"])
+@pytest.mark.parametrize("action", ["status", "ciclo", "cycle", "seal", "selar", "verify", "verificar"])
 def test_pasted_rsi_examples_use_the_same_shell_guidance_for_every_entry_point(tmp_path, monkeypatch, program, action):
     session = terminal.Session(data_dir=tmp_path / "profile", scope="keep")
 
@@ -93,15 +93,20 @@ def test_pasted_rsi_examples_use_the_same_shell_guidance_for_every_entry_point(t
 
     monkeypatch.setattr(session, "ask", unexpected)
     monkeypatch.setattr(session, "execute_command", unexpected)
-    options = " --repo ." if action == "status" else " --preview --repo . --scope src --target src/total.py"
+    if action == "status":
+        options = " --run latest --limit 5"
+    elif action in ("cycle", "ciclo"):
+        options = " --preview --repo . --scope src --target src/total.py"
+    else:
+        options = " --dev-set ../sample-dataset --repo ."
     with pytest.raises(ValueError, match=rf"anaconda rsi {action} no terminal") as error:
         session.execute(f"{program} rsi {action}{options}")
-    assert "src/total.py" not in str(error.value)
+    assert "src/total.py" not in str(error.value) and "sample-dataset" not in str(error.value)
     assert session.scope == "keep" and not session.data_dir.exists()
     assert not session.transcript and not session.chat.history
 
 
-@pytest.mark.parametrize("subcommand", ["status", "ciclo"])
+@pytest.mark.parametrize("subcommand", ["status", "ciclo", "seal", "selar", "verify", "verificar"])
 def test_shell_only_rsi_commands_never_fall_through_to_conversation(subcommand, tmp_path, monkeypatch, capsys):
     def no_send(*args, **kwargs):
         pytest.fail("RSI command sent to model")

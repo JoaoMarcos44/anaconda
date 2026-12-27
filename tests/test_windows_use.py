@@ -180,7 +180,7 @@ POSIX_NAMES = {
 }
 # Each of these runs only where the name exists: behind `os.name`, `sys.platform`, `hasattr` or an `except` that covers Windows.
 GUARDED = {"updater.py", "console_ui.py", "contained_files.py", "launcher.py", "locking.py", "motion.py", "private_prompt.py",
-           "processes.py", "sandbox_git.py", "experiment_resources.py", "repository_discovery.py"}
+           "processes.py", "sandbox_git.py", "experiment_resources.py", "repository_discovery.py", "profile_conversion.py"}
 SOURCES = sorted(Path(codex.__file__).parent.rglob("*.py"))
 
 
@@ -199,6 +199,13 @@ def test_only_the_guarded_modules_use_what_windows_does_not_have():
         for node in tree.body:  # an import at the top would stop the program from starting
             assert not (isinstance(node, ast.Import) and {alias.name for alias in node.names} & POSIX_MODULES), path.name
     assert {name for name, used in found.items() if used} <= GUARDED
+
+
+def test_profile_conversion_directory_sync_does_nothing_on_windows(monkeypatch):
+    from anaconda_harness import profile_conversion
+
+    monkeypatch.setattr(profile_conversion, "os", SimpleNamespace(name="nt"))
+    assert profile_conversion._sync_directory(Path("unused")) is None
 
 
 def test_every_text_file_has_an_encoding():

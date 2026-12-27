@@ -15,6 +15,14 @@ def test_readme_links_to_runbook():
     assert "docs/auto-rsi.md" in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
+def test_guide_explains_dataset_and_journal_verification():
+    text = (ROOT / "docs" / "auto-rsi.md").read_text(encoding="utf-8")
+    for term in ("anaconda rsi selar", "anaconda rsi verificar", "--substituir", "--manifest-sha256",
+                 "--format json", "reservation", "projection", "--run latest", "--execucao ultima",
+                 "--limit", "--checkpoint", "last_sha256", "checkpoint_mismatch", "recorded_cycles"):
+        assert term in text, term
+
+
 def _options_of_cycle():
     import argparse
     from unittest.mock import patch

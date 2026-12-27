@@ -1,4 +1,5 @@
 """Offline checks for the identity of the sealed development set between RSI stages."""
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,17 +47,19 @@ def test_a_replaced_manifest_cannot_supply_the_digest_for_earlier_files(tmp_path
     manifest = rsi.seal_dataset(tmp_path)
     original = manifest.read_bytes()
     read = Path.read_bytes
+    open_file = Path.open
 
-    def replace_after_read(path):
-        data = read(path)
-        if path == source:
+    @contextmanager
+    def replace_after_read(path, *args, **kwargs):
+        with open_file(path, *args, **kwargs) as stream:
+            yield stream
+        if path == source and args and args[0] == "rb":
             source.write_bytes(b"x = 2\n")
             with monkeypatch.context() as normal:
-                normal.setattr(Path, "read_bytes", read)
+                normal.setattr(Path, "open", open_file)
                 rsi.seal_dataset(tmp_path)
-        return data
 
-    monkeypatch.setattr(Path, "read_bytes", replace_after_read)
+    monkeypatch.setattr(Path, "open", replace_after_read)
     with pytest.raises(rsi.IntegrityViolation):
         rsi.verify_seal(tmp_path)
     assert read(manifest) != original

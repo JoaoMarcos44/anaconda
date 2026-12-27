@@ -1,0 +1,287 @@
+"""Command-line options and local reports for the RSI operator."""
+import argparse
+from decimal import Decimal
+import json
+from pathlib import Path
+import re
+import sys
+
+from .cli_help import PlainParser
+from .display import safe_text
+from .engineering_context import is_test_path
+from .i18n import say, tr
+from .privacy import display_path
+from .rsi_dataset import MANIFEST
+from .rsi_history import metric_delta
+
+
+def _sha256(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        raise argparse.ArgumentTypeError(tr("Enter a SHA-256 digest with 64 hexadecimal digits."))
+    return value.lower()
+
+
+def _checkpoint(value: str) -> tuple[int, str]:
+    seq, _, digest = value.partition(":")
+    if not re.fullmatch(r"[0-9]{1,20}", seq):
+        raise argparse.ArgumentTypeError(tr("Use SEQ:SHA256 from a verified journal."))
+    return int(seq), _sha256(digest)
+
+
+def _run(value: str) -> str | int:
+    if value.casefold() in {"latest", "ultima", "última"}:
+        return "latest"
+    if re.fullmatch(r"[0-9]{1,20}", value):
+        return int(value)
+    raise argparse.ArgumentTypeError(tr("Use latest or the sequence number of a run's first entry."))
+
+
+def _limit(value: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,3}", value) or not 1 <= int(value) <= 100:
+        raise argparse.ArgumentTypeError(tr("Choose a limit from 1 to 100."))
+    return int(value)
+
+
+def parse_args(argv, *, max_output, usd_per_mtok):
+    parser = PlainParser(prog="anaconda rsi", description=tr("Preview and review changes to ANACONDA under a fixed budget."))
+    sub = parser.add_subparsers(dest="action", required=True)
+    for name, alias, help_text in (("seal", "selar", "seal a local development dataset"),
+                                   ("verify", "verificar", "check a dataset against its manifest")):
+        command = sub.add_parser(name, aliases=[alias], help=tr(help_text), allow_abbrev=False)
+        command.add_argument("--dev-set", required=True, type=Path, help=tr("development dataset directory"))
+        command.add_argument("--repo", type=Path, help=tr("check that the dataset and repository are separate"))
+        command.add_argument("--format", choices=("text", "json"), default="text")
+        if name == "seal":
+            command.add_argument("--replace", "--substituir", action="store_true",
+                                 help=tr("replace the manifest after reviewing dataset changes"))
+
+    status = sub.add_parser("status", help=tr("verify the local journal and show recent entries"))
+    status.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
+    status.add_argument("--format", choices=("text", "json"), default="text", help=tr("journal output format"))
+    status.add_argument("--run", "--execucao", type=_run, metavar="SEQ",
+                        help=tr("show one run by its starting sequence number or latest"))
+    status.add_argument("--limit", "--limite", type=_limit, default=10, metavar="N",
+                        help=tr("show 1 to 100 recent entries or cycles (default 10)"))
+    status.add_argument("--checkpoint", type=_checkpoint, metavar="SEQ:SHA256",
+                        help=tr("also check a previously saved journal entry"))
+
+    cycle = sub.add_parser("cycle", aliases=["ciclo"], help=tr("preview or run a budgeted cycle"))
+    cycle.add_argument("--repo", type=Path)
+    cycle.add_argument("--dev-set", type=Path)
+    cycle.add_argument("--manifest-sha256", type=_sha256, metavar="SHA256",
+                       help=tr("require the exact manifest digest shown by the preview"))
+    cycle.add_argument("--scope")
+    cycle.add_argument("--preview", "--previa", dest="preview", action="store_true",
+                       help=tr("preview locally without submitting requests or running the project"))
+    cycle.add_argument("--format", choices=("text", "json"), default="text", help=tr("JSON is available with --preview only"))
+    cycle.add_argument("--target", "--alvo", dest="target", action="append", default=[],
+                       help=tr("select a production file in scope. Repeat for more files"))
+    cycle.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
+    cycle.add_argument("--max-cycles", "--max-ciclos", type=int, default=3)
+    cycle.add_argument("--max-tokens", type=int, default=200_000)
+    cycle.add_argument("--max-cost", "--max-custo", type=float, default=5.0)
+    cycle.add_argument("--deadline", "--prazo", type=float, default=7200.0)
+    cycle.add_argument("--usd-per-mtok", "--usd-por-mtok", type=float, default=usd_per_mtok)
+    cycle.add_argument("--max-output", "--max-saida", type=int, default=max_output,
+                       help=tr("reserve this many output tokens per cycle"))
+    cycle.add_argument("--provider", choices=("claude-code", "codex"), default="claude-code")
+    cycle.add_argument("--model")
+    cycle.add_argument("--effort", "--esforco", dest="effort", help=tr("reasoning level. Use persistent only with gpt-6.3-astra"))
+    cycle.add_argument("--blue", action="store_true")
+    cycle.add_argument("--authorized", action="store_true")
+    return parser.parse_args(list(argv))
+
+
+def invalid_options(args, message: str) -> int:
+    if args.format == "json":
+        print(json.dumps({"status": "invalid", "message": tr(message)}))
+    else:
+        say(message, file=sys.stderr)
+    return 2
+
+
+def _budget_number(value: float, places: int = 2) -> str:
+    """Keep fractional seconds and sub-cent limits visible without scientific notation."""
+    shown = f"{value:.{places}f}"
+    return shown if float(shown) == value else format(Decimal(str(value)), "f")
+
+
+def _show_budget(max_cycles, max_tokens, max_cost, deadline) -> None:
+    cycles = "1 cycle" if max_cycles == 1 else f"{max_cycles} cycles"
+    tokens = "1 token" if max_tokens == 1 else f"{max_tokens} tokens"
+    say(f"Budget: up to {cycles}, {tokens}, USD {_budget_number(max_cost)}, "
+        f"deadline {_budget_number(deadline, 0)} s.")
+
+
+def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost, projection):
+    if args.preview:
+        targets = [display_path(path) for path in preparation.targets if not is_test_path(path)]
+        tests = [display_path(path) for path in preparation.targets if is_test_path(path)]
+        neighbors = [display_path(path) for path in preparation.neighbors]
+        if args.format == "json":
+            print(json.dumps({
+                "status": "preview", "commit": preparation.commit, "manifest_sha256": manifest,
+                "provider": args.provider, "model": model, "effort": args.effort,
+                "targets": targets, "tests": tests, "neighbors": neighbors,
+                "allow_send": preparation.policy.allow_send, "budget": budget.to_record(),
+                "reservation": {"input_tokens": preparation.estimated_tokens, "max_output_tokens": args.max_output,
+                                "tokens": reserve, "cost_usd": reserve_cost},
+                "projection": projection,
+            }, allow_nan=False))
+            return
+    if manifest is not None:
+        print(f"{MANIFEST}: {manifest}")
+    if args.preview:
+        say("Local RSI cycle preview")
+        say(f"Commit: {safe_text(preparation.commit)}")
+        say(f"Model: {safe_text(model)} · {args.provider}")
+        for title, paths in (("Selected production files:", targets), ("Existing tests in the selection:", tests),
+                             ("Related signatures (read-only):", neighbors)):
+            if paths:
+                say(title)
+                for path in paths:
+                    print(f"  - {safe_text(path)}")
+        say("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
+    _show_budget(budget.max_cycles, budget.max_tokens, budget.max_cost_usd, budget.timeout_s)
+    if args.effort is not None:
+        say(f"Requested effort: {safe_text(args.effort)}.")
+        if args.effort == "persistent":
+            say("Persistent can use more tokens. The budget applies between cycles. "
+                "A single response can still exceed the estimate.")
+    say(f"Estimate per cycle: ~{reserve} tokens (~{preparation.estimated_tokens} input, up to {args.max_output} output), "
+        f"~USD {_budget_number(reserve_cost)}. Provider: {args.provider}.")
+    count = projection["cycles"]
+    if not count:
+        if "max_tokens_previsto" in projection["limits"]:
+            say("No proposal fits this budget. The first cycle would exceed --max-tokens.")
+        if "max_custo_previsto" in projection["limits"]:
+            say("No proposal fits this budget. The first cycle would exceed --max-cost.")
+    elif budget.max_cycles > 1:
+        say(f"Estimated cycles within budget: {count} of {budget.max_cycles} "
+            f"(~{projection['tokens']} tokens, ~USD {_budget_number(projection['cost_usd'])}).")
+        if "max_tokens_previsto" in projection["limits"]:
+            say("Another reservation would exceed --max-tokens.")
+        if "max_custo_previsto" in projection["limits"]:
+            say("Another reservation would exceed --max-cost.")
+    if args.preview:
+        say("Preview complete. Nothing was sent or executed.")
+
+
+def _metrics(data: dict | None) -> None:
+    if not data:
+        return
+
+    def score(key):
+        return f"{data[key]:.9f}".rstrip("0").rstrip(".")
+
+    parts = []
+    if "completos" in data or "casos" in data:
+        parts.append(tr(f"Complete cases {data.get('completos', '?')}/{data.get('casos', '?')}"))
+    if "recall_essencial" in data:
+        parts.append(tr(f"essential recall {score('recall_essencial')}"))
+    if "precisao" in data:
+        parts.append(tr(f"precision {score('precisao')}"))
+    if "bytes" in data:
+        parts.append(f"{data['bytes']} bytes")
+    if "falhas" in data:
+        parts.append(tr(f"failures {data['falhas']}"))
+    print("    " + " · ".join(parts))
+
+
+def _points(value: float) -> str:
+    # Fractions are compared to nine decimal places, so keep seven in percentage points.
+    magnitude = f"{abs(value) * 100:.7f}".rstrip("0").rstrip(".")
+    sign = "+" if value > 0 else "-" if value < 0 else ""
+    return sign + tr(f"{magnitude} pp")
+
+
+def _change(delta: dict | None) -> None:
+    if delta is None:
+        return
+    if not any(delta.values()):
+        say("    No change from baseline.")
+        return
+    complete, size, failed = (f"{delta[key]:+d}" if delta[key] else "0" for key in ("completos", "bytes", "falhas"))
+    recall, precision = _points(delta["recall_essencial"]), _points(delta["precisao"])
+    say(f"    Change from baseline · complete cases {complete} · essential recall {recall} "
+        f"· precision {precision} · {size} bytes · failures {failed}")
+
+
+def _inspect(patch_id: str) -> None:
+    say(f"    Inspect in the same profile with /patches {safe_text(patch_id)}")
+
+
+def _usage(tokens: int | None, cost: float | None, *, indent: str = "") -> None:
+    if tokens is not None and cost is not None:
+        say(f"{indent}Recorded usage: {tokens} tokens · USD {_budget_number(cost)}")
+    elif tokens is not None:
+        say(f"{indent}Recorded usage: {tokens} tokens")
+    elif cost is not None:
+        say(f"{indent}Recorded usage: USD {_budget_number(cost)}")
+
+
+def show_run(run: dict) -> None:
+    start = run["start_seq"]
+    if run["state"] == "finished":
+        say(f"RSI run {start} finished. Stop reason: {run['stop'] or '?'}.")
+    elif run["state"] == "aborted":
+        say(f"RSI run {start} aborted. Error: {run['error'] or '?'}.")
+    else:
+        say(f"RSI run {start} has no recorded end. Final usage is unknown.")
+    if run["started_at"]:
+        say(f"Started at {run['started_at']}")
+    if run["ended_at"]:
+        say(f"Ended at {run['ended_at']}")
+    if run["commit"]:
+        say(f"Commit: {run['commit']}")
+    if run["manifest_sha256"]:
+        print(f"{MANIFEST}: {run['manifest_sha256']}")
+    budget = run["budget"]
+    if budget and {"max_ciclos", "max_tokens", "max_custo_usd", "prazo_s"} <= budget.keys():
+        _show_budget(budget["max_ciclos"], budget["max_tokens"], budget["max_custo_usd"], budget["prazo_s"])
+    if run["baseline"]:
+        say("Baseline metrics")
+        _metrics(run["baseline"])
+    say(f"Cycles {run['cycles']} · validated {run['validated']} · rejected {run['rejected']}")
+    _usage(run["tokens"], run["cost_usd"])
+    if run["cycles"] != run["recorded_cycles"]:
+        say(f"Cycle entries in the journal: {run['recorded_cycles']}.")
+    shown = len(run["recent"])
+    if run["recorded_cycles"] > shown:
+        say("Showing the last cycle. Adjust with --limit." if shown == 1 else
+            f"Showing the last {shown} cycles. Adjust with --limit.")
+    for row in run["recent"]:
+        print(f"  {row['seq']:>4} {row['patch_id'] or '?'} {row['state'] or '?'}")
+        _usage(row["tokens"], row["cost_usd"], indent="    ")
+        _metrics(row["candidate"])
+        _change(row["delta"])
+        if row["patch_id"] and row["state"] == "VALIDADO":
+            _inspect(row["patch_id"])
+
+
+def show_report(report) -> None:
+    if report.base is None:
+        say("The RSI deadline expired before baseline evaluation finished. No proposal was requested.")
+        return
+    say(f"Stopped: {report.stop}.")
+    _usage(report.tokens, report.cost_usd)
+    say("Baseline metrics")
+    baseline = report.base.to_record()
+    _metrics(baseline)
+    if report.stop == "max_tokens_previsto":
+        say(f"The next request was not sent. Reserving ~{report.reserve_tokens} tokens would exceed --max-tokens.")
+    elif report.stop == "max_custo_previsto":
+        say(f"The next request was not sent. Reserving ~USD {_budget_number(report.reserve_cost_usd)} would exceed --max-cost.")
+    for cycle in report.cycles:
+        reason = safe_text("; ".join(map(tr, cycle.reasons))[:200])
+        print(f"  {safe_text(cycle.patch_id)} {safe_text(cycle.state)} {reason}")
+        if cycle.candidate is not None:
+            candidate = cycle.candidate.to_record()
+            _metrics(candidate)
+            _change(metric_delta(baseline, candidate))
+        if cycle.state == "VALIDADO":
+            _inspect(cycle.patch_id)
+    if any(c.state == "VALIDADO" for c in report.cycles):
+        say("Accepted patches remain validated. Review each diff before using /apply PATCH_ID.")
+    else:
+        say("No patch was validated in this run.")

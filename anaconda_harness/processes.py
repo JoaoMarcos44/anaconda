@@ -227,10 +227,11 @@ def _remaining(deadline):
     return max(0.0, deadline - time.monotonic())
 
 
-def _timed_out(label, budget, data) -> ProviderError:
+def _timed_out(label, budget, data, deadline) -> ProviderError:
     error = ProviderError("timeout", f"{label} excedeu o limite de execução.")
     error.timeout_seconds = math.ceil(budget) if budget > 0 else None  # the round limit given to this call
     error.timeout_stage = "request" if data else "check"
+    error.timeout_deadline = deadline  # Keep the effective limit even if process cleanup takes longer.
     return error
 
 
@@ -240,12 +241,12 @@ def capture(argv, cwd, data, reader, deadline, *, label="Claude Code", exit_erro
 
     `diagnose(code, text)` turns the end of the error output of a client that failed into the error to raise. The text is not kept.
 
-    A timeout carries, for display only, the deadline it waited (``timeout_seconds``) and whether the call sent
-    input (``timeout_stage``: ``request``) or was a check such as ``login status`` or ``--version`` (``check``).
+    A timeout carries the absolute monotonic limit (``timeout_deadline``), the rounded duration for display
+    (``timeout_seconds``) and whether the call sent input (``timeout_stage``: ``request``) or ran a check (``check``).
     """
     budget = _remaining(deadline)
     if budget == 0:
-        raise _timed_out(label, budget, data)
+        raise _timed_out(label, budget, data, deadline)
     with owned_process(argv, cwd=cwd, env=env, resource_limits=resource_limits, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT if include_stderr else subprocess.PIPE if diagnose else subprocess.DEVNULL) as process:
         done, diagnostics = Queue(), bytearray()
@@ -288,7 +289,7 @@ def capture(argv, cwd, data, reader, deadline, *, label="Claude Code", exit_erro
                     wrote = result
             code = process.wait(timeout=_remaining(deadline))
         except (Empty, subprocess.TimeoutExpired):
-            raise _timed_out(label, budget, data) from None
+            raise _timed_out(label, budget, data, deadline) from None
         if code and exit_error is not None:
             raise exit_error(code)
         if code and listener is not None:

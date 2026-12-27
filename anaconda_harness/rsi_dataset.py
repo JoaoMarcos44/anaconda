@@ -1,6 +1,7 @@
 """Read complete development sets and publish a manifest only after the new copy is durable."""
 from __future__ import annotations
 
+import errno
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -12,10 +13,21 @@ from .bounded_io import discard, when_free
 
 MANIFEST = "MANIFESTO.sha256"
 _BROKEN = "Selo do conjunto quebrado: arquivos divergem do MANIFESTO.sha256."
+_CHANGED = "O conjunto mudou durante a gravação do manifesto."
+_UNSPECIFIED = object()
+_PUBLICATION_LOCK = ".manifest-publication-lock"
 
 
 class IntegrityViolation(ValueError):
     """Abort RSI on a dataset seal, evaluator hash or journal chain mismatch."""
+
+
+def _file_digest(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def dataset_files(folder: Path, *, pending: Path | None = None) -> dict[str, str]:
@@ -33,7 +45,7 @@ def dataset_files(folder: Path, *, pending: Path | None = None) -> dict[str, str
                     directories.append(path)
                 else:
                     raise IntegrityViolation("O conjunto aceita apenas arquivos e pastas regulares.")
-        return {path.relative_to(folder).as_posix(): sha256(path.read_bytes()).hexdigest() for path in sorted(paths)}
+        return {path.relative_to(folder).as_posix(): _file_digest(path) for path in sorted(paths)}
     except (OSError, UnicodeError):
         raise IntegrityViolation("Não foi possível ler todos os arquivos do conjunto.") from None
 
@@ -48,14 +60,28 @@ def _manifest_state(path: Path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def publish_manifest(folder: Path, files: dict[str, str]) -> Path:
+def publish_manifest(folder: Path, files: dict[str, str], *, expected_state=_UNSPECIFIED) -> Path:
     """Reseal using a sibling temporary file so a failed write leaves the previous manifest intact."""
     if any("\r" in name or "\n" in name for name in files):
         raise IntegrityViolation("Caminho com CR ou LF no conjunto.")
     destination = folder / MANIFEST
+    reservation = folder / _PUBLICATION_LOCK
     pending = None
+    reserved = False
+    reservation_identity = None
     try:
         original = _manifest_state(destination)
+        if expected_state is not _UNSPECIFIED and original != expected_state:
+            raise IntegrityViolation(_CHANGED)
+        try:
+            reservation.mkdir()
+        except FileExistsError:
+            raise IntegrityViolation("Não foi possível adquirir a reserva de publicação do manifesto.") from None
+        reserved = True
+        info = reservation.lstat()
+        reservation_identity = info.st_dev, info.st_ino
+        if _manifest_state(destination) != original:
+            raise IntegrityViolation(_CHANGED)
         # A new, empty development folder can be initialized. It cannot replace
         # an existing set of records or supply an evaluation baseline.
         if not files and original and destination.read_bytes().strip():
@@ -68,9 +94,27 @@ def publish_manifest(folder: Path, files: dict[str, str]) -> Path:
                 raise OSError
             output.flush()
             os.fsync(output.fileno())
-        if dataset_files(folder, pending=pending) != files or _manifest_state(destination) != original:
-            raise IntegrityViolation("O conjunto mudou durante a gravação do manifesto.")
-        when_free(lambda: os.replace(pending, destination))
+        def publish():
+            if dataset_files(folder, pending=pending) != files or _manifest_state(destination) != original:
+                raise IntegrityViolation(_CHANGED)
+            try:
+                if expected_state is not None:
+                    os.replace(pending, destination)
+                elif os.name == "nt":
+                    os.rename(pending, destination)
+                else:
+                    try:
+                        os.link(pending, destination)
+                    except OSError as error:
+                        if error.errno in {errno.EPERM, errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}:
+                            raise IntegrityViolation("O sistema de arquivos não permite publicar o manifesto com exclusividade.") from None
+                        raise
+            except FileExistsError:
+                raise IntegrityViolation(_CHANGED) from None
+
+        when_free(publish)
+        if expected_state is None and os.name != "nt":
+            when_free(pending.unlink)
         pending = None
         return destination
     except (OSError, UnicodeError):
@@ -78,6 +122,49 @@ def publish_manifest(folder: Path, files: dict[str, str]) -> Path:
     finally:
         if pending is not None:
             discard(pending)
+        if reserved:
+            try:
+                info = reservation.lstat()
+                if ((info.st_dev, info.st_ino) != reservation_identity
+                        or not stat.S_ISDIR(info.st_mode) or reservation.is_junction()):
+                    raise IntegrityViolation("Não foi possível liberar a reserva de publicação do manifesto.")
+                when_free(reservation.rmdir)
+            except OSError:
+                raise IntegrityViolation("Não foi possível liberar a reserva de publicação do manifesto.") from None
+
+
+def validate_dataset_root(folder: Path) -> None:
+    """Reject non-directory roots and links without resolving the supplied path."""
+    folder = Path(folder)
+    try:
+        if stat.S_ISDIR(folder.lstat().st_mode) and not folder.is_junction():
+            return
+    except OSError:
+        pass
+    raise IntegrityViolation("A pasta do conjunto precisa ser um diretório sem links ou junções.")
+
+
+def prepare_dataset(folder: Path, *, replace: bool = False) -> str:
+    """Prepare a non-empty dataset and return the digest of its verified manifest."""
+    folder = Path(folder)
+    validate_dataset_root(folder)
+    try:
+        original = _manifest_state(folder / MANIFEST)
+    except OSError:
+        raise IntegrityViolation("Não foi possível conferir o selo do conjunto.") from None
+    if original is not None and not replace:
+        try:
+            return verify_seal(folder)
+        except IntegrityViolation:
+            if not dataset_files(folder):
+                raise IntegrityViolation("O conjunto de desenvolvimento está vazio.") from None
+            raise IntegrityViolation("Selo existente inválido. Use --replace para substituí-lo.") from None
+    files = dataset_files(folder)
+    if not files:
+        raise IntegrityViolation("O conjunto de desenvolvimento está vazio.")
+    validate_dataset_root(folder)
+    publish_manifest(folder, files, expected_state=original)
+    return verify_seal(folder)
 
 
 def verify_seal(folder: Path) -> str:

@@ -16,9 +16,11 @@ anaconda rsi ciclo --previa --repo . --scope anaconda_harness --alvo anaconda_ha
 
 A prévia e a execução são comandos independentes. Use o mesmo `--ledger-dir` na prévia, no ciclo e em `rsi status`. Se o perfil estiver criptografado, cada comando pede a senha no terminal, inclusive a prévia, que consulta a política de envio.
 
-Compare o SHA-256 exibido na prévia com o da estimativa antes de confirmar a execução. Se forem diferentes, repita o planejamento com a versão desejada do conjunto.
+Para exigir a mesma versão do conjunto em outro comando, copie os 64 dígitos do SHA-256 do manifesto e use `--manifest-sha256 SHA256` com `--dev-set`. A conferência ocorre antes da seleção de fontes. Se o conjunto mudar, mesmo que tenha sido selado outra vez, o RSI interrompe o pedido.
 
-A prévia avisa se a reserva do primeiro ciclo ultrapassar `--max-tokens` ou `--max-custo`. Uma reserva igual ao limite cabe no orçamento. O console mostra também valores menores que um centavo de dólar ou um segundo.
+A prévia mostra quantas reservas cabem nos limites de ciclos, tokens e custo. Por exemplo, com 250 tokens disponíveis e uma reserva de 125 tokens por ciclo, cabem dois ciclos mesmo que `--max-ciclos` seja 3. Uma reserva igual ao limite cabe no orçamento. O console mostra também valores menores que um centavo de dólar ou um segundo. A projeção não estima a duração. Uma resposta mais longa ou o vencimento do prazo pode encerrar a execução antes.
+
+Use `--format json` com `--preview` para obter o plano em um único objeto. Os campos `targets`, `tests` e `neighbors` mostram os caminhos selecionados. `allow_send` informa a política do repositório. `reservation` descreve um ciclo e `projection` traz os totais estimados e os limites que impediriam a próxima reserva. Se a primeira reserva já ultrapassar um teto, o comando de execução para antes da confirmação, da avaliação da base e da abertura do diário.
 
 Para usar um modelo do login do ChatGPT, consulte `anaconda modelos` e acrescente `--provider codex --model ID`, substituindo `ID` pelo nome escolhido. A estimativa usa um pedido curto. As métricas da base e os motivos das rejeições anteriores podem aumentar a entrada no ciclo real. No PowerShell, `--alvo .\anaconda_harness\retrieval.py` também é aceito.
 
@@ -37,19 +39,27 @@ Na execução real, o ANACONDA confere o nível no catálogo do Codex antes de e
 - O conjunto precisa estar selado com um arquivo `MANIFESTO.sha256` na raiz da pasta. Cada arquivo, exceto o próprio manifesto, ocupa uma única linha no formato `<sha256>  <caminho relativo>`, com dois espaços. Um caminho repetido invalida o selo, mesmo que os valores sejam iguais. O formato não representa CR ou LF nos nomes, por isso a selagem recusa esses caminhos antes de gravar o manifesto. Qualquer arquivo novo, removido ou alterado quebra o selo e aborta o ciclo.
 - Um provedor autenticado: `claude-code` (padrão) ou `codex`. O ciclo envia pedidos de patch ao provedor escolhido.
 
-### Selar o conjunto
+### Selar e verificar o conjunto
 
-Ainda não existe subcomando para selar o conjunto. Use a função `seal_dataset` pelo Python do ambiente virtual, sempre pelo caminho absoluto do executável:
+Prepare os arquivos em uma pasta separada. Na raiz do repositório, substitua `../dev` pela pasta do conjunto e execute os comandos no terminal.
 
-```powershell
-C:\caminho\do\repo\.venv\Scripts\python.exe -c "from pathlib import Path; from anaconda_harness.rsi import seal_dataset; print(seal_dataset(Path(r'PASTA')))"
+```shell
+anaconda rsi selar --dev-set ../dev --repo .
+anaconda rsi verificar --dev-set ../dev --repo . --format json
+anaconda rsi ciclo --previa --repo . --scope anaconda_harness --dev-set ../dev --format json
 ```
 
-O nome anterior `selar_conjunto` continua disponível. O comando grava `PASTA\MANIFESTO.sha256` e imprime o caminho do arquivo. O diário registra o SHA-256 desse manifesto no campo `manifesto_sha256` da entrada `base`. Regravar um manifesto com bytes idênticos preserva o valor. Compare resultados apenas quando o conjunto for o mesmo.
+`selar` (`seal`) cria `MANIFESTO.sha256` e confere o resultado. Por padrão, o comando preserva um manifesto válido existente. Se você alterar os arquivos de propósito, revise as mudanças antes de executar `anaconda rsi selar --dev-set ../dev --repo . --substituir` (`--replace`). Guarde o novo hash e refaça a prévia. `verificar` (`verify`) apenas confere o conjunto. Ambos funcionam sem perfil ou provedor e aceitam `--repo` para rejeitar pastas que se sobrepõem ao repositório.
 
-Use arquivos e pastas regulares dentro do conjunto. Remova links simbólicos e junções. O manifesto deve ser um arquivo independente, sem outros vínculos físicos. Uma pasta vazia pode ser inicializada, mas precisa de arquivos para servir de base à avaliação. Se um manifesto anterior já lista arquivos, esvaziar a pasta e selá-la novamente produz um erro e preserva o manifesto existente.
+Com `--format json`, os dois comandos retornam `manifest_sha256` e o estado `sealed` ou `verified`. Um conjunto inválido resulta em código 1. O diário registra esse SHA-256 no campo `manifesto_sha256` da entrada `base`. Compare resultados apenas quando o conjunto for o mesmo.
+
+Use arquivos e pastas regulares no conjunto, inclusive na raiz. A CLI recusa pastas vazias, links simbólicos e junções. O manifesto deve ser um arquivo independente, sem outros vínculos físicos. A API Python `seal_dataset` (também `selar_conjunto`) continua aceitando a inicialização de uma pasta vazia. Esvaziar um conjunto que já continha arquivos e tentar selá-lo novamente produz um erro e preserva o manifesto existente.
 
 Ao selar o conjunto, a função escreve e sincroniza uma cópia temporária na mesma pasta. Antes de substituir o arquivo anterior, confere os dados novamente e verifica se outra gravação alterou o manifesto. Se houver uma mudança ou erro de leitura, revise a pasta e execute o comando outra vez.
+
+O RSI reserva a publicação com a pasta temporária `.manifest-publication-lock` na raiz do conjunto. Se houver outra selagem em andamento, aguarde a conclusão e confira o manifesto antes de tentar novamente. Uma interrupção abrupta pode deixar a reserva na pasta. Nesse caso, confirme que não há selagem ativa e que a reserva está vazia antes de removê-la. Evite editar o conjunto durante a publicação, pois programas externos podem ignorar a reserva.
+
+Na primeira selagem pelo terminal, o Windows usa renomeação exclusiva. Em Linux e macOS, o volume precisa permitir vínculos físicos para publicar o novo arquivo sem sobrescrever um manifesto criado por outro processo.
 
 A CLI guarda o SHA-256 da estimativa até medir a base, inclusive enquanto espera sua confirmação ou o acesso ao perfil. Na API Python, passe o valor devolvido por `verify_seal(pasta)` em `execute_cycle(..., expected_manifest=valor)` para exigir a mesma versão. Se os arquivos divergirem do selo ou o manifesto mudar durante a execução, a verificação seguinte levanta `IntegrityViolation` (alias `IntegridadeViolada`). O ciclo para e o diário registra `abortado`, com o consumo já informado. Uma nova execução mede a base de novo.
 
@@ -66,6 +76,8 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | Opção | Padrão | Efeito |
 | --- | --- | --- |
 | `--previa` ou `--preview` | desligada | Preparar apenas o plano local. |
+| `--format text` ou `--format json` | `text` | Gerar texto ou JSON. JSON só está disponível na prévia do ciclo. |
+| `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
 | `--alvo CAMINHO` ou `--target CAMINHO` | seleção do escopo | Restringir a edição a um arquivo de produção existente. Repita para selecionar outros arquivos. |
 | `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
 | `--max-tokens N` | `200000` | Teto de tokens somados de todos os ciclos. |
@@ -94,7 +106,19 @@ Qualquer outra resposta, ou a entrada fechada, cancela com código 1 e nada é e
 ```shell
 anaconda rsi status --ledger-dir .anaconda
 anaconda rsi status --ledger-dir .anaconda --format json
+anaconda rsi status --execucao ultima --ledger-dir .anaconda
+anaconda rsi status --run 0 --limit 25 --ledger-dir .anaconda --format json
 ```
+
+Use `--run latest` ou `--execucao ultima` para consultar a execução mais recente. Para uma execução específica, informe o número da entrada `inicio`, contado a partir de zero. O número continua válido quando novas execuções entram no diário. O comando retorna código 1 e `not_found` em JSON se a entrada solicitada não iniciar uma execução.
+
+O objeto `run` reúne a base, o orçamento, as métricas dos candidatos, os IDs dos patches, as contagens e o consumo. O estado é `finished`, `aborted` ou `incomplete`. Os totais vêm do registro final, inclusive após uma interrupção. Sem encerramento, o consumo final fica nulo. Esse estado também pode indicar uma execução ainda em andamento. Uma nova chamada a `rsi ciclo` mede a base de novo.
+
+O campo `recorded_cycles` conta as entradas de ciclo disponíveis no diário. Se uma gravação falhar, o registro de encerramento pode informar mais ciclos em `cycles` do que o diário conseguiu armazenar. As contagens de validações e rejeições consideram apenas os registros disponíveis. O consumo por ciclo aparece quando foi registrado, mesmo se o total final for desconhecido.
+
+Use `--limit N` ou `--limite N` para exibir de 1 a 100 registros recentes. Com `--run`, o limite vale para os ciclos listados. O padrão é 10 e os totais consideram a execução inteira. Os estados são os da avaliação original. Use `/patches ID` no mesmo perfil para conferir o estado atual antes de revisar a proposta.
+
+O relatório compara cada candidato medido com a base da própria execução. Em texto, as variações de recall e precisão aparecem em pontos percentuais. No JSON, `delta` contém as diferenças nas unidades originais, calculadas como candidato menos base. Por exemplo, uma precisão que passa de 0,75 para 0,80 aparece como +5 p.p. em texto e `0.05` em JSON. Se faltarem métricas, a base registrada no ciclo divergir ou o número de casos mudar, `delta` fica nulo. A comparação não altera a decisão registrada sobre o patch.
 
 O prazo inclui a espera pelo perfil em uso por outro terminal. Se o prazo vencer durante essa espera, o resultado é `prazo` com zero ciclos. O diário do outro processo permanece intacto. Se o limite de espera do perfil vencer antes, a CLI informa que o perfil está ocupado.
 
@@ -104,7 +128,9 @@ Para converter o perfil padrão, feche as outras sessões, faça uma cópia de s
 
 `rsi status` confere a cadeia inteira. Em texto, mostra o caminho do arquivo ou do banco, o total de entradas e até dez registros recentes, com número de sequência, tipo (`inicio`, `base`, `ciclo`, `fim` ou `abortado`), ID do patch e estado, motivo de parada ou erro.
 
-Com `--format json`, uma verificação bem-sucedida retorna `status` igual a `verified` e inclui `total`, as últimas entradas em `recent` e o hash da última entrada em `last_sha256`, nulo quando o diário está vazio. Guarde esse hash separadamente para comparar com uma leitura posterior da mesma execução. A cadeia por si só não detecta a perda das últimas entradas.
+Com `--format json`, uma verificação bem-sucedida retorna `status` igual a `verified` e inclui `total`, o hash da última entrada em `last_sha256` e as últimas entradas em `recent` ou a execução em `run`. O hash fica nulo quando o diário está vazio.
+
+**Para detectar a perda das últimas entradas**, guarde fora do perfil o trecho `--checkpoint SEQ:SHA256` exibido pelo comando em texto. Em JSON, use `total - 1` e `last_sha256` de um diário não vazio. Repita a consulta com esse argumento. Novas entradas são permitidas. Se a entrada guardada estiver ausente ou tiver outro hash, o comando retorna código 1 e `checkpoint_mismatch`. A conferência sempre percorre a cadeia inteira, inclusive os registros posteriores ao ponto salvo.
 
 Se a sequência ou os hashes divergirem, o comando termina com código 1 e o campo `status` vale `invalid`. Um erro de leitura do diário pode resultar em `unreadable`. Se o desbloqueio do perfil falhar, a CLI informa o erro no terminal antes de produzir qualquer JSON.
 
@@ -182,6 +208,8 @@ No Claude Code, quando o resultado omite um contador já recebido em uma mensage
 Se o cliente falhar ou a geração for interrompida, a entrada `abortado` soma aos ciclos anteriores apenas os tokens já informados pelo cliente. O custo vem do recibo, quando disponível, ou da tarifa aplicada aos tokens conhecidos. Sem recibo nem contadores, o diário mantém o total anterior. Esse total pode ficar abaixo da cobrança efetiva do provedor.
 
 O prazo começa na confirmação inicial. A preparação, a avaliação da base, o pedido ao provedor, a revisão do diff e os testes compartilham esse tempo. A suíte e o avaliador recebem o menor valor entre seus limites individuais e o tempo restante. O terminal deixa você terminar a resposta à revisão. Se o prazo já passou, a aprovação não inicia os testes. A limpeza das cópias de trabalho e a gravação do diário ainda podem levar alguns segundos.
+
+Quando um pedido ao modelo consome o prazo global, o diário registra `fim` com o motivo `prazo`. Se o limite próprio do cliente venceu primeiro, ou se a falha ocorreu na consulta do catálogo ou do login, o diário registra `abortado`. Uma tentativa de patch interrompida fica rejeitada. As medições disponíveis no recibo entram no registro da tentativa e no consumo da execução, mesmo que a resposta não tenha produzido um candidato.
 
 Na API Python, ao usar `implementation_generator` com `execute_cycle`, o cliente recebe o tempo restante do ciclo mesmo que o gerador tenha sido criado sem prazo. Se o gerador já tiver um prazo mais curto, ele prevalece. Quem fornece uma função de geração própria precisa fazer a função respeitar o limite de tempo.
 

@@ -1,0 +1,183 @@
+"""Summarize one already-verified RSI journal run without retaining its contents."""
+from collections import deque
+from copy import deepcopy
+from datetime import datetime
+import math
+import re
+import sys
+
+
+_STOPS = {"prazo", "max_ciclos", "max_tokens", "max_custo_usd",
+          "max_tokens_previsto", "max_custo_previsto"}
+_ERRORS = {"Exception", "RuntimeError", "ValueError", "TypeError", "OSError", "TimeoutError",
+           "KeyboardInterrupt", "SystemExit", "AssertionError", "AttributeError", "KeyError",
+           "LookupError", "MemoryError", "OverflowError", "PermissionError", "FileNotFoundError",
+           "NotADirectoryError", "IsADirectoryError", "UnicodeError", "UnicodeDecodeError",
+           "IntegrityViolation", "InconsistentMetrics", "ProviderError", "LedgerError"}
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                   r"(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\Z")
+
+
+def _number(value, *, integer=False, positive=False, maximum=None):
+    if type(value) not in ((int,) if integer else (int, float)):
+        return None
+    try:
+        if not math.isfinite(value) or value < 0 or (positive and value == 0):
+            return None
+    except OverflowError:
+        return None
+    if maximum is not None and value > maximum:
+        return None
+    return value
+
+
+def _fields(data, specifications):
+    if not isinstance(data, dict):
+        return None
+    result = {}
+    for key, options in specifications.items():
+        value = _number(data.get(key), **options)
+        if value is not None:
+            result[key] = value
+    return result or None
+
+
+_BUDGET_FIELDS = {
+    "max_ciclos": {"integer": True, "positive": True},
+    "max_tokens": {"integer": True, "positive": True},
+    "max_custo_usd": {"positive": True},
+    "prazo_s": {"positive": True},
+}
+_METRIC_FIELDS = {
+    "completos": {"integer": True}, "recall_essencial": {"maximum": 1},
+    "precisao": {"maximum": 1}, "bytes": {"integer": True},
+    "falhas": {"integer": True}, "casos": {"integer": True},
+}
+
+
+def metric_delta(baseline, candidate) -> dict | None:
+    """Compare complete aggregate metrics for the same nonempty set of cases."""
+    baseline = _fields(baseline, _METRIC_FIELDS)
+    candidate = _fields(candidate, _METRIC_FIELDS)
+    if (baseline is None or candidate is None or len(baseline) != len(_METRIC_FIELDS)
+            or len(candidate) != len(_METRIC_FIELDS)):
+        return None
+    cases = baseline["casos"]
+    if (cases == 0 or cases != candidate["casos"]
+            or any(record["completos"] > cases or record["falhas"] > cases
+                   for record in (baseline, candidate))):
+        return None
+    return {
+        "completos": candidate["completos"] - baseline["completos"],
+        "recall_essencial": round(round(candidate["recall_essencial"], 9)
+                                  - round(baseline["recall_essencial"], 9), 9),
+        "precisao": round(round(candidate["precisao"], 9) - round(baseline["precisao"], 9), 9),
+        "bytes": candidate["bytes"] - baseline["bytes"],
+        "falhas": candidate["falhas"] - baseline["falhas"],
+    }
+
+
+def _hex(value, sizes):
+    if (type(value) is str and len(value) in sizes
+            and all(char in "0123456789abcdef" for char in value)):
+        return value
+    return None
+
+
+def _date(value):
+    if type(value) is not str or len(value) > 35 or not _DATE.fullmatch(value):
+        return None
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
+def _patch_id(value):
+    if type(value) is str and value.startswith("patch_") and _hex(value[6:], (32,)):
+        return value
+    return None
+
+
+class RunSummary:
+    """Aggregate the selected run; add() only receives verified journal entries."""
+
+    def __init__(self, start: int | None, limit: int):
+        if start is not None and (type(start) is not int or start < 0):
+            raise ValueError("start must be a non-negative sequence number or None")
+        if type(limit) is not int or limit < 0 or limit > sys.maxsize:
+            raise ValueError("limit must be a non-negative integer")
+        self._start = start
+        self._recent = deque(maxlen=limit)
+        self._summary = None
+        self._active = False
+
+    def add(self, entry: dict) -> None:
+        if not isinstance(entry, dict):
+            return
+        kind = entry.get("tipo")
+        data = entry.get("dados")
+        data = data if isinstance(data, dict) else {}
+        seq = _number(entry.get("seq"), integer=True)
+        if kind == "inicio":
+            self._active = False
+            if seq is None or (self._start is not None and seq != self._start):
+                return
+            self._recent.clear()
+            self._summary = {
+                "start_seq": seq, "state": "incomplete", "started_at": _date(entry.get("em")),
+                "ended_at": None, "commit": None, "manifest_sha256": None, "evaluator_sha256": None,
+                "budget": _fields(data.get("orcamento"), _BUDGET_FIELDS), "baseline": None,
+                "cycles": 0, "recorded_cycles": 0, "validated": 0, "rejected": 0,
+                "tokens": None, "cost_usd": None,
+                "stop": None, "error": None,
+            }
+            self._active = True
+        elif not self._active:
+            return
+        elif kind == "base":
+            self._summary.update({
+                "commit": _hex(data.get("commit"), (40, 64)),
+                "manifest_sha256": _hex(data.get("manifesto_sha256"), (64,)),
+                "evaluator_sha256": _hex(data.get("avaliador_sha256"), (64,)),
+                "baseline": _fields(data.get("metricas"), _METRIC_FIELDS),
+            })
+        elif kind == "ciclo" and seq is not None:
+            state = data.get("estado")
+            state = state if type(state) is str and state in ("VALIDADO", "REJEITADO") else None
+            base = _fields(data.get("metricas_base"), _METRIC_FIELDS)
+            candidate = _fields(data.get("metricas_candidato"), _METRIC_FIELDS)
+            delta = metric_delta(base, candidate) if base is not None and base == self._summary["baseline"] else None
+            self._summary["recorded_cycles"] += 1
+            self._summary["cycles"] = self._summary["recorded_cycles"]
+            if state == "VALIDADO":
+                self._summary["validated"] += 1
+            elif state == "REJEITADO":
+                self._summary["rejected"] += 1
+            self._recent.append({
+                "seq": seq, "patch_id": _patch_id(data.get("patch_id")), "state": state,
+                "tokens": _number(data.get("tokens"), integer=True),
+                "cost_usd": _number(data.get("custo_usd")),
+                "candidate": candidate, "delta": delta,
+            })
+        elif kind in ("fim", "abortado"):
+            self._active = False
+            self._summary["state"] = "finished" if kind == "fim" else "aborted"
+            self._summary["ended_at"] = _date(entry.get("em"))
+            cycles = _number(data.get("ciclos"), integer=True)
+            if cycles is not None:
+                self._summary["cycles"] = cycles
+            self._summary["tokens"] = _number(data.get("tokens"), integer=True)
+            self._summary["cost_usd"] = _number(data.get("custo_usd"))
+            if kind == "fim":
+                stop = data.get("parada")
+                self._summary["stop"] = stop if type(stop) is str and stop in _STOPS else None
+            elif "erro" in data:
+                error = data["erro"]
+                self._summary["error"] = error if type(error) is str and error in _ERRORS else "Exception"
+
+    def result(self) -> dict | None:
+        if self._summary is None:
+            return None
+        return deepcopy({**self._summary, "recent": list(self._recent)})

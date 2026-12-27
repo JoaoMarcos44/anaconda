@@ -263,6 +263,10 @@ def handle_request(session: Session, text: str, intent: Intent) -> None:
             scope = "." if selected_scope == "." else "SCOPE"
             emit(Line("Run the local estimate from the repository root in your shell."),
                  Line(f"  anaconda rsi cycle --preview --repo {repo} --scope {scope}"),
+                 Line("Check the development dataset before a real cycle."),
+                 Line(f"  anaconda rsi seal --dev-set ../dev --repo {repo}"),
+                 Line(f"  anaconda rsi verify --dev-set ../dev --repo {repo}"),
+                 Line("  anaconda rsi status --run latest"),
                  Line("A real cycle requires a sealed --dev-set, --authorized and patch review."))
             return
         emit(Line("Preparing the requested software change as a patch for review.", "muted"))

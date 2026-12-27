@@ -8,7 +8,6 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from decimal import Decimal
 from fractions import Fraction
 from functools import partial
 import hashlib
@@ -22,7 +21,7 @@ from typing import Callable, Sequence
 
 from review_ledger.models import LedgerError
 
-from . import codex_models, implementation, patch_kind, prompt_privacy
+from . import codex_models, implementation, patch_kind, prompt_privacy, rsi_cli, rsi_dataset
 from .engineering_context import is_test_path
 from .display import safe_text
 from .i18n import say, tr
@@ -33,9 +32,11 @@ from .patch_prompt import SensitivePatch, extract_response, sensitive_diff
 from .patching import applied_reasons, validate_patch
 from .policy import policy_for
 from .processes import temporary_workdir
+from .provenance import billing_metrics, measured_usage
 from .review import ProviderError, validate_settings
 from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_estimates, validate_spending
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
+from .rsi_history import RunSummary
 from .rsi_metrics import ARM, InconsistentMetrics, Metrics, check_breakdown
 from .sandbox_git import SandboxError, _git, apply_patch, execute_reviewed as execute, with_worktree
 from .snapshot import repository_root, tree_paths
@@ -196,13 +197,13 @@ def _journal_lines(path: Path) -> Iterator[str]:
         return
 
 
-def _chain(path: Path, *, recent: deque[dict] | None = None, stream=None) -> tuple[int, str, str]:
+def _chain(path: Path, *, visit: Callable[[dict], None] | None = None, stream=None) -> tuple[int, str, str]:
     """Return the length, last digest and separator needed before the next entry."""
     previous, total, line = GENESIS, 0, ""
     for seq, line in enumerate(stream if stream is not None else _journal_lines(path)):
         try:
             entry = json.loads(line)
-            valid = (entry["seq"] == seq and entry["anterior"] == previous
+            valid = (type(entry["seq"]) is int and entry["seq"] == seq and entry["anterior"] == previous
                       and isinstance(entry["tipo"], str) and isinstance(entry["dados"], dict)
                       and entry["hash"] == _entry_hash(entry))
         except (ValueError, KeyError, TypeError, RecursionError):
@@ -210,8 +211,8 @@ def _chain(path: Path, *, recent: deque[dict] | None = None, stream=None) -> tup
         if not valid:
             raise IntegrityViolation(f"Diário RSI adulterado na entrada {seq}.")
         previous, total = entry["hash"], seq + 1
-        if recent is not None:
-            recent.append(entry)
+        if visit is not None:
+            visit(entry)
     # A complete last JSON object is valid even if the final LF was never written.
     return total, previous, "\n" if line and not line.endswith("\n") else ""
 
@@ -521,11 +522,16 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
     return CycleResult(patch_id, state, tuple(reasons), candidate)
 
 
-def _verify_dev_set(root: Path, dev_set: Path, expected: str | None = None) -> str:
+def _check_separation(root: Path, dev_set: Path) -> None:
     root = Path(root).resolve()
     dev_set = Path(dev_set).resolve()
     if dev_set.is_relative_to(root) or root.is_relative_to(dev_set):
         raise ValueError("O conjunto selado deve ficar fora do repositório e separado dele.")
+
+
+def _verify_dev_set(root: Path, dev_set: Path, expected: str | None = None) -> str:
+    rsi_dataset.validate_dataset_root(dev_set)
+    _check_separation(root, dev_set)
     digest = verify_seal(dev_set)
     if expected is not None and digest != expected:
         raise IntegrityViolation("O conjunto de desenvolvimento mudou desde a estimativa. Repita o pedido.")
@@ -534,8 +540,8 @@ def _verify_dev_set(root: Path, dev_set: Path, expected: str | None = None) -> s
 
 def _prepare(repo: Path, dev_set: Path, data_dir: Path, evaluate, command_suite, expected_manifest) -> _Context:
     root = repository_root(repo)
-    dev_set = Path(dev_set).resolve()
     manifest_sha = _verify_dev_set(root, dev_set, expected_manifest)
+    dev_set = Path(dev_set).resolve()
     commit = _head(root)
     evaluator, sha = freeze_evaluator(root, commit, data_dir)
     return _Context(root, commit, dev_set, evaluator, sha, evaluate, command_suite, manifest_sha)
@@ -602,12 +608,15 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     if stop is not None:
                         break
                     # Translate the remaining cycle budget to the clients' monotonic clock for this call only.
-                    generate = partial(generate_patch.send, plan, time.monotonic() + _remaining(), charge)
+                    attempt_execution = {}
+                    generate = partial(generate_patch.send, plan, time.monotonic() + _remaining(), charge, attempt_execution)
                 else:
+                    attempt_execution = None
                     generate = partial(generate_patch, request)
                 _check_manifest(ctx)
                 _remaining()
-                with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request)) as patch_id:
+                with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request),
+                                   execution=attempt_execution) as patch_id:
                     _remaining()
                     proposal = generate()
                     if not isinstance(generate_patch, _ImplementationGenerator):
@@ -653,13 +662,34 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
 class _ImplementationGenerator:
     """Allow a cycle to check the exact preparation without building the prompt twice."""
     prepare: Callable[[str], implementation.Preparation]
-    send: Callable[[implementation.Preparation, float | None, Callable[[int, float], None] | None], Proposal]
+    send: Callable[[implementation.Preparation, float | None, Callable[[int, float], None] | None, dict | None], Proposal]
     max_output: int
     usd_per_mtok: float
     provider: str
 
     def __call__(self, request: str) -> Proposal:
-        return self.send(self.prepare(request), None, None)
+        return self.send(self.prepare(request), None, None, None)
+
+
+def _remember_usage(execution: dict | None, result) -> None:
+    """Keep the receipt if the attempt ends before a patch decision is recorded."""
+    if execution is None:
+        return
+    metadata = getattr(result, "execution", None)
+    execution.update(billing_metrics(metadata))
+    usage = measured_usage(getattr(result, "usage", None))
+    if usage is None and isinstance(metadata, dict):
+        usage = measured_usage(metadata.get("usage"))
+    execution["usage"] = usage
+
+
+def _request_timed_out_at(failure, cycle_deadline: float | None) -> bool:
+    if cycle_deadline is None or not isinstance(failure, ProviderError) or failure.kind != "timeout":
+        return False
+    # Older clients may report only a call count. A check or a shorter client timer is not the cycle timer.
+    return (getattr(failure, "timeout_stage", "request") == "request"
+            and getattr(failure, "timeout_deadline", cycle_deadline) == cycle_deadline
+            and (not isinstance(failure.execution, dict) or failure.execution.get("provider_calls") != 0))
 
 
 def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider: str, model: str,
@@ -684,7 +714,7 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
             raise ValueError("Os alvos mudaram desde a estimativa. Repita o pedido.")
         return preparation
 
-    def send(preparation: implementation.Preparation, cycle_deadline: float | None, charge=None) -> Proposal:
+    def send(preparation: implementation.Preparation, cycle_deadline: float | None, charge=None, execution=None) -> Proposal:
         limit = deadline
         if cycle_deadline is not None:
             limit = cycle_deadline if deadline is None else min(deadline, cycle_deadline)
@@ -697,12 +727,16 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
             if charge is not None:
                 used, price, _ = spending(failure, provider, usd_per_mtok)
                 charge(used, price)
+            _remember_usage(execution, failure)
+            if _request_timed_out_at(failure, cycle_deadline):
+                _remaining()
             raise
         tokens, cost, source = spending(reply, provider, usd_per_mtok,
                                         estimated_input=preparation.estimated_tokens, max_output=max_output)
         if charge is not None:
             # The reply has already been paid for, even if parsing or review is interrupted.
             charge(tokens, cost)
+        _remember_usage(execution, reply)
         try:
             diff = extract_response(reply.text).patch
         except SensitivePatch:
@@ -713,6 +747,23 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
     return _ImplementationGenerator(prepare, send, max_output, usd_per_mtok, provider)
 
 
+def _dataset_command(args) -> int:
+    if args.repo is not None:
+        _check_separation(repository_root(args.repo), args.dev_set)
+    seal = args.action in ("seal", "selar")
+    if seal:
+        digest = rsi_dataset.prepare_dataset(args.dev_set, replace=args.replace)
+    else:
+        rsi_dataset.validate_dataset_root(args.dev_set)
+        digest = verify_seal(args.dev_set)
+    if args.format == "json":
+        print(json.dumps({"status": "sealed" if seal else "verified", "manifest_sha256": digest}))
+    else:
+        say("Development dataset sealed." if seal else "Development dataset verified.")
+        print(f"{MANIFEST}: {digest}")
+    return 0
+
+
 def _status(args) -> int:
     from .encrypted_profile import protected
     from .ledger_store import _store
@@ -720,23 +771,51 @@ def _status(args) -> int:
     path = journal_path(args.ledger_dir)
     location = _store(args.ledger_dir).path if protected(args.ledger_dir) else path
     shown = safe_text(display_path(str(location)))
-    recent = deque(maxlen=10)
+    recent = deque(maxlen=args.limit)
+    selected = RunSummary(None if args.run == "latest" else args.run, args.limit) if args.run is not None else None
+    matched = False
+
+    def collect(entry):
+        nonlocal matched
+        if args.checkpoint and entry["seq"] == args.checkpoint[0]:
+            matched = entry["hash"] == args.checkpoint[1]
+        if selected is not None:
+            selected.add(entry)
+        else:
+            recent.append(_summarize_entry(entry))
+
     try:
-        total, last_digest, _ = _chain(path, recent=recent)
+        total, last_digest, _ = _chain(path, visit=collect)
     except IntegrityViolation as exc:
         return _status_error(args.format, "invalid", f"RSI journal verification failed: {safe_text(exc)}")
     except (OSError, UnicodeError):
         return _status_error(args.format, "unreadable", f"Could not read the RSI journal at {shown}.")
-    summary = [_summarize_entry(entry) for entry in recent]
+    if args.checkpoint and not matched:
+        return _status_error(args.format, "checkpoint_mismatch", "The saved journal entry is missing or has changed.")
+    run = selected.result() if selected is not None else None
+    if selected is not None and run is None:
+        return _status_error(args.format, "not_found", "No RSI run starts at the requested entry.")
     if args.format == "json":
-        print(json.dumps({"status": "verified", "total": total, "last_sha256": last_digest if total else None,
-                          "recent": summary}))
+        result = {"status": "verified", "total": total, "last_sha256": last_digest if total else None}
+        if run is not None:
+            result["run"] = run
+        else:
+            result["recent"] = list(recent)
+        if matched:
+            result["checkpoint"] = {"seq": args.checkpoint[0], "sha256": args.checkpoint[1]}
+        print(json.dumps(result, allow_nan=False))
         return 0
     if total == 1:
         say(f"RSI journal verified: 1 entry ({shown}).")
     else:
         say(f"RSI journal verified: {total} entries ({shown}).")
-    for entry in summary:
+    if matched:
+        say(f"Saved checkpoint verified at entry {args.checkpoint[0]}.")
+    if total:
+        print(f"  --checkpoint {total - 1}:{last_digest}")
+    if run is not None:
+        rsi_cli.show_run(run)
+    for entry in recent:
         print(f"  {entry['seq']:>4} {safe_text(entry['tipo']):<9} "
               f"{safe_text(entry['patch_id'])} {safe_text(entry['detalhe'])}")
     return 0
@@ -744,7 +823,7 @@ def _status(args) -> int:
 
 def _status_error(output_format: str, state: str, message: str) -> int:
     if output_format == "json":
-        print(json.dumps({"status": state, "message": message}))
+        print(json.dumps({"status": state, "message": tr(message)}))
     else:
         say(message, file=sys.stderr if state == "unreadable" else sys.stdout)
     return 1
@@ -752,11 +831,13 @@ def _status_error(output_format: str, state: str, message: str) -> int:
 
 def _summarize_entry(entry: dict) -> dict:
     data = entry["dados"]
+    patch_id = data.get("patch_id")
+    detail = data.get("estado") or data.get("parada") or data.get("erro")
     return {
         "seq": entry["seq"],
         "tipo": entry["tipo"],
-        "patch_id": data.get("patch_id", ""),
-        "detalhe": data.get("estado") or data.get("parada") or data.get("erro") or "",
+        "patch_id": patch_id if isinstance(patch_id, str) else "",
+        "detalhe": detail if isinstance(detail, str) else "",
     }
 
 
@@ -779,19 +860,15 @@ def _approve_patch_cli(diff: str, sha256: str) -> bool:
     return response.strip() == expected
 
 
-def _budget_number(value: float, places: int = 2) -> str:
-    """Keep fractional seconds and sub-cent limits visible without scientific notation."""
-    shown = f"{value:.{places}f}"
-    return shown if float(shown) == value else format(Decimal(str(value)), "f")
-
-
 def _cycle(args) -> int:
+    if args.format == "json" and not args.preview:
+        return rsi_cli.invalid_options(args, "Use --format json only with --preview.")
+    if args.manifest_sha256 and args.dev_set is None:
+        return rsi_cli.invalid_options(args, "--manifest-sha256 requires --dev-set.")
     if args.repo is None or not args.scope or (not args.preview and (not args.authorized or args.dev_set is None)):
         if args.preview:
-            say("anaconda rsi cycle --preview requires --repo and --scope. Nothing was sent.", file=sys.stderr)
-            return 2
-        say("anaconda rsi cycle requires --repo, --dev-set, --scope and --authorized. Nothing was sent.", file=sys.stderr)
-        return 2
+            return rsi_cli.invalid_options(args, "anaconda rsi cycle --preview requires --repo and --scope. Nothing was sent.")
+        return rsi_cli.invalid_options(args, "anaconda rsi cycle requires --repo, --dev-set, --scope and --authorized. Nothing was sent.")
     from .profile_cli import unlocked
     with unlocked(args.ledger_dir):
         return _run_cycle(args)
@@ -806,11 +883,10 @@ def _run_cycle(args) -> int:
     try:
         validate_estimates(args.max_output, args.usd_per_mtok)
     except ValueError as error:
-        say(str(error), file=sys.stderr)
-        return 2
+        return rsi_cli.invalid_options(args, str(error))
     manifest = None
     if args.dev_set is not None:
-        manifest = _verify_dev_set(repository_root(args.repo), args.dev_set)
+        manifest = _verify_dev_set(repository_root(args.repo), args.dev_set, args.manifest_sha256)
     scope = implementation.option_path(args.scope)
     target_paths = tuple(implementation.option_path(path) for path in args.target)
     if any(is_test_path(path) for path in target_paths):
@@ -829,45 +905,12 @@ def _run_cycle(args) -> int:
         raise ValueError("The estimated budget must be finite.")
     if manifest is not None:
         _verify_dev_set(preparation.root, args.dev_set, manifest)
-        print(f"{MANIFEST}: {manifest}")
+    projection = budget.projection(reserve, reserve_cost)
+    rsi_cli.show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost, projection)
     if args.preview:
-        say("Local RSI cycle preview")
-        say(f"Commit: {safe_text(preparation.commit)}")
-        say(f"Model: {safe_text(model)} · {args.provider}")
-        say("Selected production files:")
-        for path in preparation.targets:
-            if not is_test_path(path):
-                print(f"  - {safe_text(path)}")
-        other_files = tuple(path for path in preparation.targets if is_test_path(path))
-        if other_files:
-            say("Existing tests in the selection:")
-            for path in other_files:
-                print(f"  - {safe_text(path)}")
-        if preparation.neighbors:
-            say("Related signatures (read-only):")
-            for path in preparation.neighbors:
-                print(f"  - {safe_text(path)}")
-        say("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
-    cycles = "1 cycle" if budget.max_cycles == 1 else f"{budget.max_cycles} cycles"
-    tokens = "1 token" if budget.max_tokens == 1 else f"{budget.max_tokens} tokens"
-    say(f"Budget: up to {cycles}, {tokens}, USD {_budget_number(budget.max_cost_usd)}, "
-        f"deadline {_budget_number(budget.timeout_s, 0)} s.")
-    if args.effort is not None:
-        say(f"Requested effort: {safe_text(args.effort)}.")
-        if args.effort == "persistent":
-            say("Persistent can use more tokens. The budget applies between cycles. "
-                  "A single response can still exceed the estimate.")
-    say(f"Estimate per cycle: ~{reserve} tokens (~{estimated} input, up to {args.max_output} output), "
-        f"~USD {_budget_number(reserve_cost)}. Provider: {args.provider}.")
-    limit = _reservation_limit(budget, reserve, Fraction(str(reserve_cost)))
-    if limit == "max_tokens_previsto":
-        say("No proposal fits this budget. The first cycle would exceed --max-tokens.")
-    elif limit == "max_custo_previsto":
-        say("No proposal fits this budget. The first cycle would exceed --max-cost.")
-    elif budget.max_cycles > 1:
-        say(f"At this estimate, {budget.max_cycles} cycles would use ~{reserve * budget.max_cycles} tokens.")
-    if args.preview:
-        say("Preview complete. Nothing was sent or executed.")
+        return 0
+    if not projection["cycles"]:
+        say(f"Stopped before baseline evaluation: {projection['limits'][0]}. Nothing was sent.")
         return 0
     say("Execution notice: " + LIMITATIONS[0] + ".")
     try:
@@ -891,18 +934,7 @@ def _run_cycle(args) -> int:
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
                                target_paths=preparation.targets if target_paths else (),
                                expected_commit=preparation.commit, expected_manifest=manifest, deadline=deadline)
-    if report.base is None:
-        say("The RSI deadline expired before baseline evaluation finished. No proposal was requested.")
-        return 0
-    say(f"Stopped: {report.stop}. Baseline: {report.base.to_record()}. Tokens: {report.tokens}. "
-          f"Estimated cost: USD {_budget_number(report.cost_usd)}.")
-    if report.stop == "max_tokens_previsto":
-        say(f"The next request was not sent. Reserving ~{report.reserve_tokens} tokens would exceed --max-tokens.")
-    elif report.stop == "max_custo_previsto":
-        say(f"The next request was not sent. Reserving ~USD {_budget_number(report.reserve_cost_usd)} would exceed --max-cost.")
-    for c in report.cycles:
-        print(f"  {safe_text(c.patch_id)} {safe_text(c.state)} {safe_text('; '.join(map(tr, c.reasons))[:200])}")
-    say("Accepted patches remain validated. Review each diff before using /apply PATCH_ID.")
+    rsi_cli.show_report(report)
     return 0
 
 
@@ -912,35 +944,10 @@ def implementation_default(provider: str) -> str:
 
 
 def main_cli(argv: Sequence[str]) -> int:
-    from .cli_help import PlainParser
-    parser = PlainParser(prog="anaconda rsi", description=tr("Preview and review changes to ANACONDA under a fixed budget."))
-    sub = parser.add_subparsers(dest="action", required=True)
-    status = sub.add_parser("status", help=tr("verify the local journal and show recent entries"))
-    status.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
-    status.add_argument("--format", choices=("text", "json"), default="text", help=tr("journal output format"))
-    cycle = sub.add_parser("cycle", aliases=["ciclo"], help=tr("preview or run a budgeted cycle"))
-    cycle.add_argument("--repo", type=Path)
-    cycle.add_argument("--dev-set", type=Path)
-    cycle.add_argument("--scope")
-    cycle.add_argument("--preview", "--previa", dest="preview", action="store_true",
-                       help=tr("preview locally without submitting requests or running the project"))
-    cycle.add_argument("--target", "--alvo", dest="target", action="append", default=[],
-                       help=tr("select a production file in scope. Repeat for more files"))
-    cycle.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
-    cycle.add_argument("--max-cycles", "--max-ciclos", type=int, default=3)
-    cycle.add_argument("--max-tokens", type=int, default=200_000)
-    cycle.add_argument("--max-cost", "--max-custo", type=float, default=5.0)
-    cycle.add_argument("--deadline", "--prazo", type=float, default=7200.0)
-    cycle.add_argument("--usd-per-mtok", "--usd-por-mtok", type=float, default=USD_PER_MILLION_TOKENS)
-    cycle.add_argument("--max-output", "--max-saida", type=int, default=MAX_OUTPUT_TOKENS,
-                       help=tr("reserve this many output tokens per cycle"))
-    cycle.add_argument("--provider", choices=("claude-code", "codex"), default="claude-code")
-    cycle.add_argument("--model")
-    cycle.add_argument("--effort", "--esforco", dest="effort", help=tr("reasoning level. Use persistent only with gpt-6.3-astra"))
-    cycle.add_argument("--blue", action="store_true")
-    cycle.add_argument("--authorized", action="store_true")
-    args = parser.parse_args(list(argv))
+    args = rsi_cli.parse_args(argv, max_output=MAX_OUTPUT_TOKENS, usd_per_mtok=USD_PER_MILLION_TOKENS)
     try:
+        if args.action in ("seal", "selar", "verify", "verificar"):
+            return _dataset_command(args)
         if args.action == "status":
             from .profile_cli import unlocked
             with unlocked(args.ledger_dir):
@@ -953,5 +960,7 @@ def main_cli(argv: Sequence[str]) -> int:
         from .launcher import io_error
         return io_error(exc)
     except (ValueError, RuntimeError, LedgerError) as exc:
+        if args.format == "json" and args.action != "status":
+            return _status_error(args.format, "invalid", safe_text(tr(str(exc))))
         say(f"Error: {safe_text(tr(str(exc)))}", file=sys.stderr)
         return 1
