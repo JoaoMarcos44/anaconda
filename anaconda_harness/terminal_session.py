@@ -58,7 +58,8 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
         except EOFError:
             t.emit(t.Line("\nSession closed.", "muted"))
             return 0
-        if profile_ready and not resuming and (model is None or skill is None):
+        use_saved_effort = provider == "codex" and effort is None
+        if profile_ready and not resuming and (model is None or skill is None or use_saved_effort):
             state.restore_choices(model=model is None, skill=skill is None)
     if effort is not None and model is None and not resuming:
         from .codex_models import validate_effort
