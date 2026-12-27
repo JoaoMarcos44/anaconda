@@ -43,6 +43,8 @@ def test_provider_status_shows_the_active_choices_after_switching_back(
             assert len(rows) <= 13
             assert any(i18n.tr("Model") in row and state.model in row for row in rows)
             assert any(i18n.tr("Active focus") in row and state.skill in row for row in rows)
+            if "Ctrl+C" in report:
+                assert report.index(state.skill) < report.index("Ctrl+C")
             assert i18n.tr("Formal review") in report
             if state.provider == "codex":
                 assert state.skill == "responsible-disclosure" and "saved-model" not in report
@@ -52,6 +54,7 @@ def test_provider_status_shows_the_active_choices_after_switching_back(
                 assert state.skill == "regression-review"
                 assert i18n.tr("Effort") not in report and "Ctrl+C" not in report
             assert bool(state.chat.history) == (cmd == "/provider")
+            state.chat.history = [("question", "answer")]
     assert preferences.load(profile, "codex") == {"model": "saved-model", "effort": "low", "skill": "evidence-review"}
 
 

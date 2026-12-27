@@ -34,6 +34,7 @@ EFFORT_SUMMARIES = {
     "persistent": "Up to 24 hours",
 }
 AUTO_GUIDE = "Use Codex settings and keep this chat."
+PERSISTENT_NOTE = "Persistent can run up to 24 hours and use more tokens. Ctrl+C cancels."
 _EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and tokens."
 _NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
 _UNLISTED = "Choose a listed model with /effort, or use /model ID for a custom model."
@@ -95,7 +96,7 @@ def effort_blocks(effort, *, show_value=True, compact=False):
     label = "Effort" if compact else "Requested effort"
     blocks = [Field(label, effort or "auto", data=True)] if show_value else []
     if effort == "persistent":
-        blocks.append(Note("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "warn"))
+        blocks.append(Note(PERSISTENT_NOTE, "warn"))
     return blocks
 
 

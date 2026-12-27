@@ -312,7 +312,7 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  _entry("/context-window", "See the selected model's window when the catalog reports it."),
                  Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
         if key == "/effort":
-            from .model_ui import AUTO_GUIDE, effort_guide
+            from .model_ui import AUTO_GUIDE, PERSISTENT_NOTE, effort_guide
             emit(*effort_guide(),
                  Line("The terminal remembers your confirmed model, effort and skill for this profile.", "muted"),
                  _entry("/effort gpt-6.3-astra", "Go straight to this model's reasoning levels."),
@@ -320,7 +320,7 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  _entry("/effort high", "Change just the level and keep your chat."),
                  _entry("/model gpt-6.3-astra persistent", "Use persistent only if the Codex catalog lists it for this model."),
                  _entry("/effort auto", AUTO_GUIDE),
-                 Line("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "muted"))
+                 Line(PERSISTENT_NOTE, "muted"))
         if key == "/repo":
             emit(_entry("List local repositories", "Look in nearby development folders."),
                  Line("Type a number and press Enter to select a project. Press Enter alone to cancel."),
