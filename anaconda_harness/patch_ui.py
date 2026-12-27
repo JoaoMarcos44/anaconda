@@ -616,14 +616,15 @@ def _confirm_application(session, patch_id: str, *, test_only: bool = False, doc
         raise ValueError("The full patch ID does not match. Nothing was executed.")
 
 
-def _last_check(check: dict) -> Field:
+def _last_check(check: dict, *, historical: bool = False) -> Field:
     """When the reviewed tests ran here, and how each side ended (the new test must fail on the base)."""
     dot = f" {theme.glyph('dot', theme.mode())} "
     parts = [_when(check["em"])]
     for code, place in ((check["base"], "on the base"), (check["candidato"], "with the patch")):
         if code is not None:
             parts.append(tr(f"passed {place}" if code == 0 else f"failed {place} (exit code {code})"))
-    return Field("Last local check", dot.join(parts))
+    label = "Previous successful local check" if historical else "Last local check"
+    return Field(label, dot.join(parts))
 
 
 def _inspect(session, arg: str) -> None:
@@ -639,20 +640,26 @@ def _inspect(session, arg: str) -> None:
     if receipt.get("requested_reasoning_effort"):
         blocks.append(Field("Requested effort", _safe(receipt["requested_reasoning_effort"])))
     if record["motivo"]:
-        blocks.append(Field("Reason", _record_reason(record["motivo"]), data=True))
+        blocks.append(Field("Reason", _record_reason(record["motivo"]),
+                            tone="error" if record["estado"] == "REJEITADO" else "", data=True))
     if previous := outcomes.get("corrige"):
         blocks.append(Field("Repairs proposal", _safe(previous)))
     if check := outcomes.get("ultima_verificacao"):
-        blocks.append(_last_check(check))
+        blocks.append(_last_check(check, historical=record["estado"] == "REJEITADO"))
     emit(*blocks)  # together, so that the values share one column
     if diff:
         emit(Title("Recorded diff", note=_diff_summary(_lines(diff)), level=2))
         _show_diff(diff)
     else:
         emit(Note("This record does not contain a diff.", "info"))
+    historical = record["estado"] == "REJEITADO" and bool(outcomes.get("ultima_verificacao"))
+    stopped = historical and (outcomes.get("aplicacao") or outcomes.get("aplicacao_base"))
     if tests := outcomes.get("testes"):
-        _show_output(tests, "Candidate tests")
-    elif record["estado"] == "REJEITADO" and (base := outcomes.get("testes_base")):
+        label = "Earlier candidate tests" if stopped else "Recorded candidate tests" if historical else "Candidate tests"
+        _show_output(tests, label)
+    if historical and (base := outcomes.get("testes_base")):
+        _show_output(base, "Recorded tests on the base")
+    elif not outcomes.get("testes") and record["estado"] == "REJEITADO" and (base := outcomes.get("testes_base")):
         _show_output(base, "New tests on the base")
 
 
@@ -710,7 +717,11 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         if implementation.failed_on_base_and_candidate({**outcomes, **verification}):
             command = "anaconda implement" if session.one_shot else "/implement"
             next_step = f"{command} --preview --repair={implementation.command_id(session.data_dir, patch_id)} REQUEST."
-        raise ValueError("Patch REJECTED after reviewed tests: " + "; ".join(map(tr, reasons))
+        stopped = (verification.get("aplicacao") or verification.get("aplicacao_base")
+                   or not (verification.get("testes") or verification.get("testes_base")))
+        headline = ("Patch REJECTED during verification: " if stopped
+                    else "Patch REJECTED after reviewed tests: ")
+        raise ValueError(headline + "; ".join(map(tr, reasons))
                          + ". Next: " + next_step)
     if tests_reviewed := verification.get("testes"):
         note = _situation(tests_reviewed)
