@@ -89,6 +89,8 @@ Na primeira selagem pelo terminal, o Windows usa renomeação exclusiva. Em Linu
 
 A CLI guarda o SHA-256 da estimativa até medir a base, inclusive enquanto espera sua confirmação ou o acesso ao perfil. Na API Python, passe o valor devolvido por `verify_seal(pasta)` em `execute_cycle(..., expected_manifest=valor)` para exigir a mesma versão. Se os arquivos divergirem do selo ou o manifesto mudar durante a execução, a verificação seguinte levanta `IntegrityViolation` (alias `IntegridadeViolada`). O ciclo para e o diário registra `abortado`, com o consumo já informado. Uma nova execução mede a base de novo.
 
+Para repetir uma prévia, passe o valor de `commit` como `--commit-esperado` (`--expected-commit`) e o de `manifest_sha256` como `--manifest-sha256`. As opções funcionam em `base`, `ciclo` e `avaliar-diff`. Use o identificador Git completo, com 40 ou 64 dígitos hexadecimais. Se a revisão divergir, a operação para antes da confirmação. O comando mantém o checkout atual.
+
 ## Medir a base sem provedor
 
 Para saber em quantos casos o contexto selecionado pelo commit atual inclui todas as linhas essenciais, use o conjunto já selado.
@@ -141,6 +143,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--previa` ou `--preview` | desligada | Preparar apenas o plano local. |
 | `--format text` ou `--format json` | `text` | Gerar texto ou JSON. JSON só está disponível na prévia do ciclo. |
 | `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
+| `--commit-esperado COMMIT` | sem valor fixado | Exigir o mesmo commit completo da prévia. |
 | `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
 | `--preserve-complete` ou `--preservar-completos` | desligada | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |
 | `--no-new-failures` ou `--sem-novas-falhas` | desligada | Rejeitar o candidato se um caso que rodou sem erro na base passar a falhar. |

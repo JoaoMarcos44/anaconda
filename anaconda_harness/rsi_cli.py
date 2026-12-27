@@ -111,9 +111,10 @@ def parse_args(argv, *, max_output, usd_per_mtok):
                        help=tr("read a UTF-8 Git diff up to 256 KiB"))
     local.add_argument("--diff-sha256", type=_sha256, metavar="SHA256",
                        help=tr("require the exact diff digest shown by the preview"))
-    local.add_argument("--expected-commit", type=_commit, metavar="COMMIT",
-                       help=tr("require the full commit ID shown by the preview"))
     cycle = sub.add_parser("cycle", aliases=["ciclo"], help=tr("preview or run a budgeted cycle"))
+    for command in (baseline, local, cycle):
+        command.add_argument("--expected-commit", "--commit-esperado", type=_commit, metavar="COMMIT",
+                             help=tr("require the full commit ID shown by the preview"))
     for command in (local, cycle):
         command.add_argument("--repo", required=command is local, type=Path)
         command.add_argument("--dev-set", required=command is local, type=Path)

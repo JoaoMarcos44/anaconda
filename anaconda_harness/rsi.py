@@ -37,7 +37,7 @@ from .review import ProviderError, validate_settings
 from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_estimates, validate_spending
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .rsi_history import RunIndex, RunSummary
-from .rsi_local import LocalDiff, read_candidate
+from .rsi_local import LocalDiff, read_candidate, require_commit
 from .rsi_metrics import ARM, CaseOutcomes, InconsistentMetrics, Metrics, case_transitions, check_breakdown
 from .rsi_reasons import (CASE_COUNT_CHANGED, COMPLETE_CASE_LOST, EVALUATOR_FAILED, FEWER_COMPLETE,
                           GREEN_UNPROVEN, LOWER_RECALL, METRICS_INCONSISTENT, MORE_FAILURES, NEW_CASE_FAILURE,
@@ -890,6 +890,7 @@ def _baseline(args) -> int:
         commit = _head(repo)
     except (ValueError, OSError, RuntimeError):
         return _status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
+    require_commit(commit, args.expected_commit)
     if args.check_cases and _check_cases(args):
         return 1
     if not _confirm_baseline(commit, digest, duration):
@@ -1099,6 +1100,8 @@ def _evaluate_diff(args) -> int:
         manifest = _verify_dev_set(root, args.dev_set, args.manifest_sha256)
     except (ValueError, OSError, RuntimeError):
         return _status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
+    if args.expected_commit:
+        require_commit(_head(root), args.expected_commit)
     if args.check_cases and _check_cases(args):
         return 1
     with unlocked(args.ledger_dir):
@@ -1161,6 +1164,8 @@ def _cycle(args) -> int:
         if args.preview:
             return rsi_cli.invalid_options(args, "anaconda rsi cycle --preview requires --repo and --scope. Nothing was sent.")
         return rsi_cli.invalid_options(args, "anaconda rsi cycle requires --repo, --dev-set, --scope and --authorized. Nothing was sent.")
+    if args.expected_commit:
+        require_commit(_head(repository_root(args.repo)), args.expected_commit)
     if args.check_cases:
         # Bind the preflight to the exact set that will be read after unlocking the profile.
         args.manifest_sha256 = _verify_dev_set(repository_root(args.repo), args.dev_set, args.manifest_sha256)
@@ -1190,6 +1195,7 @@ def _run_cycle(args) -> int:
         raise ValueError("Select production files only with --target.")
     preparation = implementation.prepare(args.repo, scope, args.ledger_dir, "estimativa",
                                          target_paths=target_paths, preview=args.preview)
+    require_commit(preparation.commit, args.expected_commit)
     if target_paths and set(preparation.targets) != set(target_paths):
         raise ValueError("The selection differs from the requested targets. Try again.")
     estimated = preparation.estimated_tokens

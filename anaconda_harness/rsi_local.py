@@ -24,14 +24,18 @@ class LocalDiff:
         return all(within_directory(path, directory) for path in new_tests)
 
 
+def require_commit(actual: str, expected: str | None) -> None:
+    if expected is not None and actual != expected:
+        raise ValueError("The selected revision does not match --expected-commit.")
+
+
 def read_candidate(args, root: Path) -> LocalDiff:
     targets = tuple(implementation.option_path(path) for path in args.target)
     if not targets or len(set(targets)) != len(targets) or any(is_test_path(path) for path in targets):
         raise ValueError("Select one or more distinct production files with --target.")
     policy = policy_for(args.ledger_dir, root)
     index = snapshot.inventory(args.repo, implementation.option_path(args.scope), permits=policy.includes)
-    if args.expected_commit and index.commit != args.expected_commit:
-        raise ValueError("The selected revision does not match --expected-commit.")
+    require_commit(index.commit, args.expected_commit)
     eligible = index.entries.keys() | snapshot.large_files(index).keys()
     if index.repo != root or not set(targets) <= eligible:
         raise ValueError("Check that every target is a tracked production file in the permitted scope.")
