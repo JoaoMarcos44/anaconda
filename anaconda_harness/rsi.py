@@ -512,7 +512,8 @@ def _test_candidate(ctx, diff, new_tests):
             return []
         _check_manifest(ctx)
 
-    reasons, suite = _test_patch(ctx, diff, ctx.command_suite)
+    suite_checks = {"require_complete": True} if ctx.command_suite[1:3] == ("-m", "pytest") else {}
+    reasons, suite = _test_patch(ctx, diff, ctx.command_suite, **suite_checks)
     if reasons:
         return reasons
     return [SUITE_FAILED] if suite.code != 0 or suite.timed_out else []

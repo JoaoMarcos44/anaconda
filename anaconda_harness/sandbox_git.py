@@ -509,8 +509,8 @@ if sys.path[:1] == [""]:
     del sys.path[0]
 import dataclasses, enum, hashlib, inspect, json, os, pathlib, pytest, struct, types
 sys.path.insert(0, os.getcwd())
-offset, required, case_files, receipt, require_red = json.loads(sys.argv.pop(1))
-if not required:
+offset, required, case_files, receipt, require_red, require_complete = json.loads(sys.argv.pop(1))
+if not required and not require_complete:
     raise SystemExit(offset + int(pytest.main(sys.argv[1:])))
 
 def canonical(path):
@@ -640,6 +640,7 @@ class Results:
         self.selected = None
         self.started = False
         self.errors, self.skips = set(), set()
+        self.conditional_skips = set()
         self.invalid, self.failed, self.subfailures = set(), set(), set()
         self.phases = {when: set() for when in ("setup", "call", "teardown")}
         self.calls = {}
@@ -685,7 +686,7 @@ class Results:
         report = yield
         if report.skipped:
             self.skips.add(canonical(collector.path))
-        if require_red and report.failed:
+        if (require_red or require_complete) and report.failed:
             self.errors.add(canonical(collector.path))
         return report
 
@@ -712,6 +713,14 @@ class Results:
 
     def check_report(self, item, call, report):
         key = item.nodeid, call.when
+        # Only the full suite may omit a test with an active, declared skipif at setup.
+        if (require_complete and call.when == "setup" and report.skipped and call.excinfo is not None
+                and call.excinfo.errisinstance(pytest.skip.Exception)
+                and any(marker.kwargs.get("reason") == call.excinfo.value.msg
+                        and any(condition is True for condition in marker.args or (marker.kwargs.get("condition"),))
+                        for marker in item.iter_markers("skipif"))):
+            self.conditional_skips.add(item.nodeid)
+            return
         if not self.calls[key] and call.excinfo is not None:
             # The unittest adapter attaches exceptions here, including unexpected successes.
             self.calls[key] = True
@@ -734,6 +743,8 @@ class Results:
         raised = self.calls.pop((node, report.when), None)
         if hasattr(report, "wasxfail"):
             self.invalid.add(node)
+        elif report.when == "setup" and node in self.conditional_skips and report.skipped and raised:
+            return
         elif report.failed and report.when == "call":
             # pytest 9 can mark a passing parent as failed when it reports a failed subtest.
             if raised:
@@ -751,6 +762,12 @@ class Results:
         if self.interrupted or self.finished != code or self.selected is None or (code == 2 and not self.errors):
             return False
         self.invalid.update(node for node, phase in self.calls)
+        if require_complete:
+            ran = self.selected - self.conditional_skips
+            return (code == 0 and bool(ran) and not self.invalid and not self.errors and not self.skips
+                    and not self.failed and self.selected == self.files.keys()
+                    and self.phases["setup"] == self.phases["teardown"] == self.selected
+                    and self.phases["call"] == ran)
         completed = set.intersection(*self.phases.values())
         red = False
         for target, selector in required:
@@ -798,15 +815,20 @@ raise SystemExit(offset + code)
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                      evaluation: tuple[Path, Path, Path] | None = None,
                      must_pass: tuple[str, ...] = (), case_files: tuple[str, ...] = (),
-                     require_red: bool = False) -> Outcome:
+                     require_red: bool = False, require_complete: bool = False) -> Outcome:
     """Require complete pytest results for each named file, directory or node selector.
 
     The child writes one binary digest per case file to a private, already open file in the
     disposable checkout, independent of stdout. Strict RED compares whole files only. It
     requires a failed test call, no collection errors and comparable case identities.
+    Full-suite mode checks every collected test and requires at least one actual pass.
     """
     if type(require_red) is not bool:
         raise ValueError("require_red must be a boolean.")
+    if type(require_complete) is not bool:
+        raise ValueError("require_complete must be a boolean.")
+    if require_complete and (cmd[1:3] != ["-m", "pytest"] or must_pass or case_files or require_red):
+        raise ValueError("require_complete requires a pytest suite without a separate targeted proof.")
     if require_red and (cmd[1:3] != ["-m", "pytest"] or not case_files
                         or set(must_pass) != set(case_files) or any("::" in path for path in case_files)):
         raise ValueError("require_red requires pytest and the same nonempty files in must_pass and case_files.")
@@ -822,7 +844,8 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                if size else nullcontext())
     with receipt as stream:
         name = Path(stream.name).name if stream else None
-        runner = [cmd[0], "-c", _PYTEST, json.dumps([offset, must_pass, case_files, name, require_red])]
+        options = [offset, must_pass, case_files, name, require_red, require_complete]
+        runner = [cmd[0], "-c", _PYTEST, json.dumps(options)]
         result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
         if result.timed_out:
             return result

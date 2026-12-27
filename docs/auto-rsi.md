@@ -222,6 +222,8 @@ Em outra cópia, o RSI aplica o diff inteiro e roda os mesmos arquivos explicita
 
 A suíte completa roda em uma cópia limpa após a prova dirigida. Uma suíte personalizada na API Python segue a mesma regra. Se o comando for idêntico ao da prova, o RSI aproveita o resultado do GREEN. Todas as etapas compartilham o prazo do ciclo. O diário e o pedido seguinte recebem apenas motivos fixos, sem a saída do pytest.
 
+Na suíte padrão e nos comandos personalizados `python -m pytest`, o RSI confere a coleta, a execução e a finalização da sessão. Exige pelo menos um teste aprovado e rejeita casos excluídos, interrupções com saída zero, falhas ocultas, `xfail`, `xpass` e pulos durante a chamada. Na suíte completa, um `skipif` com condição booleana verdadeira e motivo declarado permite omitir a chamada de um teste de outra plataforma. Essa exceção não vale para os testes obrigatórios da prova RED/GREEN. Outros comandos personalizados continuam sujeitos ao código de saída e ao prazo.
+
 Antes de enviar qualquer coisa, o comando confere o selo do conjunto e mostra o orçamento, a estimativa de tokens e custo por ciclo, o provedor e uma limitação. Em seguida, pede a confirmação literal:
 
 ```text
