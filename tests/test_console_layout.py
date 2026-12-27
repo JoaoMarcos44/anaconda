@@ -310,13 +310,17 @@ def test_narrow_headers_identify_every_active_skill_and_use_real_shortcuts(monke
         for skill in terminal.SKILLS:
             ui.read("repo", ".", "gpt-6.3-astra", effort="high", skill=skill)
             lines = "".join(text for _, text in ui._message()).splitlines()
-            assert 3 <= len(lines) <= 4 and all(get_cwidth(line) <= width - 4 for line in lines)
-            focus = "".join(line.strip() for line in lines[1:-1])
+            assert all(get_cwidth(line) <= width - 4 for line in lines)
+            context_rows = 1 if "gpt-6.3-astra" in lines[0] else 2
+            assert "gpt-6.3-astra" in lines[context_rows - 1] and "high" in lines[0]
+            focus_rows = lines[context_rows:-1]
+            assert 1 <= len(focus_rows) <= 2
+            focus = "".join(line.strip() for line in focus_rows)
             assert focus in {skill, "/" + skill, i18n.tr(f"Focus {skill}")}, (skill, lines)
             if focus.startswith("/"):
                 assert parse_command(focus) == ("/skill", skill)
-            if len(lines) == 4:
-                assert lines[1].endswith("-"), lines
+            if len(focus_rows) == 2:
+                assert focus_rows[0].endswith("-"), lines
 
 
 @pytest.mark.parametrize("height", [8, 12, 15, 17, 18, 20, 24])
