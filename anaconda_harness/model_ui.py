@@ -8,7 +8,7 @@ from .theme import Commands, Field, Line, Note, Title, emit
 
 
 EFFORT_HINTS = {
-    "auto": "Use the model's default for everyday work.",
+    "auto": "Follow Codex settings for this model.",
     "none": "Skip extra reasoning for direct answers.",
     "minimal": "Make a quick edit or reformat a snippet.",
     "low": "Handle a small, well-defined change.",
@@ -21,6 +21,7 @@ EFFORT_HINTS = {
 }
 _EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and tokens."
 _NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
+_UNLISTED = "Choose a listed model with /effort, or use /model ID for a custom model."
 
 
 def effort_guide(*, one_shot=False):
@@ -130,12 +131,12 @@ def _choose_effort(session, model):
     from .codex_models import selectable_efforts
 
     if model not in session.model_ids:
-        raise ValueError("Choose a listed model with /effort, or use /model ID for a custom model.")
+        raise ValueError(_UNLISTED)
     levels = ("auto", *selectable_efforts(model, session.model_efforts[model]))
     current = (session.effort or "auto") if model == session.model else None
     hints = tuple(tr(EFFORT_HINTS[level]) for level in levels)
     if (default := session.model_defaults.get(model)) in levels:
-        hints = (f"{tr('Use the model default')} ({default}).", *hints[1:])
+        hints = (tr(f"Follow Codex settings (listed default {default})."), *hints[1:])
     if not session.one_shot:
         session.picker = Picker("effort", "Choose effort", _EFFORT_GUIDE, levels, hints, current, model)
         if session.inline_choices:
@@ -203,7 +204,7 @@ def configure_model(session, command, arg):
                 raise ValueError(_NO_MODELS)
         model = resolve_model(session, words[0])
         if effort_menu and session.model_ids and model not in session.model_ids:
-            raise ValueError("Choose a listed model with /effort, or use /model ID for a custom model.")
+            raise ValueError(_UNLISTED)
         validate_settings(session.provider, model, session.blue, session.skill)
         if effort_menu and not paired:
             _choose_effort(session, model)
@@ -217,6 +218,8 @@ def configure_model(session, command, arg):
         effort = None
     if effort is not None:
         from .codex_models import validate_effort
+        if (paired or level_only) and session.model_ids and model not in session.model_ids:
+            raise ValueError(_UNLISTED)
         if model in session.model_efforts and effort not in session.model_efforts[model]:
             levels = ", ".join(("auto", *session.model_efforts[model]))
             raise ValueError(f"Choose a supported level for {_safe(model)}. Available levels: {levels}.")
@@ -229,6 +232,8 @@ def configure_model(session, command, arg):
         emit(*effort_blocks(effort))
         if effort != "persistent":
             emit(Line(EFFORT_HINTS[effort or "auto"], "muted"))
+        if effort and model not in session.model_efforts:
+            emit(Line("Codex will check support before sending. Use /effort to see listed levels.", "muted"))
     if effort_menu and session.one_shot:
         selected = f" --model {_safe(model)}" if paired else ""
         option = f"--effort {effort}" if effort else "effort auto"
