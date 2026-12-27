@@ -14,6 +14,13 @@ _INHERITED_PROVIDER_OVERRIDES = {
 }
 
 
+def pytest_make_parametrize_id(config, val, argname):
+    """Keep large inputs out of test names and Windows' bounded PYTEST_CURRENT_TEST."""
+    if isinstance(val, (str, bytes)) and len(val) > 2048:
+        return f"{argname}-{len(val)}"
+    return None
+
+
 @pytest.fixture(scope="session", autouse=True)
 def isolate_inherited_provider_overrides():
     # Inspect names only; explicit test overrides are applied after this fixture.
