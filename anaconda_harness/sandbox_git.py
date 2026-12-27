@@ -470,7 +470,7 @@ def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path
 # that the reviewed code ended early, such as os._exit(0) in a module under test. The sandbox and signals
 # (128 to 192) stay outside this range. Candidate code shares the process, so this complements patch review.
 UNFINISHED_CODE = -2
-UNPROVEN_CODE = 6  # A required selection lacks evidence for the reported outcome.
+UNPROVEN_CODE = 6  # The reported pytest outcome lacks the required evidence.
 _PYTEST_OFFSETS = range(200, 250)
 _CASE_BYTES = 32
 _CASE_LIMIT = 1024  # 32 new test files, above the normal patch limit.
@@ -484,8 +484,6 @@ import dataclasses, enum, hashlib, inspect, json, os, pathlib, pytest, struct, t
 sys.path.insert(0, os.getcwd())
 (offset, required, case_files, receipt, require_red, require_each_red,
  require_complete, collect_suite, added_tests) = json.loads(sys.argv.pop(1))
-if not required and not require_complete:
-    raise SystemExit(offset + int(pytest.main(sys.argv[1:])))
 
 def active_skips(item):
     for marker in item.iter_markers("skipif"):
@@ -627,6 +625,7 @@ class Results:
         self.phases = {when: set() for when in ("setup", "call", "teardown")}
         self.calls = {}
         self.interrupted = False
+        self.false_pass = False
         self.finished = None
 
     def pytest_configure(self, config):
@@ -780,6 +779,8 @@ class Results:
             if any(getattr(obj, "__unittest_expecting_failure__", False) for obj in subjects):
                 self.invalid.add(item.nodeid)
         # A hook can hide an exception. Conversely a strict XPASS reports failure without one.
+        if self.calls[key] and report.passed:
+            self.false_pass = True
         if report.failed != self.calls[key] or hasattr(report, "wasxfail"):
             self.invalid.add(item.nodeid)
 
@@ -791,6 +792,8 @@ class Results:
         elif self.files.get(node) in case_files:
             self.subreports[node] = self.subreports.get(node, 0) + 1
         raised = self.calls.pop((node, report.when), None)
+        if raised and report.passed:
+            self.false_pass = True
         if hasattr(report, "wasxfail"):
             self.invalid.add(node)
         elif report.when == "setup" and node in self.conditional_skips and report.skipped and raised:
@@ -823,6 +826,8 @@ class Results:
                     and self.phases["setup"] == self.phases["teardown"] == self.selected
                     and self.phases["call"] == ran)
         completed = set.intersection(*self.phases.values())
+        if not required:
+            return not self.false_pass and bool(completed - self.invalid - self.failed)
         red = False
         for target, selector in required:
             nodes = {node for node, path in self.files.items() if covers(path, target) and matches(node, selector)}
@@ -859,7 +864,7 @@ class Results:
 
 results = Results()
 code = int(pytest.main(sys.argv[1:], plugins=[results]))
-if code in (0, 1, 2) or (collect_suite and code == 5):
+if code == 0 or ((required or require_complete) and code in (1, 2)) or (collect_suite and code == 5):
     if not results.proven(code):
         code = %d
     elif receipt:
@@ -891,6 +896,7 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
     require_each_red requires at least one such failure in every required file.
     Full-suite mode checks every collected test and requires at least one actual pass.
     collect_suite only inventories the baseline's cases and active conditional skips.
+    A generic pytest run needs one fully completed passing test when it reports success.
     """
     if type(require_red) is not bool:
         raise ValueError("require_red must be a boolean.")
