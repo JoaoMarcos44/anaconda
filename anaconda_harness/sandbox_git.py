@@ -487,8 +487,8 @@ if not required and not require_complete:
 def active_skips(item):
     for marker in item.iter_markers("skipif"):
         reason = marker.kwargs.get("reason")
-        if (type(reason) is str and reason.strip()
-                and any(value is True for value in marker.args or (marker.kwargs.get("condition"),))):
+        conditions = (marker.kwargs["condition"],) if "condition" in marker.kwargs else marker.args
+        if type(reason) is str and reason.strip() and any(value is True for value in conditions):
             yield reason
 
 def canonical(path):
@@ -498,6 +498,7 @@ required = [(canonical(path), name) for path, _, name in (spec.partition("::") f
 case_files = list(map(canonical, case_files))
 added_tests = {canonical(path) for path in added_tests if not os.path.lexists(path)}
 checkout = pathlib.Path.cwd()
+native_paths = (type(checkout), type(pathlib.PurePath()))
 if receipt:
     receipt = os.path.abspath(receipt)
 
@@ -554,10 +555,10 @@ def parameter_digest(params):
             return hashlib.sha256(b"range" + encode((value.start, value.stop, value.step), depth + 1)).digest()
         elif any(kind is cls for cls in (pathlib.PosixPath, pathlib.WindowsPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)):
             # Worktrees have different temporary names on Windows and macOS.
-            if (kind is type(checkout) and value.parts[:len(checkout.parts)] == checkout.parts
+            if (kind in native_paths and value.parts[:len(checkout.parts)] == checkout.parts
                     and ".." not in value.parts):
                 local = value.parts[len(checkout.parts):]
-                return hashlib.sha256(b"checkout-path" + encode(local, depth + 1)).digest()
+                return hashlib.sha256(b"checkout-" + kind.__name__.encode() + encode(local, depth + 1)).digest()
             return hashlib.sha256(kind.__name__.encode() + encode(value.parts, depth + 1)).digest()
         elif type(kind) is enum.EnumType:
             descriptor = inspect.getattr_static(value, "__dict__", None)
@@ -620,6 +621,7 @@ class Results:
         self.started = False
         self.errors, self.skips = set(), set()
         self.conditional_skips = set()
+        self.skip_reasons = {}
         self.invalid, self.failed, self.subfailures = set(), set(), set()
         self.phases = {when: set() for when in ("setup", "call", "teardown")}
         self.calls = {}
@@ -661,13 +663,19 @@ class Results:
         if name == "pytest_collection":
             # After filters, before fixtures or tests can mutate the parameter values.
             self.selected = set()
+            # An ancestor pytest configuration puts the random checkout path in every node ID.
+            root = args["session"].config.rootpath
+            self.prefix = checkout.relative_to(root).as_posix() + "/" if root in checkout.parents else ""
             for item in args["session"].items:
                 node = item.nodeid
                 if node in self.selected:
                     self.invalid.add(node)
                 self.selected.add(node)
-                if collect_suite and any(active_skips(item)):
-                    self.conditional_skips.add(node)
+                if require_complete and (reasons := tuple(active_skips(item))):
+                    if collect_suite:
+                        self.conditional_skips.add(node)
+                    else:
+                        self.skip_reasons[node] = reasons
                 if (require_complete or self.files.get(node) in case_files) and isinstance(item, pytest.Function):
                     callspec = getattr(item, "callspec", None)
                     if callspec is not None:
@@ -764,9 +772,10 @@ class Results:
 
     def check_report(self, item, call, report):
         key = item.nodeid, call.when
-        # Only the full suite may omit a test with an active, declared skipif at setup.
+        # A fixture cannot turn a runtime skip into a skipif by adding a marker after collection.
         if (require_complete and call.when == "setup" and report.skipped and call.excinfo is not None
                 and call.excinfo.errisinstance(pytest.skip.Exception)
+                and call.excinfo.value.msg in self.skip_reasons.get(item.nodeid, ())
                 and call.excinfo.value.msg in active_skips(item)):
             self.conditional_skips.add(item.nodeid)
             return
@@ -865,7 +874,8 @@ if code in (0, 1, 2) or (collect_suite and code == 5):
                 stream.write(len(results.selected).to_bytes(4, "big"))
                 for node in results.selected:
                     params = results.parameters.get(node, bytes(32))
-                    digest = hashlib.sha256(node.encode("utf8", "surrogatepass") + params).digest()
+                    identity = node.removeprefix(results.prefix)
+                    digest = hashlib.sha256(identity.encode("utf8", "surrogatepass") + params).digest()
                     stream.write(bytes([node in results.conditional_skips]) + digest)
             if collect_suite:
                 code = 0
