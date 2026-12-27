@@ -122,7 +122,7 @@ Use **`/help forensics`** for Java and Rust examples. Static inspection reads co
 
 After you confirm a patch request, **Current code** shows an excerpt from the selected source when available. **Draft** shows the proposed changes as code arrives. Some providers return complete blocks only near the end. The preview is temporary and can change before validation. The final diff shows the path, addition and removal totals, and old and new line numbers. Review the proposal before **`/test`** or **`/apply`**.
 
-For chat answers, **Draft code** shows recent lines, the block number and the language when recognized. After the answer arrives, **`/copy 2`** or **`/copy #2`** copies the block shown as **Draft code  #2 · Python**. Use **`/copy 2 example.py`** to save that block to a new file. In a diff, **`+`** marks additions and **`-`** marks removals. Private turns and redirected output skip live previews.
+For chat answers, **Draft code** shows recent lines, the block number and the language when recognized. A draft can change or disappear before the answer arrives. Check the numbers in the completed answer. **`/copy 2`** or **`/copy #2`** copies its second block. Use **`/copy 2 example.py`** to save that block to a new file. See **`/help copy all`** for more examples. In a diff, **`+`** marks additions and **`-`** marks removals. Private turns and redirected output skip live previews.
 
 You can describe an edit directly in English or Portuguese. Use a project you are authorized to inspect. Each line below is a separate example for the console.
 
@@ -153,6 +153,8 @@ For a definition or a single word in file contents, the search tries likely modu
 For example, **`Improve the design and documentation of model selection in the Anaconda repository`** can select `anaconda_harness/model_ui.py`, `docs/skills.md` and the existing `tests/test_model_selection.py` test plan. You can also target a tracked `README.md` or a Markdown file under `docs/` explicitly. Documentation stays outside the default source inventory.
 
 Before sending, check the files listed as targets, any read-only signatures, the planned tests and the requested model and effort. The request contains the task and selected source context. It leaves out the chat history. Type **`yes`** to request a diff or press Enter to cancel. A validated diff has passed local checks on its format and scope. Its code has not run. Review the diff before **`/test PATCH_ID`** or **`/apply PATCH_ID`**. Both commands require their own review confirmation.
+
+Use **`/help implement`** to see the workflow and **`/help patches all`** for examples. **`/patches PATCH_ID`** shows the recorded diff and any saved test results without running code. A **VALIDATED** proposal can still be awaiting its first test run. For code with a saved plan, **`/apply PATCH_ID`** runs the tests again even if **`/test PATCH_ID`** already passed. Document-only changes skip tests. If an older proposal has no saved test plan, **`/test`** declines to run and **`/apply`** warns you before proceeding without tests.
 
 In a noninteractive shell, a plain edit request such as `anaconda "Fix src/cart.py"` produces a local preview, even with `--authorized`. Use the explicit `anaconda implement` command for scripted submissions. Use `anaconda --prompt "TEXT"` to force a question.
 

@@ -231,6 +231,63 @@ def show_keys() -> None:
          Commands(settings, indent=indent, compact=compact))
 
 
+def _code_guide(key: str, mode: theme.Mode) -> None:
+    """Fit common actions above the prompt, keeping the full guide one command away."""
+    full = tr_usage(f"/help {key[1:]} all")
+    if mode.width < 37:
+        preview = tr_usage("/implement --preview").split()[-1]
+        heading, actions = {
+            "/copy": ("Copy", (("/copy", "Answer"), ("/copy 1", "Code"),
+                               ("/copy patch", "Diff"), ("/copy chat", "Chat"))),
+            "/patches": ("Patches", (("/patches", "List"), ("/patches ID", "View diff"),
+                                     ("/copy patch ID", "Diff"))),
+            "/implement": ("/implement TEXT", ((preview, "Local only"), ("/patches ID", "Review"),
+                                               ("/test ID", "In a copy"), ("/apply ID", "Confirm"))),
+        }[key]
+        title = Line(tr_usage(heading), "brand", data=True) if key == "/implement" else Title(heading, lead=False)
+        rows = [(tr_usage(command), tr(hint)) for command, hint in actions]
+        column = max(theme.cells(command) for command, _ in rows) + 2
+        blocks = []
+        for command, hint in rows:
+            gap = max(1, min(column, mode.width - theme.cells(hint)) - theme.cells(command))
+            blocks.append(Spans((("brand", command), ("", " " * gap + hint)), data=True))
+        emit(title, *blocks, Line(full, "brand", data=True))
+        return
+    compact = mode.width < 50
+    guides = {
+        "/copy": ("Copy", (
+            ("/copy", "Last answer"),
+            ("/copy 1", "Code block 1"),
+            ("/copy patch", "Latest patch"),
+            ("/copy chat", "Whole chat"),
+        ), ("Add FILE to save to a new file.",)),
+        "/patches": ("Patches", (
+            ("/patches", "List" if compact else "List proposals"),
+            ("/patches PATCH_ID", "Inspect diff"),
+            ("/copy patch PATCH_ID", "Copy diff"),
+        ), ("Shows the diff and recorded tests.", "Viewing never runs code.")),
+        "/implement": ("Patch workflow", (
+            ("/implement --preview TEXT", "Offline" if compact else "Preview without sending"),
+            ("/implement TEXT", "Get a diff" if compact else "Request patch"),
+            ("/patches PATCH_ID", "Review" if compact else "Review diff"),
+            ("/test PATCH_ID", "In a copy" if compact else "Run in a copy"),
+            ("/apply PATCH_ID", "Edit files" if compact else "Apply after review"),
+        ), ("Confirm with yes and the patch ID.", "Only run code you trust.")),
+    }
+    title, actions, notes = guides[key]
+    emit(Title(title, lead=False), Commands(actions, indent="", compact=True),
+         *(Line(note, "muted") for note in notes), Field("More", full, data=True))
+
+
+def _patch_guide() -> None:
+    emit(_entry("Current code", "The original lines from the selected file."),
+         _entry("Draft", "A live preview of the proposed diff. While you review it, no files change."),
+         _entry("VALIDATED", "The patch passed static checks. Tests run only after confirmation."),
+         _entry("/test PATCH_ID", "Run reviewed tests in a disposable copy. Only run code you trust."),
+         _entry("/apply PATCH_ID", "Repeat the planned tests and apply the patch if they pass."),
+         Line("Patches that only change documents skip tests. Older patches without a test plan show a warning before you apply them.", "muted"))
+
+
 def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
     full = full_help_topic(topic)
     key = full or "/" + topic.strip().removeprefix("/").casefold()
@@ -273,12 +330,17 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
         if not key:
             raise ValueError("Unknown help topic. Use /help for commands or /skill for review focuses.")
         mode = theme.mode()
-        rich_guide = mode.rich and key in {"/model", "/models", "/effort", "/provider"}
-        if original != key or not rich_guide:
+        code_guide = mode.rich and short and not full and key in {"/copy", "/patches", "/implement"}
+        rich_guide = mode.rich and key in {"/model", "/models", "/effort", "/provider"} or code_guide
+        show_alias = original != key and (not code_guide or language() == "en")
+        if not rich_guide or show_alias and (not code_guide or mode.width >= 100):
             emit(_usage(key))
-        if original in COMMANDS and original != key:
+        if original in COMMANDS and show_alias:
             alias = original if language() == "en" else f"{original} {shown_param(original)}".rstrip()
             emit(Line(f"Also accepted as {alias}", "muted"))
+        if code_guide:
+            _code_guide(key, mode)
+            return
         if key in {"/provider", "/audit"}:
             _provider_guide(mode)
             return
@@ -364,15 +426,32 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             if theme.mode().rich:
                 from .terminal_views import command_examples
                 emit(*command_examples("/criar"))
+        if key == "/copy":
+            emit(_entry("Draft code #N", "A temporary preview. Use /copy N for block N in the last completed answer."),
+                 _entry("/copy", "Copy the last answer to the clipboard."),
+                 _entry("/copy 1", "Copy the first code block from the last answer."),
+                 _entry("/copy 1 FILE", "Save this code block to a new file."),
+                 _entry("/copy FILE", "Save the last answer to a new file."),
+                 _entry("/copy patch", "Copy the newest patch's diff."),
+                 _entry("/copy patch PATCH_ID", "Copy a specific patch's diff."),
+                 _entry("/copy chat", "Copy this window's chat as Markdown."),
+                 _entry("/copy chat FILE.md", "Save this window's chat to a new file."),
+                 Line("File destinations must not already exist.", "muted"))
+        if key == "/patches":
+            emit(_entry("/patches", "List local patch proposals."),
+                 _entry("/patches PATCH_ID", "Inspect a patch's diff and recorded test results."),
+                 _entry("/copy patch PATCH_ID", "Copy a specific patch's diff."),
+                 Line("Use the short or full patch ID. Viewing never runs code.", "muted"))
+            _patch_guide()
         if key == "/implement":
             emit(_entry("Fix src/cart.py", "Find matching files and tests, then confirm before sending."),
                  _entry("/ask TEXT", "Ask a question even if it sounds like an edit."),
-                 _entry("/implement --preview Handle empty orders", "Check the patch request locally before sending it."),
+                 _entry("/implement --preview TEXT", "Check the patch request locally before sending it."),
+                 _entry("/implement TEXT", "Request a patch for review before applying it."),
                  _entry("/implement --target=README.md TEXT", "Edit a tracked README.md or a Markdown file under docs/."),
-                 _entry("/patches PATCH_ID", "Read the proposed diff and review the tests."),
-                 _entry("/test PATCH_ID", "Run reviewed tests in a disposable copy. Only run code you trust."),
-                 _entry("/apply PATCH_ID", "Repeat the tests and apply the changes if they pass."),
-                 _entry("/implement --preview --repair=PATCH_ID TEXT",
+                 _entry("/patches PATCH_ID", "Read the proposed diff and review the tests."))
+            _patch_guide()
+            emit(_entry("/implement --preview --repair=PATCH_ID TEXT",
                         "Preview a repair when a new test failed on both the base and the proposed change."),
                  Line("Remove --preview to request a patch. Replace PATCH_ID with the proposal's ID.", "muted"),
-                 Line("To test or apply in the console, type yes and then the exact short patch ID.", "muted"))
+                 Line("To test or apply in the console, type yes and then the requested short patch ID (or full ID if asked).", "muted"))
