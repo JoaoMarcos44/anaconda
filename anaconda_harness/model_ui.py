@@ -1,4 +1,5 @@
 """Choose a Codex model and reasoning level without changing the chat mid-selection."""
+from . import theme
 from .choice_ui import Picker
 from .commands import effort_model_ref, numbered_choice as model_by_number
 from .display import safe_text as _safe
@@ -90,8 +91,9 @@ def effort_guide(*, one_shot=False):
                  "Available levels depend on the model. Use /effort to choose both.", "muted")]
 
 
-def effort_blocks(effort, *, show_value=True):
-    blocks = [Field("Requested effort", effort or "auto", data=True)] if show_value else []
+def effort_blocks(effort, *, show_value=True, compact=False):
+    label = "Effort" if compact else "Requested effort"
+    blocks = [Field(label, effort or "auto", data=True)] if show_value else []
     if effort == "persistent":
         blocks.append(Note("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "warn"))
     return blocks
@@ -292,14 +294,18 @@ def configure_model(session, command, arg):
         validate_effort(session.provider, model, effort)
     session.model, session.effort = model, effort
     session.picker = None
-    if not effort_menu or paired:
-        emit(Field("Selected model", _safe(model), tone="ok", data=True))
-    if effort_menu or effort:
-        emit(*effort_blocks(effort))
+    mode = theme.mode()
+    compact = mode.rich and mode.width < 48
+    blocks = []
+    if mode.rich or not effort_menu or paired:
+        blocks.append(Field("Model" if compact else "Selected model", _safe(model), tone="ok", data=True))
+    if session.provider == "codex":
+        blocks.extend(effort_blocks(effort, compact=compact))
         if effort != "persistent":
-            emit(Line(EFFORT_HINTS[effort or "auto"], "muted"))
+            blocks.append(Line(EFFORT_HINTS[effort or "auto"], "muted"))
         if effort and model not in session.model_efforts:
-            emit(Line("Codex will check support before sending. Use /effort to see listed levels.", "muted"))
+            blocks.append(Line("Codex will check support before sending. Use /effort to see listed levels.", "muted"))
+    emit(*blocks)
     if effort_menu and session.one_shot:
         selected = f" --model {_safe(model)}" if paired else ""
         option = f"--effort {effort}" if effort else "effort auto"
