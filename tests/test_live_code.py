@@ -728,6 +728,69 @@ def _burst_update(value, patch=False):
 
 
 @pytest.mark.parametrize("patch", [False, True], ids=["chat", "patch"])
+@pytest.mark.parametrize("change", ["commentary", "new-turn", "empty-update", "empty-completion",
+                                    "blank-update", "whitespace-update", "blank-completion",
+                                    "pending-completion", "failed", "retry"])
+def test_codex_withdrawal_clears_visible_and_pending_code_before_replacement(monkeypatch, patch, change):
+    from types import SimpleNamespace
+
+    from anaconda_harness import live_code
+    from tests.test_waiting_preview import Screen, waiting
+
+    now = 1.0
+    monkeypatch.setattr(live_code, "time", SimpleNamespace(monotonic=lambda: now))
+    screen = Screen(columns=80)
+
+    def answer(value):
+        if patch:
+            return json.dumps({**HEADER, "patch": DIFF.replace("return sum(items)", f"return {value}")})
+        return f"~~~python\nprint({value})\n~~~"
+
+    hidden = answer(203)
+    withdrawal = {
+        "commentary": event(hidden, phase="commentary"),
+        "new-turn": {"type": "turn.started"},
+        "empty-update": event(None, "item.updated"),
+        "empty-completion": event(None),
+        "blank-update": event("", "item.updated"),
+        "whitespace-update": event("  \n", "item.updated"),
+        "blank-completion": event(""),
+        "pending-completion": event(hidden, status="in_progress"),
+        "failed": event(hidden, status="failed"),
+        "retry": {"type": "error", "message": "retry"},
+    }[change]
+    final = answer(301)
+    events = stream(event(_burst_update(101, patch), "item.updated"),
+                    event(_burst_update(102, patch), "item.updated"), withdrawal,
+                    event(final, phase="final_answer"), {"type": "turn.completed"})
+
+    class Observe:
+        def readline(self, size):
+            nonlocal now
+            line = events.readline(size)
+            if b"102" in line:
+                assert "101" in "\n".join(screen.visible())
+            if b"301" in line:
+                for elapsed in (0, 1):
+                    if elapsed:
+                        now += elapsed
+                        progress.tick()
+                    interim = "\n".join(screen.visible())
+                    assert not any(value in interim for value in ("101", "102", "203")), interim
+                    if patch and change == "new-turn":
+                        assert "return initial_value" in interim
+            if b"turn.completed" in line:
+                assert "301" in "\n".join(screen.visible())
+            return line
+
+    source = ("cart.py", ((2, "return initial_value"),)) if patch else None
+    reply = Reply()
+    with waiting(screen) as progress, live_code.showing(progress, patch=patch, source=source) as preview:
+        assert codex._read_events(Observe(), reply, file_reply=True, preview=preview)
+    assert reply.text == final and not screen.visible() and screen.cursor_visible
+
+
+@pytest.mark.parametrize("patch", [False, True], ids=["chat", "patch"])
 def test_paused_codex_stream_shows_the_last_complete_row_of_a_burst(monkeypatch, patch):
     from types import SimpleNamespace
 
