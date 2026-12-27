@@ -5,6 +5,8 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import ntpath
+import os
 from pathlib import Path
 import sqlite3
 
@@ -17,6 +19,7 @@ from .locking import ignore_default_profile
 from .privacy import display_path
 
 
+WINDOWS_FOLDER = "anaconda_windows_folder"
 _PATIENCE = 4  # each attempt already waits two seconds
 
 
@@ -61,6 +64,21 @@ def valid_profile_key(value) -> bool:
 
 class _Store(Store):
     """The Ledger store; opening it in the default ``.anaconda/`` folder also keeps that folder out of Git."""
+
+    def record_windows_folder(self, conn):
+        """Keep the normalized identity used by policies without storing a second copy of the path."""
+        if os.name == "nt":
+            digest = windows_folder_key(self.profile_key, str(self.data_dir.resolve()))
+            conn.execute("INSERT INTO ledger_meta(key, value) VALUES (?, ?) ON CONFLICT(key) "
+                         "DO UPDATE SET value=excluded.value WHERE value<>excluded.value", (WINDOWS_FOLDER, digest))
+
+    @contextmanager
+    def transaction(self, conn):
+        with super().transaction(conn):
+            before = conn.total_changes
+            yield conn
+            if conn.total_changes != before:
+                self.record_windows_folder(conn)
 
     def _schema_version(self, conn):
         try:
@@ -132,6 +150,11 @@ def patiently(action):
 def profile_key(folder: str) -> str:
     """The name of a history folder inside its own database."""
     return hashlib.sha256(folder.encode()).hexdigest()
+
+
+def windows_folder_key(owner: str, folder: str) -> str:
+    """Bind the normalized spelling to the exact identity of this profile, including after a move."""
+    return profile_key(owner + "\0" + ntpath.normcase(folder))
 
 
 def _store(data_dir: Path) -> _Store:

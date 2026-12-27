@@ -703,6 +703,7 @@
  "Não foi possível localizar o interpretador Python base para o processo isolado.": "Could not find the base Python interpreter for the isolated process.",
  "Não foi possível abrir o histórico local em {}. Confira se o arquivo existe e se você tem permissão de leitura.": "Could not open the local history at {0}. Check that the file exists and you have permission to read it.",
  "Não foi possível trazer o histórico. Nada mudou.": "Could not move the history. Nothing changed.",
+ "Não foi possível vincular os projetos ao destino. Nada mudou. Confira a pasta de origem.": "Could not match the projects to the destination. Nothing changed. Check the original folder.",
  "Já há registros de outro projeto no destino. Nada mudou. Confira os projetos no perfil original.": "The destination already has records for another project. Nothing changed. Check the projects in the original profile.",
  "O perfil mudou durante a confirmação. Abra o console de novo.": "The profile changed during confirmation. Reopen the console.",
  "O registro de versão do histórico está danificado. Restaure uma cópia do perfil.": "The history version record is damaged. Restore a copy of the profile.",

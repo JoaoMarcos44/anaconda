@@ -20,7 +20,9 @@ from review_ledger.storage import Store
 
 from . import ledger_schema, policy
 from .integrity import unique_object
-from .ledger_store import _has_table, _missing, _store, profile_key, storage_failure, valid_profile_key
+from .ledger_store import (
+    WINDOWS_FOLDER, _has_table, _missing, _store, profile_key, storage_failure, valid_profile_key, windows_folder_key,
+)
 from .privacy import display_path
 from .snapshot import repository_root
 
@@ -102,6 +104,8 @@ def _origin(conn, store) -> Origin | None:
     if row is None or row[0] == store.profile_key or not valid_profile_key(row[0]):
         return None
     repositories = _repositories(conn)
+    saved = conn.execute("SELECT value FROM ledger_meta WHERE key=?", (WINDOWS_FOLDER,)).fetchone()
+    normalized = ""
     here = store.data_dir.resolve()
     inside = [here.parent.name, posixpath.join(here.parent.parent.name, here.parent.name)]
     for path in repositories:
@@ -112,9 +116,20 @@ def _origin(conn, store) -> Origin | None:
         while len(above) < 6 and flavor.dirname(above[-1]) != above[-1]:
             above.append(flavor.dirname(above[-1]))
         for base in (*above, *(flavor.join(path, *part.split("/")) for part in inside)):
-            if profile_key(flavor.join(base, here.name)) == row[0]:
+            folder = flavor.join(base, here.name)
+            if profile_key(folder) == row[0]:
                 return Origin(base, repositories)
-    return Origin("", repositories)
+            if flavor is ntpath:
+                # Older records may only have the lowercased policy path. Windows resolves the drive
+                # with an uppercase letter. Keep the original ledger identity check in either case.
+                drive, tail = ntpath.splitdrive(base)
+                if len(drive) == 2 and drive.endswith(":") and drive[0].islower():
+                    canonical = drive.upper() + tail
+                    if profile_key(ntpath.join(canonical, here.name)) == row[0]:
+                        return Origin(canonical, repositories)
+                if saved and saved[0] == windows_folder_key(row[0], folder):
+                    normalized = base
+    return Origin(normalized, repositories)
 
 
 def _destination(path: str, base: str, here: str) -> str:
@@ -167,6 +182,9 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
     if any(path.startswith("sha256:") and path != base for path in came.repositories):
         # A public sibling can identify the common parent, but not a hidden project's relative path.
         raise _PolicyConflict
+    if not base and came.repositories:
+        # No common origin was established. Never rebind the profile and leave its projects behind.
+        raise _ProjectConflict
     destinations = {os.path.normcase(path): new for path in came.repositories
                     if base and (new := _destination(path, base, here))}
     moves = {old: policy.repository_key(new) for old, new in destinations.items()}
@@ -192,6 +210,7 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
             known = {old: moves.get(new, new) for old, new in earlier.items()} | moves
             known = {_stored(old): _stored(new) for old, new in known.items()}
             conn.execute("UPDATE ledger_meta SET value=? WHERE key='profile_key'", (store.profile_key,))
+            store.record_windows_folder(conn)
             conn.execute("INSERT INTO ledger_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                          (_MOVES, json.dumps(known, ensure_ascii=False)))
             for table in _BY_FOLDER:
@@ -256,7 +275,9 @@ def offer(data_dir: Path) -> None:
         emit(Note("Há mais de uma política possível para esta pasta. Nada mudou. Confira as regras no perfil original.", "error"))
         return
     except _ProjectConflict:
-        emit(Note("Já há registros de outro projeto no destino. Nada mudou. Confira os projetos no perfil original.", "error"))
+        message = ("Já há registros de outro projeto no destino. Nada mudou. Confira os projetos no perfil original."
+                   if came.base else "Não foi possível vincular os projetos ao destino. Nada mudou. Confira a pasta de origem.")
+        emit(Note(message, "error"))
         return
     except (sqlite3.Error, OSError, LedgerError, _DamagedHistory) as exc:
         if isinstance(exc, sqlite3.OperationalError):

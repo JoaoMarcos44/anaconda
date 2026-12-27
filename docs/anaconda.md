@@ -744,6 +744,8 @@ O histórico em `.anaconda` pertence à pasta em que foi criado. Quando o projet
 
 Se o novo caminho contiver dados sensíveis, o histórico usa o resumo SHA-256 para identificar a pasta. O console mantém o perfil intacto se já houver outra política para o destino ou se não for possível localizar uma raiz oculta entre vários projetos. Confira as regras no perfil original antes de tentar outra vez.
 
+No Windows, ao gravar um histórico, o ANACONDA registra também um resumo da identidade da pasta com a mesma normalização de maiúsculas e minúsculas das políticas. O registro preserva a identificação original do histórico. Se vários projetos compartilharem o perfil e o console não conseguir confirmar a pasta de origem, a mudança será recusada.
+
 Em um perfil compartilhado, os projetos dentro da pasta movida mantêm a posição relativa. Os projetos externos conservam seus caminhos. Se outro projeto já tiver registros no destino, o console cancela a mudança e preserva os checkpoints, as políticas e os relatórios de ambos. O console também cancela a mudança se o mapa de pastas estiver danificado ou se outro terminal já tiver aceitado a mudança.
 
 ## Executar uma auditoria
