@@ -81,6 +81,8 @@ class Session:
     model_ids: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
     picker: Picker | None = field(default=None, init=False, repr=False, compare=False)
     inline_choices: bool = field(default=False, init=False, repr=False, compare=False)
+    provider_choices: dict[str, tuple[str, str | None, str | None]] = field(
+        default_factory=dict, init=False, repr=False, compare=False)
     repository_choices: tuple[Path, ...] = field(default=(), init=False, repr=False, compare=False)
     repository_query: str = field(default="", init=False, repr=False, compare=False)
     local_checkout: Path | None = field(default=None, init=False, repr=False, compare=False)
