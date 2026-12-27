@@ -675,7 +675,7 @@ A análise local e a auditoria precisam registrar a raiz e o escopo. Se a verifi
 
 Quando um nome sensível aparece em um arquivo dentro de um escopo maior, `--analyze` omite o arquivo e conta a omissão em `privacy`. Uma auditoria que incluir esse arquivo é bloqueada. Se o arquivo ficar fora do limite de bytes, o plano salvo oculta seu nome e conserva a contagem. A verificação alcança também os nomes usados como chaves nos mapas de cobertura.
 
-Se o banco do histórico local estiver danificado, os comandos informam o caminho e param sem alterar o arquivo. Restaure uma cópia ou mova o arquivo para começar outro histórico. O histórico novo não contém a política anterior. Defina a política de novo antes de permitir envios.
+Se o banco do histórico local estiver danificado, interrompa o uso do perfil. Em um perfil criptografado, restaure a pasta inteira a partir de uma cópia protegida. Em um perfil comum, restaure uma cópia ou mova o banco para começar outro histórico. O histórico novo não contém a política anterior. Defina a política de novo antes de permitir envios.
 
 ### Criptografia do perfil
 
@@ -693,7 +693,7 @@ O SQLCipher 4 usa AES-256-CBC e autentica cada página com HMAC-SHA512. A deriva
 
 O banco `review-ledger.sqlite3` guarda histórico, políticas, propostas, recibos e o diário do RSI. A conversão confere o esquema e a integridade do banco, preserva a cadeia de registros e verifica a cópia criptografada antes de substituir o original. O arquivo `rsi/diario.jsonl` é removido depois da troca se continuar inalterado. Use `anaconda rsi status --format json` para consultar o resumo. Perfis sem criptografia continuam usando o arquivo JSONL.
 
-A segunda camada cifra o texto do cofre, o conteúdo do diário e campos selecionados de relatórios, achados, propostas, políticas, recibos e sessões. O PyNaCl usa XChaCha20-Poly1305 com um valor aleatório de 24 bytes por gravação. A autenticação vincula o conteúdo ao campo e ao identificador do registro. Um texto idêntico guardado duas vezes produz duas cifras diferentes. Identificadores e datas do cofre ficam sob a proteção do SQLCipher.
+A segunda camada cifra o texto do cofre, o conteúdo do diário e campos selecionados de relatórios, achados, propostas, políticas, recibos e sessões. O PyNaCl usa XChaCha20-Poly1305 com um valor aleatório de 24 bytes por gravação. A autenticação vincula o conteúdo ao campo. No cofre, inclui também o identificador do registro. No diário, inclui a posição na cadeia. Um texto idêntico guardado duas vezes produz duas cifras diferentes. Identificadores e datas do cofre ficam sob a proteção do SQLCipher.
 
 Cada perfil gera uma chave aleatória de 256 bits para os campos. Uma segunda chave, derivada da mesma senha pelo Argon2id com sal independente, três passagens e 64 MiB de memória, protege essa chave dentro do banco. Quem conhece a senha pode abrir as duas camadas. A proteção não inclui um segundo fator de autenticação.
 
@@ -701,7 +701,7 @@ Para atualizar um perfil que já usava a primeira camada, faça uma cópia prote
 
 #### Cópia, mudança de pasta e interrupção
 
-- Feche o console e copie a pasta inteira, inclusive o marcador oculto `.anaconda-sqlcipher`. Depois de mover o projeto, abra o console, digite a senha e confira a origem antes de aceitar a mudança.
+- Feche o console e copie a pasta inteira, inclusive o arquivo marcador `.anaconda-sqlcipher`. Depois de mover o projeto, abra o console, digite a senha e confira a origem antes de aceitar a mudança.
 - Se o programa indicar que a conversão foi interrompida antes da troca, feche os demais processos e repita `--encrypt-profile` na mesma pasta. Se ainda houver um diário externo depois da troca, preserve esse arquivo em local seguro fora do perfil antes de continuar. Confira a cadeia no banco e guarde a cópia externa para comparar eventuais registros mais recentes.
 - Se a senha falhar, confira o perfil escolhido e a digitação. Se o banco ou o marcador estiver ausente ou danificado, restaure a pasta inteira de uma cópia protegida. Não apague arquivos para tentar liberar o acesso.
 
@@ -731,7 +731,7 @@ Os pares de marcações aceitam `confidencial`, `confidential`, `privado` e `pri
 2. Faça a pergunta em uma linha. Por exemplo, `Como trocar a senha de [privado]conta de demonstração[/privado]?`. Você também pode usar `[private]…[/private]`. O terminal oculta a digitação. No Linux, o limite seguro é de 4.094 bytes em UTF-8 para a linha inteira, antes de remover os trechos marcados. Acima disso, o terminal pode cortar o fim da linha sem avisar. O harness recusa a linha nesse limite de truncamento. Pressione Enter para concluir ou Ctrl+C para cancelar. Aguarde o próximo aviso antes de digitar a confirmação. O terminal descarta a continuação imediata da colagem, mas pode interpretar uma linha atrasada como uma nova entrada.
 3. O programa remove os trechos marcados antes de preparar a pergunta. Nesse exemplo o provedor recebe `Como trocar a senha de <redacted>?`. Confira o destino antes de confirmar. A opção `--authorized` dispensa a confirmação, mantendo a verificação local.
 
-Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto restante bloqueia o pedido. A pergunta usa o modelo e o foco escolhidos, sem anexar as fontes Git ou as mensagens anteriores. Na pergunta privada ao Codex, o Anaconda lê a resposta em memória, sem solicitar um arquivo temporário. O console exibe a resposta permitida uma vez. A pergunta e a resposta ficam fora de `/copiar`, da compactação, das novas tentativas e do histórico. O recibo local contém metadados da execução, sem o texto da conversa. A conversa anterior continua disponível.
+Uma marca incompleta, um par misturado ou uma credencial reconhecida no texto restante bloqueia o pedido. O filtro também procura cópias de trechos marcados fora dos delimitadores, mesmo com diferenças de caixa, acentos ou espaços. Uma letra marcada repetida como palavra isolada pode bloquear a pergunta. Confira o texto público e reformule a frase se preciso. A pergunta usa o modelo e o foco escolhidos, sem anexar as fontes Git ou as mensagens anteriores. Na pergunta privada ao Codex, o Anaconda lê a resposta em memória, sem solicitar um arquivo temporário. O console exibe a resposta permitida uma vez. A pergunta e a resposta ficam fora de `/copiar`, da compactação, das novas tentativas e do histórico. O recibo local contém metadados da execução, sem o texto da conversa. A conversa anterior continua disponível.
 
 Se a pergunta privada ficar pendente após um cancelamento, digite `tente de novo`. O console reabre a entrada oculta e você digita uma nova pergunta. Só o comando fica disponível para essa repetição. Uma pergunta privada concluída à parte pode manter pendente uma pergunta pública anterior.
 
