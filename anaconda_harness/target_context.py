@@ -502,7 +502,7 @@ def _cross_file_context(context, index, revision, path, source, name, budget, qu
             if unresolved is None:
                 return context
             dependencies, omitted = cross_file.collect(index, path, source, unresolved, revision.root, name=name,
-                                                       question=question,
+                                                       question=question, target_rows=context.lines_by_path[0][1],
                                                        deadline=time.monotonic() + chat_context._INFERENCE_SECONDS)
             local = cross_file.value_producers(index, path, source, name, unresolved).local_rows
     except (OSError, ValueError, SyntaxError, RecursionError, OverflowError, ProviderError):
@@ -517,7 +517,12 @@ def _cross_file_context(context, index, revision, path, source, name, budget, qu
     def render(selected, base):
         return _with_dependencies(context, path, selected, left_out(selected), base, source)
 
-    return _fit_dependencies(context, dependencies, limit, render)
+    fitted = _fit_dependencies(context, dependencies, limit, render)
+    if fitted is not context and len(dependencies) == 1 and (expanded := dependencies[0].expanded):
+        trial = _with_dependencies(context, path, expanded, omitted, fitted, source)
+        if trial.size_bytes <= limit:
+            return trial
+    return fitted
 
 
 def _fit_dependencies(context, dependencies, limit, render):

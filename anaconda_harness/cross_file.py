@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from importlib import import_module
 from pathlib import PurePosixPath
@@ -50,6 +50,7 @@ class Dependency:
     rows: tuple[tuple[int, str], ...]
     names: tuple[tuple[str, str], ...]
     together: frozenset[str] = frozenset()
+    expanded: tuple[Dependency, ...] = ()
 
 
 def _in_time(deadline):
@@ -237,7 +238,96 @@ def _python_reexports(index, path, source, name, found, checks, files, proofs, d
     return exports
 
 
-def collect(index, path, source, unresolved, root, *, name=None, question="", deadline=None):
+def _returned_import(modules, path, source, name, *, selected=None):
+    """Prove a direct return through one explicit, unshadowed from-import."""
+    from .python_aliases import _import_lines
+    from .python_bindings import _standalone_span
+    from .python_calls import _CallScope, _ImportIndex
+    from .python_closure import _closure_parts
+
+    _, _, tree, bindings, function, owner, used = _closure_parts(source, name)
+    if (not isinstance(function, ast.FunctionDef) or function.decorator_list
+            or not owner and bindings[name] != 1):
+        return None
+    body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
+    if len(body) != 1 or not isinstance(body[0], ast.Return):
+        return None
+    call = body[0].value
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+        return None
+    local = call.func.id
+    if local not in used or bindings[local] != 1:
+        return None
+    for position, node in enumerate(tree.body):
+        if not isinstance(node, ast.ImportFrom) or not _standalone_span(tree.body, position):
+            continue
+        for alias in node.names:
+            if (alias.asname or alias.name) != local:
+                continue
+            base = _relative_base(path, _module(path), node)
+            dest = _imported_module(base, modules, relative=bool(node.level)) if base else None
+            if not dest or dest == path:
+                return None
+            site = dest, alias.name
+            imports = _ImportIndex(modules, {site}, lambda _: None)
+            scope = _CallScope(imports.bindings(path, tree), path, function, imports)
+            origin = scope.origin(local, call)
+            if not origin or scope.function_link(call, scope.locals).site != site:
+                return None
+            lines = physical_lines(source)
+            numbers = _import_lines(origin)
+            if selected is not None:
+                required = numbers | {function.lineno, *range(body[0].lineno, body[0].end_lineno + 1)}
+                if not required.issubset(selected):
+                    return None
+            if max(len(lines[n - 1]) for n in (*numbers, call.lineno)) > _MAX_LINE:
+                return None
+            return site, {n: lines[n - 1] for n in numbers}, set(range(node.lineno, node.end_lineno + 1))
+
+
+def _returned_chain(index, path, source, name, first, middle, deadline, target_rows) -> Dependency:
+    """Offer one more definition without displacing the already proven direct dependency."""
+    from . import snapshot
+    from .python_closure import _closure_parts
+
+    symbol, kind = first.names[0]
+    if kind != "chamada" or not symbol.isidentifier() or "import" not in middle:
+        return first
+    _in_time(deadline)
+    modules = _Cited(path, _resolution_paths(index, path), index.scope).python_modules
+    second = _returned_import(modules, first.path, middle, symbol)
+    if not second:
+        return first
+    (dest, target), imported, statement = second
+    if dest == path or dest not in index.entries:
+        return first
+    reserved = (path, first.path, dest)
+    if len(reserved) > snapshot.MAX_FILES or sum(index.entries[p].size for p in reserved) > snapshot.MAX_TOTAL_BYTES:
+        return first
+    _in_time(deadline)
+    caller = _returned_import(modules, path, source, name, selected=target_rows)
+    if not caller or caller[0] != (first.path, symbol):
+        return first
+    _in_time(deadline)
+    leaf = read_inventory(index, [dest], deadline=deadline).files.get(dest)
+    if leaf is None or privacy_flags({dest: leaf}):
+        return first
+    rows, _, _, bindings, function, _, _ = _closure_parts(leaf, target)
+    if not isinstance(function, ast.FunctionDef) or function.decorator_list or bindings[target] != 1:
+        return first
+    rows = dependency_rows(dest, leaf, lean_rows(dest, leaf, rows), {target})
+    _in_time(deadline)
+    group = frozenset((first.path, dest))
+    joined = {n: text for n, text in first.rows if n not in statement}
+    had_import = len(joined) < len(first.rows)
+    joined.update(imported)
+    linked = replace(first, rows=tuple(sorted(joined.items())), together=group)
+    last = Dependency(dest, tuple(sorted(rows.items())), ((target, "chamada"),), group)
+    # A smaller prompt may not restore unrelated names from the same multiline import.
+    return replace(first, rows=linked.rows if had_import else first.rows, expanded=(linked, last))
+
+
+def collect(index, path, source, unresolved, root, *, name=None, question="", deadline=None, target_rows=None):
     """Read candidate files once and keep the single proven definition of each name, up to MAX_FILES files.
 
     Lower priority, and never reported when unproven: producers of the target's parameter/receiver values
@@ -329,8 +419,16 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
         rows = dependency_rows(option, files[option], lean_rows(option, files[option], selected[option]),
                                {name.split(".")[-1] for name, _ in labels})
         dependencies.append(Dependency(option, tuple(sorted(rows.items())), labels, groups.get(option, frozenset())))
-    dependencies = tuple(dependencies)
-    return dependencies, omitted
+    if (name and path.casefold().endswith(".py") and MAX_FILES >= 2 and len(dependencies) == 1
+            and len(found) == 1 and len(found[0].options) == 1 and producers is _NO_PRODUCERS
+            and len(dependencies[0].names) == 1 and not dependencies[0].together):
+        from .python_closure import _CLOSURE_ERRORS
+        first = dependencies[0]
+        try:
+            dependencies[0] = _returned_chain(index, path, source, name, first, files[first.path], deadline, target_rows)
+        except (*_CLOSURE_ERRORS, OSError, ProviderError):
+            pass  # An unproven or late second hop never costs the already selected definition.
+    return tuple(dependencies), omitted
 
 
 _FAMILIES = {".py": (".py",), ".rs": (".rs",), ".go": (".go",), ".java": (".java",),
