@@ -54,6 +54,70 @@ def proposal(diff, state="VALIDADO"):
                            diff=diff, tests=None)
 
 
+@pytest.mark.parametrize("width", [24, 38, 50, 80, 100])
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("documents", [False, True])
+def test_review_actions_keep_one_complete_command_per_row(rich_tty, capsys, width, language, documents):
+    from anaconda_harness import i18n, patch_kind
+
+    rich_tty(width=width)
+    with i18n.using(language):
+        patch_ui._show_result(proposal(DIFF), patch_kind.DOCUMENTS if documents else patch_kind.CHANGE)
+        out = capsys.readouterr().out
+        commands = ["/patches", "/apply", "/discard"]
+        if not documents:
+            commands.insert(1, "/test")
+        actions = [line.strip() for line in out.splitlines() if re.match(r"\s*/", line)]
+        assert len(actions) == len(commands)
+        for command, row in zip(commands, actions):
+            usage = i18n.usage(command + " cccccccc")
+            assert row == usage or row.startswith(usage + "  ")
+            assert row.count("cccccccc") == 1
+            if width >= 50:
+                assert row[len(usage):].strip()
+        assert all(theme.cells(row) <= width for row in out.splitlines())
+        assert (i18n.usage("/test") + " " in out) != documents
+
+
+def test_action_table_never_leaves_a_wrapped_description_between_commands(rich_tty):
+    from anaconda_harness import i18n
+    from anaconda_harness.terminal_views import patch_actions
+
+    for lang in ("en", "pt"):
+        with i18n.using(lang):
+            for width in range(24, 87):
+                mode = rich_tty(width=width)
+                for reference in ("c" * 8, "patch_" + "c" * 32):
+                    if width < theme.cells(i18n.usage("/discard") + " " + reference):
+                        continue
+                    actions = patch_actions(reference, documents=False, show_diff=True)
+                    output = text(theme.render(actions, mode))
+                    assert len(output.splitlines()) == 4, (lang, width, output)
+                    assert all(theme.cells(row) <= width and reference in row for row in output.splitlines())
+
+
+@pytest.mark.parametrize("width", [50, 80])
+def test_review_commands_keep_the_full_id_when_short_ids_collide(rich_tty, capsys, width, monkeypatch, tmp_path):
+    item = proposal(DIFF)
+    other = "patch_" + "c" * 8 + "d" * 24
+    monkeypatch.setattr(patch_ui, "matching_patch_ids", lambda *args: [item.patch_id, other])
+    rich_tty(width=width)
+    patch_ui._show_result(item, data_dir=tmp_path)
+    out = capsys.readouterr().out
+    commands = [line.strip() for line in out.splitlines() if re.match(r"\s*/", line)]
+    assert len(commands) == 4
+    for command, line in zip(("/patches", "/test", "/apply", "/discard"), commands):
+        assert line.startswith(command + " " + item.patch_id)
+    assert other not in out and all(theme.cells(row) <= width for row in out.splitlines())
+
+
+def test_rejected_proposals_do_not_suggest_running_applying_or_discarding(rich_tty, capsys):
+    rich_tty(width=50)
+    patch_ui._show_result(proposal(DIFF, "REJEITADO"))
+    out = capsys.readouterr().out
+    assert not any(command in out for command in ("/test ", "/apply ", "/discard "))
+
+
 def test_initial_proposal_shows_paths_once_and_keeps_the_code_and_git_metadata(rich_tty, capsys):
     rich_tty(width=80)
     patch_ui._show_result(proposal(DIFF))
