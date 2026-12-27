@@ -30,6 +30,11 @@ _HOW_TO_USE = tuple(re.compile(pattern) for pattern in (
     r"^\W*(?:como|how)\s+(?:(?:eu|se|do|i|we|to|can|should|devo|posso)\s+){0,3}(?:uso|usar|usa|use|chamar|chamo|chama|call|utilizar|utilizo)\b",
     r"\b(?:usage|use)\s+examples?\s+(?:of|for)\b",
 ))
+# "Who calls it?" needs exactly one preceding symbol to identify the callee.
+_ITS_CALLERS = re.compile(
+    r"\b(?:and|also|then|e|tambem|depois)\s+(?:(?:list|show|identify|liste|mostre|identifique)\s+)?"
+    r"(?:its (?:callers|call sites)|who (?:calls|invokes|uses) (?:it|this function)|seus chamadores|"
+    r"quem (?:[ao] (?:chama|invoca|usa)|(?:chama|invoca|usa) (?:essa|esta) funcao))\b")
 # The name can sit anywhere: "onde total() é usada", "se eu mudar total() o que quebra".
 _AROUND_NAME = tuple(re.compile(pattern) for pattern in (
     rf"\b(?:onde|aonde|donde|em que lugar(?:es)?|em quais lugares|where|dove)\b[^.;\n]{{0,120}}?{_VERB}",
@@ -177,6 +182,8 @@ def _asked(question):
     for mark in sorted((*marks, *using), key=lambda match: match.start()):
         if after := next((name for start, name in names if start >= mark.end() - 1), None):
             return (after, True), ""
+    if len(names) == 1 and _ITS_CALLERS.search(folded, names[0][0]):
+        return (names[0][1], True), ""
     if names and any(pattern.search(folded) for pattern in (*_AROUND_NAME, *_ABOUT_TESTS)):
         return (names[0][1], True), ""
     plain = [(match, 0) for mark in marks if (match := _PLAIN.match(folded, mark.end()))]

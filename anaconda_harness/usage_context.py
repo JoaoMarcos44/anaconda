@@ -21,7 +21,7 @@ from .context_callers import (
 )
 from .engineering_context import is_test_path
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, language_for
-from .slicing import physical_lines
+from .slicing import compared_function_rows, physical_lines
 from .source_layout import _masked
 
 _MAX_SITES = 100  # places counted
@@ -109,7 +109,7 @@ def _reaches(index, path, source, target):
     return language_for(path) == language_for(target.path)
 
 
-def _sites(index, files, found, name, targets, deadline, alternatives=()):
+def _sites(index, files, found, name, targets, deadline, alternatives=(), *, with_direct_imports=False):
     """(the places that use the name, proven calls first and tests last; whether every file was looked into)."""
     leaf, sites, complete = scope_lookup.split(name)[1], [], True
     links = _python_targets(index, files, [d for items in found.values() for d in items], deadline)
@@ -135,7 +135,8 @@ def _sites(index, files, found, name, targets, deadline, alternatives=()):
             if definition in targets:
                 continue  # A recursion says nothing about who uses the function.
             rows = next((rows for target in reached if (rows := question_focus.call_rows(
-                source, definition, target.name, target_path=target.path, targets=links))), None)
+                source, definition, target.name, target_path=target.path, targets=links,
+                with_direct_imports=with_direct_imports))), None)
             proven = rows is not None or linked
             # A single call proven to reach another Python definition is not coverage of this one.
             if (not proven and alternatives and len(uses) == 1 and path.casefold().endswith(".py")
@@ -185,12 +186,13 @@ def _module_members(found, name, path, scope):
     return matches
 
 
-def select(index, revision, budget, name, path=None, *, declared=False, tests=False):
+def select(index, revision, budget, name, path=None, *, declared=False, tests=False, explain=None):
     """(context, note) with the definition and the places that use the name, or None to keep the usual selection.
 
     `path` is a file the question cites: the one that defines the name or, otherwise, the only one to look into.
     `declared`: the name is a plain word, so it only counts when the scope declares it.
     `tests`: the question asks which tests cover the name, so only the uses in tests go.
+    `explain`: a separate request about the cited "file" or "function" in addition to the uses.
     """
     deadline = time.monotonic() + chat_context._INFERENCE_SECONDS
     # A module rarely spells its own name, even when its callers do.
@@ -223,7 +225,8 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
         alternatives = [d for d in definitions if d.leaf == lookup and d not in targets and d.path.casefold().endswith(".py")]
         if len(alternatives) > _MAX_HOMONYMS:
             alternatives = []
-    sites, complete = _sites(index, search.files, found, name, targets, deadline, alternatives)
+    sites, complete = _sites(index, search.files, found, name, targets, deadline, alternatives,
+                             with_direct_imports=explain == "function" and not tests)
     if not sites and not targets:
         return None
     through = None
@@ -247,6 +250,23 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     if indirect := [site for site in indirect if site.definition.path in files][:_MAX_SENT]:
         context = _with_companions(context, [(site.definition, site.rows, site.source) for site in indirect], budget,
                                    f"caminho até os testes de {name}")
+    # Spend only the remaining space on a simultaneous request about the cited file or calculation.
+    if explain and not tests and len(here) == 1 and targets == here and time.monotonic() < deadline:
+        source = files[path]
+        rows = {}
+        if explain == "file" and len(source) <= budget:
+            rows = dict(enumerate(physical_lines(source), 1))
+        elif explain == "function" and path.casefold().endswith(".py") and name.isidentifier() and not here[0].owner:
+            rows = compared_function_rows(source, (name,))
+        if rows:
+            context = _with_companions(context, [(here[0], rows, source)], budget)
+        # A plain import is useful only with an included call. Never displace a caller or setup to fit it.
+        sent = dict(context.lines_by_path)
+        imports = [(site.definition, dict(site.rows.direct_imports), site.source) for site in places
+                   if isinstance(site.rows, question_focus.CallSite) and site.rows.direct_imports
+                   and not site.lines.isdisjoint(sent.get(site.definition.path) or ())]
+        if imports:
+            context = _with_companions(context, imports, budget)
     absent = ""
     if not defined:
         with suppress(ValueError):
