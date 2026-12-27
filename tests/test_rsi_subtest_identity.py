@@ -128,7 +128,9 @@ def test_distinct_subtests_all_run_after_a_failure(tmp_path, monkeypatch):
     candidate.mkdir()
     green = _run(candidate, rows=BASE_ROWS, fixed=True, fail_in_subtest=True)
     assert (red.code, green.code) == (1, 0), (red.output, green.output)
+    assert "AttributeError" not in red.output and "AssertionError" in red.output, red.output
     for folder in (tmp_path, candidate):
+        assert (folder / "visited.json").is_file(), (red.output, green.output)
         assert json.loads((folder / "visited.json").read_text(encoding="utf-8")) == [["entry", 1], ["total", 2]]
     assert rsi._test_receipts(red, 1, TARGETS) and rsi._test_receipts(green, 0, TARGETS)
     assert _decision(monkeypatch, red, green) == []

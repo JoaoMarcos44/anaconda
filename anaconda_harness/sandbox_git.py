@@ -711,6 +711,43 @@ class Results:
     def pytest_deselected(self, items):
         self.invalid.update(item.nodeid for item in items)
 
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_call(self, item):
+        if hasattr(pytest, "SubtestReport") or self.files.get(item.nodeid) not in case_files:
+            return (yield)
+        import unittest
+        if not isinstance(getattr(item, "instance", None), unittest.TestCase):
+            return (yield)
+
+        # On pytest 8 the item itself is unittest's result. Without addSubTest, unittest
+        # omits the parameters and stops at the first failure instead of running every row.
+        previous = getattr(item, "addSubTest", None)
+        failures = []
+
+        def add_subtest(test, subtest, error):
+            message = subtest._message
+            label = () if message is unittest.case._subtest_msg_sentinel else (message,)
+            identity = parameter_digest((label, dict(subtest.params)))
+            self.subtests.setdefault(item.nodeid, []).append(identity)
+            if previous is not None:
+                return previous(test, subtest, error)
+            if error is not None:
+                exc = error[1]
+                if isinstance(exc, (SystemExit, KeyboardInterrupt, pytest.exit.Exception,
+                                    pytest.skip.Exception, pytest.xfail.Exception)):
+                    self.invalid.add(item.nodeid)
+                failures.append(exc)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(item, "addSubTest", add_subtest, raising=False)
+            if not hasattr(item, "failfast"):
+                patch.setattr(item, "failfast", False, raising=False)
+            result = yield
+        if failures:
+            # pytest 8 consumes one unittest exception per phase. Keep every failure in the call.
+            raise BaseExceptionGroup("unittest subtests failed", failures)
+        return result
+
     def check_report(self, item, call, report):
         key = item.nodeid, call.when
         # Only the full suite may omit a test with an active, declared skipif at setup.
