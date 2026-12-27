@@ -513,3 +513,55 @@ def test_exit_while_a_preview_write_is_stalled(monkeypatch, interrupt):
     assert not progress._thread.is_alive()
     assert screen.visible() == ["previous user line"] and screen.cursor_visible
     assert "+ cancelled" not in written
+
+
+@pytest.mark.parametrize("next_output", ["message", "preview", "other_stream"])
+def test_late_preview_cleanup_does_not_erase_new_output(monkeypatch, next_output):
+    start, blocked, release = threading.Event(), threading.Event(), threading.Event()
+
+    class SlowScreen(Screen):
+        def flush(self):
+            super().flush()
+            if self.lines[self.row] == "+ old" and not blocked.is_set():
+                blocked.set()
+                assert release.wait(5)
+
+    screen = SlowScreen()
+    screen.lines, screen.row = ["previous user line", ""], 1
+    mode = theme.Mode(rich=True, color=False)
+    old = motion.Waiting("Old", stream=screen, output=screen, m=mode, wait=lambda _: not start.wait(3))
+    monkeypatch.setattr(motion, "_hide_typed_keys", lambda: None)
+    monkeypatch.setattr(motion, "_show_typed_keys", lambda: None)
+
+    def finish():
+        release.set()
+        old._thread.join(timeout=3)
+        assert not old._thread.is_alive()
+
+    try:
+        with pytest.raises(KeyboardInterrupt), old:
+            old.defer_preview(lambda: draft(("", "+ old\n+ never\n")))
+            start.set()
+            assert blocked.wait(3)
+            raise KeyboardInterrupt
+        if next_output == "preview":
+            with motion.Waiting("Next", stream=screen, output=screen, m=mode, delay=60) as new:
+                new.preview(draft(("", "+ new\n")))
+                finish()
+                assert screen.visible()[:3] == ["previous user line", "Draft: test.py", "+ new"]
+                assert "Next" in screen.visible()[-1] and not screen.cursor_visible
+        elif next_output == "message":
+            theme.emit(theme.Line("Cancelled."), stream=screen)
+            screen.write("Next question")
+            finish()
+            assert screen.visible() == ["previous user line", "Cancelled.", "Next question"]
+            assert screen.cursor_visible
+            return
+        else:
+            target = io.StringIO()
+            theme.emit(theme.Line("Separate log"), stream=target)
+            finish()
+            assert target.getvalue() == "Separate log\n"
+        assert screen.visible() == ["previous user line"] and screen.cursor_visible
+    finally:
+        finish()
