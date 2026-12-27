@@ -231,16 +231,40 @@ def test_every_text_file_has_an_encoding():
     assert missing == []
 
 
-def test_a_folder_of_another_user_says_how_to_trust_it(project, tmp_path, monkeypatch):
-    real = snapshot._environment
-    monkeypatch.setattr(snapshot, "_environment", lambda: real() | {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1", "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)})
-    monkeypatch.setattr(snapshot, "_trusted", ())
+@pytest.mark.parametrize("level", ["user", "system"])
+def test_a_folder_of_another_user_says_how_to_trust_it(project, tmp_path, monkeypatch, level):
     folder = project.location.as_posix()
+    # A runner can already trust the directory. Exercise the fallback with controlled
+    # system and XDG files, even if the surrounding shell would allow this repository.
+    outer = tmp_path / "outer" / "git"
+    outer.mkdir(parents=True)
+    (outer / "config").write_text(f"[safe]\n\tdirectory = {folder}\n", encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(outer.parent))
+    system = tmp_path / "system.gitconfig"
+    system.write_text("", encoding="utf-8")
+    real = snapshot._environment
+    monkeypatch.setattr(snapshot, "_environment", lambda: real() | {
+        "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1", "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+        "GIT_CONFIG_SYSTEM": str(system), "XDG_CONFIG_HOME": str(tmp_path / "isolated"),
+    })
+    monkeypatch.setattr(snapshot, "_trusted", ())
+    probe = subprocess.run(
+        [snapshot._git_executable(project.location), "-C", str(project.location), "rev-parse", "--show-toplevel"],
+        env=snapshot._environment() | {"LC_ALL": "C", "LANGUAGE": "C"},
+        capture_output=True, timeout=10, check=False,
+    )
+    assert probe.returncode != 0 and b"dubious ownership" in probe.stderr
     with pytest.raises(ValueError) as caught:
         snapshot.repository_root(project.location)
     assert f'rode git config --global --add safe.directory "{folder}" e tente de novo.' in str(caught.value)
     assert snapshot.repository_context(project.location) == (None, None)
-    (tmp_path / ".gitconfig").write_text(f"[safe]\n\tdirectory = /outra pasta\n\tdirectory = {folder}\n", encoding="utf-8")
+    assert snapshot._trusted == ()
+    settings = tmp_path / ".gitconfig" if level == "user" else system
+    settings.write_text("[safe]\n\tdirectory = /outra pasta\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"safe\.directory"):
+        snapshot.repository_root(project.location)
+    assert snapshot._trusted == ("/outra pasta",)
+    settings.write_text(f"[safe]\n\tdirectory = /outra pasta\n\tdirectory = {folder}\n", encoding="utf-8")
     assert snapshot.repository_root(project.location) == project.location.resolve()
     assert snapshot._trusted == ("/outra pasta", folder) and snapshot._environment()["GIT_CONFIG_COUNT"] == "5"
     assert snapshot.inventory(project.location, ".").entries
