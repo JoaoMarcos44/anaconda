@@ -80,6 +80,11 @@ e devolve o prompt, inclusive na primeira pergunta de `anaconda --console`.
 Se o comando inicial falhar, você pode corrigi-lo na mesma sessão. Quando a entrada
 ou a saída está redirecionada, a falha do comando inicial encerra o processo com erro.
 
+No console, use `/orcamento prever Como total() calcula o frete?` para conferir o tamanho do prompt
+sem chamar o provedor. No terminal do sistema, use `anaconda orcamento prever "Como total() calcula o frete?"`.
+Se colar esse comando de terminal no console, o ANACONDA indica onde executá-lo. Para conversar sobre
+uma linha de comando, escreva `/perguntar` antes dela e omita os valores privados.
+
 Use Tab para completar comandos e caminhos disponíveis no índice. Por exemplo,
 digitar `acha` e pressionar Tab completa `/achados`. Acrescente o ID para consultar
 a análise local. As setas percorrem até 64 comandos recentes de uma linha com até
@@ -94,6 +99,10 @@ subpasta: `.` é a subpasta, e um nome que a raiz não tem é procurado nela. Se
 Tab sugere arquivos e pastas do commit, também em `/escopo`, `/fatiar` e dentro de uma pergunta. O primeiro
 Tab lê os caminhos, sem enviar nada. Basta o começo do nome: `/ler Logg` encontra `src/loja/Logger.py`.
 No Windows, Tab também aceita `src\loja\Log` e completa depois de `--alvo ` com espaço.
+Se o commit ou a política de acesso mudar com o menu aberto, o console confere a lista na
+próxima tecla. Ao cancelar uma sugestão desatualizada, ele limpa as opções de desfazer e
+refazer da linha atual. O histórico de comandos continua disponível. Pressione Tab novamente
+para ver a lista atual.
 Depois de `/ler src/a.py:` ou `/fatiar src/a.py:`, Tab mostra as funções do arquivo.
 Um caminho copiado do Explorer ou do editor também serve: `C:\loja\src\a.py`, `/c/loja/src/a.py` e
 `file:///C:/loja/src/a.py` viram `src/a.py`, sem enviar o nome das suas pastas.
@@ -435,7 +444,9 @@ No candidato, todos os testes novos e os alvos adicionais escolhidos precisam se
 
 Se a verificação passar, `/testar` mantém o patch `VALIDADO` e os arquivos do projeto intactos. O histórico guarda a hora e os códigos de saída da última verificação bem-sucedida. Por exemplo, `base 1 · candidato 0` indica que o teste detectou o problema na base e passou após a mudança. Uma reprovação muda o estado para `REJEITADO`. Para gravar a mudança, use `/aplicar PATCH_ID` e reveja o diff. O ANACONDA repete os testes antes de alterar a árvore de trabalho, sem fazer commit. Nenhum dos dois comandos pede outra resposta ao modelo.
 
-Se você cancelar com Ctrl+C, ou se algo falhar enquanto os arquivos são gravados, eles voltam ao que eram. Se a janela for fechada ou a energia cair nesse instante, repita `/aplicar PATCH_ID`: o ANACONDA reconhece os arquivos que já receberam a mudança e completa o resto. Arquivos com alterações suas são recusados antes da revisão e dos testes.
+Se algo interromper a gravação dos arquivos antes da decisão final, o ANACONDA tenta restaurar os originais e avisa se algum deles precisar de revisão. Se a aplicação já estiver confirmada no histórico, os arquivos aplicados ficam no projeto.
+
+Depois de uma interrupção, confira `git diff`, `git status` e `/patches PATCH_ID`. Se o histórico estiver indisponível, o ANACONDA preserva os arquivos até você poder conferir a decisão. Para um patch ainda `VALIDADO`, repita `/aplicar PATCH_ID`. O programa reconhece alterações já concluídas, inclusive exclusões, e completa as restantes após nova revisão. Ele recusa mudanças locais incompatíveis, inclusive diferenças na permissão de execução registrada pelo Git. Um arquivo salvo manualmente com o mesmo resultado esperado pode ser indistinguível de uma gravação do patch.
 
 Sem terminal interativo, `testar` e `aplicar` exigem `--yes-i-reviewed PATCH_ID` com o ID completo da proposta revisada. Em uma sessão iniciada com `--console`, a confirmação vale somente para o comando inicial. Enter ou Ctrl+C na confirmação do ID cancela a operação.
 

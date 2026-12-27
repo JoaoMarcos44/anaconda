@@ -46,6 +46,8 @@ The console, the errors and `--help` appear in Portuguese on a Portuguese system
 
 Run `anaconda help english` for a local reference or `anaconda help budget` for a single command. Use a slash in the console. Press Tab to complete commands and indexed paths. The shell also accepts `--lens`, `--auto-lenses`, `--coverage` and `--tests` as equivalents of `--lente`, `--lentes-auto`, `--cobertura` and `--testes`.
 
+Run the examples below in your system terminal. If you paste a shell preview into the console, ANACONDA tells you where to run it. To ask about the command itself, start with `/ask` and omit any private values.
+
 ```shell
 anaconda analyze .
 anaconda read src/shop.py:20
@@ -106,6 +108,8 @@ The first three requests stay local. Watch the terminal for the repository, comm
 The last request prepares a patch. Check the targets, read-only context, tests, model, effort and estimated input size before typing **`yes`**. Press Enter alone to cancel. A returned diff remains a proposal until you review it and run **`/apply PATCH_ID`**.
 
 For a local preview, type **`Preview a fix for src/cart.py`** in your project. Use **`/ask TEXT`** to ask a question without starting a patch. See [how discovery and review work](docs/skills.md#find-a-project-and-request-a-change).
+
+After an interrupted application, check `git status`, `git diff` and `/patches PATCH_ID`. If ANACONDA cannot confirm the saved decision, it leaves the files in place. Once you can read the record, retry `/apply PATCH_ID` only if the proposal is still validated. ANACONDA checks the existing edits and deletions before completing the remaining changes.
 
 ### Start a new Python project
 
