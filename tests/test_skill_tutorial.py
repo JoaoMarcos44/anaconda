@@ -220,9 +220,19 @@ def test_skill_guide_keeps_the_whole_catalog_next_to_its_actions(
         else:
             assert any(line.strip().startswith(full) for line in lines)
         state.execute(full)
-        tutorial = " ".join(capsys.readouterr().out.split())
+        expanded = capsys.readouterr().out
+        rows = expanded.splitlines()
+        tutorial = " ".join(expanded.split())
+        assert " --- " not in expanded and all(get_cwidth(row) <= width for row in rows)
         assert i18n.tr("Skill tutorial") in tutorial
         assert all(i18n.tr(hint) in tutorial for hint in SKILL_HINTS.values())
+        assert i18n.usage("/effort 2 high") in tutorial and i18n.usage("/model 1") in tutorial
+        if width >= 79:
+            offsets = []
+            for name, description in SKILL_HINTS.items():
+                row = next(row for row in rows if row.strip().startswith(f"/{name}  "))
+                offsets.append(get_cwidth(row[:row.index(i18n.tr(description))]))
+            assert len(set(offsets)) == 1
         assert i18n.usage("/compact preview") in tutorial and i18n.usage("/help effort") in tutorial
         assert i18n.usage("/implement --preview TEXT") in tutorial
         assert state.skill == active and state.chat.history == [("keep", "this")]
@@ -510,6 +520,7 @@ def test_tutorial_help_uses_only_real_commands_and_retains_the_active_focus(caps
     assert actions["/ask TEXT"] == ("/perguntar", "TEXT")
     assert actions["/budget tokens TEXT"] == ("/orcamento", "tokens TEXT")
     assert actions["/login sign-in"] == ("/login", "entrar")
+    assert actions["/effort 2 high"] == ("/esforco", "2 high")
     assert actions["/help keys"] == ("/ajuda", "english keys")
     assert state.skill == "evidence-review"
 
