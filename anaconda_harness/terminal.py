@@ -520,7 +520,7 @@ class Session:
 
     def restore_effort(self) -> None:
         """A login or checkpoint can select the model independently of console preferences."""
-        if self.inline_choices and self.provider == "codex" and self.effort is None:
+        if self.inline_choices and not self.one_shot and self.provider == "codex" and self.effort is None:
             self.restore_choices(model=False, skill=False)
 
     def restore_choices(self, *, model: bool = True, skill: bool = True) -> None:
@@ -759,7 +759,14 @@ class Session:
                     source_offer.check_repository(self, line)
                     self.ask(finding_request.question(self, line))
                 return None, None
+            previous_model = self.provider, self.model
             result = self.execute_command(*parsed)
+            if parsed[0] == "/retomar" and interactive and previous_model != (self.provider, self.model):
+                # As at startup, use the checkpoint model before looking up its saved effort.
+                self.restore_effort()
+                if self.effort:
+                    from .model_ui import effort_blocks
+                    emit(*effort_blocks(self.effort))
             following = _NEXT.get(parsed[0])
             if parsed[0] in {"/repo", "/escopo"} and not parsed[1]:
                 following = None  # It only showed the current place, with its own next step.

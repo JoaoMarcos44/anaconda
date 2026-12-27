@@ -766,3 +766,47 @@ def test_startup_model_reuses_only_its_own_saved_effort(tmp_path, monkeypatch, o
     assert console_preferences.load(profile, "codex") == {
         "model": "gpt-6.3-astra", "effort": "high", "skill": "code-review",
     }
+
+
+@pytest.mark.parametrize("model, provider, remembered, expected", [
+    ("gpt-6.3-astra", "codex", "gpt-6.3-astra", "persistent"),
+    ("gpt-6.3-astra", "codex", "other-model", None),
+    ("other-model", "claude-code", "other-model", None),
+])
+def test_live_resume_restores_only_the_checkpoint_models_own_effort(
+        session, monkeypatch, capsys, model, provider, remembered, expected):
+    from anaconda_harness import console_preferences, i18n, terminal_dispatch
+
+    checkpoint = {"scope": ".", "model": model, "budget_tokens": 32000, "audit_id": None,
+                  "provider": provider, "blue": False, "skill": "code-review", "use_sources": False, "stale": False}
+    monkeypatch.setattr(terminal_dispatch, "resume", lambda *_: checkpoint)
+    load = Mock(return_value={"model": remembered, "effort": "persistent" if remembered == "gpt-6.3-astra" else "high",
+                              "skill": "context-builder"})
+    monkeypatch.setattr(console_preferences, "load", load)
+    session.inline_choices = True
+    with i18n.using("en"):
+        session.execute("/resume")
+    assert (session.model, session.skill, session.effort) == (model, "code-review", expected)
+    if provider == "codex":
+        load.assert_called_once_with(session.data_dir, "codex")
+    else:
+        load.assert_not_called()
+    out = capsys.readouterr().out
+    assert "Session resumed" in out and ("24 hours" in out) == (expected == "persistent")
+    assert not session.data_dir.exists()
+
+
+@pytest.mark.parametrize("initial", ["low", None])
+def test_same_model_resume_keeps_live_effort_including_auto(session, monkeypatch, initial):
+    from anaconda_harness import console_preferences, terminal_dispatch
+
+    saved = {"scope": ".", "model": session.model, "budget_tokens": 32000, "audit_id": None,
+             "provider": "codex", "blue": False, "skill": None, "use_sources": False, "stale": False}
+    monkeypatch.setattr(terminal_dispatch, "resume", lambda *_: saved)
+    session.inline_choices = True
+    session.effort = initial
+    load = Mock(return_value={"model": session.model, "effort": "high"})
+    monkeypatch.setattr(console_preferences, "load", load)
+    session.execute("/resume")
+    assert session.effort == initial
+    load.assert_not_called()
