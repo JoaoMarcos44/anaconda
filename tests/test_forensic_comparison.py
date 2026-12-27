@@ -85,3 +85,35 @@ def test_invalid_inventory_cannot_be_compared(tmp_path, row):
               "provider": "local", "findings": [], "forensics": {"files": [row]}}
     with pytest.raises(ValueError):
         compare_evidence(report, snapshot.Snapshot(tmp_path, "b" * 40, "src", {}, {}))
+
+
+def test_reports_and_revision_hashes_keep_physical_lines_separate_from_exact_bytes(tmp_path):
+    from anaconda_harness import i18n, reporting
+
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    files = {"src/apenas.py": "#", "src/índice.py": "\ufeff# café\u2028norte\r\nvalor = 7\r# fim",
+             "src/normal.py": "# café\n", "src/vazio.py": ""}
+    fixture_repository(repo, files, "Amostra")
+    report = _run(repo, profile, "--forensic")
+    entries = {row["path"]: row for row in report["forensics"]["files"]}
+    expected = {"src/apenas.py": 1, "src/índice.py": 3, "src/normal.py": 1, "src/vazio.py": 0}
+    assert {path: row["lines"] for path, row in entries.items()} == expected
+    for path, source in files.items():
+        raw = source.encode("utf-8")
+        assert entries[path]["bytes"] == len(raw)
+        assert entries[path]["sha256"] == hashlib.sha256(raw).hexdigest()
+    for language, one, plural in (("pt", "linha", "linhas"), ("en", "line", "lines")):
+        with i18n.using(language):
+            rendered = reporting.markdown(report, screen=True)
+            assert f" · 1 {one} · 1 byte\n" in rendered
+            assert f" · 0 {plural} · 0 bytes\n" in rendered
+            assert f" · 3 {plural} · {len(files['src/índice.py'].encode())} bytes\n" in rendered
+    (repo / "src/índice.py").write_bytes(files["src/índice.py"].replace("\r\n", "\n").encode())
+    (repo / "src/normal.py").write_bytes("# cafe\u0301\n".encode())
+    (repo / "src/apenas.py").write_bytes(b"# caf\xe9")
+    _commit(repo)
+    comparison = _run(repo, profile, "--compare", report["audit_id"])["source_comparison"]
+    assert (comparison["unchanged"], comparison["changed"], comparison["unavailable"]) == (1, 2, 1)
+    assert {row["path"]: row["status"] for row in comparison["files"]} == {
+        "src/vazio.py": "unchanged", "src/normal.py": "changed", "src/índice.py": "changed"}
+    assert load(profile, report["audit_id"]) == report

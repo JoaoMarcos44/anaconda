@@ -514,3 +514,61 @@ def test_the_console_shows_the_lines_beside_each_file_and_names_commands_in_port
         with pytest.raises(ValueError) as refused:
             session.execute(command)
         assert expected in tr(refused.value)
+
+
+@pytest.mark.parametrize("old_eol,new_eol", [("\r\n", "\n"), ("\n", "\r\n"), ("\r", "\r"), ("\r", "\n"), ("\n", "\r")])
+def test_revision_keeps_only_real_edits_at_the_report_line_numbers(repo, old_eol, new_eol):
+    path = "src/índice.py"
+    old = ["\ufeff# notas\u2028anuais", "cidade = 'Évora'", "unidades = 3", "preço = 7", "total = unidades * preço"]
+    new = [old[0], "cidade = 'Évora 🌐'", old[2], "preço = 9", old[4]]
+    repo.commit({path: old_eol.join(old) + old_eol})
+    head = repo.commit({path: new_eol.join(new) + new_eol})
+    result = repo.sources("review the last commit")
+    assert result.paths == (path,)
+    assert dict(result.lines_by_path) == {path: (1, 2, 3, 4, 5)}
+    assert result.text.split(envelope.header(path, "mudanças") + "\n")[1].splitlines() == [
+        r"1|\U{FEFF}# notas\U{2028}anuais", "-|cidade = 'Évora'", "+2|cidade = 'Évora 🌐'",
+        "3|unidades = 3", "-|preço = 7", "+4|preço = 9", "5|total = unidades * preço"]
+    scope = GitScope(repo.path, ".", repo.profile)
+    assert changes_context.changed_lines(scope, Changes("last", "1")) == (head[:12], {path: (2, 4)})
+
+
+def test_line_endings_cannot_hide_the_only_edit_in_a_limited_review(repo):
+    path = "src/indices.py"
+    before = [f"indice_{n} = {n}" for n in range(700)]
+    after = [*before[:-2], "indice_698 = 1000", before[-1]]
+    repo.commit({path: "\r\n".join(before) + "\r\n"})
+    repo.commit({path: "\n".join(after)})
+    prompt = repo.prompt("revise o último commit", budget=4000)
+    assert prompt.size() <= 4000
+    assert "-|indice_698 = 698\n+699|indice_698 = 1000\n700|indice_699 = 699" in prompt.sources.text
+    assert prompt.sources.text.count("\n-|") == prompt.sources.text.count("\n+") == 1
+    assert not any("falta de espaço" in note for note in prompt.sources.notes)
+
+
+def test_revision_reports_only_endings_and_unreadable_files_without_content(repo):
+    repo.commit({"a.py": "soma = 3\rtotal = soma\r", "b.py": "b = 1\n", "c.py": b"# caf\xe9\n", "d.py": "# texto\n"})
+    repo.commit({"a.py": "soma = 3\r\ntotal = soma", "b.py": "b = 1", "c.py": "# café\n", "d.py": "# texto".encode("utf-16")})
+    result = repo.sources("revise o último commit")
+    assert result.paths == () and result.lines_by_path == ()
+    assert "mudança só no fim de linha, sem o conteúdo: a.py, b.py" in result.notes
+    assert "arquivos mudados grandes demais ou sem texto, só o nome: c.py, d.py" in result.notes
+    assert not any(word in result.text for word in ("soma", "café", "texto\n", "b = 1", "�"))
+
+
+def test_mixed_newlines_keep_unchanged_rows_between_an_insertion_and_an_edit(repo):
+    path = "src/cesta.py"
+    repo.commit({path: "# cesta\rleite = 3\r\novos = 4\ntotal = 7\r"})
+    repo.commit({path: "# cesta\r\npão = 2\nleite = 3\rovos = 4\ntotal = 9\n"})
+    result = repo.sources("revise o último commit")
+    assert result.text.endswith("\n1|# cesta\n+2|pão = 2\n3|leite = 3\n4|ovos = 4\n-|total = 7\n+5|total = 9")
+    assert result.lines_by_path == ((path, (1, 2, 3, 4, 5)),)
+
+
+@pytest.mark.parametrize("before,after", [("'água\u2029doce'", "'água'"), ("'água'", "'água\u2029doce'")])
+def test_escaped_characters_on_either_side_of_the_revision_have_a_legend(repo, before, after):
+    repo.commit({"src/nome.py": f"tipo = {before}\n"})
+    repo.commit({"src/nome.py": f"tipo = {after}\n"})
+    result = repo.sources("revise o último commit")
+    assert result.text.endswith(f"\n-|tipo = {envelope.escape(before)}\n+1|tipo = {envelope.escape(after)}")
+    assert "U+hex" in result.text.split("\n", 1)[0]

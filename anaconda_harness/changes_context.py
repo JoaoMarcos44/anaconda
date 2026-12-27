@@ -21,6 +21,7 @@ from .engineering_context import is_test_path
 from .question_changes import Changes
 from .question_focus import definitions, enclosing, named_words
 from .question_target import _Frame
+from .slicing import physical_lines
 from .worktree import uncommitted
 
 _ROLE = "mudanças"
@@ -37,6 +38,7 @@ _LISTED = 5
 _ARGUMENTS = 8_000  # characters of paths in one command, below the limit of Windows
 _BASES = ("refs/remotes/origin/HEAD", "origin/main", "origin/master", "main", "master")
 _HUNK = re.compile(rb"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_BARE_CR = re.compile(r"\r(?!\n)")
 _INDEX = re.compile(rb"index ([0-9a-f]{40,64})\.\.([0-9a-f]{40,64})(?: |$)")
 # How much surrounds a change: (the whole definition when short, its first line, lines around).
 _LEVELS = ((True, True, 3), (False, True, 3), (False, False, 1))
@@ -338,7 +340,8 @@ def _hunks(git, span, files):
     for batch in filter(None, batches):
         paths = dict.fromkeys(path for item in batch for path in (item.path, item.old_path))
         output = git.run("--literal-pathspecs", "diff-tree", "-r", "-M", "-p", "-U0", "--inter-hunk-context=0", "--full-index",
-                         "--text", "--no-color", "--no-ext-diff", "--no-textconv", span.base, span.target, "--", *paths)
+                         "--ignore-cr-at-eol", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
+                         span.base, span.target, "--", *paths)
         current = None
         for line in output.split(b"\n"):  # Lines of content start with "+", "-" or "\\".
             if match := _INDEX.match(line):
@@ -349,21 +352,31 @@ def _hunks(git, span, files):
     return found
 
 
-def _split(text):
-    """The lines as Git and editors count them."""
-    lines = text.split("\n")
-    if lines[-1] == "":
-        lines.pop()
-    return [line.removesuffix("\r") for line in lines]
+def _fallback_hunks(old, new):
+    """Match physical lines in order when Git has no pair or counts bare CR as content."""
+    old_end, new_end = len(old), len(new)
+    while old_end and new_end and old[old_end - 1] == new[new_end - 1]:
+        old_end -= 1
+        new_end -= 1
 
-
-def _span(old, new):
-    """One range from the first to the last different line, for a new file or when Git paired the files otherwise."""
-    first = next((n for n, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
-    tail = next((n for n, (a, b) in enumerate(zip(reversed(old[first:]), reversed(new[first:]))) if a != b),
-                min(len(old), len(new)) - first)
-    old_count, new_count = len(old) - first - tail, len(new) - first - tail
-    return first + 1, old_count, first + 1 if new_count else first, new_count
+    # Keep this linear even for repeated blank lines. A new file needs no index.
+    positions = {}
+    if old_end:
+        for n in reversed(range(new_end)):
+            positions.setdefault(new[n], []).append(n)
+    a = b = 0
+    for i in range(old_end):
+        matches = positions.get(old[i])
+        while matches and matches[-1] < b:
+            matches.pop()
+        if not matches:
+            continue
+        j = matches.pop()
+        if i != a or j != b:
+            yield a + 1, i - a, b + 1 if j > b else b, j - b
+        a, b = i + 1, j + 1
+    if a != old_end or b != new_end:
+        yield a + 1, old_end - a, b + 1 if new_end > b else b, new_end - b
 
 
 def _pieces(old, new, hunks):
@@ -522,17 +535,19 @@ def _collect(git, revision, span, filenames=(), question=""):
                 if any(text and privacy.privacy_flags({path: text}) for text in versions)]
     for path in withheld:
         del texts[path]
-    hunks = _hunks(git, span, [items[path] for path, (old, _) in texts.items() if old is not None and items[path].old != items[path].new])
+    pairs = [items[path] for path, (old, new) in texts.items()
+             if old is not None and items[path].old != items[path].new and not (_BARE_CR.search(old) or _BARE_CR.search(new))]
+    hunks = _hunks(git, span, pairs)
     files, moved, emptied, endings = [], [], [], []
     for path, (old, new) in texts.items():
-        item, lines = items[path], _split(new)
+        item, lines = items[path], physical_lines(new)
         if item.old == item.new:
             moved.append(f"{_shown(item.old_path)} -> {_shown(path)}")
             continue
-        old_lines = _split(old) if old is not None else []
+        old_lines = physical_lines(old) if old is not None else []
         ranges = hunks.get((item.old.oid, item.new.oid)) if item.old else None
         if ranges is None:
-            ranges = [_span(old_lines, lines)]
+            ranges = _fallback_hunks(old_lines, lines)
         pieces = _pieces(old_lines, lines, ranges)
         if not lines:
             emptied.append(path)

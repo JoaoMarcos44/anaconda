@@ -107,7 +107,8 @@ def _source_inventory(files, *, english=False):
     lines = ["", label("## Fontes do commit"), label("Os hashes SHA-256 usam os bytes originais de cada arquivo lido.")]
     for item in files:
         lines.append(f"- {_item(item['path'])} · {_literal(item['language'])} · {_literal(source_mode(item))}"
-                     f" · {_literal(item['lines'])} {line_word if english and item['lines'] == 1 else lines_word} · {_literal(item['bytes'])} bytes")
+                     f" · {_literal(item['lines'])} {line_word if item['lines'] == 1 else lines_word}"
+                     f" · {_literal(item['bytes'])} {'byte' if item['bytes'] == 1 else 'bytes'}")
         lines.append(f"  - SHA-256 {_literal(item['sha256'])}")
         if references := item.get("imports"):
             lines.append(label("  - Importações declaradas, sem resolução dos destinos"))

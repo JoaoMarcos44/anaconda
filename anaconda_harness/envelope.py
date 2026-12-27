@@ -75,7 +75,7 @@ def block(path: str, role: str, rows, meta=()) -> str:
 
 
 def _envelope_line(line: str) -> bool:
-    return line.startswith(("@@ ", *_LABELS)) or bool(_CONTENT.match(line))
+    return line.startswith(("@@ ", "-|", *_LABELS)) or bool(_CONTENT.match(line.removeprefix("+")))
 
 
 def legend(text: str) -> str:
