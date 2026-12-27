@@ -378,6 +378,21 @@ def test_chat_diff_uses_the_same_signs_and_styles_as_the_answer(waiting, tag):
     assert answer_ui.codes(answer) == ["@@ -1 +1 @@\n-return before\n+return after\n"]
 
 
+@pytest.mark.parametrize("marker", ["```", "~~~"])
+@pytest.mark.parametrize("quote", ["", "> "])
+def test_draft_keeps_deeply_indented_literal_fences_in_the_same_block(waiting, marker, quote):
+    from anaconda_harness import live_code
+
+    rows = ["export function render() { /*", "    " + marker, "    hello",
+            "    " + marker, "  */", '  return "ok";', "}"]
+    answer = "\n".join([quote + marker + "ts", *(quote + row for row in rows), quote + marker, ""])
+    with live_code.showing(waiting) as preview:
+        preview.update(answer, complete=False)
+    text = waiting.frames[-1]
+    assert text.splitlines()[0] == "Draft code  #1 · TypeScript"
+    assert text.count(marker) == 2 and "hello" in text and "render()" in text
+
+
 def test_regular_draft_keeps_literal_operators_and_never_echoes_fence_metadata(waiting):
     from anaconda_harness import live_code
 

@@ -81,6 +81,55 @@ def test_code_blocks_keep_indentation_and_nested_fences():
     assert lines[-1] == "  fim x"
 
 
+@pytest.mark.parametrize("marker", ["```", "~~~"])
+@pytest.mark.parametrize(("quote", "indent", "literal_indent", "ending"), [
+    ("", "", "    ", "\n"),
+    ("", "  ", "     ", "\r\n"),
+    ("", "", "\t", "\r\n"),
+    ("> ", "  ", "\t\t", "\r\n"),
+    ("> ", "\t", "\t", "\n"),
+])
+def test_indented_fence_is_literal_in_display_copy_and_proposal(marker, quote, indent, literal_indent, ending, monkeypatch):
+    from types import SimpleNamespace
+    from anaconda_harness import apply_answer, terminal_chat
+
+    rows = ["export function render() { /*", literal_indent + marker, "    hello",
+            literal_indent + marker, "  */", '  return "ok";', "}"]
+    answer = ending.join([quote + "- src/view.ts:", quote + indent + marker + "ts",
+                          *(quote + indent + row for row in rows), quote + indent + marker])
+    expected = "\n".join(rows) + "\n"
+    assert codes(answer) == [expected]
+    assert apply_answer._blocks(answer, complete=True) == [(".ts", expected, "src/view.ts")]
+
+    for mode in (COLOUR, PLAIN):
+        output = theme.render_text(answer_blocks(answer, mode, copy_command="/copy"), mode)
+        assert output.count("/copy 1") == 1 and "/copy 2" not in output
+        assert output.count(marker) >= 2 and "hello" in output
+
+    copied = []
+    monkeypatch.setattr(terminal_chat.clipboard, "copy", lambda text: copied.append(text) or True)
+    terminal_chat.copy_answer(SimpleNamespace(last_answer=answer), "1")
+    assert copied == [expected]
+
+
+@pytest.mark.parametrize("marker", ["```", "~~~"])
+@pytest.mark.parametrize("extra", range(4))
+@pytest.mark.parametrize(("quote", "indent"), [("", ""), ("", "  "), ("> ", "\t")])
+def test_fence_closes_at_up_to_three_columns_beyond_its_margin(marker, extra, quote, indent):
+    answer = "\n".join([
+        quote + indent + marker + "js", quote + indent + "const x = 1;",
+        quote + indent + " " * extra + marker, "~~~py", "print(2)", "~~~",
+    ])
+    assert codes(answer) == ["const x = 1;\n", "print(2)\n"]
+
+
+@pytest.mark.parametrize("marker", ["```", "~~~"])
+@pytest.mark.parametrize(("indent", "closer"), [("  ", ""), ("\t", " ")])
+def test_a_closing_fence_can_have_less_indentation_than_its_opening(marker, indent, closer):
+    answer = "\n".join([indent + marker + "js", indent + "const x = 1;", closer + marker])
+    assert codes(answer) == ["const x = 1;\n"]
+
+
 def test_an_unclosed_fence_keeps_the_rest_as_code():
     lines = shown("```\n**a**\n# b").splitlines()
     assert lines == ["    **a**", "    # b"]
