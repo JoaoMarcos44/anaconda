@@ -664,6 +664,7 @@
  "Local token count": "Contagem local de tokens",
  "Local unavailable": "Local indisponível",
  "Local vault\n  1  Save a confidential text\n  2  Save marked passages from a question\n  3  List IDs and dates\n  4  Show a text briefly on this terminal\n  5  Delete an entry": "Cofre local\n  1  Guardar um texto confidencial\n  2  Guardar trechos marcados de uma pergunta\n  3  Listar identificadores e datas\n  4  Mostrar um texto brevemente neste terminal\n  5  Apagar um registro",
+ "Local {} | ~{#}/{#} tokens": "Contexto {0} | ~{1}/{2} tokens",
  "Local {} | ~{} tokens": "Contexto {0} | ~{1} tokens",
  "Login cancelled.": "Login cancelado.",
  "Look for a code identifier across local batches.": "Buscar um identificador de código nos lotes locais.",
