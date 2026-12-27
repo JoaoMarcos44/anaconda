@@ -201,6 +201,36 @@ def test_mid_width_effort_compares_every_available_level(tmp_path, monkeypatch, 
     assert state.effort == "medium" and not state.data_dir.exists()
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width", [40, 42, 44])
+@pytest.mark.parametrize("height", [15, 18])
+def test_partial_effort_page_shows_its_range_model_and_purposes(tmp_path, monkeypatch, width, height, language):
+    from anaconda_harness import console_hints
+
+    model = "gpt-6.3-astra"
+    catalog = {"models": [{"id": model, "reasoning_efforts": list(codex_models.EFFORTS),
+                           "default_reasoning_effort": "medium"}]}
+    monkeypatch.setattr(codex_models, "catalog", lambda: catalog)
+    state = terminal.Session(data_dir=tmp_path / "profile", model="another-model")
+    state.inline_choices = True
+    with i18n.using(language):
+        state.execute("/effort 1")
+        menu = state.picker
+        for number in (1, 5, 10):
+            parts = console_hints.picker_lines(menu, str(number), theme.Mode(rich=True), width - 4, height, framed=True)
+            lines = "".join(text for _, text in parts).splitlines()
+            items = [line for line in lines if re.search(r"\d+\. \w+", line)]
+            assert len(lines) <= height - 4 and all(theme.cells(line) <= width - 4 for line in lines)
+            numbers = [int(row.split(".")[0].strip(" ▸*")) for row in items]
+            assert number in numbers and len(items) < len(menu.values)
+            assert f"{numbers[0]}-{numbers[-1]}/{len(menu.values)}" in lines[0], lines
+            assert "2/2" in lines[0] and model in lines[0]
+            for row, n in zip(items, numbers):
+                assert row.endswith(menu.summaries[n - 1]), row
+            detail = " ".join(text.strip() for style, text in parts if style == "class:info")
+            assert menu.hints[number - 1] in " ".join(detail.split())
+
+
 def test_summary_fits_the_last_narrow_row_without_wrapping_a_single_word(frame):
     lines = frame("/effort 2", "2", width=48, height=20)
     assert any("#2" in line and "Trace a bug or plan a multi-file change." in line for line in lines)
