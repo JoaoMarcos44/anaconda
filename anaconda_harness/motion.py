@@ -259,9 +259,7 @@ def _fit_preview_heading(parts: theme.Fragments, width: int, m: theme.Mode) -> t
     if text.startswith(draft):
         prefix = draft
         counts = re.search(r"  \+\d+ -\d+$", text)
-        if counts is None:
-            return fit_fragments(parts, width, ellipsis=mark)
-        path_end = counts.start()
+        path_end = counts.start() if counts else len(text)
     elif text.startswith(current):
         prefix = current
         path_end = len(text)
