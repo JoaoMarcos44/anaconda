@@ -6,6 +6,7 @@ import math
 import re
 import sys
 
+from .rsi_budget import valid_prompt_budget
 from .rsi_reasons import REJECTION_CODES
 
 
@@ -15,7 +16,7 @@ _ERRORS = {"Exception", "RuntimeError", "ValueError", "TypeError", "OSError", "T
            "KeyboardInterrupt", "SystemExit", "AssertionError", "AttributeError", "KeyError",
            "LookupError", "MemoryError", "OverflowError", "PermissionError", "FileNotFoundError",
            "NotADirectoryError", "IsADirectoryError", "UnicodeError", "UnicodeDecodeError",
-           "IntegrityViolation", "InconsistentMetrics", "CaseMismatch", "ProviderError", "LedgerError"}
+           "IntegrityViolation", "InconsistentMetrics", "CaseMismatch", "PromptBudgetMismatch", "ProviderError", "LedgerError"}
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}"
                    r"(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\Z")
 
@@ -152,12 +153,14 @@ def _attempt(record, start_hash, cycle):
 
 
 def measurement_identity(data: dict) -> dict:
-    """Keep only valid digests, including the identity of the reference arms."""
+    """Keep the digests and, when available, the measured A/B prompt limit."""
+    budget = data.get("orcamento_bytes")
     return {
         "commit": _hex(data.get("commit"), (40, 64)),
         "manifest_sha256": _hex(data.get("manifesto_sha256"), (64,)),
         "evaluator_sha256": _hex(data.get("avaliador_sha256"), (64,)),
         "reference_sha256": _hex(data.get("referencias_sha256"), (64,)),
+        **({"budget_bytes": budget} if valid_prompt_budget(budget) else {}),
     }
 
 
@@ -211,6 +214,7 @@ class RunSummary:
         elif not self._active:
             return
         elif kind == "base":
+            self._summary.pop("budget_bytes", None)
             self._summary.update(measurement_identity(data))
             if self._summary["reference_sha256"] is None:
                 del self._summary["reference_sha256"]

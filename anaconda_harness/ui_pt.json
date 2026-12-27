@@ -1062,6 +1062,7 @@
  "The local rule checks": "A regra local procura",
  "The measurements use different dataset manifests.": "As medições usaram manifestos de conjunto diferentes.",
  "The measurements use different evaluators.": "As medições usaram avaliadores diferentes.",
+ "The measurements use different A/B prompt budgets.": "As medições usaram limites diferentes para os prompts A/B.",
  "The measurements use different reference results or byte budgets.": "As medições têm resultados de referência ou orçamentos de bytes diferentes.",
  "The metadata file is missing or unreadable. Use a regular UTF-8 file.": "O arquivo de metadados está ausente ou ilegível. Use um arquivo regular em UTF-8.",
  "The model answers in the language of your question.": "O modelo responde no idioma da sua pergunta.",

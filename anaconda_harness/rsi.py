@@ -707,9 +707,11 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             ctx, data_base, base = _measure_base(ctx)
             ctx = replace(ctx, preserve_complete=preserve_complete, require_red_green=require_red_green,
                           no_new_failures=no_new_failures)
+            measured_budget = data_base.get("orcamento_bytes")
             journal_hash = record(data_dir, "base", {
                 "commit": ctx.commit, "avaliador_sha256": ctx.evaluator_sha, "manifesto_sha256": ctx.manifest_sha,
                 "referencias_sha256": ctx.reference_sha,
+                **({"orcamento_bytes": measured_budget} if valid_prompt_budget(measured_budget) else {}),
                 "metricas": base.to_record(), "suite": list(ctx.command_suite)})
             _remaining()
             inventory, policy = _inventory(ctx.root, ctx.commit), policy_for(data_dir, ctx.root)
