@@ -163,6 +163,23 @@ def _hits(ratio, count: int) -> int:
     return hits
 
 
+def _possible_precision(precision, hits: int, unrelated: int) -> bool:
+    """Find an integer selection size using the same quotient as the evaluator."""
+    if hits == 0:
+        return precision == 0
+    low, high = hits, hits + unrelated
+    while low <= high:
+        count = (low + high) // 2
+        measured = hits / count
+        if measured == precision:
+            return True
+        if measured > precision:
+            low = count + 1
+        else:
+            high = count - 1
+    return False
+
+
 @dataclass(frozen=True)
 class _Case:
     line: int
@@ -192,6 +209,9 @@ class _Case:
             if selected - matches > self.source_lines - self.relevant_lines:
                 raise InconsistentMetrics
             relevant = matches
+        elif relevant is not None and not _possible_precision(
+                scores["precisao_relevantes"], relevant, self.source_lines - self.relevant_lines):
+            raise InconsistentMetrics
         # Essential lines are included in the evaluator's set of relevant lines.
         if relevant is not None and not 0 <= relevant - essential <= self.relevant_lines - self.essential_lines:
             raise InconsistentMetrics

@@ -64,7 +64,9 @@ Use `verificar` para conferir se os arquivos ainda correspondem ao selo. Um conj
 
 Durante a medição, `--validar-casos` também confere se cada ID de `casos.jsonl` aparece uma única vez no resultado, com a linguagem correta. A ordem pode mudar. Se a base divergir, a execução para antes da primeira proposta e o JSON indica `case_mismatch`. Se apenas o candidato divergir, o RSI rejeita esse patch por métricas inconsistentes. O relatório e o diário não mostram os IDs.
 
-O RSI confere se o recall informado corresponde a uma contagem inteira de linhas do gabarito. Com três linhas essenciais, só são possíveis 0, 1/3, 2/3 e 1. Quando o avaliador informa o total de linhas selecionadas e o recall de linhas relevantes, as contagens precisam concordar com a precisão, com as fontes e entre si. As linhas essenciais também contam como relevantes. Uma combinação impossível gera `inconsistent_metrics` mesmo sem `--mostrar-casos`.
+O RSI confere se o recall informado corresponde a uma contagem inteira de linhas do gabarito. Com três linhas essenciais, só são possíveis 0, 1/3, 2/3 e 1. As linhas essenciais também contam como relevantes. O total de linhas selecionadas, a precisão e o recall das linhas relevantes precisam concordar com as fontes e entre si.
+
+Se o avaliador informar o recall das linhas relevantes e omitir o total selecionado, o RSI verifica se existe uma seleção possível. Por exemplo, com dois acertos relevantes, uma precisão de 2/3 exige três linhas selecionadas. Uma precisão de 75% exigiria 8/3 de linha. O RSI rejeita a segunda medição com `inconsistent_metrics`, mesmo sem `--mostrar-casos`.
 
 ### Selar e verificar o conjunto
 
