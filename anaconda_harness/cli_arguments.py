@@ -12,6 +12,7 @@ from ._version import version_label
 from .cli_help import Parser
 from .commands import (COMMANDS, ENGLISH_TOPICS, SOURCE_PATH_COMMANDS, SUGGESTION_NAMES, command_name, meant_command,
                        english_alias, parse_command)
+from .i18n import usage
 from .review import DEFAULT_MODELS, SKILLS
 from .static_rules import BY_ID
 
@@ -175,7 +176,7 @@ def _command_typo(text: str) -> str | None:
     if len(words) >= 2 and words[1].casefold() in {"preview", "prever", "tokens"}:
         expected = get_close_matches(word, ["budget", "orcamento"], n=1, cutoff=0.8)
         if expected and word != expected[0]:
-            return expected[0]
+            return usage("/" + expected[0])[1:]
     if len(words) > TYPO_MAX_WORDS or "?" in text:
         return None
     if not all(_argument_like(word) for word in words[1:]):
@@ -186,7 +187,7 @@ def _command_typo(text: str) -> str | None:
         return meant[1:]
     allowed = [name[1:] for name in SUGGESTION_NAMES if command_name(name)[1:] not in _NOT_SUGGESTED]
     close = get_close_matches(word, allowed, n=1, cutoff=TYPO_CUTOFF)
-    return close[0] if close else None
+    return usage("/" + close[0])[1:] if close else None
 
 
 class _CommandTypo(ValueError):

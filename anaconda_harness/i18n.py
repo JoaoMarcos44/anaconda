@@ -210,7 +210,7 @@ _WORDS = {
     "chamada perigosa": {"en": "dangerous call"}, "função envolvente": {"en": "wrapper function"},
     "proteção": {"en": "guard"}, "origem de dados": {"en": "data source"}, "suportada": {"en": "supported"}, "não suportada": {"en": "not supported"}, "conversa": {"en": "chat"},
     "auditoria": {"en": "review"}, "humano": {"en": "set by a person"}, "lente": {"en": "from a lens"},
-    "complete": {"pt": "completar"}, "completar": {"en": "complete"},
+    "complete": {"pt": "completar"}, "completar": {"en": "complete"}, "pasta": {"en": "folder"},
     "Pergunta para": {"en": "Question for"}, "Escolha": {"en": "Choose"},
     "Git on": {"pt": "com Git"}, "Git off": {"pt": "sem Git"},
     "selects": {"pt": "seleciona"}, "Preview": {"pt": "Prévia"}, "Files": {"pt": "Arquivos"},
