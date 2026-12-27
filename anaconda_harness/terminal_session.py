@@ -64,6 +64,12 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
     if effort is not None and model is None and not resuming:
         from .codex_models import validate_effort
         validate_effort(provider, state.model, effort)
+    initial_question = console is not None and keep_open and command is not None and command[0] == "/perguntar"
+    if initial_question:
+        from .model_ui import effort_blocks
+        choices = effort_blocks(state.effort) if state.effort else []
+        choices.append(t.Field("Active focus", state.skill or "general"))
+        t.emit(*choices)
     finished = None
     if command is not None:
         state.one_shot = not keep_open
@@ -84,7 +90,7 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
                 state.restore_effort()
         welcome_state = t.repository_state(state.repo)
     notices = []
-    effort_reported = (
+    effort_reported = initial_question or (
         command is not None and finished is False and command[0] in {"/provedor", "/modelo", "/modelos", "/esforco"}
         and (state.picker is None or
              not state.inline_choices and state.picker.kind in {"model", "effort-model"})
