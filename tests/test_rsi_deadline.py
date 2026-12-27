@@ -67,7 +67,7 @@ def test_no_later_stage_or_validation_after_expiration(environment, monkeypatch,
 def test_review_and_checks_share_the_remaining_time(environment, monkeypatch):
     now = [10.0]
     times = []
-    fake = Fakes(diff_level(complete=6))
+    fake = Fakes(diff_level(complete=6, recall=0.85))
 
     def execute(command, worktree, timeout_s, *, evaluation=None):
         times.append(timeout_s)

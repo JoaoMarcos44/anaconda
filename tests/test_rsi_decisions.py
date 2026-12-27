@@ -121,7 +121,8 @@ def test_decline_tie_real_gain_and_regression_are_independent_decisions(trial):
     assert trial.apply.call_count == 6 and trial.suite.call_count == 3 and trial.evaluate.call_count == 4
     declined, tie, gain, loss = report.cycles
     assert declined.candidate is None and declined.reasons == (rsi.REVIEW_REJECTED,)
-    assert tie.candidate == report.base and tie.reasons == loss.reasons
+    assert tie.candidate == report.base and tie.reasons == (rsi.NO_IMPROVEMENT,)
+    assert loss.reasons == (rsi.LOWER_PRECISION,)
     assert gain.candidate.key() > report.base.key() > loss.candidate.key()
     assert gain.reasons == ()
     assert validated_diff(trial.profile, gain.patch_id)[1] == proposals[2].diff
@@ -142,7 +143,7 @@ def test_interrupt_ends_only_the_pending_attempt_and_keeps_the_first_validation(
     trial.review.side_effect = [True, KeyboardInterrupt if stage == "review" else True]
     if stage == "suite":
         trial.suite.side_effect = [SimpleNamespace(code=0, timed_out=False), KeyboardInterrupt]
-    trial.evaluate.side_effect = [ab(5, 0.8, 0.5, 1000), ab(6, 0.8, 0.5, 1000), KeyboardInterrupt]
+    trial.evaluate.side_effect = [ab(5, 0.8, 0.5, 1000), ab(6, 0.85, 0.5, 1000), KeyboardInterrupt]
 
     with pytest.raises(KeyboardInterrupt):
         trial.run(3)
@@ -176,7 +177,7 @@ def test_lower_recall_cannot_be_hidden_by_rounding_the_report_or_gaining_complet
 
 
 def _measured(complete):
-    data = ab(complete, 0.8, 0.5, 1000)
+    data = ab(complete, 0.85 if complete == 6 else 0.8, 0.5, 1000)
     data["orcamento_bytes"] = 16000
     reference = ab(3, 0.6, 0.4, 5000)
     for i, (case, sample) in enumerate(zip(data["casos"], reference["casos"], strict=True)):
@@ -288,7 +289,7 @@ def test_an_inconsistent_baseline_aborts_before_any_proposal(trial):
 
 
 def _two_languages(complete):
-    data = ab(complete, 0.8, 0.5, 1000)
+    data = ab(complete, 0.85 if complete == 6 else 0.8, 0.5, 1000)
     groups = data["agregados"]["por_linguagem"]
     groups.clear()
     for start, lang in [(0, "C#"), (5, "Português")]:

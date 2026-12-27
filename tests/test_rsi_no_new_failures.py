@@ -1,4 +1,4 @@
-"""Exercise the optional guard against new failures in paired RSI cases."""
+"""Exercise the mandatory guard against new failures in paired RSI cases."""
 from copy import deepcopy
 import json
 from types import SimpleNamespace
@@ -68,7 +68,7 @@ def assert_private(trial):
 
 @pytest.mark.parametrize("improvement", ["bytes", "precision"])
 @pytest.mark.parametrize("no_new", [None, False, True], ids=["default", "disabled", "enabled"])
-def test_new_failure_is_optional_even_when_aggregate_failures_are_unchanged(
+def test_new_failure_is_rejected_even_when_aggregate_failures_are_unchanged(
         environment, monkeypatch, improvement, no_new):
     trial = run_cycle(environment, monkeypatch, improvement=improvement, no_new=no_new,
                       preserve_complete=no_new is True)
@@ -83,25 +83,22 @@ def test_new_failure_is_optional_even_when_aggregate_failures_are_unchanged(
     assert rsi.Guard().decide(base, candidate)[0] is True
     assert trial.report.base == base and cycle.candidate == candidate
     rule = "Nenhum caso sem falha na base pode passar a falhar, mesmo que outro se recupere."
-    assert (rule in trial.fake.requests[0]) == (no_new is True)
+    assert rule in trial.fake.requests[0]
     assert cycle.case_changes == entry["mudancas_casos"] == patch_record["desfechos"]["mudancas_casos"] == counts
-    if no_new is True:
-        assert cycle.state == entry["estado"] == patch_record["estado"] == "REJEITADO"
-        assert cycle.reasons == (rsi.NEW_CASE_FAILURE,)
-        assert patch_record["desfechos"]["sem_novas_falhas"] is True
-        start, = [item["dados"] for item in journal(trial.profile) if item["tipo"] == "inicio"]
-        assert start["sem_novas_falhas"] is True
-        code, output, error, _ = call(["rsi", "status", "--ledger-dir", str(trial.profile),
-                                       "--run", "latest", "--format", "json"])
-        assert code == 0 and not error
-        assert all(case["id"] not in output for case in trial.base["casos"])
-        summary = json.loads(output)["run"]
-        assert summary["no_new_failures"] is True and summary["rejected"] == 1
-        row, = summary["recent"]
-        assert row["delta"]["falhas"] == 0 and row["case_changes"] == counts
-    else:
-        assert cycle.state == entry["estado"] == patch_record["estado"] == "VALIDADO"
-        assert cycle.reasons == ()
+    assert cycle.state == entry["estado"] == patch_record["estado"] == "REJEITADO"
+    assert cycle.reasons == (rsi.NEW_CASE_FAILURE,)
+    assert patch_record["desfechos"]["sem_novas_falhas"] is True
+    start, = [item["dados"] for item in journal(trial.profile) if item["tipo"] == "inicio"]
+    assert start["sem_novas_falhas"] is True
+    code, output, error, _ = call(["rsi", "status", "--ledger-dir", str(trial.profile),
+                                   "--run", "latest", "--format", "json"])
+    assert code == 0 and not error
+    assert all(case["id"] not in output for case in trial.base["casos"])
+    summary = json.loads(output)["run"]
+    assert summary["no_new_failures"] is True and summary["rejected"] == 1
+    row, = summary["recent"]
+    assert row["delta"]["falhas"] == 0 and row["case_changes"] == counts
+    assert row["reason"] == "new_case_failure"
     assert_private(trial)
 
 
@@ -146,10 +143,10 @@ def test_cli_flags_preview_and_forward_the_option(environment, language, flag):
         assert json.loads(output)["no_new_failures"] is True
         code, enabled_text, error, prompts = call([*args, "--preview"])
         assert code == 0 and not error and not prompts
-        code, disabled_text, error, prompts = call([*args_without_flag, "--preview"])
+        code, default_text, error, prompts = call([*args_without_flag, "--preview"])
         notice = ("Nenhum caso executado sem erro" if language == "pt" else "No case that ran without errors")
         assert code == 0 and not error and not prompts
-        assert notice in enabled_text and notice not in disabled_text
+        assert notice in enabled_text and default_text == enabled_text
         assert not environment[2].exists()
         execute.assert_not_called()
         code, _, error, _ = call([*args, "--authorized"], ["RSI"])

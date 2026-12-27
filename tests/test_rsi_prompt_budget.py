@@ -29,7 +29,7 @@ BAD_MEASURED_BUDGETS = [
 
 
 def measurement(complete=5, budget=MISSING):
-    data = ab(complete, BASE["recall"], BASE["precisao"], BASE["bytes"])
+    data = ab(complete, 0.85 if complete == 6 else BASE["recall"], BASE["precisao"], BASE["bytes"])
     data["private_diagnostic"] = PRIVATE
     if budget is not MISSING:
         data["orcamento_bytes"] = budget

@@ -142,7 +142,7 @@ def test_details_pair_by_identity_prioritize_changes_and_apply_limit(local_detai
         code = cli.main(_command(trial.repo, trial.dataset, trial.profile, trial.diff, action, flag, str(limit)))
     out, err = capsys.readouterr()
     report = json.loads(out)
-    assert code == 0 and report["status"] == "validated"
+    assert code == 1 and report["status"] == "rejected" and report["reason"] == "complete_case_lost"
     assert report["provider_calls"] == report["tokens"] == report["cost_usd"] == 0
     details = report["case_details"]
     assert details == [EXPECTED[line] for line in (8, 9, 5, 2, 3, 6, 12)][:limit]
@@ -151,19 +151,32 @@ def test_details_pair_by_identity_prioritize_changes_and_apply_limit(local_detai
     _assert_private(trial, out + err)
 
 
-@pytest.mark.parametrize("option,reason", [
-    ("--preserve-complete", "complete_case_lost"),
-    ("--no-new-failures", "new_case_failure"),
-])
-def test_measured_rejection_still_shows_changes(local_details, capsys, option, reason):
+@pytest.mark.parametrize("option", ["--preserve-complete", "--no-new-failures"])
+def test_measured_rejection_still_shows_changes(local_details, capsys, option):
     trial = local_details
     code = cli.main(_command(trial.repo, trial.dataset, trial.profile, trial.diff,
                              "evaluate-diff", "--show-cases", "3", option))
     out, err = capsys.readouterr()
     report = json.loads(out)
-    assert code == 1 and report["status"] == "rejected" and report["reason"] == reason
+    assert code == 1 and report["status"] == "rejected" and report["reason"] == "complete_case_lost"
     assert report["candidate"] is not None
     assert report["case_details"] == [EXPECTED[line] for line in (8, 9, 5)]
+    assert trial.evaluate.call_count == 2
+    _assert_private(trial, out + err)
+
+
+def test_new_failure_precedes_partial_loss_in_local_case_details(local_details, capsys):
+    trial = local_details
+    row = next(row for row in trial.candidate["casos"] if row["id"] == "private-case-six")
+    row["bracos"]["anaconda"].update(completo=True, recall_essenciais=1.0)
+    _aggregate(trial.candidate)
+    code = cli.main(_command(trial.repo, trial.dataset, trial.profile, trial.diff,
+                             "evaluate-diff", "--show-cases", "3", "--no-new-failures"))
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert code == 1 and report["status"] == "rejected" and report["reason"] == "new_case_failure"
+    assert report["candidate"] is not None
+    assert report["case_details"] == [EXPECTED[line] for line in (8, 5, 2)]
     assert trial.evaluate.call_count == 2
     _assert_private(trial, out + err)
 
@@ -332,7 +345,7 @@ def test_without_option_keeps_legacy_unchecked_evaluation(environment, monkeypat
     repo, dataset, profile = environment
     diff = tmp_path / "candidate.diff"
     diff.write_bytes(PRODUCTION_DIFF.encode())
-    evaluate, blocked = _mock_local_execution(monkeypatch, ab(5, 0.8, 0.5, 1000), ab(6, 0.8, 0.5, 1000))
+    evaluate, blocked = _mock_local_execution(monkeypatch, ab(5, 0.8, 0.5, 1000), ab(6, 0.85, 0.5, 1000))
     code = cli.main(_command(repo, dataset, profile, diff))
     out, err = capsys.readouterr()
     report = json.loads(out)
@@ -380,7 +393,9 @@ def test_text_compares_both_sides_only_for_requested_cases(local_details, capsys
         code = cli.main(_command(trial.repo, trial.dataset, trial.profile, trial.diff,
                                  "avaliar-diff", "--mostrar-casos", "2", output="text"))
     out, err = capsys.readouterr()
-    assert code == 0 and out.count(heading) == 2
+    assert code == 1 and out.count(heading) == 2
+    with i18n.using(language):
+        assert i18n.tr(rsi.COMPLETE_CASE_LOST) in out
     assert out.index(f"{heading} 8 ") < out.index(f"{heading} 9 ")
     displayed = out.split(f"{heading} 9 ")[1]
     assert "0 → 2" in displayed and "48 bytes" in displayed

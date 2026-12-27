@@ -144,7 +144,7 @@ def test_evaluation_failure_refunds_nothing_before_a_corrected_proposal(environm
 
     def proposal(complete):
         text = json.dumps({"justificativa": "fixture", "arquivos_tocados": ["nivel.json"], "testes_novos": [],
-                           "riscos": [], "patch": diff_level(complete=complete)})
+                           "riscos": [], "patch": diff_level(complete=complete, recall=0.9)})
         return Reply(text, {"input_tokens": 27, "output_tokens": 10}, {"estimated_cost_usd": 0.002})
 
     send = Mock(side_effect=[proposal(6), proposal(7)])

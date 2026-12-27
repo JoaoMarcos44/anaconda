@@ -128,8 +128,10 @@ M = rsi.Metrics
 
 
 @pytest.mark.parametrize("candidate, accepted", [
-    (M(6, 0.8, 0.1, 9999), True),     # More complete cases outweigh all lower-priority metrics.
-    (M(5, 0.9, 0.1, 9999), True),     # Higher recall breaks a tie in complete cases.
+    (M(6, 0.8, 0.1, 9999), False),    # More complete cases cannot excuse a precision loss.
+    (M(5, 0.9, 0.1, 9999), False),    # Neither can higher recall.
+    (M(6, 0.8, 0.5, 9999), True),
+    (M(5, 0.9, 0.5, 9999), True),
     (M(5, 0.8, 0.6, 9999), True),     # Higher precision breaks a tie on the first two metrics.
     (M(5, 0.8, 0.5, 999), True),      # Fewer bytes break a tie through precision.
     (M(5, 0.8, 0.5, 1000), False),    # A tie is not a strict improvement.
@@ -176,15 +178,15 @@ def test_budget_rejects_invalid_limits():
 def test_improving_patch_validated_without_touching_repository(environment):
     repo, dev, profile = environment
     head = git(repo, "rev-parse", "HEAD").strip()
-    fakes = Fakes(diff_level(complete=6))
+    fakes = Fakes(diff_level(complete=6, recall=0.85))
 
     report = run_fixture(environment, fakes)
 
     [cycle] = report.cycles
     assert cycle.state == "VALIDADO" and report.base == M(5, 0.8, 0.5, 1000, cases=10)
-    assert cycle.candidate == M(6, 0.8, 0.5, 1000, cases=10)
+    assert cycle.candidate == M(6, 0.85, 0.5, 1000, cases=10)
     record, diff = validated_diff(profile, cycle.patch_id)
-    assert diff == diff_level(complete=6)
+    assert diff == diff_level(complete=6, recall=0.85)
     assert record["desfechos"]["metricas_base"]["completos"] == 5
     assert record["desfechos"]["metricas_candidato"]["completos"] == 6
     assert git(repo, "rev-parse", "HEAD").strip() == head
@@ -442,7 +444,7 @@ def test_cli_confirmed_cycle_runs_with_budget(environment):
 
 
 def test_cli_status_verifies_journal(environment):
-    run_fixture(environment, Fakes(diff_level(complete=6)))
+    run_fixture(environment, Fakes(diff_level(complete=6, recall=0.85)))
     code, output, _, _ = call(["rsi", "status", "--ledger-dir", str(environment[2])])
     assert code == 0 and "RSI journal verified" in output and "VALIDADO" in output
 
@@ -862,7 +864,7 @@ def test_ab_exit_97_means_outside_worktree(tmp_path):
 
 
 def test_candidate_exit_97_rejects_only_candidate(environment):
-    fakes = Fakes(diff_level(complete=6))
+    fakes = Fakes(diff_level(complete=6, recall=0.85))
     original = fakes.evaluate
 
     def evaluate(evaluator, worktree, dev_set):
@@ -927,7 +929,7 @@ SUITE_THAT_LEAKS = (sys.executable, "-c",
 
 
 def test_evaluator_uses_fresh_worktree_without_suite_side_effects(environment):
-    fakes = Fakes(diff_level(complete=6))
+    fakes = Fakes(diff_level(complete=6, recall=0.85))
     original, seen = fakes.evaluate, []
 
     def evaluate(evaluator, worktree, dev_set):
@@ -1077,7 +1079,7 @@ Path(sys.argv[2]).write_text('{"total": 42}', encoding="utf-8")
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
 def test_rsi_suite_sees_only_the_candidate(environment):
     repo, dev, profile = environment
-    fakes = Fakes(diff_level(complete=6))
+    fakes = Fakes(diff_level(complete=6, recall=0.85))
     suite = (sys.executable, "-c",
              "import sys; from pathlib import Path; "
              "assert Path('nivel.json').is_file(); "

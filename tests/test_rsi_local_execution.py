@@ -43,7 +43,8 @@ def local_execution(environment, monkeypatch, capsys):
             test = worktree / NEW_TEST
             evaluations.append(((worktree / "calc.py").read_text("utf-8"),
                                 test.read_text("utf-8") if test.exists() else None))
-            return ab(5 if len(evaluations) == 1 else complete, 0.8, 0.5, 1000)
+            n = 5 if len(evaluations) == 1 else complete
+            return ab(n, 0.85 if n == 6 else 0.8, 0.5, 1000)
 
         def confirm(prompt):
             assert not evaluations
@@ -188,7 +189,7 @@ def test_local_evaluation_json_and_verified_history_share_the_confirmed_diff(env
     digest = sha256(PRODUCTION_DIFF.encode()).hexdigest()
     monkeypatch.setattr(rsi.prompt_privacy, "read_line", lambda _: "EXECUTAR " + digest[:12])
     monkeypatch.setattr(rsi, "evaluate_with_ab", Mock(side_effect=[
-        ab(5, 0.8, 0.5, 1000), ab(6, 0.8, 0.5, 1000),
+        ab(5, 0.8, 0.5, 1000), ab(6, 0.85, 0.5, 1000),
     ]))
     blocked = Mock(side_effect=AssertionError("unexpected provider request"))
     monkeypatch.setattr(rsi, "metrics_request", blocked)
