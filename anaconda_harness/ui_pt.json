@@ -94,6 +94,7 @@
  "Switching providers starts a new chat. The terminal restores saved choices for that provider.": "Mudar de provedor inicia uma nova conversa. O terminal restaura as escolhas salvas para esse provedor.",
  "Choose a supported level for {}. Available levels: {}.": "Escolha um nível compatível com {0}. Níveis disponíveis: {1}.",
  "Use /effort ID [LEVEL] or /effort N [LEVEL].": "Use /esforco ID [NÍVEL] ou /esforco N [NÍVEL].",
+ "Use anaconda --console --model ID [--effort LEVEL].": "Use anaconda --console --model ID [--effort NÍVEL].",
  "Checking proposed changes": "Conferindo alterações propostas",
  "Current code": "Código atual",
  "Draft": "Rascunho",

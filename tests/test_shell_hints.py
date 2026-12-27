@@ -46,6 +46,27 @@ def test_every_name_that_is_shown_works_in_the_shell():
             assert (parse_command(spelled.removeprefix("Use anaconda ")) or ("",))[0] == command_name(name), name
 
 
+@pytest.mark.parametrize("words, expected", [
+    (["effort", "invalid"], "anaconda effort ID [LEVEL] or anaconda effort N [LEVEL]"),
+    (["effort", "2", "high", "extra"], "anaconda effort ID [LEVEL] or anaconda effort N [LEVEL]"),
+    (["model", "gpt-example", "high", "extra"], "anaconda --console --model ID [--effort LEVEL]"),
+    (["model", "2"], "anaconda --console models"),
+])
+def test_one_shot_model_errors_suggest_a_command_that_can_use_the_selection(
+        words, expected, tmp_path, monkeypatch, capsys):
+    from anaconda_harness import codex_models, terminal
+
+    monkeypatch.setenv(i18n.ENVIRONMENT, "en")
+    monkeypatch.setattr(codex_models, "catalog", lambda: pytest.fail("unexpected model lookup"))
+    monkeypatch.setattr(terminal.Session, "ask", lambda *_: pytest.fail("unexpected question"))
+    profile = tmp_path / "profile"
+    assert cli.main(["--ledger-dir", str(profile), "--format", "text", *words]) == 1
+    error = capsys.readouterr().err
+    assert expected in error
+    assert "--effort ID" not in error and "--effort N" not in error and "--model N" not in error
+    assert not profile.exists()
+
+
 def test_long_text_is_fast():
     import time
     start = time.perf_counter()
