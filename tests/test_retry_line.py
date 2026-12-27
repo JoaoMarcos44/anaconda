@@ -15,7 +15,8 @@ def test_the_request_to_repeat_is_recognized(line):
 
 
 @pytest.mark.parametrize("line", ["tente de novo com o arquivo preco.py", "por que ele tenta de novo?", "retry()", "o que faz retry?", "again and again", "repita o teste de total", "novo", "", "de novo o erro aparece", "sim",
-                                  "repita " * 9000, "tente de novo" + " " * 90000 + "x"])
+                                  pytest.param("repita " * 9000, id="long-repetition"),
+                                  pytest.param("tente de novo" + " " * 90000 + "x", id="long-spacing")])
 def test_a_question_that_only_looks_like_it_is_sent(line):
     start = time.perf_counter()
     assert not retry_line.asked(line) and time.perf_counter() - start < 0.2
@@ -83,6 +84,44 @@ def test_another_question_replaces_the_failed_one(session):
     state.execute("como funciona a venda?")
     state.execute("de novo")
     assert asked[-1] == "de novo"
+
+
+@pytest.mark.parametrize("steps", [
+    ("/models", "2"), ("/effort", "2", "high"), ("/effort 2", "back", "2 high"),
+    ("/effort", "1", ""), ("/skill", "4"), ("/skill", "code-r"), ("/skill", ""),
+])
+def test_choosing_settings_does_not_lose_a_failed_question(session, steps, monkeypatch, tmp_path):
+    from anaconda_harness import codex_models
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(codex_models, "catalog", lambda: {"models": [
+        {"id": "gpt-first", "reasoning_efforts": ["low"]},
+        {"id": "gpt-second", "reasoning_efforts": ["high"]},
+    ]})
+    state, asked, failures = session
+    state.inline_choices = True
+    state.data_dir = tmp_path / "profile"
+    failures.append(ProviderError("network_error", "offline"))
+    question = "How do I round a price?"
+    with pytest.raises(ProviderError):
+        state.execute(question)
+    for step in steps:
+        state.execute(step)
+    assert asked == [question] and state.picker is None
+    state.execute("try again")
+    assert asked == [question, question] and not state.failed_line
+
+
+@pytest.mark.parametrize("wrong", ["99", "re"])
+def test_correcting_a_menu_choice_clears_the_failed_choice(session, wrong, tmp_path):
+    state, asked, _ = session
+    state.data_dir = tmp_path / "profile"
+    state.inline_choices = True
+    state.execute("/skill")
+    with pytest.raises(ValueError):
+        state.execute(wrong)
+    state.execute("4")
+    assert state.skill == "code-review" and not state.failed_line and not asked
 
 
 def test_the_login_reminds_of_the_question(session, capsys):
