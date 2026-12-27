@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from fractions import Fraction
@@ -108,8 +108,7 @@ def _integer(value) -> bool:
 
 
 def _fraction(value) -> bool:
-    return (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-            and 0 <= value <= 1)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
 
 
 def _valid_case(line) -> bool:
@@ -158,15 +157,15 @@ class Metrics:
     def from_ab(cls, data: dict, arm: str = ARM) -> "Metrics":
         try:
             overall = data["agregados"]["geral"][arm]
-            metrics = cls(int(overall["completos"]), float(overall["recall_essenciais_medio"]),
-                           float(overall["precisao_relevantes_media"]), int(overall["bytes_total"]),
-                           int(overall["falhas"]), int(overall["casos"]))
             lines = [case["bracos"][arm] for case in data["casos"]]
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"JSON do avaliador sem as métricas agregadas do braço {arm}.") from exc
-        if not _consistent(overall, lines):
+        # Check ranges before converting. A valid JSON number can be too large for a float.
+        if not isinstance(overall, dict) or not _consistent(overall, lines):
             raise InconsistentMetrics("JSON do avaliador incoerente: agregados não batem com os casos.")
-        return metrics
+        return cls(overall["completos"], float(overall["recall_essenciais_medio"]),
+                   float(overall["precisao_relevantes_media"]), overall["bytes_total"],
+                   overall["falhas"], overall["casos"])
 
     def key(self) -> tuple:
         return self.complete, _score(self.essential_recall), _score(self.precision), -self.bytes
@@ -463,7 +462,7 @@ class _Context:
     evaluate: Callable
     command_suite: tuple[str, ...]
     manifest_sha: str
-    references: dict = field(default_factory=dict)
+    reference_sha: str = ""
 
 
 def _check_manifest(ctx: _Context) -> None:
@@ -484,8 +483,16 @@ def _measure(ctx: _Context, worktree: Path) -> tuple[dict, Metrics]:
     return data, Metrics.from_ab(data)
 
 
-def _references(data: dict) -> dict:
-    return {b: a for b, a in data["agregados"]["geral"].items() if b != ARM}
+def _reference_digest(data: dict) -> str:
+    """Match the same cases and reference scores regardless of evaluation order. Keep identifiers out of the log."""
+    def fixed(arms):
+        return {name: values for name, values in arms.items() if name != ARM}
+
+    cases = sorted(_sha(json.dumps([case.get("id"), case.get("linguagem"), case.get("defeito"),
+                                    fixed(case["bracos"])], sort_keys=True)) for case in data["casos"])
+    totals = data["agregados"]
+    languages = {lang: fixed(arms) for lang, arms in totals.get("por_linguagem", {}).items()}
+    return _sha(json.dumps([data.get("orcamento_bytes"), fixed(totals["geral"]), languages, cases], sort_keys=True))
 
 
 def _apply_checked(worktree: Path, diff: str) -> list[str]:
@@ -532,7 +539,7 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             return reasons, None
         try:
             data, metrics = _measure(ctx, worktree)
-            if any(data["agregados"]["geral"].get(b) != a for b, a in ctx.references.items()):
+            if _reference_digest(data) != ctx.reference_sha:
                 return [SCALE_CHANGED], None
             return [], metrics
         except OutsideWorktree:  # A candidate may exit with 97. Reject only that candidate.
@@ -634,10 +641,10 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             _remaining()
             with with_worktree(ctx.root, ctx.commit) as worktree:
                 data_base, base = _measure(ctx, worktree)
-            ctx = replace(ctx, references=_references(data_base))
+            ctx = replace(ctx, reference_sha=_reference_digest(data_base))
             journal_hash = record(data_dir, "base", {
                 "commit": ctx.commit, "avaliador_sha256": ctx.evaluator_sha, "manifesto_sha256": ctx.manifest_sha,
-                "referencias_sha256": _sha(json.dumps(ctx.references, sort_keys=True)),
+                "referencias_sha256": ctx.reference_sha,
                 "metricas": base.to_record(), "suite": list(ctx.command_suite)})
             _remaining()
             inventory, policy = _inventory(ctx.root, ctx.commit), policy_for(data_dir, ctx.root)

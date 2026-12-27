@@ -175,6 +175,100 @@ def test_lower_recall_cannot_be_hidden_by_rounding_the_report_or_gaining_complet
     assert transitions(row) == ["PROPOSTO", "REJEITADO"]
 
 
+def _measured(complete):
+    data = ab(complete, 0.8, 0.5, 1000)
+    data["orcamento_bytes"] = 16000
+    reference = ab(3, 0.6, 0.4, 5000)
+    for i, (case, sample) in enumerate(zip(data["casos"], reference["casos"], strict=True)):
+        case["id"] = f"fixture-held-out-{i}"
+        case["defeito"] = f"fixture-group-{i % 2}"
+        case["bracos"]["arquivo_alvo"] = sample["bracos"][rsi.ARM]
+    data["agregados"]["por_linguagem"]["py"]["arquivo_alvo"] = dict(data["agregados"]["geral"]["arquivo_alvo"])
+    return data
+
+
+@pytest.mark.parametrize("change", [
+    "id", "duplicate", "language", "category", "budget", "missing-arm", "extra-arm", "extra-aggregate",
+    "swap-reference", "language-aggregate", "typed-count", "reordered", "unchanged",
+])
+def test_comparison_preserves_case_identity_and_the_same_reference_for_each_case(trial, change):
+    base, candidate = _measured(5), _measured(6)
+    cases = candidate["casos"]
+    first, last = cases[0], cases[-1]
+    if change == "id":
+        first["id"] = "fixture-replacement"
+    elif change == "duplicate":
+        first["id"] = last["id"]
+    elif change == "language":
+        first["linguagem"] = "js"
+    elif change == "category":
+        first["defeito"] = last["defeito"]
+    elif change == "budget":
+        candidate["orcamento_bytes"] += 1
+    elif change == "missing-arm":
+        del first["bracos"]["arquivo_alvo"]
+    elif change == "extra-arm":
+        first["bracos"]["second"] = first["bracos"]["arquivo_alvo"]
+    elif change == "extra-aggregate":
+        totals = candidate["agregados"]["geral"]
+        totals["second"] = totals["arquivo_alvo"]
+    elif change == "swap-reference":
+        a, b = first["bracos"], last["bracos"]
+        a["arquivo_alvo"], b["arquivo_alvo"] = b["arquivo_alvo"], a["arquivo_alvo"]
+    elif change == "language-aggregate":
+        candidate["agregados"]["por_linguagem"]["py"]["arquivo_alvo"]["completos"] -= 1
+    elif change == "typed-count":
+        candidate["agregados"]["geral"]["arquivo_alvo"]["falhas"] = False
+    elif change == "reordered":
+        cases.reverse()
+        for case in cases:
+            case["bracos"] = dict(reversed(case["bracos"].items()))
+    trial.evaluate.side_effect = [base, candidate]
+
+    report = trial.run(1)
+    outcome, = report.cycles
+    row, = ledger.patches(trial.profile)
+    assert report.tokens == 17 and report.cost_usd == 0.01
+    assert trial.evaluate.call_count == 2 and trial.suite.call_count == 1
+    if change in {"reordered", "unchanged"}:
+        assert outcome.state == "VALIDADO" and outcome.candidate.complete == 6
+        assert not outcome.reasons
+    else:
+        assert outcome.state == "REJEITADO"
+        assert outcome.reasons == (rsi.SCALE_CHANGED,) and outcome.candidate is None
+    assert transitions(row) == ["PROPOSTO", outcome.state]
+    assert journal(trial.profile)[-2]["dados"]["estado"] == outcome.state
+    for part in ("fixture-held-out-", "fixture-group-", "fixture-replacement"):
+        assert part not in str(trial.generate.call_args)
+        assert all(part.encode() not in p.read_bytes() for p in trial.profile.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("location", ["aggregate-ratio", "case-ratio", "aggregate-count"])
+@pytest.mark.parametrize("baseline", [False, True])
+def test_numeric_overflow_is_reported_as_inconsistent_measurement(trial, location, baseline):
+    invalid = _measured(6)
+    totals = invalid["agregados"]["geral"][rsi.ARM]
+    if location == "aggregate-count":
+        totals["completos"] = float("inf")
+    elif location == "aggregate-ratio":
+        totals["precisao_relevantes_media"] = 10**400
+    else:
+        invalid["casos"][-1]["bracos"][rsi.ARM]["recall_essenciais"] = 10**400
+    trial.evaluate.side_effect = [invalid] if baseline else [_measured(5), invalid]
+    if baseline:
+        with pytest.raises(rsi.InconsistentMetrics):
+            trial.run(1)
+        trial.generate.assert_not_called()
+        assert ledger.patches(trial.profile) == []
+        assert journal(trial.profile)[-1]["dados"]["erro"] == "InconsistentMetrics"
+    else:
+        outcome, = trial.run(1).cycles
+        assert outcome.state == "REJEITADO" and outcome.candidate is None
+        assert outcome.reasons == (rsi.METRICS_INCONSISTENT,)
+        row, = ledger.patches(trial.profile)
+        assert transitions(row) == ["PROPOSTO", "REJEITADO"]
+
+
 def test_an_inconsistent_baseline_aborts_before_any_proposal(trial):
     baseline = ab(5, 0.8, 0.50000000049, 1000)
     baseline["agregados"]["geral"][rsi.ARM]["precisao_relevantes_media"] = 0.50000000051

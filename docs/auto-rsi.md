@@ -192,7 +192,9 @@ A revisão humana é obrigatória. A guarda aceita um candidato com base nas mé
 
 ## Módulos congelados na prática
 
-O avaliador mede, além do braço `anaconda`, três braços de referência: `arquivo_alvo`, `todos_arquivos` e `grep_janela`. Depois de medir um candidato, o ciclo compara os agregados desses braços com os da base por igualdade exata. Qualquer diferença rejeita o candidato com `SCALE_CHANGED` (alias `REGUA_ALTERADA`). Os três braços contam e recortam linhas com `slicing.physical_lines`, então um patch que mude essa função muda a régua e é rejeitado. Na prática, ela está congelada, mesmo fora da lista de protegidos. O avaliador também importa `experiment_data.fixture_repository` para montar o repositório do braço `anaconda`. Ela não entra nos braços de referência. Se um patch a quebrar, o braço `anaconda` falha ou o avaliador nem carrega, e o candidato não supera a base.
+O avaliador mede, além do braço `anaconda`, três braços de referência: `arquivo_alvo`, `todos_arquivos` e `grep_janela`. O ciclo compara o orçamento de bytes, os agregados gerais e por linguagem desses braços e os resultados de referência de cada caso. A comparação associa cada caso ao seu ID, à linguagem e ao defeito. A ordem das linhas pode mudar. Trocar um caso, alterar o orçamento ou redistribuir resultados de referência entre casos rejeita o candidato com `SCALE_CHANGED` (alias `REGUA_ALTERADA`). O diário guarda o resumo SHA-256 da comparação em `referencias_sha256`, sem incluir os identificadores dos casos.
+
+Os três braços contam e recortam linhas com `slicing.physical_lines`, então um patch que mude essa função muda a régua e é rejeitado. Na prática, ela está congelada, mesmo fora da lista de protegidos. O avaliador também importa `experiment_data.fixture_repository` para montar o repositório do braço `anaconda`. Ela não entra nos braços de referência. Se um patch a quebrar, o braço `anaconda` falha ou o avaliador nem carrega, e o candidato não supera a base.
 
 ## Arquivos protegidos
 
