@@ -678,6 +678,7 @@ class Session:
             self.failed_line = ""
             raise prompt_privacy.SensitivePrompt()
         if self.failed_line and retry_line.asked(line):
+            self.picker = None  # Replay with confirmed settings, outside any unfinished selection.
             line = self.failed_line
             emit(Line(tr("Repeating: ") + retry_line.shown(line), "muted", data=True))
         pending = self.failed_line
@@ -688,6 +689,10 @@ class Session:
                 result, command = self._execute(line, interactive=interactive)
         except prompt_privacy.SensitivePrompt:
             self.failed_line = ""
+            raise
+        except ValueError:
+            if pending and retry_line.is_setting(self.failed_line) and not retry_line.is_setting(pending):
+                self.failed_line = pending  # Correcting a local choice must not replace the request.
             raise
         if not line:
             self.failed_line = pending

@@ -24,13 +24,18 @@ def asked(line: str) -> bool:
     return _AGAIN.fullmatch(text) is not None
 
 
+def is_setting(line: str) -> bool:
+    """Picker answers are stored as explicit commands, never as free-form text."""
+    return line.startswith("/") and command_name(line.split(maxsplit=1)[0]) in _SETTINGS
+
+
 def after_success(line: str, pending: str, command: str | None) -> str:
     """Keep a failed question across commands, including a separate private turn."""
     if not pending or line == pending or command in (None, "/perguntar"):
         return ""
     if command == "/privado" and command_name(pending) == command:
         return ""
-    if command in _SETTINGS and pending.startswith("/") and command_name(pending.partition(" ")[0]) in _SETTINGS:
+    if command in _SETTINGS and is_setting(pending):
         return ""  # A corrected menu choice supersedes the invalid one.
     return pending
 
