@@ -70,6 +70,33 @@ def test_a_parameter_change_is_not_a_refactor_even_when_both_sides_pass(tmp_path
     _changed_case(tmp_path, _param("VALUE", body="assert data in (1, 2)"), kind=patch_kind.SAME)
 
 
+@pytest.mark.skipif(pytest.version_tuple[0] < 9, reason="pytest 9 reports subtests separately")
+@pytest.mark.parametrize("framework", ["unittest", "pytest"])
+@pytest.mark.parametrize("candidate, equivalent", [
+    ([], False),
+    ([("entry", True), ("entry", 1), ("total", 2)], False),
+    ([("other", 1), ("entry", 1), ("total", 2)], False),
+    ([("entry", 1), ("total", 2)], False),
+    ([("total", 2), ("entry", 1), ("entry", 1)], True),
+], ids=["missing", "type", "label", "repetition", "reordered"])
+def test_new_subtests_keep_their_labels_typed_values_and_multiplicity(tmp_path, framework, candidate, equivalent):
+    if framework == "unittest":
+        setup = "import unittest\nclass TestCase(unittest.TestCase):\n    def test_amount(self):\n"
+        subtest = "self.subTest"
+    else:
+        setup = "def test_amount(subtests):\n"
+        subtest = "subtests.test"
+    source = ("from calc import VALUE\n"
+              f"rows = [('entry', 1), ('entry', 1), ('total', 2)] if VALUE == 1 else {candidate}\n"
+              + setup + "        for label, number in rows:\n"
+              f"            with {subtest}(msg=label, number=number):\n"
+              "                assert VALUE == 2\n")
+    if equivalent:
+        assert _review(tmp_path, source) == ([], {"testes_base": 1, "testes": 0})
+    else:
+        _changed_case(tmp_path, source)
+
+
 def test_different_failed_cases_do_not_qualify_as_the_same_repair_evidence(tmp_path):
     source = _param("42", label="str(VALUE)", body="assert data == 43")
     _changed_case(tmp_path, source)
@@ -136,6 +163,17 @@ _RECORD = ("from dataclasses import dataclass\nfrom pathlib import PurePath, Pur
 ])
 def test_nested_value_and_path_type_are_part_of_the_case(tmp_path, value):
     _changed_case(tmp_path, _param(value, prefix=_RECORD))
+
+
+@pytest.mark.parametrize("candidate", ["root / 'prices.json'", "root / 'other.json'", "Path('prices.json')"],
+                         ids=["same-file", "different-file", "relative"])
+def test_absolute_parameter_in_a_disposable_checkout_is_compared_by_location(tmp_path, candidate):
+    prefix = "from pathlib import Path\nroot = Path(__file__).parent.parent\n"
+    source = _param(f"root / 'prices.json' if VALUE == 1 else {candidate}", prefix=prefix)
+    if candidate == "root / 'prices.json'":
+        assert _review(tmp_path, source) == ([], {"testes_base": 1, "testes": 0})
+    else:
+        _changed_case(tmp_path, source)
 
 
 def test_ordinary_frozen_records_and_paths_do_not_need_custom_display(tmp_path):

@@ -493,6 +493,7 @@ def canonical(path):
 
 required = [(canonical(path), name) for path, _, name in (spec.partition("::") for spec in required)]
 case_files = list(map(canonical, case_files))
+checkout = pathlib.Path.cwd()
 if receipt:
     receipt = os.path.abspath(receipt)
 
@@ -548,6 +549,11 @@ def parameter_digest(params):
         elif kind is range:
             return hashlib.sha256(b"range" + encode((value.start, value.stop, value.step), depth + 1)).digest()
         elif any(kind is cls for cls in (pathlib.PosixPath, pathlib.WindowsPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)):
+            # Worktrees have different temporary names on Windows and macOS.
+            if (kind is type(checkout) and value.parts[:len(checkout.parts)] == checkout.parts
+                    and ".." not in value.parts):
+                local = value.parts[len(checkout.parts):]
+                return hashlib.sha256(b"checkout-path" + encode(local, depth + 1)).digest()
             return hashlib.sha256(kind.__name__.encode() + encode(value.parts, depth + 1)).digest()
         elif type(kind) is enum.EnumType:
             descriptor = inspect.getattr_static(value, "__dict__", None)
@@ -605,6 +611,7 @@ def parameter_digest(params):
 class Results:
     def __init__(self):
         self.files, self.parameters = {}, {}
+        self.subtests = {}
         self.selected = None
         self.started = False
         self.errors, self.skips = set(), set()
@@ -695,6 +702,10 @@ class Results:
         subtest = isinstance(report, getattr(pytest, "SubtestReport", ()))
         if not subtest:
             self.phases[report.when].add(node)
+        elif self.files.get(node) in case_files:
+            # A passing parent is not evidence that it ran the same subtests.
+            identity = parameter_digest((report.context.msg, report.context.kwargs))
+            self.subtests.setdefault(node, []).append(identity)
         raised = self.calls.pop((node, report.when), None)
         if hasattr(report, "wasxfail"):
             self.invalid.add(node)
@@ -736,8 +747,12 @@ class Results:
         digest = hashlib.sha256()
         for node in sorted(nodes):
             params = self.parameters.get(node, bytes(32))
-            if params is None:
+            subtests = self.subtests.get(node, ())
+            if params is None or None in subtests:
                 return %r
+            if subtests:
+                # Sort fixed-size digests to ignore order while retaining every occurrence.
+                params = hashlib.sha256(b"subtests" + params + b"".join(sorted(subtests))).digest()
             digest.update(hashlib.sha256(node.partition("::")[2].encode("utf8", "surrogatepass")).digest())
             digest.update(params)
         return digest.digest()
