@@ -188,13 +188,13 @@ def test_interactive_skill_help_is_short_local_and_shows_the_active_focus(
         assert not state.data_dir.exists()
 
 
-@pytest.mark.parametrize("width", [40, 79, 80, 120])
+@pytest.mark.parametrize("width", [39, 40, 48, 79, 80, 120])
 @pytest.mark.parametrize("language", ["en", "pt"])
 @pytest.mark.parametrize("active", [None, "code-review", "responsible-disclosure"])
 def test_skill_guide_keeps_the_whole_catalog_next_to_its_actions(
         width, language, active, rich_tty, tmp_path, capsys):
     from anaconda_harness import i18n
-    from anaconda_harness.commands import SKILL_HINTS
+    from anaconda_harness.commands import SKILL_HINTS, SKILL_SUMMARIES
 
     rich_tty(width=width)
     state = terminal.Session(skill=active, data_dir=tmp_path / "profile")
@@ -208,17 +208,21 @@ def test_skill_guide_keeps_the_whole_catalog_next_to_its_actions(
         assert " --- " not in text and "/patches" not in text
         assert " ".join(i18n.tr_field("Active focus", active or "general")) in flat
         assert i18n.tr("Review skills") in lines[0]
-        for name, hint in SKILL_HINTS.items():
-            assert f"/{name} {i18n.tr(hint)}" in flat
+        assert len(lines) <= 19
+        for name in SKILL_HINTS:
+            hint = SKILL_SUMMARIES[name] if width <= 48 else SKILL_HINTS[name]
+            assert any(" ".join(row.split()) == f"/{name} {i18n.tr(hint)}" for row in lines)
         assert "/skill off" in flat and i18n.usage("/help " + (active or "code-review")) in flat
         full = i18n.usage("/help skills all")
-        assert full in flat
-        if width >= 79:
-            assert len(lines) <= 19
+        assert any(full in line for line in lines)
+        if width <= 48:
+            assert i18n.tr("Changing focus starts a new chat.") in flat
+        else:
             assert any(line.strip().startswith(full) for line in lines)
         state.execute(full)
         tutorial = " ".join(capsys.readouterr().out.split())
         assert i18n.tr("Skill tutorial") in tutorial
+        assert all(i18n.tr(hint) in tutorial for hint in SKILL_HINTS.values())
         assert i18n.usage("/compact preview") in tutorial and i18n.usage("/help effort") in tutorial
         assert i18n.usage("/implement --preview TEXT") in tutorial
         assert state.skill == active and state.chat.history == [("keep", "this")]
