@@ -59,7 +59,8 @@ def environment(tmp_path):
     with ledger.patch_attempt(profile, commit_base=commit,
                               request_sha256=hashlib.sha256(b"pedido").hexdigest()) as patch_id:
         ledger.transition_patch(profile, patch_id, "VALIDADO", diff_sha256=hashlib.sha256(DIFF.encode()).hexdigest(),
-                                  files=["calc.py"], outcomes={"diff": DIFF})
+                                  files=["calc.py"], outcomes={"diff": DIFF, "arquivos_novos": [],
+                                                             "testes_solicitados": ["tests/test_calc.py"]})
     session = SimpleNamespace(data_dir=profile, repo=repo, reviewed=None)
     return session, patch_id
 

@@ -10,7 +10,7 @@ import shlex
 import sys
 
 from . import console_ui, finding_patches, implementation, motion, patch_checks, patch_kind, providers, theme
-from .display import Cancelled, readable, safe_text as _safe
+from .display import Cancelled, InterruptedRecovery, readable, safe_text as _safe
 from .i18n import tr
 from .ledger import patch_record, patches
 from .ledger_patches import matching_patch_ids
@@ -560,35 +560,41 @@ def _tests_field(preparation) -> str:
             patch_kind.DOCUMENTS: "none, because only documents change"}.get(preparation.kind, "only new tests from the patch")
 
 
-def _confirm_application(session, patch_id: str, *, test_only: bool = False, documents: bool = False) -> None:
+def _confirm_application(session, patch_id: str, *, test_only: bool = False, documents: bool = False,
+                         legacy: bool = False, resuming: bool = False) -> None:
     reviewed = getattr(session, "reviewed", None)
     if reviewed is not None:
         if reviewed != patch_id:
-            raise ValueError("--yes-i-reviewed must match the full patch ID exactly. Nothing was applied.")
+            raise ValueError("--yes-i-reviewed must match the full patch ID exactly. No changes were made.")
         return
     if not _interactive():
         action = "Testing" if test_only else "Applying"
         raise ValueError(f"{action} requires confirmation in an interactive terminal or --yes-i-reviewed PATCH_ID. "
-                         "Nothing was applied.")
-    action = (" in a disposable copy without applying the patch" if test_only else
-              " and, if they pass, apply the patch (without a commit)")
-    question = ("Review the diff above. Apply the patch (without a commit)? Type yes to continue (Enter cancels): " if documents else
-                "Review the diff above. Run the candidate tests with your local authority"
-                f"{action}? Type yes to continue (Enter cancels): ")
+                         "No changes were made.")
+    if legacy:
+        question = "Review the diff above. Apply without running tests or committing? Type yes to continue (Enter cancels): "
+    elif documents:
+        question = "Review the diff above. Apply the patch (without a commit)? Type yes to continue (Enter cancels): "
+    else:
+        action = (" in a disposable copy without applying the patch" if test_only else
+                  " and, if they pass, apply the patch (without a commit)")
+        question = ("Review the diff above. Run the candidate tests with your local authority"
+                    f"{action}? Type yes to continue (Enter cancels): ")
+    cancelled = "Cancelled. No additional changes were made." if resuming else "Cancelled. Nothing was applied."
     if not console_ui.agreed(question):
-        raise Cancelled("Cancelled. Nothing was applied.")
+        raise Cancelled(cancelled)
     data_dir = getattr(session, "data_dir", None)
     full = data_dir is not None and implementation.command_id(data_dir, patch_id) == patch_id
     answer = console_ui.ask("Type the full patch ID to confirm (Enter cancels): " if full else
                             "Type the short patch ID to confirm (Enter cancels): ").strip()
     if not answer:
-        raise Cancelled("Cancelled. Nothing was applied.")
+        raise Cancelled(cancelled)
     if full:
         if answer != patch_id:
             raise ValueError("The full patch ID does not match. Nothing was executed.")
         return
     if answer != implementation.short_id(patch_id):
-        raise ValueError("The short patch ID does not match. Nothing was executed." if test_only else
+        raise ValueError("The short patch ID does not match. Nothing was executed." if test_only or resuming else
                          "The short patch ID does not match. Nothing was applied.")
     # Another session can save a colliding patch while the confirmation prompt is open.
     if data_dir is not None and implementation.resolve_id(data_dir, answer) != patch_id:
@@ -638,34 +644,52 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         raise ValueError("HEAD changed since validation. Revalidate with /implement before applying. "
                          "Nothing was applied.")
     outcomes = record["desfechos"] or {}
-    if test_only and "testes_solicitados" not in outcomes:
+    legacy = "testes_solicitados" not in outcomes
+    if test_only and legacy:
         emit(*blocks)
         raise ValueError("This patch does not contain a test plan from /implement. Nothing was executed.")
-    documents = outcomes.get("pedido") == patch_kind.DOCUMENTS and not outcomes.get("testes_solicitados") and not outcomes.get("arquivos_novos")
+    documents = (not legacy and outcomes.get("pedido") == patch_kind.DOCUMENTS
+                 and not outcomes["testes_solicitados"] and not outcomes.get("arquivos_novos"))
     if test_only and documents:
         emit(*blocks)
         raise ValueError(f"This patch only changes documents, so there is no test to run. Use /apply {implementation.command_id(session.data_dir, patch_id)} to review and apply it.")
-    if check := outcomes.get("ultima_verificacao"):
+    if not legacy and (check := outcomes.get("ultima_verificacao")):
         blocks += [_last_check(check), Note("Tests will be repeated after confirmation.", "info")]
     elif tests := outcomes.get("testes"):
         blocks.append(Field("Tests during validation", f"exit code {tests.get('codigo')} · "
                                                    f"{_safe(' '.join(tests.get('comando', [])[3:]))}"))
     elif documents:
         blocks.append(Note("Only documents change, so there is no test to run.", "info"))
-    else:
+    elif not legacy:
         blocks.append(Note("Tests: awaiting diff review; no candidate code has been executed.", "info"))
+    if legacy:
+        blocks.append(Note("No test plan was saved. Applying this patch will not run tests.", "warn"))
     emit(*blocks)
     # Before the review and the tests, which take time, and not only when the files are written.
     missing = [] if test_only else [path for paths in implementation.files_to_write(repository_root(session.repo), record, diff) for path in paths]
-    if _rich():
-        emit(Line("  " + _diff_summary(_lines(diff)), "muted"))
-    _show_diff(diff)
-    if not test_only and len(missing) < len(record["arquivos"]):
-        written = ", ".join(path for path in record["arquivos"] if path not in missing)
-        emit(Note(f"An application of this patch was interrupted. These files already have its changes: {_safe(written)}. "
-                  "After your confirmation, the tests run and ANACONDA completes the rest and the record.", "warn"))
-    _confirm_application(session, patch_id, test_only=test_only, **({"documents": True} if documents else {}))
-    with _working("Running reviewed tests in the disposable worktree"):
+    resuming = not test_only and len(missing) < len(record["arquivos"])
+    try:
+        if _rich():
+            emit(Line("  " + _diff_summary(_lines(diff)), "muted"))
+        _show_diff(diff)
+        if resuming:
+            written = ", ".join(path for path in record["arquivos"] if path not in missing)
+            emit(Note(f"An application of this patch was interrupted. These files already have its changes: {_safe(written)}. "
+                      "After confirmation, ANACONDA completes the remaining changes and updates the record.", "warn"))
+        _complete_review(session, patch_id, record, test_only=test_only, documents=documents, legacy=legacy, resuming=resuming)
+    except KeyboardInterrupt:
+        if not resuming:
+            raise
+        raise InterruptedRecovery from None
+
+
+def _complete_review(session, patch_id: str, record: dict, *, test_only: bool, documents: bool,
+                     legacy: bool, resuming: bool) -> None:
+    _confirm_application(session, patch_id, test_only=test_only, documents=documents, legacy=legacy, resuming=resuming)
+    label = ("Checking the saved patch and base commit" if legacy else
+             "Checking the document patch in a disposable worktree" if documents else
+             "Running reviewed tests in the disposable worktree")
+    with _working(label):
         options = {"test_only": True} if test_only else {}
         reasons, verification = implementation.verify_after_review(session.data_dir, session.repo, patch_id, **options)
     if reasons:
@@ -674,7 +698,7 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         elif verification.get("testes_base"):  # the new tests on the base commit (they must fail there)
             patch_checks.show_output(verification["testes_base"], "New tests on the base")
         next_step = "/implement again, adjusting the request or --tests=PATH."
-        if implementation.failed_on_base_and_candidate({**outcomes, **verification}):
+        if implementation.failed_on_base_and_candidate({**(record["desfechos"] or {}), **verification}):
             command = "anaconda implement" if session.one_shot else "/implement"
             next_step = f"{command} --preview --repair={implementation.command_id(session.data_dir, patch_id)} REQUEST."
         stopped = (verification.get("aplicacao") or verification.get("aplicacao_base")

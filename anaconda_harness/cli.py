@@ -445,9 +445,9 @@ def _run(argv, *, ast_cache, on_json) -> int:
         text = safe_text(exc)
         _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False, repo=args.repo or Path.cwd(), context=ErrorContext.of(exc))}")
         return 1
-    except KeyboardInterrupt:
-        from .terminal_views import _CANCELLED
-        stopped = _CANCELLED.get("/perguntar" if question is not None else command[0] if command else "")
+    except KeyboardInterrupt as exc:
+        from .terminal_views import _cancelled
+        stopped = _cancelled("/perguntar" if question is not None else command[0] if command else "", exc)
         _fail(f"ANACONDA: {tr(stopped)}" if stopped else tr("ANACONDA: comando interrompido."))
         return 130
 

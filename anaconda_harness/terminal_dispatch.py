@@ -39,7 +39,7 @@ from .terminal_reports import (
     _unresolved_label,
 )
 from .terminal_views import (
-    _CANCELLED, _CONFIG_NOTE, _EMPTY, _argument, _count, _error_blocks, _fields, _help, _path_label, _rich, _scope_field,
+    _cancelled, _CONFIG_NOTE, _EMPTY, _argument, _count, _error_blocks, _fields, _help, _path_label, _rich, _scope_field,
     _working, restart_chat,
 )
 
@@ -82,7 +82,7 @@ def _initial_failure(session: Session, command: tuple[str, str], console, exc: B
     """Let the live console retry a cancelled first request through the same consent gates."""
     name, value = command
     if isinstance(exc, KeyboardInterrupt):
-        emit(Note(_CANCELLED.get(name, "Command cancelled."), "warn"))
+        emit(Note(_cancelled(name, exc) or "Command cancelled.", "warn"))
     else:
         emit(*_error_blocks(exc, session.repo))
         if console is not None:
