@@ -86,11 +86,8 @@ def test_another_question_replaces_the_failed_one(session):
     assert asked[-1] == "de novo"
 
 
-@pytest.mark.parametrize("steps", [
-    ("/models", "2"), ("/effort", "2", "high"), ("/effort 2", "back", "2 high"),
-    ("/effort", "1", ""), ("/skill", "4"), ("/skill", "code-r"), ("/skill", ""),
-])
-def test_choosing_settings_does_not_lose_a_failed_question(session, steps, monkeypatch, tmp_path):
+@pytest.fixture
+def failed_question(session, monkeypatch, tmp_path):
     from anaconda_harness import codex_models
 
     monkeypatch.chdir(tmp_path)
@@ -105,11 +102,47 @@ def test_choosing_settings_does_not_lose_a_failed_question(session, steps, monke
     question = "How do I round a price?"
     with pytest.raises(ProviderError):
         state.execute(question)
+    return state, asked, question
+
+
+@pytest.mark.parametrize("steps", [
+    ("/models", "2"), ("/effort", "2", "high"), ("/effort 2", "back", "2 high"),
+    ("/effort", "1", ""), ("/skill", "4"), ("/skill", "code-r"), ("/skill", ""),
+])
+def test_choosing_settings_does_not_lose_a_failed_question(failed_question, steps):
+    state, asked, question = failed_question
     for step in steps:
         state.execute(step)
     assert asked == [question] and state.picker is None
     state.execute("try again")
     assert asked == [question, question] and not state.failed_line
+
+
+@pytest.mark.parametrize("menu, mistake, correction", [
+    ("/skill", "99", "4"), ("/skill", "re", "code-review"), ("/models", "99", "2"),
+    ("/effort", "2 low", "2 high"), ("/effort 2", "hgh", "high"), ("/effort 2", "0", ""),
+])
+def test_a_menu_mistake_and_correction_keep_the_pending_question(failed_question, menu, mistake, correction):
+    state, asked, question = failed_question
+    state.execute(menu)
+    with pytest.raises(ValueError):
+        state.execute(mistake)
+    assert state.failed_line == question and asked == [question]
+    state.execute(correction)
+    assert state.picker is None and asked == [question]
+    state.execute("try again")
+    assert asked == [question, question] and not state.failed_line
+
+
+@pytest.mark.parametrize("menu", ["/models", "/effort", "/effort 2", "/skill"])
+def test_retry_inside_a_picker_repeats_the_question_with_confirmed_settings(failed_question, menu):
+    state, asked, question = failed_question
+    before = state.model, state.effort, state.skill
+    state.execute(menu)
+    assert state.picker is not None
+    state.execute("try again")
+    assert asked == [question, question] and not state.failed_line and state.picker is None
+    assert (state.model, state.effort, state.skill) == before and not state.data_dir.exists()
 
 
 @pytest.mark.parametrize("wrong", ["99", "re"])
