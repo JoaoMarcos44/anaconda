@@ -557,6 +557,39 @@ def test_claude_final_text_replaces_a_superseded_draft(waiting, blocks, result):
         assert "not public" not in "".join(waiting.frames) and "No changes." not in "".join(waiting.frames)
 
 
+@pytest.mark.parametrize("patch", [False, True], ids=["chat", "patch"])
+def test_claude_initial_text_block_displays_complete_lines_before_deltas(waiting, patch):
+    from anaconda_harness import live_code
+
+    def part(kind, **details):
+        return {"type": "stream_event", "event": {"type": kind, "index": 0, **details}}
+
+    partial = _burst_update(101, patch=patch)
+    final = (json.dumps(HEADER) + "\n<<<PATCH\n" + DIFF + "PATCH>>>"
+             if patch else "~~~python\nprint(102)\n~~~")
+    events = stream(
+        part("message_start", message={"role": "assistant", "model": MODEL}),
+        part("content_block_start", content_block={"type": "text", "text": partial}),
+        part("content_block_stop"), part("message_stop"),
+        {"type": "assistant", "message": {"model": MODEL, "content": [{"type": "text", "text": final}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "stop_reason": "end_turn",
+         "result": final, "modelUsage": {MODEL: {}}})
+
+    class Observe:
+        def readline(self, size):
+            line = events.readline(size)
+            if b'"content_block_stop"' in line:
+                assert waiting.frames and "101" in waiting.frames[-1]
+                assert "unfinished" not in waiting.frames[-1]
+            return line
+
+    reply = Reply()
+    with live_code.showing(waiting, patch=patch) as preview:
+        claude_code._read_events(Observe(), MODEL, reply, preview=preview)
+    assert reply.text == final and "101" not in waiting.frames[-1]
+    assert ("sum(items)" if patch else "102") in waiting.frames[-1]
+
+
 def test_claude_code_text_deltas_preview_only_finished_lines(waiting):
     from anaconda_harness import live_code
 
