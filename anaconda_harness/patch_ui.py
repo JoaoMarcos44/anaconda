@@ -302,7 +302,8 @@ def _diff_wrapped(out: theme.Fragments, parts: theme.Fragments, mode: theme.Mode
     out.append(("", "\n"))
 
 
-def _diff_fragments(diff: str, mode: theme.Mode | None = None, *, preview: bool = False) -> theme.Fragments:
+def _diff_fragments(diff: str, mode: theme.Mode | None = None, *, preview: bool = False,
+                    proposal: bool = False) -> theme.Fragments:
     """Render a complete or partial diff as safe rich fragments for review or a live preview."""
     mode = mode or theme.mode()
     lines = _lines(diff)
@@ -320,9 +321,11 @@ def _diff_fragments(diff: str, mode: theme.Mode | None = None, *, preview: bool 
         positions = _diff_numbers(file_lines, file_styles)
         old_width = max((len(str(old)) for old, _ in positions if old is not None), default=1)
         new_width = max((len(str(new)) for _, new in positions if new is not None), default=1)
-        heading = [("class:title", _safe(_diff_path(file_lines, file_styles))), ("", "  "),
+        path = _diff_path(file_lines, file_styles)
+        heading = [("class:title", _safe(path)), ("", "  "),
                    ("class:diff.add", f"+{file_styles.count('diff.add')}"), ("", " "),
                    ("class:diff.del", f"-{file_styles.count('diff.del')}")]
+        compact = proposal and bool(path) and file_lines[0] == f"diff --git a/{path} b/{path}"
         if preview:
             # Keep Git metadata in the final review. Only format the visible rows while streaming.
             if not any(pair != (None, None) for pair in positions):
@@ -330,8 +333,18 @@ def _diff_fragments(diff: str, mode: theme.Mode | None = None, *, preview: bool 
             out.extend([*heading, ("", "\n")])
             file_lines, file_styles, positions = file_lines[-7:], file_styles[-7:], positions[-7:]
         else:
+            if proposal and out:
+                out.append(("", "\n"))
             _diff_wrapped(out, heading, mode)
-        for line, style, (old, new) in zip(file_lines, file_styles, positions):
+        for index, (line, style, (old, new)) in enumerate(zip(file_lines, file_styles, positions)):
+            if compact and old is None and new is None:
+                # Only the first, validated proposal folds repeated file paths. A hunk may
+                # contain identical text (e.g. a removed SQL comment) and always stays visible.
+                if index == 0 or (style == "muted" and line in (
+                        f"--- a/{path}", f"+++ b/{path}", "--- /dev/null", "+++ /dev/null")):
+                    continue
+                if line.startswith(("index ", "new file mode ", "deleted file mode ")):
+                    style = "muted"
             parts = [(f"class:{style}" if style else "", _safe(line))]
             if old is None and new is None:
                 if not preview:
@@ -353,12 +366,12 @@ def _diff_fragments(diff: str, mode: theme.Mode | None = None, *, preview: bool 
     return out
 
 
-def _show_diff(diff: str) -> None:
+def _show_diff(diff: str, *, proposal: bool = False) -> None:
+    if _rich():
+        theme.emit_fragments(_diff_fragments(diff, proposal=proposal))
+        return
     lines = _lines(diff)  # only LF splits: safe_text shows any other break as \u000d etc.
     styles = _diff_styles(lines)
-    if _rich():
-        theme.emit_fragments(_diff_fragments(diff))
-        return
     emit(*(Spans((("", "  "), (style, _safe(line))), hang=4, data=True) for line, style in zip(lines, styles)))
 
 
@@ -412,13 +425,15 @@ def _show_result(result, kind: str = patch_kind.CHANGE, *, data_dir=None) -> Non
     if result.diff:
         emit(Title("Proposed diff", note=_diff_summary(_lines(result.diff)), level=2) if rich
              else Line("Proposed diff:", "title"))
-        _show_diff(result.diff)
+        _show_diff(result.diff, proposal=result.state == "VALIDADO")
     if result.tests:
         _show_output(result.tests, "Tests")
     if result.state == "VALIDADO":
         short = implementation.short_id(result.patch_id)
         if data_dir is not None and any(pid != result.patch_id for pid in matching_patch_ids(data_dir, short)):
             short = result.patch_id
+        if rich and result.diff:
+            emit(Line(f"Full diff  /patches {short}", "muted"))
         emit(Note("Nothing was applied or executed. Review the diff above.", "warn"),
              Line(f"Next: /apply {short} or /discard {short}" if kind == patch_kind.DOCUMENTS else f"Next: /test {short}, /apply {short} or /discard {short}", "muted"))
     elif result.state == "REJEITADO":
