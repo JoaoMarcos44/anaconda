@@ -47,6 +47,34 @@ def line(fragments):
     return "".join(text for _, text in fragments)
 
 
+@pytest.mark.parametrize("charset", ["ascii", "utf-8"])
+@pytest.mark.parametrize("effort", ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
+def test_resize_keeps_the_effort_whole_and_uses_the_terminals_separator(monkeypatch, charset, effort):
+    output = Output(80)
+    monkeypatch.setattr(output, "encoding", lambda: charset)
+    separator = " | " if charset == "ascii" else " · "
+    ellipsis = "." if charset == "ascii" else "…"
+    model = "gpt-6.3-astra"
+    with create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        monkeypatch.setattr(ui._session, "prompt", lambda **kwargs: "")
+        ui.read("repo", ".", model, effort=effort)
+        for width in range(18, 81):
+            output.width = width
+            header = line(ui._message()).splitlines()[0]
+            assert "repo" in header and get_cwidth(header) <= width - 4
+            if charset == "ascii":
+                assert header.isascii()
+            assert not any(header.endswith(" " + effort[:end] + ellipsis) for end in range(1, len(effort)))
+            if width >= 19 + len(effort):  # Frame, repository and room for a five-cell model prefix.
+                assert effort in header.split(), (width, header)
+            if width >= 27 + len(effort):
+                assert model in header, (width, header)
+        assert header.endswith(model + separator + effort)
+        ui.read("repo", ".", model)
+        assert line(ui._message()).splitlines()[0].endswith(model)
+
+
 def test_model_prompt_explains_number_and_enter_only_with_an_active_list(monkeypatch):
     placeholder, _, _ = inspect_prompt(monkeypatch)
     assert "number" in line(placeholder).lower() and "Enter" in line(placeholder)
