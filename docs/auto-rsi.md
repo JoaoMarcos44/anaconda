@@ -142,7 +142,9 @@ Para exigir a prova **RED/GREEN**, passe `--exigir-red-green` na prévia e no ci
 
 Após a aprovação do diff, o RSI aplica somente os arquivos pytest novos de `tests/` ao commit de base. Pelo menos um teste precisa falhar durante a execução do caso. Uma falha de coleta, preparação ou limpeza não comprova RED. Um caso obrigatório pulado ou excluído também invalida a prova. Se o teste importa um módulo que só existirá após a mudança, faça essa importação dentro do teste para que a coleta possa terminar.
 
-Em outra cópia, o RSI aplica o diff inteiro e exige GREEN na suíte. Confere os mesmos identificadores e parâmetros dos novos testes nas duas execuções. Se os parâmetros não puderem ser comparados, o candidato é rejeitado antes da medição A/B. Na API Python, uma suíte personalizada roda depois da prova dirigida, em uma cópia limpa. Todas as etapas compartilham o prazo do ciclo. O diário e o pedido seguinte recebem apenas motivos fixos, sem a saída do pytest.
+Em outra cópia, o RSI aplica o diff inteiro e roda os mesmos arquivos explicitamente para comprovar GREEN. Ele compara os identificadores e parâmetros dos testes nas duas execuções. No pytest 9, a comparação inclui os nomes, parâmetros e repetições dos subtestes informados pelo pytest. O pytest 8 não fornece esses registros separados. Quando os parâmetros registrados não podem ser comparados, a validação termina antes da medição A/B.
+
+A suíte completa roda em uma cópia limpa após a prova dirigida. Uma suíte personalizada na API Python segue a mesma regra. Se o comando for idêntico ao da prova, o RSI aproveita o resultado do GREEN. Todas as etapas compartilham o prazo do ciclo. O diário e o pedido seguinte recebem apenas motivos fixos, sem a saída do pytest.
 
 Antes de enviar qualquer coisa, o comando confere o selo do conjunto e mostra o orçamento, a estimativa de tokens e custo por ciclo, o provedor e uma limitação. Em seguida, pede a confirmação literal:
 

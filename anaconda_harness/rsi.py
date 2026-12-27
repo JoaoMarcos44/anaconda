@@ -477,7 +477,7 @@ def _test_receipts(result, code, files):
 
 
 def _test_candidate(ctx, diff, new_tests):
-    """Use fresh checkouts for tests on the base, the candidate and any distinct custom suite."""
+    """Run the same selection on both copies, then any distinct suite on a clean candidate."""
     if ctx.require_red_green:
         if not new_tests:
             return [NEW_TEST_REQUIRED]
@@ -491,16 +491,15 @@ def _test_candidate(ctx, diff, new_tests):
             return [RED_UNPROVEN]
 
         _check_manifest(ctx)
-        # The default suite already collects tests/. Listing a file twice can duplicate items.
-        command = ctx.command_suite if ctx.command_suite == _pytest_command("tests") else targeted
-        reasons, green = _test_patch(ctx, diff, command, **proof)
+        # Directory discovery may omit a new file or fail on an unrelated regression.
+        reasons, green = _test_patch(ctx, diff, targeted, **proof)
         if reasons:
             return reasons
         if not _test_receipts(green, 0, new_tests):
             return [GREEN_UNPROVEN]
         if green.cases != red.cases:
             return [TEST_CASES_CHANGED]
-        if command == ctx.command_suite:
+        if targeted == ctx.command_suite:
             return []
         _check_manifest(ctx)
 

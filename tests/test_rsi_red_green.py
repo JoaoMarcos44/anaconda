@@ -10,7 +10,7 @@ import pytest
 from anaconda_harness import i18n, ledger, rsi, sandbox_git
 from anaconda_harness.sandbox_git import Outcome
 from tests.test_rsi import (BASE, Fakes, GENEROUS_BUDGET, SUITE_OK, args_cycle, call,
-                            diff_level, environment, journal)
+                            diff_level, environment, git, journal)
 
 
 NEW_TEST = "tests/test_proof_new.py"
@@ -85,18 +85,19 @@ def assert_proof_receipts(call_record, expected_tests):
     assert all(call_record["test_files"].values())
 
 
-def test_default_suite_runs_unchanged_and_can_supply_green(environment, monkeypatch):
+def test_default_suite_runs_unchanged_after_targeted_green(environment, monkeypatch):
     report, fake, reviewed, calls = run_proof(environment, monkeypatch, suite=None)
     [cycle] = report.cycles
     assert cycle.state == "VALIDADO" and cycle.candidate is not None
     assert reviewed == [(PROPOSAL, rsi._sha(PROPOSAL), True)]
-    assert [item["phase"] for item in calls] == ["red", "green"]
-    red, green = calls
+    assert [item["phase"] for item in calls] == ["red", "green", "suite"]
+    red, green, suite = calls
     assert red["kwargs"]["require_red"] is True
     assert_proof_receipts(red, (NEW_TEST,))
     assert_proof_receipts(green, (NEW_TEST,))
     assert red["complete"] == BASE["completos"] and green["complete"] == 6
-    assert calls[-1]["command"] == DEFAULT_SUITE
+    assert red["command"] == green["command"] == [*DEFAULT_SUITE[:-1], NEW_TEST]
+    assert suite["command"] == DEFAULT_SUITE
     assert len(fake.evaluations) == 2
     assert all("RED" in request and "GREEN" in request for request in fake.requests)
     assert journal(environment[2])[0]["dados"]["exigir_red_green"] is True
@@ -116,6 +117,14 @@ def test_custom_suite_runs_unchanged_after_dedicated_green(environment, monkeypa
     assert NEW_TEST in calls[1]["command"]
     assert calls[2]["command"] == list(custom)
     assert calls[2]["complete"] == 6 and len(fake.evaluations) == 2
+
+
+def test_a_suite_identical_to_the_directed_command_only_runs_once_on_the_candidate(environment, monkeypatch):
+    suite = (*DEFAULT_SUITE[:-1], NEW_TEST)
+    report, _, _, calls = run_proof(environment, monkeypatch, suite=suite)
+    assert report.cycles[0].state == "VALIDADO"
+    assert [item["phase"] for item in calls] == ["red", "green"]
+    assert all(item["command"] == list(suite) for item in calls)
 
 
 def test_declining_the_review_does_not_apply_or_execute_any_part(environment, monkeypatch):
@@ -294,6 +303,28 @@ def test_real_pytest_failure_and_fix_have_the_same_complete_case_receipt(tmp_pat
     assert (red.code, red.timed_out, green.code, green.timed_out) == (1, False, 0, False)
     assert len(red.cases) == 1 and len(red.cases[0]) == 32
     assert red.cases == green.cases
+
+
+@pytest.mark.parametrize("old_failure", [False, True], ids=["custom-discovery", "existing-regression"])
+def test_default_suite_runs_separately_from_targeted_proof(environment, old_failure):
+    repo, dev, profile = environment
+    (repo / "pytest.ini").write_text("[pytest]\npython_files = test_*.py\n", encoding="utf-8")
+    if old_failure:
+        (repo / "tests/test_base.py").write_text(
+            "import json\nfrom pathlib import Path\n"
+            "def test_base():\n    assert json.loads(Path('nivel.json').read_text())['completos'] == 5\n",
+            encoding="utf-8")
+    git(repo, "add", "pytest.ini", "tests/test_base.py")
+    git(repo, "-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "Discovery")
+    path = NEW_TEST if old_failure else "tests/proof_test.py"
+    fake = Fakes(diff_level(complete=6) + addition(path))
+    report = rsi.execute_cycle(repo, dev, generate_patch=fake.generate, evaluate=fake.evaluate,
+                               approve_patch=lambda *_: True, budget=GENEROUS_BUDGET,
+                               data_dir=profile, require_red_green=True)
+    cycle, = report.cycles
+    assert cycle.reasons == ((rsi.SUITE_FAILED,) if old_failure else ())
+    assert cycle.state == ("REJEITADO" if old_failure else "VALIDADO")
+    assert len(fake.evaluations) == (1 if old_failure else 2)
 
 
 def test_pytest_exit_one_without_a_failed_test_is_not_red(tmp_path):
