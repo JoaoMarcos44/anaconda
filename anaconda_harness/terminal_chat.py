@@ -328,9 +328,18 @@ def uncommitted_note(root, commit, paths) -> list[Block]:
 
 
 def _source_notes(notes, whole=True) -> list[Block]:
-    """What the sources leave out, in the words the model reads. A long list is cut on the confirmation, which says where to see it."""
-    shown = (tr(_safe(note)) for note in notes)
-    return [Note(text[:1].upper() + text[1:] + ".", "warn") for text in (shown if whole else map(_shortened, shown)) if text]
+    """Localize the explanation for the screen without changing the prompt or translating file names."""
+    shown = (_source_note(_safe(note)) for note in notes)
+    return [Note(text[:1].upper() + text[1:] + ".", "warn", data=True)
+            for text in (shown if whole else map(_shortened, shown)) if text]
+
+
+def _source_note(note: str) -> str:
+    title, colon, listed = note.partition(": ")
+    if colon and (label := tr(title)) != title:
+        listed = re.sub(r" e mais [0-9]+$", lambda match: tr(match[0]), listed)
+        return label + colon + listed
+    return tr(note)
 
 
 def _shortened(note: str) -> str:
@@ -338,7 +347,10 @@ def _shortened(note: str) -> str:
     names = re.split(r", (?![^(]*\))", listed)
     if len(names) <= _MOST_NAMED + 1:
         return note
-    return f"{title}{colon}{', '.join(names[:_MOST_NAMED])}{tr(f' and {len(names) - _MOST_NAMED} more')}"
+    omitted = len(names) - _MOST_NAMED
+    if more := re.search(r" (?:e mais ([0-9]{1,9})|and ([0-9]{1,9}) more)$", listed):
+        omitted += int(more[1] or more[2])
+    return f"{title}{colon}{', '.join(names[:_MOST_NAMED])}{tr(f' and {omitted} more')}"
 
 
 def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ...] = ()) -> None:

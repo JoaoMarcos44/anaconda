@@ -191,3 +191,63 @@ def test_how_the_server_starts_sends_its_code(project, tmp_path):
 @pytest.mark.parametrize("question", ["qual a versão mínima do python?", "which python version do I need?", "qual versão do node é suportada?", "what is the minimum java version?"])
 def test_the_version_of_the_language_is_a_question_about_the_installation(question):
     assert howto_context.asked(question) == ("install",)
+
+
+@pytest.mark.parametrize("question, expected", [
+    ("How do I run the tests?", ["Test folders: tests (1).",
+                                "Mention these data files by name to include them: pyproject.toml.",
+                                "Related files excluded from sources: requirements.txt."]),
+    ("Which environment variables does it read?", [
+        "Environment variables read by the code (5): API_URL, LOJA_BANCO, LOJA_PORTA, MODO, VITE_URL."]),
+    ("What third-party libraries does it use?", [
+        "Third-party packages by file count: requests (2), react (1).", "Imported only by tests: pytest (1)."]),
+    ("How do I run the project?", ["Program entry points: loja/main.py."]),
+])
+@pytest.mark.parametrize("rich", [False, True])
+def test_project_source_notes_read_in_english_without_changing_the_prompt(project, question, expected, rich):
+    from anaconda_harness import i18n, terminal_chat, theme
+
+    source = asked(project, question)
+    raw = source.notes, source.text
+    with i18n.using("en"):
+        notes = terminal_chat._source_notes(source.notes, whole=not rich)
+        mode = theme.Mode(rich=rich, color=False, unicode=True, width=65)
+        rendered = "".join(text for _, text in theme.render(notes, mode))
+        for message in expected:
+            assert message in " ".join(rendered.split()), rendered
+    assert (source.notes, source.text) == raw
+    assert all(note in source.text for note in source.notes)
+
+
+@pytest.mark.parametrize("original, expected", [
+    ("arquivos que iniciam o programa: Arquivo", "Program entry points: Arquivo."),
+    ("só pelos testes: pytest (4) e mais 8", "Imported only by tests: pytest (4) and 8 more."),
+    ("imports lidos em 1 de 20 arquivos", "Imports checked in 1 of 20 files."),
+    ("nenhum pacote de fora do projeto importado nos 1 arquivos lidos", "No third-party imports in the file checked."),
+    ("nenhum pacote de fora do projeto importado nos 40 arquivos lidos", "No third-party imports in the 40 files checked."),
+    ("leituras do ambiente em arquivos com possível segredo, fora das fontes: src/main.py:7",
+     "Environment reads excluded due to possible sensitive data: src/main.py:7."),
+])
+def test_source_notes_translate_the_explanation_and_keep_the_literal_names(original, expected):
+    from anaconda_harness import i18n, terminal_chat, theme
+
+    for lang, message in (("en", expected), ("pt", original[0].upper() + original[1:] + ".")):
+        with i18n.using(lang):
+            mode = theme.Mode(rich=False)
+            notes = terminal_chat._source_notes([original])
+            assert "".join(t for _, t in theme.render(notes, mode)).strip() == message
+
+
+@pytest.mark.parametrize("lang, title, extra", [
+    ("en", "Test folders", " and 16 more"), ("pt", "Pastas com testes", " e mais 16"),
+])
+def test_short_source_notes_count_names_already_omitted_by_the_source(lang, title, extra):
+    from anaconda_harness import i18n, terminal_chat
+
+    folders = [f"tests/{i} (1)" for i in range(10)]
+    note = "pastas com testes: " + ", ".join(folders) + " e mais 12"
+    with i18n.using(lang):
+        [shown] = terminal_chat._source_notes([note], whole=False)
+        assert shown.text == f"{title}: {', '.join(folders[:6])}{extra}."
+        [full] = terminal_chat._source_notes([note])
+        assert full.text == f"{title}: {', '.join(folders)}{extra.replace('16', '12')}."
