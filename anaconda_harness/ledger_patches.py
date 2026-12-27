@@ -361,6 +361,12 @@ def patches(data_dir: Path, limit: int = 100) -> list[dict]:
     return list(_read_patches(data_dir, "SELECT * FROM anaconda_patches ORDER BY rowid DESC LIMIT ?", (limit,)))
 
 
+def patches_for_commit(data_dir: Path, commit: str) -> Iterator[dict]:
+    """Stream verified attempts in creation order, including ones older than the recent page."""
+    sql = "SELECT * FROM anaconda_patches WHERE commit_base=? ORDER BY rowid"
+    return _read_patches(data_dir, sql, (commit,))
+
+
 def matching_patch_ids(data_dir: Path, short: str) -> list[str]:
     """Find every match for an eight-digit ID, including collisions outside the recent page."""
     prefix = "patch_" + _hex(short, "ID", (8,))

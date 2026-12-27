@@ -205,4 +205,6 @@ Add `--preserve-complete` to both the preview and the cycle to reject a proposal
 
 Add `--require-red-green` to require a new pytest file under `tests/`. After you approve the diff, at least one new test must fail during its test call on the baseline. Every required case must run and the suite must pass on the candidate with the same case IDs and parameters. Collection errors and skipped required cases invalidate the proof. Check `require_red_green` in the preview or in `rsi status --run latest --format json`.
 
+Use `anaconda rsi status --run latest --attempts --format json` to include interrupted attempts. The `run.attempts` section lists current patch states and recorded usage. A missing `cycle_seq` means there is no unique matching cycle. The run totals still come from its final journal entry.
+
 Use **`anaconda rsi cycle --help`** to see the options. For session commands, **`anaconda search --help`** displays the same explanation as **`/help search`**.

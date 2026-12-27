@@ -91,6 +91,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
                       help=tr("compare two measurements by run start, baseline or cycle entry number"))
     status.add_argument("--before", "--antes", type=_sequence, metavar="SEQ",
                         help=tr("with --runs, show runs starting before this entry"))
+    status.add_argument("--attempts", "--tentativas", action="store_true",
+                        help=tr("with --run, include patch attempts and partial receipts"))
     status.add_argument("--limit", "--limite", type=_limit, default=10, metavar="N",
                         help=tr("show 1 to 100 recent entries, cycles or runs (default 10)"))
     status.add_argument("--checkpoint", type=_checkpoint, metavar="SEQ:SHA256",
@@ -425,6 +427,25 @@ def show_run(run: dict) -> None:
         _paired_counts(row.get("case_changes"))
         if row["patch_id"] and row["state"] == "VALIDADO":
             _inspect(row["patch_id"])
+    if "attempts" in run:
+        _show_attempts(run["attempts"])
+
+
+def _show_attempts(attempts: dict) -> None:
+    say(f"Attempts {attempts['total']} · with a cycle {attempts['with_cycle']} · without a cycle {attempts['without_cycle']}")
+    if attempts["unmatched_cycles"]:
+        say(f"Cycle entries without a matching attempt: {attempts['unmatched_cycles']}.")
+    shown = len(attempts["recent"])
+    if shown < attempts["total"]:
+        say("Showing the last attempt. Adjust with --limit." if shown == 1 else
+            f"Showing the last {shown} attempts. Adjust with --limit.")
+    for row in attempts["recent"]:
+        seq, calls = row["cycle_seq"], row["provider_calls"]
+        link = tr(f"Cycle entry {seq}") if seq is not None else tr("No matching cycle")
+        print(f"  {row['patch_id']} {row['state'] or '?'} · {link}")
+        if calls is not None:
+            say(f"    Provider calls: {calls}")
+        _usage(row["tokens"], row["cost_usd"], indent="    ")
 
 
 def show_report(report) -> None:

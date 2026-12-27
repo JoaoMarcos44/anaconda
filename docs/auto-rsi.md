@@ -189,6 +189,21 @@ Use `--limit N` ou `--limite N` para exibir de 1 a 100 registros recentes. Com `
 
 O relatório compara cada candidato medido com a base da própria execução. Em texto, as variações de recall e precisão aparecem em pontos percentuais. No JSON, `delta` contém as diferenças nas unidades originais, calculadas como candidato menos base. Por exemplo, uma precisão que passa de 0,75 para 0,80 aparece como +5 p.p. em texto e `0.05` em JSON. Se faltarem métricas, a base registrada no ciclo divergir ou o número de casos mudar, `delta` fica nulo. A comparação não altera a decisão registrada sobre o patch.
 
+### Conferir tentativas interrompidas
+
+Uma solicitação pode terminar antes de gerar um registro de ciclo. Para conferir as tentativas de uma execução, use
+
+```shell
+anaconda rsi status --execucao ultima --tentativas --ledger-dir .anaconda
+anaconda rsi status --run 0 --attempts --limit 5 --ledger-dir .anaconda --format json
+```
+
+O campo `run.attempts` informa quantas tentativas foram identificadas (`total`), quantas têm ciclo (`with_cycle`), quantas não têm (`without_cycle`) e quantos ciclos não puderam ser associados a uma tentativa (`unmatched_cycles`). A lista `recent` mostra as últimas tentativas em ordem de criação. O limite afeta a lista exibida e mantém as contagens da execução inteira.
+
+Cada tentativa mostra o ID do patch, o estado atual e o número do registro de ciclo (`cycle_seq`), se houver. Um patch pode ter sido descartado ou aplicado após a avaliação. O estado original continua no histórico de ciclos. O RSI confere o vínculo com o registro inicial da execução. Para patches antigos, exige também um ciclo com o mesmo ID, o commit da base, a origem RSI e o hash da entrada anterior. Uma tentativa antiga sem esses dados pode ficar fora da lista.
+
+Quando existe um ciclo correspondente, os tokens e o custo vêm dele. Sem ciclo, aparecem somente as medições disponíveis na tentativa. Valores desconhecidos, como o total de tokens de uma mensagem parcial ou a quantidade de chamadas ausente no recibo, ficam nulos no JSON. Os totais da execução continuam vindo do encerramento do diário. A consulta não soma recibos aos ciclos nem expõe o diff, o pedido ou a mensagem de erro do provedor.
+
 ### Comparar duas medições
 
 Escolha dois números do diário. O registro de início de uma execução e o registro de base apontam para a mesma medição. Já o número de um ciclo seleciona o candidato daquele ciclo. Por exemplo, se a primeira execução começou no registro 0 e o candidato de outra execução aparece no registro 12, use

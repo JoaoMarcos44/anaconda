@@ -21,6 +21,7 @@ def test_guide_explains_dataset_and_journal_verification():
                  "--format json", "reservation", "projection", "--run latest", "--execucao ultima",
                  "--limit", "--checkpoint", "last_sha256", "checkpoint_mismatch", "recorded_cycles",
                  "--runs", "--before", "next_before", "--changes", "--compare", "reference_mismatch",
+                 "--attempts", "--tentativas", "run.attempts", "without_cycle", "unmatched_cycles", "cycle_seq",
                  "anaconda rsi exemplo", "anaconda rsi validar-casos", "casos.jsonl", "gabarito.jsonl",
                  "anaconda rsi base", "MEDIR", "local_baseline", "reference_sha256",
                  "case_changes", "preserve_complete", "new_failures", "recovered",

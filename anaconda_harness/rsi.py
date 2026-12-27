@@ -712,11 +712,13 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                 cycles.append(result)
                 reserve, reserve_cost = max(reserve, proposal.tokens), max(reserve_cost, proposal.cost_usd)
                 previous += [f"ciclo {len(cycles)}: {m}" for m in result.reasons[:3]]
+                calls = (attempt_execution or {}).get("provider_calls")
                 journal_hash = record(data_dir, "ciclo", {
                     "patch_id": result.patch_id, "estado": result.state, "motivos": list(result.reasons),
                     "diff_sha256": _sha(proposal.diff), "metricas_base": base.to_record(),
                     "metricas_candidato": result.candidate.to_record() if result.candidate else None,
                     **({"mudancas_casos": result.case_changes} if result.case_changes is not None else {}),
+                    **({"chamadas_provedor": calls} if calls is not None else {}),
                     "tokens": proposal.tokens, "custo_usd": proposal.cost_usd, "fonte": proposal.source,
                     "reserva_tokens": reserve, "reserva_custo_usd": reserve_cost})
                 if result.reasons == (TIME_EXPIRED,):
@@ -938,7 +940,7 @@ def _status(args) -> int:
     if args.runs:
         selected = RunIndex(args.limit, before=args.before)
     elif args.run is not None:
-        selected = RunSummary(None if args.run == "latest" else args.run, args.limit)
+        selected = RunSummary(None if args.run == "latest" else args.run, args.limit, inspect_attempts=args.attempts)
     elif args.compare is not None:
         from .rsi_compare import Comparison
         selected = Comparison(*args.compare)
@@ -964,6 +966,13 @@ def _status(args) -> int:
     summary = selected.result() if selected is not None else None
     if selected is not None and summary is None:
         return _status_error(args.format, "not_found", "No RSI run starts at the requested entry.")
+    if args.attempts:
+        from .ledger_patches import patches_for_commit
+        try:
+            records = patches_for_commit(args.ledger_dir, summary["commit"]) if summary["commit"] else ()
+            summary["attempts"] = selected.attempts(records)
+        except (LedgerError, OSError, ValueError):
+            return _status_error(args.format, "invalid", "Could not verify the patch history for this RSI run.")
     if args.compare is not None and "reason" in summary:
         reason = summary["reason"]
         state = "not_found" if reason == "not_found" else "incomparable"
@@ -1145,6 +1154,8 @@ def main_cli(argv: Sequence[str]) -> int:
         if args.action == "status":
             if args.before is not None and not args.runs:
                 return rsi_cli.invalid_options(args, "--before requires --runs.")
+            if args.attempts and args.run is None:
+                return rsi_cli.invalid_options(args, "--attempts requires --run.")
             from .profile_cli import unlocked
             with unlocked(args.ledger_dir):
                 return _status(args)
