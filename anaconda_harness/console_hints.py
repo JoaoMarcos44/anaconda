@@ -446,6 +446,14 @@ def _compact_destination(destination: str) -> str:
     return destination.replace(" · Daybreak Blue", " · Blue")
 
 
+def _meter_labels(indicator: str) -> tuple[str, ...]:
+    """Keep a complete local limit warning even when the token estimate has to go."""
+    label = indicator.partition(" | ")[0]
+    if not label.endswith("%") and label.endswith(" " + tr("over budget")):
+        return label, "Local >100%"
+    return (label,)
+
+
 def question_toolbar(width: int, destination: str, sources: bool, indicator: str) -> list[tuple[str, str]]:
     """Keep the destination and Git state together when a question replaces the idle hints."""
     value = "class:bottom-toolbar.value"
@@ -455,7 +463,7 @@ def question_toolbar(width: int, destination: str, sources: bool, indicator: str
         # Keep the destination and source state together while typing. Reclaim
         # padding, then the token estimate, before dropping the local meter.
         compact = _compact_destination(destination)
-        for meter in (indicator, indicator.partition(" | ")[0]):
+        for meter in (indicator, *_meter_labels(indicator)):
             for target in (destination, compact):
                 spare = width - get_cwidth(f"{target} {git} {meter}")
                 if spare < 0:
@@ -495,7 +503,8 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
     layouts = []
     if indicator:
         status = [(value, indicator)]
-        small = [(value, indicator.partition(" | ")[0])]
+        labels = _meter_labels(indicator)
+        small = [(value, labels[0])]
         choices = [(key, "/skill")]
         if destination.startswith("codex"):
             choices += [sep, (key, shown_usage("/effort"))]
@@ -510,10 +519,12 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
             (compact_provider + git + [sep] + small, choices),
             (git + [sep] + small, choices),
             (git + [("", " ")] + small, choices),
-            (small, choices),
-            (small, choices[:1]),
-            (small, []),
         ]
+        if len(labels) > 1:
+            # An over-budget warning and Git status take precedence over shortcuts.
+            warning = git + [("", " "), (value, labels[-1])]
+            layouts += [(warning, choices), (warning, choices[:1]), (warning, [])]
+        layouts += [(small, choices), (small, choices[:1]), (small, [])]
     layouts += [
         ([*provider, ("", _git_status(sources))], expanded),
         (provider + git, expanded),
@@ -522,6 +533,8 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
     ]
     for status, keys in layouts:
         room = width - sum(get_cwidth(text) for _, text in status + keys)
+        if room == 2 and indicator and keys:
+            return [*status, ("", "  "), *keys]
         if room >= 3:
             # Keep two cells between the groups, even if the right margin has to go.
             pad = " " if room > 3 else ""
