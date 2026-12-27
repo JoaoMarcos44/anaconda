@@ -119,15 +119,25 @@ def _contract_source(source, name, budget, slicing, *, include_module, allow_ful
     return body, body_size, external, body
 
 
-def _returned_helper(node, definitions):
-    """One direct local call in an unconditional return, outside any nested scope."""
+def _returned_helper(node, definitions, *, through_local=False):
+    """One local callee that contributes to an unconditional return."""
     if node is None or node.decorator_list or getattr(node, "type_params", ()):
         return None
     body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
-    if len(body) != 1 or not isinstance(body[0], ast.Return):
+    if not body or not isinstance(body[-1], ast.Return):
         return None
+    assigned = None
+    if len(body) != 1:
+        if not through_local or len(body) != 2:
+            return None
+        first, returned = body
+        if (not isinstance(first, ast.Assign) or len(first.targets) != 1
+                or not isinstance(first.targets[0], ast.Name) or not isinstance(first.value, ast.Call)
+                or not isinstance(first.value.func, ast.Name) or first.targets[0].id not in _value_reads(returned)):
+            return None
+        assigned = first.value.func.id
     calls = set()
-    for child in ast.walk(body[0]):
+    for child in chain.from_iterable(map(ast.walk, body)):
         if (isinstance(child, (ast.IfExp, ast.BoolOp, ast.Lambda, ast.comprehension, ast.NamedExpr,
                                ast.Yield, ast.YieldFrom)) or isinstance(child, ast.Compare) and len(child.ops) > 1):
             return None
@@ -136,7 +146,7 @@ def _returned_helper(node, definitions):
     if not calls:
         return None
     calls.difference_update(_function_names(node)[0])
-    if len(calls) == 1:
+    if len(calls) == 1 and (assigned is None or assigned in calls):
         helper = definitions[calls.pop()]
         if not helper.decorator_list:
             return helper
@@ -169,7 +179,7 @@ def _additional_python_rows(source, name, selected, tree, *, bounded):
         if helper is not None and helper.lineno not in selected:
             # Never rebuild a subset of a direct helper tier that was already dropped.
             return {}, set()
-        leaf = _returned_helper(helper, definitions)
+        leaf = _returned_helper(helper, definitions, through_local=True)
         if leaf is not None and leaf.lineno in selected:
             leaf = None
         # Only the bounded tier can lack the ordinary module state of the direct readers.

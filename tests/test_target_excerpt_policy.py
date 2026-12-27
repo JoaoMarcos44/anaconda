@@ -564,6 +564,50 @@ def test_unproven_return_sites_never_pull_in_a_same_spelling_leaf(tmp_path, decl
     assert "900" not in context.text
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_intermediate_return_keeps_the_called_function_and_its_setup_as_one_group(tmp_path, newline):
+    path = "shop/names.py"
+    source = (
+        "def find_key(raw):\n    return normalize(raw)\n"
+        "def normalize(raw):\n    clean = strip_prefix(raw)\n    return clean.casefold()\n"
+        "def strip_prefix(raw):\n    return raw.removeprefix(PREFIX)\n"
+        "PREFIX = 'CÓD-'\n" + PY_FILLER
+    ).replace("\n", newline)
+    revision = _revision(tmp_path, {path: source})
+    question = "Por que find_key() em `shop/names.py` remove CÓD-?"
+    context = _excerpt(revision, path, question)
+    assert context.lines == tuple(range(1, 9))
+    assert "FORA_DO_RECORTE" not in context.text
+    exact = _excerpt(revision, path, question, context.size_bytes)
+    assert exact.text == context.text
+    smaller = _excerpt(revision, path, question, context.size_bytes - 1)
+    assert smaller.lines == tuple(range(1, 6))
+    assert smaller.size_bytes < context.size_bytes
+
+
+@pytest.mark.parametrize("middle", [
+    "def normalize(raw, strip_prefix): clean = strip_prefix(raw); return clean",
+    "def normalize(raw): clean = other.strip_prefix(raw); return clean",
+    "def normalize(raw): clean = strip_prefix(raw); return raw",
+    "def normalize(raw): clean = strip_prefix(raw); return clean if raw else None",
+    "def normalize(raw): clean = strip_prefix(raw); return clean or raw",
+    "def normalize(raw): clean = strip_prefix(raw); return lambda: clean",
+    "def normalize(raw): clean = strip_prefix(raw); return convert(clean)",
+    "def normalize(raw): clean = alias = strip_prefix(raw); return clean",
+    "def normalize(raw): clean = strip_prefix(raw); clean = raw; return clean",
+    "def normalize(raw): clean = unknown(raw); return strip_prefix(clean)",
+    "def normalize(raw): clean = strip_prefix(raw); return [clean for clean in raw]",
+])
+def test_intermediate_return_requires_one_known_unshadowed_call_and_direct_use(tmp_path, middle):
+    path = "names.py"
+    source = ("def find_key(raw): return normalize(raw)\n" + middle + "\n"
+              "def strip_prefix(raw): return raw.removeprefix('SKU-')\n"
+              "def convert(raw): return raw.casefold()\n" + PY_FILLER)
+    context = _excerpt(_revision(tmp_path, {path: source}), path, "Explain find_key() in names.py")
+    assert middle in context.text
+    assert "def strip_prefix" not in context.text and "def convert" not in context.text
+
+
 def test_named_return_evidence_does_not_expand_an_unbounded_chain(tmp_path):
     path = "invoice.py"
     source = ("def third(): return 900\ndef second(): return third()\ndef first(): return second()\n"
