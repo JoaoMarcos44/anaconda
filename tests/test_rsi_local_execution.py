@@ -238,3 +238,24 @@ def test_local_rejection_json_uses_reason_codes_only(environment, monkeypatch, c
     data = json.loads(out)
     assert data["status"] == "rejected" and data["reason"] == code
     assert MARKER in err and MARKER not in out
+
+
+def test_local_diff_can_reject_a_new_failure_despite_an_equal_total(environment, monkeypatch, capsys):
+    args = [*_command(environment), "--sem-novas-falhas", "--preserve-complete"]
+    assert cli.main([*args, "--preview"]) == 0
+    assert json.loads(capsys.readouterr().out)["no_new_failures"] is True
+    assert not environment[2].exists()
+    before = ab(5, 0.8, 0.5, 1000, failures=1)
+    after = ab(6, 0.8, 0.5, 1000, failures=1)
+    rows = after["casos"]
+    rows[8]["bracos"]["anaconda"]["erro"] = rows[9]["bracos"]["anaconda"].pop("erro")
+    digest = sha256(PRODUCTION_DIFF.encode()).hexdigest()
+    monkeypatch.setattr(rsi.prompt_privacy, "read_line", lambda _: "EXECUTAR " + digest[:12])
+    monkeypatch.setattr(rsi, "evaluate_with_ab", Mock(side_effect=[before, after]))
+    assert cli.main(args) == 1
+    out, _ = capsys.readouterr()
+    data = json.loads(out)
+    assert data["status"] == "rejected" and data["reason"] == "new_case_failure"
+    assert data["delta"]["falhas"] == 0 and data["delta"]["completos"] == 1
+    assert data["case_changes"] == {"completed": 1, "lost": 0, "new_failures": 1, "recovered": 1}
+    assert CASE_SECRET not in out and MARKER not in out

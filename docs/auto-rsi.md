@@ -141,6 +141,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
 | `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
 | `--preserve-complete` ou `--preservar-completos` | desligada | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |
+| `--no-new-failures` ou `--sem-novas-falhas` | desligada | Rejeitar o candidato se um caso que rodou sem erro na base passar a falhar. |
 | `--require-red-green` ou `--exigir-red-green` | desligada | Exigir que testes novos demonstrem uma falha na base e passem no candidato. |
 | `--alvo CAMINHO` ou `--target CAMINHO` | seleção do escopo | Restringir a edição a um arquivo de produção existente. Repita para selecionar outros arquivos. |
 | `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
@@ -201,6 +202,8 @@ Em `status --run latest --format json`, cada candidato medido pode trazer `case_
 | `recovered` | A seleção voltou a terminar sem erro no caso. |
 
 Por exemplo, um ganho líquido de um caso completo pode corresponder a dois ganhos e uma perda. A opção `--preservar-completos` bloqueia esse candidato mesmo quando a pontuação geral melhora. Use a opção tanto na prévia quanto no ciclo. O JSON inclui `preserve_complete` com valor `true` quando a regra está ativa. Na API Python, passe `preserve_complete=True` a `execute_cycle`.
+
+Uma falha nova também pode ficar escondida no total. Se o caso A se recupera e o caso B passa a falhar, o total fica igual. A opção `--sem-novas-falhas` compara os casos por ID e rejeita essa troca. Um caso que já falhava na base pode continuar falhando. A regra vale para erros de execução do braço avaliado, inclusive em casos que já estavam incompletos. Para ativá-la no ciclo ou no diff local, use a opção na prévia e na execução. O JSON e o histórico indicam `no_new_failures` quando ativa. Na API Python, passe `no_new_failures=True` a `execute_cycle`.
 
 Cada contagem compara o candidato à base da própria execução. A consulta `status --compare` entre duas medições continua mostrando diferenças agregadas. Sem os IDs individuais no diário, não é possível reconstruir as trocas de casos entre dois candidatos.
 

@@ -77,6 +77,7 @@ METRICS_INCONSISTENT = "métricas do candidato incoerentes com os casos (agregad
 OUTSIDE_WORKTREE = "avaliador recusou o candidato: anaconda_harness fora do worktree ou código reservado"
 SUITE_FAILED = "suíte reprovada no worktree descartável"
 COMPLETE_CASE_LOST = "o candidato perdeu um caso que estava completo na base"
+NEW_CASE_FAILURE = "o candidato introduziu uma falha em um caso que não falhava na base"
 NEW_TEST_REQUIRED = "a prova RED/GREEN exige um arquivo de teste pytest novo em tests/"
 RED_UNPROVEN = "os testes novos não comprovaram uma falha na base (sem RED)"
 GREEN_UNPROVEN = "os testes novos não comprovaram sucesso no candidato (sem GREEN)"
@@ -144,7 +145,8 @@ class CycleResult:
             GREEN_UNPROVEN: "green_unproven", TEST_CASES_CHANGED: "test_cases_changed",
             SUITE_FAILED: "suite_failed", SCALE_CHANGED: "scale_changed", EVALUATOR_FAILED: "evaluator_failed",
             METRICS_INCONSISTENT: "inconsistent_metrics", OUTSIDE_WORKTREE: "outside_worktree",
-            COMPLETE_CASE_LOST: "complete_case_lost", REVIEW_REJECTED: "review_rejected", TIME_EXPIRED: "deadline",
+            COMPLETE_CASE_LOST: "complete_case_lost", NEW_CASE_FAILURE: "new_case_failure",
+            REVIEW_REJECTED: "review_rejected", TIME_EXPIRED: "deadline",
         }
         return codes.get(self.reasons[0], "guard_rejected" if self.candidate is not None else "invalid_patch")
 
@@ -373,7 +375,7 @@ def _aggregate_line(label: str, a: dict) -> str:
 
 
 def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_complete: bool = False,
-                    require_red_green: bool = False) -> str:
+                    require_red_green: bool = False, no_new_failures: bool = False) -> str:
     """Build a request using only overall and per-language aggregates."""
     aggregates = data["agregados"]
     lines = ["Melhore a seleção de contexto do ANACONDA (braço anaconda do medidor A/B).",
@@ -381,6 +383,8 @@ def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_comple
               "menos bytes; qualquer piora em completos ou recall essencial é rejeitada."]
     if preserve_complete:
         lines.append("Todo caso completo na base precisa continuar completo.")
+    if no_new_failures:
+        lines.append("Nenhum caso sem falha na base pode passar a falhar, mesmo que outro se recupere.")
     if require_red_green:
         lines.append("RED/GREEN: crie um arquivo pytest em tests/. O teste precisa ser coletado e falhar "
                      "na base e passar no candidato com os mesmos casos e parâmetros.")
@@ -434,6 +438,7 @@ class _Context:
     base_cases: CaseOutcomes = field(default_factory=dict, repr=False)
     preserve_complete: bool = False
     require_red_green: bool = False
+    no_new_failures: bool = False
 
 
 def _check_manifest(ctx: _Context) -> None:
@@ -595,6 +600,8 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
         accepted, reason = Guard().decide(base, candidate)
         if accepted and ctx.preserve_complete and changes["lost"]:
             accepted, reason = False, COMPLETE_CASE_LOST
+        if accepted and ctx.no_new_failures and changes["new_failures"]:
+            accepted, reason = False, NEW_CASE_FAILURE
         reasons = [] if accepted else [reason]
     state = "REJEITADO" if reasons else "VALIDADO"
     outcomes = {"diff": proposal.diff, "motivos": reasons, "metricas_base": base.to_record(),
@@ -605,6 +612,8 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
         outcomes["mudancas_casos"] = changes
     if ctx.require_red_green:
         outcomes["exigir_red_green"] = True
+    if ctx.no_new_failures:
+        outcomes["sem_novas_falhas"] = True
     fields = {"diff_sha256": _sha(proposal.diff)} if proposal.diff else {}
     if state == "VALIDADO":
         fields["files"] = implementation._diff_files(proposal.diff)
@@ -657,13 +666,15 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                    reserve_cost: float = 0.0, target_paths: Sequence[str] = (),
                    expected_commit: str | None = None, expected_manifest: str | None = None,
                    deadline: float | None = None, preserve_complete: bool = False,
-                   require_red_green: bool = False) -> Report:
+                   require_red_green: bool = False, no_new_failures: bool = False) -> Report:
     """Run budgeted cycles from HEAD and leave approved patches pending human application."""
     validate_spending(reserve_tokens, reserve_cost)
     if type(preserve_complete) is not bool:
         raise ValueError("preserve_complete deve ser True ou False.")
     if type(require_red_green) is not bool:
         raise ValueError("require_red_green deve ser True ou False.")
+    if type(no_new_failures) is not bool:
+        raise ValueError("no_new_failures deve ser True ou False.")
     local = generate_patch if isinstance(generate_patch, LocalDiff) else None
     if (budget is None) != (local is not None):
         raise ValueError("Only a local diff runs without a provider budget.")
@@ -687,6 +698,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         limitations = (_ISOLATION, *LIMITATIONS[2:]) if local else LIMITATIONS
         start_hash = record(data_dir, "inicio", {"orcamento": limits, **origin, "limitacoes": list(limitations),
                                                  "preservar_completos": preserve_complete,
+                                                 **({"sem_novas_falhas": True} if no_new_failures else {}),
                                                  "exigir_red_green": require_red_green})
         cycles, tokens, cost, previous = [], 0, Fraction(0), []
 
@@ -704,7 +716,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             if local and policy_for(data_dir, ctx.root) != local.policy:
                 raise IntegrityViolation("The scope policy changed after review. Try again.")
             ctx, data_base, base = _measure_base(ctx)
-            ctx = replace(ctx, preserve_complete=preserve_complete, require_red_green=require_red_green)
+            ctx = replace(ctx, preserve_complete=preserve_complete, require_red_green=require_red_green,
+                          no_new_failures=no_new_failures)
             journal_hash = record(data_dir, "base", {
                 "commit": ctx.commit, "avaliador_sha256": ctx.evaluator_sha, "manifesto_sha256": ctx.manifest_sha,
                 "referencias_sha256": ctx.reference_sha,
@@ -714,7 +727,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             while (stop := _stop(budget, len(cycles), tokens, cost, reserve, reserve_cost)) is None:
                 request = ("local_diff:" + origin["diff_sha256"] if local else
                            metrics_request(data_base, previous, preserve_complete=preserve_complete,
-                                           require_red_green=require_red_green))
+                                           require_red_green=require_red_green, no_new_failures=no_new_failures))
                 if local:
                     attempt_execution = {"provider_calls": 0}
                     generate = partial(Proposal, local.diff, source="local_diff")
@@ -1147,7 +1160,8 @@ def _evaluate_diff(args) -> int:
             report = execute_cycle(root, args.dev_set, generate_patch=local, evaluate=evaluate_with_ab,
                                    approve_patch=confirmed, budget=None, data_dir=args.ledger_dir,
                                    target_paths=local.targets, expected_commit=local.commit, expected_manifest=manifest,
-                                   preserve_complete=args.preserve_complete, require_red_green=args.require_red_green)
+                                   preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
+                                   no_new_failures=args.no_new_failures)
         except Exception:
             # An evaluator exception can contain private case data. Keep its text out of the CLI.
             return _status_error(args.format, "failed", "Local evaluation failed. Check the journal and the A/B cases.")
@@ -1235,7 +1249,8 @@ def _run_cycle(args) -> int:
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
                                target_paths=preparation.targets if target_paths else (),
                                expected_commit=preparation.commit, expected_manifest=manifest, deadline=deadline,
-                               preserve_complete=args.preserve_complete, require_red_green=args.require_red_green)
+                               preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
+                               no_new_failures=args.no_new_failures)
     rsi_cli.show_report(report)
     return 0
 

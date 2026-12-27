@@ -124,6 +124,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
         command.add_argument("--scope", required=command is local)
         command.add_argument("--preserve-complete", "--preservar-completos", action="store_true",
                              help=tr("reject any candidate that loses a previously complete case"))
+        command.add_argument("--no-new-failures", "--sem-novas-falhas", action="store_true",
+                             help=tr("reject any new case failure even when another case recovers"))
         command.add_argument("--require-red-green", "--exigir-red-green", action="store_true",
                              help=tr("require a new pytest file to prove a failure on the baseline and a pass on the candidate"))
         command.add_argument("--preview", "--previa", dest="preview", action="store_true",
@@ -208,6 +210,15 @@ def _show_budget(max_cycles, max_tokens, max_cost, deadline) -> None:
         f"deadline {_budget_number(deadline, 0)} s.")
 
 
+def _show_rules(preserve_complete, no_new_failures, require_red_green):
+    if preserve_complete:
+        say("Every case complete in the baseline must stay complete.")
+    if no_new_failures:
+        say("No case that ran without errors in the baseline may fail.")
+    if require_red_green:
+        say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
+
+
 def local_plan(args, local, digest, manifest, new_tests) -> dict:
     return {
         "schema_version": 1, "source": "local_diff", "commit": local.commit,
@@ -215,6 +226,7 @@ def local_plan(args, local, digest, manifest, new_tests) -> dict:
         "targets": [display_path(path) for path in local.targets],
         "new_tests": [display_path(path) for path in new_tests],
         "preserve_complete": args.preserve_complete, "require_red_green": args.require_red_green,
+        "no_new_failures": args.no_new_failures,
         "provider_calls": 0, "tokens": 0, "cost_usd": 0.0,
     }
 
@@ -230,10 +242,7 @@ def show_local_plan(plan: dict, *, preview: bool) -> None:
             say(title)
             for path in plan[key]:
                 print(f"  - {safe_text(path)}")
-    if plan["preserve_complete"]:
-        say("Every case complete in the baseline must stay complete.")
-    if plan["require_red_green"]:
-        say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
+    _show_rules(plan["preserve_complete"], plan["no_new_failures"], plan["require_red_green"])
     if preview:
         say("Preview complete. Nothing was sent or executed.")
 
@@ -266,6 +275,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
             print(json.dumps({
                 "status": "preview", "commit": preparation.commit, "manifest_sha256": manifest,
                 **({"preserve_complete": True} if args.preserve_complete else {}),
+                **({"no_new_failures": True} if args.no_new_failures else {}),
                 **({"require_red_green": True} if args.require_red_green else {}),
                 "provider": args.provider, "model": model, "effort": args.effort,
                 "targets": targets, "tests": tests, "neighbors": neighbors,
@@ -289,10 +299,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
                     print(f"  - {safe_text(path)}")
         say("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
     _show_budget(budget.max_cycles, budget.max_tokens, budget.max_cost_usd, budget.timeout_s)
-    if args.preserve_complete:
-        say("Every case complete in the baseline must stay complete.")
-    if args.require_red_green:
-        say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
+    _show_rules(args.preserve_complete, args.no_new_failures, args.require_red_green)
     if args.effort is not None:
         say(f"Requested effort: {safe_text(args.effort)}.")
         if args.effort == "persistent":
@@ -477,10 +484,7 @@ def show_run(run: dict) -> None:
     if run["baseline"]:
         say("Baseline metrics")
         _metrics(run["baseline"])
-    if run.get("preserve_complete"):
-        say("Every case complete in the baseline must stay complete.")
-    if run.get("require_red_green"):
-        say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
+    _show_rules(run.get("preserve_complete"), run.get("no_new_failures"), run.get("require_red_green"))
     say(f"Cycles {run['cycles']} · validated {run['validated']} · rejected {run['rejected']}")
     _usage(run["tokens"], run["cost_usd"])
     if run["cycles"] != run["recorded_cycles"]:

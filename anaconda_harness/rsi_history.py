@@ -202,6 +202,8 @@ class RunSummary:
                 self._summary.update(source="local_diff", diff_sha256=digest)
             if data.get("preservar_completos") is True:
                 self._summary["preserve_complete"] = True
+            if data.get("sem_novas_falhas") is True:
+                self._summary["no_new_failures"] = True
             if data.get("exigir_red_green") is True:
                 self._summary["require_red_green"] = True
         elif not self._active:

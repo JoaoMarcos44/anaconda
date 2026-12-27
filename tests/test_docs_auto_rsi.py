@@ -27,6 +27,7 @@ def test_guide_explains_dataset_and_journal_verification():
                  "anaconda rsi avaliar-diff", "evaluate-diff", "--arquivo-diff", "--diff-file",
                  "--diff-sha256", "--expected-commit", "local_diff", "red_unproven", "green_unproven",
                  "case_changes", "preserve_complete", "new_failures", "recovered",
+                 "no_new_failures", "--no-new-failures", "--sem-novas-falhas",
                  "--require-red-green", "--exigir-red-green", "require_red_green", "RED/GREEN"):
         assert term in text, term
 
