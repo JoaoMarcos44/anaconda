@@ -78,6 +78,7 @@ class Preparation:
     has_python: bool = True  # the tests run with pytest, so a project without Python cannot have a patch
     findings: tuple[str, ...] = ()  # the request is about these
     out_of_reach: bool = False  # nothing in Python uses the files that the request names, so a new test has little to run
+    source_sample: tuple[str, tuple[tuple[int, str], ...]] | None = field(default=None, repr=False, compare=False)
 
     @property
     def bytes(self) -> int:
@@ -310,11 +311,16 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
     named = [path for path in targets if any(f"/{path}".endswith(f"/{name}") for name in patch_sources._WRITTEN_FILE.findall(request.replace("\\", "/")))]
     prompt = build_request(request, targets, neighbors, "\n".join(mapping), True, new_files=new_files,
                            repair_diff=repair.diff if repair else "", kind=kind, excerpts=excerpts)
+    sample = None
+    if targets:
+        path = named[0] if named else next(iter(targets))
+        if rows := patch_sources.preview_rows(path, targets[path], request, excerpts.get(path)):
+            sample = path, rows
     return Preparation(root, index.commit, request, prompt, tuple(sorted(targets)), frozenset({*overall.entries, *snapshot.large_files(overall)}),
                        policy, tests, location, mapping, new_files, tuple(sorted(neighbors)), suggestions, preview,
                        repair=repair, withheld=withheld, kind=kind, has_python=any(path.casefold().endswith(".py") for path in overall.entries),
                        excerpts={path: (len(rows), patch_sources.lines_in(targets[path])) for path, rows in excerpts.items()},
-                       out_of_reach=patch_kind.out_of_reach(overall, named or tuple(targets)))
+                       out_of_reach=patch_kind.out_of_reach(overall, named or tuple(targets)), source_sample=sample)
 
 
 def send(prompt: str, provider: str, model: str, blue: bool, *, effort: str | None = None,
@@ -585,6 +591,8 @@ def _implement_locked(preparation: Preparation, provider: str, model: str, blue:
         options: _SendOptions = {"effort": effort} if effort is not None else {}
         reply = send(preparation.prompt, provider, model, blue, **options)
         execution.update(reply.execution, usage=reply.usage)
+        from .live_code import checking_changes
+        checking_changes(reply.text)
         reasons, diff, response, extras = _evaluate(preparation, reply.text)
         state = "REJEITADO" if reasons else "VALIDADO"
         outcomes = {"diff": diff, "motivos": reasons, "uso": reply.usage, **extras}

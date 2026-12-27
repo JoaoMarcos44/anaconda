@@ -118,6 +118,22 @@ def _written_lines(path: str, request: str) -> list[int]:
     return found
 
 
+def preview_rows(path: str, text: str, request: str, excerpt_rows: tuple[int, ...] | None) -> tuple[tuple[int, str], ...]:
+    """Show the requested location using only lines already included in the checked prompt."""
+    lines = physical_lines(text)
+    numbers = range(1, len(lines) + 1) if excerpt_rows is None else excerpt_rows
+    if len(numbers) > 7:
+        places = set(_written_lines(path, request.replace("\\", "/")))
+        index = next((i for i, number in enumerate(numbers) if number in places), None)
+        if index is None:
+            words = set(re.findall(r"[\w$]+", request))
+            index = next((i for i, number in enumerate(numbers)
+                          if words.intersection(_CALLED.findall(lines[number - 1]))), 0)
+        start = min(max(0, index - 2), len(numbers) - 7)
+        numbers = numbers[start:start + 7]
+    return tuple((n, lines[n - 1][:512]) for n in numbers)
+
+
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
