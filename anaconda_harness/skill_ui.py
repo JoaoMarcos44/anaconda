@@ -6,7 +6,7 @@ from .commands import (COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, S
                        command_name, shown_description, shown_english_help, shown_param)
 from .i18n import language, tr
 from .review import SKILLS
-from .theme import Block, Field, Line, Spans, Title, emit
+from .theme import Block, Commands, Field, Line, Spans, Title, emit
 
 
 _EXAMPLES = {
@@ -100,12 +100,19 @@ def show_tutorial(active: str | None = None) -> None:
     )
 
 
-def show_focus(name: str) -> None:
-    emit(Title("Review focus"), _entry(f"/{name}", SKILLS[name]),
-         Line(f"Activate with /{name} or /skill {name}. Use /skill off to return to general assistance."),
-         Title("Example question", level=2),
+def show_focus(name: str, active: str | None = None) -> None:
+    if theme.mode().rich:
+        emit(Title(f"/{name}", note="Active focus" if active == name else "Review focus", lead=False),
+             Line(SKILL_HINTS[name]), Line(""),
+             Commands(((f"/skill {name}", "Keep using this focus." if active == name else "Use this focus."),
+                       ("/skill off", "Return to general assistance."))),
+             Line("Changing the focus starts a new chat. Selecting a focus sends nothing.", "muted"))
+    else:
+        emit(Title("Review focus"), _entry(f"/{name}", SKILLS[name]),
+             Line(f"Activate with /{name} or /skill {name}. Use /skill off to return to general assistance."))
+    emit(Title("Example question", level=2),
          Spans((("brand", "/ask"), ("", " " + tr(_EXAMPLES[name]))), hang=2),
-         Line("Opening help is local. Running /ask sends your question to the selected provider.", "muted"))
+         Line("Help stays local. /ask sends your question to the selected provider.", "muted"))
 
 
 _HEADINGS = {
@@ -132,7 +139,7 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
     if key == "/all":
         key, short = "/", False
     if key in FOCUS_COMMANDS:
-        show_focus(FOCUS_COMMANDS[key])
+        show_focus(FOCUS_COMMANDS[key], active)
     elif key in {"/skill", "/skills"}:
         show_tutorial(active)
     elif key == "/keys":
