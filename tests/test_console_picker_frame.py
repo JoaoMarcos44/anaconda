@@ -107,3 +107,40 @@ def test_whitespace_never_displaces_visible_skill_descriptions(frame, width, hei
     for line in choices:
         name = line.split("/")[1].split()[0]
         assert SKILL_HINTS[name] in line
+
+
+@pytest.mark.parametrize("command", ["/effort", "/models"])
+@pytest.mark.parametrize("width", [40, 50, 72, 80, 112])
+def test_model_rows_stay_in_place_while_the_focused_details_change(frame, command, width):
+    positions = []
+    for answer, info in (("", "low"), ("1", "low"), ("2", "xhigh"), ("3", "low"), ("2 xh", "edge cases")):
+        lines = frame(command, answer, width=width, height=24)
+        rows = [i for i, line in enumerate(lines) if re.search(r"\d+\. gpt-", line)]
+        assert len(rows) == 3
+        assert rows == [rows[0], rows[0] + 1, rows[0] + 2], lines
+        positions.append(rows)
+        focused = answer[:1] or "1"
+        preview = " ".join(" ".join(lines[rows[-1] + 1:-2]).split())
+        assert "#" + focused in preview and info in preview, (answer, lines)
+        if answer == "2":
+            assert "128,000 tokens" in " ".join(lines)
+    assert all(rows == positions[0] for rows in positions)
+
+
+@pytest.mark.parametrize("command,height", [("/effort", 14), ("/models", 13)])
+@pytest.mark.parametrize("width", [40, 44, 50])
+def test_the_gap_above_a_full_catalog_does_not_depend_on_the_preview_height(frame, command, height, width):
+    positions = []
+    for answer in ("1", "2", "3"):
+        lines = frame(command, answer, width=width, height=height)
+        rows = [i for i, line in enumerate(lines) if re.search(r"\d+\. gpt-", line)]
+        assert len(rows) == 3
+        positions.append(rows)
+    assert positions[0] == positions[1] == positions[2]
+
+
+@pytest.mark.parametrize("command", ["/effort", "/models"])
+def test_short_preview_names_the_row_even_when_model_ids_are_abbreviated(frame, command):
+    lines = frame(command, "2", width=24, height=18)
+    assert any(line.startswith("#2 ") for line in lines)
+    assert any("128,000 tokens" in line for line in lines)

@@ -145,6 +145,13 @@ def _model_rows(picker: Picker, index: int, room: int, width: int) -> tuple[list
     return hints, description
 
 
+def _model_gap_fits(picker: Picker, width: int, rows: int) -> bool:
+    """Only pad above the list if every model leaves room for the gap."""
+    limits = max((bool(size) + bool(maximum) for size, maximum in picker.windows), default=0)
+    label = tr("Levels") + "  "
+    return all(len(theme.wrap(label + hint, width)) + limits < rows for hint in set(picker.hints))
+
+
 def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: int, *,
                  model_label: str = "", framed: bool = False) -> theme.Fragments:
     """Keep the current row, its purpose and the keyboard prompt in view as the terminal resizes."""
@@ -186,6 +193,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
             available -= 1
     # Attach a wrapped explanation to its own row, even before the user starts typing.
     indent = " " * (digits + 4 if width >= 32 else 2 if width >= 20 else 0)
+    if picker.model_levels and 20 <= width < 32:
+        indent = " " * (digits + 2)  # #N and a space
     detail_width = width - len(indent)
     description = []
     if compact and picker.defaults:
@@ -272,7 +281,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     for part in guide:
         line(("class:muted", part))
     spare = count - len(values)
-    if guide and spare >= 1:
+    preview_rows = available - len(guide) - len(values) - 2  # title and footer
+    if guide and spare >= 1 and (not picker.model_levels or _model_gap_fits(picker, detail_width, preview_rows)):
         line()
     # Budget for the actual defaults and context sizes, not the unabridged level lists.
     spacing = 1 if any(get_cwidth(hint) == room for hint in hints) else 2
@@ -294,9 +304,16 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
                 tail = tail[boundary:]
             label = label[:head].rstrip("-") + ellipsis + tail
         line((style, f"{marker} {i + 1:>{digits}}. {label}"), ("class:muted", hint))
-        if i == index:
+        if i == index and not picker.model_levels:
             for part in description:
                 line(("class:info", indent + part))
+    if picker.model_levels and description:
+        # A moving row of levels would shift every model below the cursor.
+        tag = f"#{index + 1}"
+        prefix = tag.ljust(len(indent)) if len(tag) < len(indent) else indent
+        for part in description:
+            line(("class:info", prefix + part))
+            prefix = indent
     if show_footer:
         if spare >= 2:
             line()
