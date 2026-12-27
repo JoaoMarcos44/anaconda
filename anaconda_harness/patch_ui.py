@@ -19,7 +19,7 @@ from .patch_prompt import build_request
 from .privacy import display_path
 from .review import DESTINATIONS, validate_settings
 from .snapshot import repository_root
-from .terminal_views import _count, _when
+from .terminal_views import _count, _when, patch_actions
 from .theme import Field, Item, Line, Note, Spans, Title, emit
 
 
@@ -448,10 +448,13 @@ def _show_result(result, kind: str = patch_kind.CHANGE, *, data_dir=None) -> Non
         short = implementation.short_id(result.patch_id)
         if data_dir is not None and any(pid != result.patch_id for pid in matching_patch_ids(data_dir, short)):
             short = result.patch_id
-        if rich and result.diff:
-            emit(Line(f"Full diff  /patches {short}", "muted"))
-        emit(Note("Nothing was applied or executed. Review the diff above.", "warn"),
-             Line(f"Next: /apply {short} or /discard {short}" if kind == patch_kind.DOCUMENTS else f"Next: /test {short}, /apply {short} or /discard {short}", "muted"))
+        documents = kind == patch_kind.DOCUMENTS
+        emit(Note("Nothing was applied or executed. Review the diff above.", "warn"))
+        if rich:
+            emit(*patch_actions(short, documents=documents, show_diff=bool(result.diff)))
+        else:
+            emit(Line(f"Next: /apply {short} or /discard {short}" if documents else
+                      f"Next: /test {short}, /apply {short} or /discard {short}", "muted"))
     elif result.state == "REJEITADO":
         emit(Line("Nothing was applied. Adjust the request and use /implement again." if result.diff or result.response else
                   "Nothing was applied. The answer of the model came incomplete or in another format, so repeat the same request with /implement.", "muted"))
