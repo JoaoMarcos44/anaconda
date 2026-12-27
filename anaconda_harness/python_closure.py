@@ -682,7 +682,7 @@ def _written_attributes(node):
 
 
 def _attribute_writers(klass, attributes, position):
-    """Methods that assign one of the given attributes on their receiver, unless the class has too many writers."""
+    """Methods assigning the requested receiver attributes, unless too many methods write them."""
     return _bounded_writers([(index, _written_attributes(node)) for index, node in enumerate(klass.body)
                              if index != position], attributes)
 

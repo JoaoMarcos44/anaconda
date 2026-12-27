@@ -765,25 +765,24 @@ class JavaScope {
                 }
             }
             var read = reads(target, fields);
+            if (read.isEmpty()) {
+                return;
+            }
             var found = new LinkedHashMap<MethodTree, Set<String>>();
-            int count = 0;
             for (Tree member : type.getMembers()) {
                 if (!(member instanceof MethodTree method) || method == target || method.getReturnType() == null
                         || method.getBody() == null) {
                     continue;
                 }
-                var written = written(method.getBody(), fields, locals(method));
+                var written = written(method.getBody(), read, locals(method));
                 if (!written.isEmpty()) {
-                    count++;
-                    written.retainAll(read);
-                    if (!written.isEmpty()) {
-                        found.put(method, written);
+                    found.put(method, written);
+                    if (found.size() > MAX_FIELD_WRITERS) {
+                        return;
                     }
                 }
             }
-            if (count <= MAX_FIELD_WRITERS) {
-                found.forEach((method, names) -> includeWriter(method, type, Mode.LEAF, names));
-            }
+            found.forEach((method, names) -> includeWriter(method, type, Mode.LEAF, names));
         }
 
         private static Set<String> locals(Tree method) {

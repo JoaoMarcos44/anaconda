@@ -89,6 +89,8 @@ Na primeira selagem pelo terminal, o Windows usa renomeação exclusiva. Em Linu
 
 A CLI guarda o SHA-256 da estimativa até medir a base, inclusive enquanto espera sua confirmação ou o acesso ao perfil. Na API Python, passe o valor devolvido por `verify_seal(pasta)` em `execute_cycle(..., expected_manifest=valor)` para exigir a mesma versão. Se os arquivos divergirem do selo ou o manifesto mudar durante a execução, a verificação seguinte levanta `IntegrityViolation` (alias `IntegridadeViolada`). O ciclo para e o diário registra `abortado`, com o consumo já informado. Uma nova execução mede a base de novo.
 
+Para repetir uma prévia, passe o valor de `commit` como `--commit-esperado` (`--expected-commit`) e o de `manifest_sha256` como `--manifest-sha256`. As opções funcionam em `base`, `ciclo` e `avaliar-diff`. Use o identificador Git completo, com 40 ou 64 dígitos hexadecimais. Se a revisão divergir, a operação para antes da confirmação. O comando mantém o checkout atual.
+
 ## Medir a base sem provedor
 
 Para saber em quantos casos o contexto selecionado pelo commit atual inclui todas as linhas essenciais, use o conjunto já selado.
@@ -105,6 +107,27 @@ O prazo começa depois da confirmação. O padrão é 1.800 segundos. Use `--pra
 
 Com `--format json`, os avisos e o pedido de confirmação vão para a saída de erro. A saída padrão contém um objeto com `status` igual a `measured`, `schema_version` igual a 1, `source` igual a `local_baseline`, `commit`, `manifest_sha256`, `evaluator_sha256`, `reference_sha256` e `metrics`. As métricas incluem casos completos, total de casos, recall essencial, precisão, bytes e falhas. Uma medição avulsa fica fora do histórico de `status`. Um ciclo posterior mede a própria base novamente.
 
+## Avaliar um diff local sem provedor
+
+Use `avaliar-diff` (ou `evaluate-diff`) para medir uma alteração que você já tem. A partir da raiz do repositório, salve um diff Git em um arquivo separado. Por exemplo, para uma alteração em `retrieval.py`, use
+
+```shell
+git diff --output=../candidato.diff HEAD -- anaconda_harness/retrieval.py
+anaconda rsi avaliar-diff --previa --repo . --scope anaconda_harness --alvo anaconda_harness/retrieval.py --arquivo-diff ../candidato.diff --dev-set ../dev --validar-casos --format json
+```
+
+O conjunto de desenvolvimento precisa estar selado. A prévia verifica o manifesto, os arquivos e a política do perfil. Ela não executa o projeto, não consulta um modelo e não grava uma tentativa. O teste de aplicação pelo Git só ocorre após a aprovação. Para repetir os mesmos dados, copie os valores completos de `commit`, `diff_sha256` e `manifest_sha256` para as opções `--expected-commit`, `--diff-sha256` e `--manifest-sha256`.
+
+O arquivo indicado por `--arquivo-diff` (`--diff-file`) deve conter um diff Git com cabeçalhos LF, em UTF-8, com até 256 KiB. Indique cada alvo de produção com `--alvo` ou `--target`. Ao menos um deles precisa mudar. O diff também pode adicionar testes pytest em `tests/`. Nesse caso, informe a raiz Git em `--repo` e inclua os arquivos novos no diff. O Git ignora arquivos ainda não rastreados ao gerar o diff do exemplo. Arquivos protegidos e testes existentes continuam bloqueados. A avaliação local funciona mesmo quando a política desativa o envio ao provedor.
+
+Cada alvo de produção pode ter até 768 KiB no commit escolhido. A prévia confere o tamanho no inventário Git sem carregar o conteúdo dos arquivos de produção. O limite do diff continua em 256 KiB.
+
+Para executar, retire `--previa`. Confira o commit, o manifesto, o diff e o aviso de isolamento. Digite `EXECUTAR` seguido de um espaço e dos 12 primeiros caracteres do SHA-256 mostrado. Essa confirmação autoriza o código da base e do candidato em cópias descartáveis. No Windows e no macOS, o código pode acessar a rede e os arquivos locais. Se recusar, a execução termina antes da medição e da abertura do diário.
+
+O RSI usa a cópia do diff lida para revisão, mesmo que alguém substitua o arquivo. O prazo padrão é de 7.200 segundos. Para exigir uma prova com teste novo, adicione `--exigir-red-green`. Para manter cada caso já completo, inclua `--preservar-completos`. A avaliação exige melhora estrita e deixa o patch validado para revisão. A árvore de trabalho original permanece intacta.
+
+Com `--format json`, a revisão aparece na saída de erro e o relatório na saída padrão. O resultado traz `source` igual a `local_diff`, consumo do provedor zerado, `patch_id`, métricas e variações. A prévia válida e o resultado `validated` retornam código 0. A rejeição, o cancelamento, o prazo esgotado ou a falha retornam 1. Erros de argumentos podem retornar 2. Para uma rejeição, consulte `reason`. Por exemplo, `red_unproven` significa que não houve prova de falha na base e `green_unproven` indica que não houve prova de sucesso no candidato. Consulte o registro depois com `anaconda rsi status --execucao ultima --tentativas` no mesmo perfil.
+
 ## Rodar o ciclo
 
 Também é possível usar `anaconda rsi cycle` com as mesmas opções e confirmações de `anaconda rsi ciclo`.
@@ -120,8 +143,10 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--previa` ou `--preview` | desligada | Preparar apenas o plano local. |
 | `--format text` ou `--format json` | `text` | Gerar texto ou JSON. JSON só está disponível na prévia do ciclo. |
 | `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
+| `--commit-esperado COMMIT` | sem valor fixado | Exigir o mesmo commit completo da prévia. |
 | `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
 | `--preserve-complete` ou `--preservar-completos` | desligada | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |
+| `--no-new-failures` ou `--sem-novas-falhas` | desligada | Rejeitar o candidato se um caso que rodou sem erro na base passar a falhar. |
 | `--require-red-green` ou `--exigir-red-green` | desligada | Exigir que testes novos demonstrem uma falha na base e passem no candidato. |
 | `--alvo CAMINHO` ou `--target CAMINHO` | seleção do escopo | Restringir a edição a um arquivo de produção existente. Repita para selecionar outros arquivos. |
 | `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
@@ -172,6 +197,8 @@ O objeto `run` reúne a base, o orçamento, as métricas dos candidatos, os IDs 
 
 O campo `recorded_cycles` conta as entradas de ciclo disponíveis no diário. Se uma gravação falhar, o registro de encerramento pode informar mais ciclos em `cycles` do que o diário conseguiu armazenar. As contagens de validações e rejeições consideram apenas os registros disponíveis. O consumo por ciclo aparece quando foi registrado, mesmo se o total final for desconhecido.
 
+Nos ciclos rejeitados, `run.recent[].reason` traz o código do primeiro motivo reconhecido pelo RSI. O terminal mostra o mesmo código. Por exemplo, `red_unproven` indica que o teste novo não comprovou a falha na base e `guard_rejected` indica que a comparação de métricas reprovou o candidato. Se o primeiro motivo estiver ausente ou for desconhecido, a consulta omite o campo. Isso também vale para diários antigos. Nenhum diagnóstico livre é exibido.
+
 Em `status --run latest --format json`, cada candidato medido pode trazer `case_changes`. O RSI associa os resultados pelo ID do caso, mesmo quando a ordem muda. O diário guarda somente as quatro contagens em `mudancas_casos`. A consulta omite o bloco quando faltam dados ou quando as contagens divergem das métricas, inclusive em registros antigos.
 
 | Campo | Mudança da base para o candidato |
@@ -183,11 +210,28 @@ Em `status --run latest --format json`, cada candidato medido pode trazer `case_
 
 Por exemplo, um ganho líquido de um caso completo pode corresponder a dois ganhos e uma perda. A opção `--preservar-completos` bloqueia esse candidato mesmo quando a pontuação geral melhora. Use a opção tanto na prévia quanto no ciclo. O JSON inclui `preserve_complete` com valor `true` quando a regra está ativa. Na API Python, passe `preserve_complete=True` a `execute_cycle`.
 
+Uma falha nova também pode ficar escondida no total. Se o caso A se recupera e o caso B passa a falhar, o total fica igual. A opção `--sem-novas-falhas` compara os casos por ID e rejeita essa troca. Um caso que já falhava na base pode continuar falhando. A regra vale para erros de execução do braço avaliado, inclusive em casos que já estavam incompletos. Para ativá-la no ciclo ou no diff local, use a opção na prévia e na execução. O JSON e o histórico indicam `no_new_failures` quando ativa. Na API Python, passe `no_new_failures=True` a `execute_cycle`.
+
 Cada contagem compara o candidato à base da própria execução. A consulta `status --compare` entre duas medições continua mostrando diferenças agregadas. Sem os IDs individuais no diário, não é possível reconstruir as trocas de casos entre dois candidatos.
 
 Use `--limit N` ou `--limite N` para exibir de 1 a 100 registros recentes. Com `--run`, o limite vale para os ciclos listados. Com `--runs`, vale para as execuções na página. O padrão é 10 e os totais consideram a execução inteira. Os estados são os da avaliação original. Use `/patches ID` no mesmo perfil para conferir o estado atual antes de revisar a proposta.
 
 O relatório compara cada candidato medido com a base da própria execução. Em texto, as variações de recall e precisão aparecem em pontos percentuais. No JSON, `delta` contém as diferenças nas unidades originais, calculadas como candidato menos base. Por exemplo, uma precisão que passa de 0,75 para 0,80 aparece como +5 p.p. em texto e `0.05` em JSON. Se faltarem métricas, a base registrada no ciclo divergir ou o número de casos mudar, `delta` fica nulo. A comparação não altera a decisão registrada sobre o patch.
+
+### Conferir tentativas interrompidas
+
+Uma solicitação pode terminar antes de gerar um registro de ciclo. Para conferir as tentativas de uma execução, use
+
+```shell
+anaconda rsi status --execucao ultima --tentativas --ledger-dir .anaconda
+anaconda rsi status --run 0 --attempts --limit 5 --ledger-dir .anaconda --format json
+```
+
+O campo `run.attempts` informa quantas tentativas foram identificadas (`total`), quantas têm ciclo (`with_cycle`), quantas não têm (`without_cycle`) e quantos ciclos não puderam ser associados a uma tentativa (`unmatched_cycles`). A lista `recent` mostra as últimas tentativas em ordem de criação. O limite afeta a lista exibida e mantém as contagens da execução inteira.
+
+Cada tentativa mostra o ID do patch, o estado atual e o número do registro de ciclo (`cycle_seq`), se houver. Um patch pode ter sido descartado ou aplicado após a avaliação. O estado original continua no histórico de ciclos. O RSI confere o vínculo com o registro inicial da execução. Para patches antigos, exige também um ciclo com o mesmo ID, o commit da base, a origem RSI e o hash da entrada anterior. Uma tentativa antiga sem esses dados pode ficar fora da lista.
+
+Quando existe um ciclo correspondente, os tokens e o custo vêm dele. Sem ciclo, aparecem somente as medições disponíveis na tentativa. Valores desconhecidos, como o total de tokens de uma mensagem parcial ou a quantidade de chamadas ausente no recibo, ficam nulos no JSON. Os totais da execução continuam vindo do encerramento do diário. A consulta não soma recibos aos ciclos nem expõe o diff, o pedido ou a mensagem de erro do provedor.
 
 ### Comparar duas medições
 

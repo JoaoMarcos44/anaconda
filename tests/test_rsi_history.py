@@ -77,6 +77,12 @@ def test_incomplete_run_has_observed_counts_but_unknown_spending():
     assert result["error"] is None
 
 
+@pytest.mark.parametrize("source,digest", [("private", "a" * 64), ("local_diff", "private"), ("local_diff", None)])
+def test_local_diff_history_requires_both_a_known_source_and_a_digest(source, digest):
+    run = collect([entry(0, "inicio", {"fonte": source, "diff_sha256": digest})])
+    assert "source" not in run and "diff_sha256" not in run and "private" not in json.dumps(run)
+
+
 def test_a_failed_cycle_write_is_not_counted_as_an_available_entry():
     result = collect([entry(0, "inicio"), cycle(1), entry(2, "abortado", {"ciclos": 2, "erro": "OSError"})])
     assert result["cycles"] == 2

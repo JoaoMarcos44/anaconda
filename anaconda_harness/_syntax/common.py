@@ -95,11 +95,9 @@ _MAX_FIELD_WRITERS = 6
 
 
 def _bounded_writers(writers, read):
-    """Methods writing a field the target reads, unless the type has too many writers to stay cheap."""
-    writers = [(node, fields) for node, fields in writers if fields]
-    if len(writers) > _MAX_FIELD_WRITERS:
-        return []
-    return [node for node, fields in writers if fields & read]
+    """Apply the method limit only to writers of fields the target reads."""
+    relevant = [node for node, fields in writers if not fields.isdisjoint(read)]
+    return relevant if len(relevant) <= _MAX_FIELD_WRITERS else []
 
 
 _MAX_HOMONYMS = 3

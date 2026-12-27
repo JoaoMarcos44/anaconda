@@ -6,6 +6,8 @@ import math
 import re
 import sys
 
+from .rsi_reasons import REJECTION_CODES
+
 
 _STOPS = {"prazo", "max_ciclos", "max_tokens", "max_custo_usd",
           "max_tokens_previsto", "max_custo_previsto"}
@@ -117,6 +119,38 @@ def _patch_id(value):
     return None
 
 
+def _attempt(record, start_hash, cycle):
+    """Use the sealed run link. For older records require a matching journal predecessor."""
+    transitions = record["transicoes"]
+    if not transitions or not isinstance(transitions[0], dict) or transitions[0].get("estado") != "PROPOSTO":
+        return None
+    initial = transitions[0]
+    outcomes = record["desfechos"] if isinstance(record["desfechos"], dict) else {}
+    if "rsi_inicio_sha256" in initial:
+        if initial["rsi_inicio_sha256"] != start_hash:
+            return None
+    elif (cycle is None or outcomes.get("origem") != "rsi"
+          or outcomes.get("diario_anterior") != cycle["previous"]):
+        return None
+    receipt = record["recibo_provedor"] if isinstance(record["recibo_provedor"], dict) else {}
+    calls = receipt.get("provider_calls")
+    if cycle is not None:
+        tokens, cost = cycle["tokens"], cycle["cost_usd"]
+        calls = cycle.get("provider_calls", calls)
+    else:
+        # A provider failure can have a partial receipt, or the journal write may have been interrupted.
+        usage = outcomes.get("uso") if isinstance(outcomes.get("uso"), dict) else {}
+        total = None if receipt.get("usage_source") == "assistant_message" else usage.get("total_tokens")
+        tokens = _number(outcomes.get("tokens", total), integer=True)
+        cost = _number(outcomes.get("custo_usd", receipt.get("estimated_cost_usd")))
+    state = record["estado"]
+    return {
+        "patch_id": record["id"], "cycle_seq": cycle["seq"] if cycle else None,
+        "state": state if state in ("PROPOSTO", "VALIDADO", "REJEITADO", "APLICADO", "DESCARTADO") else None,
+        "tokens": tokens, "cost_usd": cost, "provider_calls": _number(calls, integer=True),
+    }
+
+
 def measurement_identity(data: dict) -> dict:
     """Keep only valid digests, including the identity of the reference arms."""
     return {
@@ -130,7 +164,7 @@ def measurement_identity(data: dict) -> dict:
 class RunSummary:
     """Aggregate the selected run; add() only receives verified journal entries."""
 
-    def __init__(self, start: int | None, limit: int):
+    def __init__(self, start: int | None, limit: int, *, inspect_attempts: bool = False):
         if start is not None and (type(start) is not int or start < 0):
             raise ValueError("start must be a non-negative sequence number or None")
         if type(limit) is not int or limit < 0 or limit > sys.maxsize:
@@ -139,6 +173,8 @@ class RunSummary:
         self._recent = deque(maxlen=limit)
         self._summary = None
         self._active = False
+        self._start_hash = None
+        self._cycles = {} if inspect_attempts else None
 
     def add(self, entry: dict) -> None:
         if not isinstance(entry, dict):
@@ -152,6 +188,9 @@ class RunSummary:
             if seq is None or (self._start is not None and seq != self._start):
                 return
             self._recent.clear()
+            if self._cycles is not None:
+                self._cycles.clear()
+                self._start_hash = _hex(entry.get("hash"), (64,))
             self._summary = {
                 "start_seq": seq, "state": "incomplete", "started_at": _date(entry.get("em")),
                 "ended_at": None, "commit": None, "manifest_sha256": None, "evaluator_sha256": None,
@@ -161,8 +200,12 @@ class RunSummary:
                 "stop": None, "error": None,
             }
             self._active = True
+            if data.get("fonte") == "local_diff" and (digest := _hex(data.get("diff_sha256"), (64,))):
+                self._summary.update(source="local_diff", diff_sha256=digest)
             if data.get("preservar_completos") is True:
                 self._summary["preserve_complete"] = True
+            if data.get("sem_novas_falhas") is True:
+                self._summary["no_new_failures"] = True
             if data.get("exigir_red_green") is True:
                 self._summary["require_red_green"] = True
         elif not self._active:
@@ -181,17 +224,29 @@ class RunSummary:
                 self._summary["validated"] += 1
             elif state == "REJEITADO":
                 self._summary["rejected"] += 1
-            if not self._recent.maxlen:
+            if not self._recent.maxlen and self._cycles is None:
                 return
+            patch_id = _patch_id(data.get("patch_id"))
+            usage = {"tokens": _number(data.get("tokens"), integer=True), "cost_usd": _number(data.get("custo_usd"))}
+            if self._cycles is not None and patch_id:
+                # A repeated ID is ambiguous. Never choose one cycle's charges arbitrarily.
+                self._cycles[patch_id] = None if patch_id in self._cycles else {
+                    "seq": seq, "previous": entry["anterior"], **usage,
+                    **({"provider_calls": _number(data["chamadas_provedor"], integer=True)}
+                       if "chamadas_provedor" in data else {}),
+                }
             base = _fields(data.get("metricas_base"), _METRIC_FIELDS)
             candidate = _fields(data.get("metricas_candidato"), _METRIC_FIELDS)
             delta = metric_delta(base, candidate) if base is not None and base == self._summary["baseline"] else None
             changes = _case_changes(data.get("mudancas_casos"), base, delta)
+            reasons = data.get("motivos")
+            reason = None
+            if state == "REJEITADO" and isinstance(reasons, list) and reasons and isinstance(reasons[0], str):
+                reason = REJECTION_CODES.get(reasons[0])
             self._recent.append({
-                "seq": seq, "patch_id": _patch_id(data.get("patch_id")), "state": state,
-                "tokens": _number(data.get("tokens"), integer=True),
-                "cost_usd": _number(data.get("custo_usd")),
+                "seq": seq, "patch_id": patch_id, "state": state, **usage,
                 "candidate": candidate, "delta": delta,
+                **({"reason": reason} if reason else {}),
                 **({"case_changes": changes} if changes else {}),
             })
         elif kind in ("fim", "abortado"):
@@ -214,6 +269,22 @@ class RunSummary:
         if self._summary is None:
             return None
         return deepcopy({**self._summary, "recent": list(self._recent)})
+
+    def attempts(self, records) -> dict:
+        """Pair the entire run, keeping only the requested page of current patch states."""
+        recent = deque(maxlen=self._recent.maxlen)
+        total = matched = 0
+        for record in records:
+            patch_id = _patch_id(record["id"])
+            if not patch_id or record["commit_base"] != self._summary["commit"]:
+                continue
+            attempt = _attempt(record, self._start_hash, self._cycles.get(patch_id))
+            if attempt is not None:
+                recent.append(attempt)
+                total += 1
+                matched += attempt["cycle_seq"] is not None
+        return {"total": total, "with_cycle": matched, "without_cycle": total - matched,
+                "unmatched_cycles": self._summary["recorded_cycles"] - matched, "recent": list(recent)}
 
 
 class RunIndex:

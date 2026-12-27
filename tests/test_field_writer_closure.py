@@ -52,6 +52,21 @@ def test_go_method_brings_same_type_methods_that_write_the_fields_it_reads(tmp_p
                     "return l.itens")
 
 
+def test_go_field_writer_limit_ignores_writers_of_other_fields(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    unrelated = "".join(f"func (l *Lista) Outro{n}(v int) {{\n    l.total += v\n}}\n"
+                        for n in range(WRITER_LIMIT + 1))
+    anchor = "func (l *Lista) Adicionar"
+    source = GO.replace(anchor, _go_writers(WRITER_LIMIT - 2) + unrelated + anchor)
+    _, expanded = go_excerpt_variants(source, "Lista.Itens", tmp_path)
+    text = _text(expanded)
+    _assert_writers(text, ("func (l *Lista) Adicionar", "func (l *Lista) Trocar", "l.itens[0] = v"),
+                    "l.total += v", "return l.itens")
+    assert text.count("l.itens = append(l.itens, v)") == WRITER_LIMIT - 1
+    assert all(f"func (l *Lista) Escrever{n}(" in text for n in range(WRITER_LIMIT - 2))
+    assert "func (l *Lista) Outro" not in text and "func (l *Lista) Somar" not in text
+
+
 def test_go_field_writers_are_skipped_when_the_type_has_too_many(tmp_path):
     pytest.importorskip("tree_sitter_go")
     source = GO.split("func (l *Lista) Adicionar")[0] + _go_writers(WRITER_LIMIT + 1) + GO.split("}\n", 4)[-1]
@@ -84,6 +99,20 @@ def test_rust_method_brings_same_type_methods_that_write_the_fields_it_reads(tmp
     pytest.importorskip("tree_sitter_rust")
     _assert_writers(_text(rust_excerpt(RUST, "Lista.itens", tmp_path)),
                     ("self.itens.push(v);", "self.itens[0] = v;"), "self.total += v;", "&self.itens")
+
+
+def test_rust_field_writer_limit_ignores_writers_of_other_fields(tmp_path):
+    pytest.importorskip("tree_sitter_rust")
+    writers = "".join(f"    pub fn escrever{n}(&mut self, v: i32) {{\n        self.itens.push(v);\n    }}\n"
+                      for n in range(WRITER_LIMIT - 2))
+    unrelated = "".join(f"    pub fn outro{n}(&mut self, v: i32) {{\n        self.total += v;\n    }}\n"
+                        for n in range(WRITER_LIMIT + 1))
+    source = RUST.replace("impl Lista {\n", "impl Lista {\n" + writers + unrelated)
+    text = _text(rust_excerpt(source, "Lista.itens", tmp_path))
+    _assert_writers(text, ("fn adicionar(", "fn trocar(", "self.itens[0] = v;"), "self.total += v;", "&self.itens")
+    assert text.count("self.itens.push(v);") == WRITER_LIMIT - 1
+    assert all(f"fn escrever{n}(" in text for n in range(WRITER_LIMIT - 2))
+    assert "fn outro" not in text and "fn somar(" not in text
 
 
 def test_rust_field_writers_are_skipped_when_the_type_has_too_many(tmp_path):
@@ -123,6 +152,21 @@ def test_typescript_method_brings_same_class_methods_that_write_the_fields_it_re
     _, widest = typescript_excerpt_variants(TS, "src/lista.ts", "Lista.todos", tmp_path)
     _assert_writers(_text(widest), ("this.itens.push(v);", "this.itens[0] = v;"), "this.total += v;",
                     "return this.itens;")
+
+
+def test_typescript_field_writer_limit_ignores_writers_of_other_fields(tmp_path):
+    pytest.importorskip("tree_sitter_typescript")
+    writers = "".join(f"  escrever{n}(v: number): void {{\n    this.itens.push(v);\n  }}\n"
+                      for n in range(WRITER_LIMIT - 2))
+    unrelated = "".join(f"  outro{n}(v: number): void {{\n    this.total += v;\n  }}\n"
+                        for n in range(WRITER_LIMIT + 1))
+    source = TS.replace("  private total = 0;\n", "  private total = 0;\n" + writers + unrelated)
+    _, widest = typescript_excerpt_variants(source, "src/lista.ts", "Lista.todos", tmp_path)
+    text = _text(widest)
+    _assert_writers(text, ("adicionar(", "trocar(", "this.itens[0] = v;"), "this.total += v;", "return this.itens;")
+    assert text.count("this.itens.push(v);") == WRITER_LIMIT - 1
+    assert all(f"escrever{n}(" in text for n in range(WRITER_LIMIT - 2))
+    assert all(f"outro{n}(" not in text for n in range(WRITER_LIMIT + 1)) and "somar(" not in text
 
 
 def test_typescript_field_writers_are_skipped_when_the_class_has_too_many(tmp_path):
@@ -178,6 +222,20 @@ def test_java_method_brings_same_class_methods_that_write_the_fields_it_reads():
     text = _java_text(JAVA, "Lista.todos")
     _assert_writers(text, ("itens.add(v);", "this.itens.set(0, v);"), "total += v;", "return itens;")
     assert "sombra" not in text
+
+
+@pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")
+def test_java_field_writer_limit_ignores_writers_of_other_fields():
+    writers = "".join(f"    void escrever{n}(int v) {{\n        itens.add(v);\n    }}\n\n"
+                      for n in range(WRITER_LIMIT - 2))
+    unrelated = "".join(f"    void outro{n}(int v) {{\n        total += v;\n    }}\n\n"
+                        for n in range(WRITER_LIMIT + 1))
+    source = JAVA.replace("    private int total;\n", "    private int total;\n" + writers + unrelated)
+    text = _java_text(source, "Lista.todos")
+    _assert_writers(text, ("void adicionar(", "void trocar(", "this.itens.set(0, v);"), "total += v;", "return itens;")
+    assert text.count("itens.add(v);") == WRITER_LIMIT - 1
+    assert all(f"void escrever{n}(" in text for n in range(WRITER_LIMIT - 2))
+    assert "void outro" not in text and "void somar(" not in text
 
 
 @pytest.mark.skipif(not shutil.which("java"), reason="JDK indisponível")

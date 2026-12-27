@@ -19,6 +19,19 @@ Sete casos passaram a completos. Todos os que já estavam completos foram preser
 
 Em `export-3`, o parâmetro `price` oculta o nome importado. A seleção omite a importação sem uso nas duas revisões. O gabarito original exige a importação e a função, por isso o caso continua com recall de 0,5. Mantivemos esse rótulo para permitir a comparação histórica.
 
+## Métodos com funções reexportadas
+
+Uma segunda matriz mede oito chamadas dentro de `Cart.checkout`. Ela usa o mesmo orçamento de 32.000 bytes e mantém os 19 casos originais separados.
+
+| Seleção | Completos | Recall essencial | Precisão | Bytes de contexto | Falhas |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Base `4fced4f1` | 5/8 | 0,8393 | 1,0000 | 1.313 | 0 |
+| Com reexportações em métodos | 8/8 | 1,0000 | 1,0000 | 1.771 | 0 |
+
+Nos três casos com chamada comprovada, o contexto passou de quatro para sete linhas essenciais. Os 458 bytes adicionais cobrem a importação no pacote e a implementação para três formas de uso, com importação direta, apelido relativo ou acesso pelo nome do módulo. Em cada uma, a seleção inclui os dois trechos juntos se houver espaço.
+
+Os cinco controles continuaram trazendo apenas `shop/app.py`. Eles cobrem um parâmetro local, o receptor do método, um atributo de instância, uma variável de compreensão e uma chamada em outro método. Os resultados individuais dos 19 casos originais também permaneceram idênticos.
+
 ## Reprodução
 
 Use a mesma cópia de [medir_contexto_python.py](../../benchmarks/medir_contexto_python.py) em `benchmarks/` nas duas revisões isoladas. Confira também a igualdade de [ab_contexto.py](../../benchmarks/ab_contexto.py). Na raiz de cada cópia com as dependências instaladas, rode
@@ -29,4 +42,6 @@ python -B -m benchmarks.medir_contexto_python
 
 O JSON traz o orçamento, as métricas, as medições individuais dos quatro braços e os agregados. A estimativa de tokens usa o número de bytes UTF-8 dividido por quatro e arredondado para cima. Antes de comparar, confira se `referencias_sha256` coincide nas duas execuções. O valor observado no Windows com Python 3.14.1 foi `4461de4a0caaccf68a59536e90b848201383b4fcc467b46417e73feb757efd83`.
 
-Esta é uma matriz de desenvolvimento. Algumas perguntas repetem as mesmas linhas em grafias diferentes. A medição avalia recuperação de código em exemplos conhecidos. A qualidade de respostas de modelos, o consumo faturado e a generalização para repositórios inéditos continuam sem medição neste ensaio.
+Para medir os oito casos de métodos, rode `python -B -m benchmarks.medir_contexto_python --methods` nas duas cópias. O SHA-256 das referências dessa matriz foi `5a3434b6efbceb618024f9554c38c564138c0293862ca77c201e7518f41cc0d2`.
+
+As duas matrizes são de desenvolvimento. Algumas perguntas repetem as mesmas linhas em grafias diferentes. A medição avalia recuperação de código em exemplos conhecidos. A qualidade de respostas de modelos, o consumo faturado e a generalização para repositórios inéditos continuam sem medição neste ensaio.

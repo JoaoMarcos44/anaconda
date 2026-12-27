@@ -189,6 +189,23 @@ def _attribute_writers(count):
     return "".join(f"    def escrever{n}(self, v):\n        self.itens = v\n" for n in range(count))
 
 
+@pytest.mark.parametrize(("init", "count"), [
+    ("", 6),
+    ("    def __init__(self):\n        self.itens = []\n", 5),
+], ids=["six-methods", "initializer-and-five-methods"])
+def test_attribute_writer_limit_ignores_writers_of_other_fields(init, count):
+    unrelated = "".join(f"    def outro{n}(self, v):\n        self.total = v\n" for n in range(7))
+    source = ("class Lista:\n" + init + unrelated + _attribute_writers(count)
+              + "    def todos(self):\n        return self.itens\n" + FILLER)
+    rows, _ = _closure(source, "Lista.todos")
+    text = _text(rows)
+    assert "return self.itens" in text and text.count("self.itens = v") == count
+    assert all(f"def escrever{n}(" in text for n in range(count))
+    assert "def outro" not in text and "self.total" not in text
+    if init:
+        assert "def __init__(self):" in text and "self.itens = []" in text
+
+
 def test_attribute_writers_are_skipped_when_the_class_has_too_many():
     head = "class Lista:\n    def __init__(self):\n        self.itens = []\n"
     tail = "    def todos(self):\n        return self.itens\n"

@@ -21,6 +21,12 @@ def _sha256(value: str) -> str:
     return value.lower()
 
 
+def _commit(value: str) -> str:
+    if len(value) not in (40, 64) or not re.fullmatch(r"[0-9a-fA-F]+", value):
+        raise argparse.ArgumentTypeError(tr("Enter a full commit ID with 40 or 64 hexadecimal digits."))
+    return value.lower()
+
+
 def _checkpoint(value: str) -> tuple[int, str]:
     seq, _, digest = value.partition(":")
     if not re.fullmatch(r"[0-9]{1,20}", seq):
@@ -91,33 +97,49 @@ def parse_args(argv, *, max_output, usd_per_mtok):
                       help=tr("compare two measurements by run start, baseline or cycle entry number"))
     status.add_argument("--before", "--antes", type=_sequence, metavar="SEQ",
                         help=tr("with --runs, show runs starting before this entry"))
+    status.add_argument("--attempts", "--tentativas", action="store_true",
+                        help=tr("with --run, include patch attempts and partial receipts"))
     status.add_argument("--limit", "--limite", type=_limit, default=10, metavar="N",
                         help=tr("show 1 to 100 recent entries, cycles or runs (default 10)"))
     status.add_argument("--checkpoint", type=_checkpoint, metavar="SEQ:SHA256",
                         help=tr("also check a previously saved journal entry"))
 
+    local = sub.add_parser("evaluate-diff", aliases=["avaliar-diff"], allow_abbrev=False,
+                           help=tr("review and evaluate one local diff without a provider"))
+    local.set_defaults(action="evaluate-diff")
+    local.add_argument("--diff-file", "--arquivo-diff", required=True, type=Path,
+                       help=tr("read a UTF-8 Git diff up to 256 KiB"))
+    local.add_argument("--diff-sha256", type=_sha256, metavar="SHA256",
+                       help=tr("require the exact diff digest shown by the preview"))
     cycle = sub.add_parser("cycle", aliases=["ciclo"], help=tr("preview or run a budgeted cycle"))
-    cycle.add_argument("--repo", type=Path)
-    cycle.add_argument("--dev-set", type=Path)
-    cycle.add_argument("--manifest-sha256", type=_sha256, metavar="SHA256",
-                       help=tr("require the exact manifest digest shown by the preview"))
-    cycle.add_argument("--check-cases", "--validar-casos", action="store_true",
-                       help=tr("validate A/B cases before opening the profile"))
-    cycle.add_argument("--scope")
-    cycle.add_argument("--preserve-complete", "--preservar-completos", action="store_true",
-                       help=tr("reject any candidate that loses a previously complete case"))
-    cycle.add_argument("--require-red-green", "--exigir-red-green", action="store_true",
-                       help=tr("require a new pytest file to prove a failure on the baseline and a pass on the candidate"))
-    cycle.add_argument("--preview", "--previa", dest="preview", action="store_true",
-                       help=tr("preview locally without submitting requests or running the project"))
-    cycle.add_argument("--format", choices=("text", "json"), default="text", help=tr("JSON is available with --preview only"))
-    cycle.add_argument("--target", "--alvo", dest="target", action="append", default=[],
-                       help=tr("select a production file in scope. Repeat for more files"))
-    cycle.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
+    for command in (baseline, local, cycle):
+        command.add_argument("--expected-commit", "--commit-esperado", type=_commit, metavar="COMMIT",
+                             help=tr("require the full commit ID shown by the preview"))
+    for command in (local, cycle):
+        command.add_argument("--repo", required=command is local, type=Path)
+        command.add_argument("--dev-set", required=command is local, type=Path)
+        command.add_argument("--manifest-sha256", type=_sha256, metavar="SHA256",
+                             help=tr("require the exact manifest digest shown by the preview"))
+        command.add_argument("--check-cases", "--validar-casos", action="store_true",
+                             help=tr("validate A/B cases before opening the profile"))
+        command.add_argument("--scope", required=command is local)
+        command.add_argument("--preserve-complete", "--preservar-completos", action="store_true",
+                             help=tr("reject any candidate that loses a previously complete case"))
+        command.add_argument("--no-new-failures", "--sem-novas-falhas", action="store_true",
+                             help=tr("reject any new case failure even when another case recovers"))
+        command.add_argument("--require-red-green", "--exigir-red-green", action="store_true",
+                             help=tr("require a new pytest file to prove a failure on the baseline and a pass on the candidate"))
+        command.add_argument("--preview", "--previa", dest="preview", action="store_true",
+                             help=tr("preview locally without submitting requests or running the project"))
+        command.add_argument("--format", choices=("text", "json"), default="text",
+                             help=tr("JSON is available with --preview only") if command is cycle else None)
+        command.add_argument("--target", "--alvo", dest="target", action="append", default=[],
+                             help=tr("select a production file in scope. Repeat for more files"))
+        command.add_argument("--ledger-dir", type=Path, default=Path(".anaconda"))
+        command.add_argument("--deadline", "--prazo", type=float, default=7200.0)
     cycle.add_argument("--max-cycles", "--max-ciclos", type=int, default=3)
     cycle.add_argument("--max-tokens", type=int, default=200_000)
     cycle.add_argument("--max-cost", "--max-custo", type=float, default=5.0)
-    cycle.add_argument("--deadline", "--prazo", type=float, default=7200.0)
     cycle.add_argument("--usd-per-mtok", "--usd-por-mtok", type=float, default=usd_per_mtok)
     cycle.add_argument("--max-output", "--max-saida", type=int, default=max_output,
                        help=tr("reserve this many output tokens per cycle"))
@@ -189,6 +211,62 @@ def _show_budget(max_cycles, max_tokens, max_cost, deadline) -> None:
         f"deadline {_budget_number(deadline, 0)} s.")
 
 
+def _show_rules(preserve_complete, no_new_failures, require_red_green):
+    if preserve_complete:
+        say("Every case complete in the baseline must stay complete.")
+    if no_new_failures:
+        say("No case that ran without errors in the baseline may fail.")
+    if require_red_green:
+        say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
+
+
+def local_plan(args, local, digest, manifest, new_tests) -> dict:
+    return {
+        "schema_version": 1, "source": "local_diff", "commit": local.commit,
+        "diff_sha256": digest, "manifest_sha256": manifest, "deadline_s": local.timeout_s,
+        "targets": [display_path(path) for path in local.targets],
+        "new_tests": [display_path(path) for path in new_tests],
+        "preserve_complete": args.preserve_complete, "require_red_green": args.require_red_green,
+        "no_new_failures": args.no_new_failures,
+        "provider_calls": 0, "tokens": 0, "cost_usd": 0.0,
+    }
+
+
+def show_local_plan(plan: dict, *, preview: bool) -> None:
+    say("Local diff evaluation · no provider calls")
+    say(f"Commit: {plan['commit']}")
+    print(f"{MANIFEST}: {plan['manifest_sha256']}")
+    say(f"Diff SHA-256: {plan['diff_sha256']}")
+    say(f"Time limit: {_budget_number(plan['deadline_s'], 0)} s.")
+    for title, key in (("Selected production files:", "targets"), ("New tests:", "new_tests")):
+        if plan[key]:
+            say(title)
+            for path in plan[key]:
+                print(f"  - {safe_text(path)}")
+    _show_rules(plan["preserve_complete"], plan["no_new_failures"], plan["require_red_green"])
+    if preview:
+        say("Preview complete. Nothing was sent or executed.")
+
+
+def show_local_result(plan: dict, report, output_format: str) -> int:
+    cycle = report.cycles[0] if report.cycles else None
+    validated = cycle is not None and cycle.state == "VALIDADO"
+    if output_format == "text":
+        show_report(report)
+    else:
+        base = report.base.to_record() if report.base else None
+        candidate = cycle.candidate.to_record() if cycle and cycle.candidate else None
+        status = "validated" if validated else "deadline" if report.stop == "prazo" else "rejected"
+        print(json.dumps({
+            **plan, "status": status, "stop": report.stop,
+            "patch_id": cycle.patch_id if cycle else None, "state": cycle.state if cycle else None,
+            "reason": cycle.reason_code if cycle else status,
+            "baseline": base, "candidate": candidate, "delta": metric_delta(base, candidate),
+            "case_changes": cycle.case_changes if cycle else None,
+        }, allow_nan=False))
+    return 0 if validated else 1
+
+
 def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost, projection):
     if args.preview:
         targets = [display_path(path) for path in preparation.targets if not is_test_path(path)]
@@ -198,6 +276,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
             print(json.dumps({
                 "status": "preview", "commit": preparation.commit, "manifest_sha256": manifest,
                 **({"preserve_complete": True} if args.preserve_complete else {}),
+                **({"no_new_failures": True} if args.no_new_failures else {}),
                 **({"require_red_green": True} if args.require_red_green else {}),
                 "provider": args.provider, "model": model, "effort": args.effort,
                 "targets": targets, "tests": tests, "neighbors": neighbors,
@@ -221,10 +300,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
                     print(f"  - {safe_text(path)}")
         say("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
     _show_budget(budget.max_cycles, budget.max_tokens, budget.max_cost_usd, budget.timeout_s)
-    if args.preserve_complete:
-        say("Every case complete in the baseline must stay complete.")
-    if args.require_red_green:
-        say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
+    _show_rules(args.preserve_complete, args.no_new_failures, args.require_red_green)
     if args.effort is not None:
         say(f"Requested effort: {safe_text(args.effort)}.")
         if args.effort == "persistent":
@@ -400,15 +476,16 @@ def show_run(run: dict) -> None:
     if run["manifest_sha256"]:
         print(f"{MANIFEST}: {run['manifest_sha256']}")
     budget = run["budget"]
+    if run.get("source") == "local_diff":
+        say(f"Local diff SHA-256: {run['diff_sha256']}")
+        if budget and "prazo_s" in budget:
+            say(f"Time limit: {_budget_number(budget['prazo_s'], 0)} s.")
     if budget and {"max_ciclos", "max_tokens", "max_custo_usd", "prazo_s"} <= budget.keys():
         _show_budget(budget["max_ciclos"], budget["max_tokens"], budget["max_custo_usd"], budget["prazo_s"])
     if run["baseline"]:
         say("Baseline metrics")
         _metrics(run["baseline"])
-    if run.get("preserve_complete"):
-        say("Every case complete in the baseline must stay complete.")
-    if run.get("require_red_green"):
-        say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
+    _show_rules(run.get("preserve_complete"), run.get("no_new_failures"), run.get("require_red_green"))
     say(f"Cycles {run['cycles']} · validated {run['validated']} · rejected {run['rejected']}")
     _usage(run["tokens"], run["cost_usd"])
     if run["cycles"] != run["recorded_cycles"]:
@@ -419,12 +496,33 @@ def show_run(run: dict) -> None:
             f"Showing the last {shown} cycles. Adjust with --limit.")
     for row in run["recent"]:
         print(f"  {row['seq']:>4} {row['patch_id'] or '?'} {row['state'] or '?'}")
+        if row.get("reason"):
+            print(f"    {tr('Reason')}: {row['reason']}")
         _usage(row["tokens"], row["cost_usd"], indent="    ")
         _metrics(row["candidate"])
         _change(row["delta"])
         _paired_counts(row.get("case_changes"))
         if row["patch_id"] and row["state"] == "VALIDADO":
             _inspect(row["patch_id"])
+    if "attempts" in run:
+        _show_attempts(run["attempts"])
+
+
+def _show_attempts(attempts: dict) -> None:
+    say(f"Attempts {attempts['total']} · with a cycle {attempts['with_cycle']} · without a cycle {attempts['without_cycle']}")
+    if attempts["unmatched_cycles"]:
+        say(f"Cycle entries without a matching attempt: {attempts['unmatched_cycles']}.")
+    shown = len(attempts["recent"])
+    if shown < attempts["total"]:
+        say("Showing the last attempt. Adjust with --limit." if shown == 1 else
+            f"Showing the last {shown} attempts. Adjust with --limit.")
+    for row in attempts["recent"]:
+        seq, calls = row["cycle_seq"], row["provider_calls"]
+        link = tr(f"Cycle entry {seq}") if seq is not None else tr("No matching cycle")
+        print(f"  {row['patch_id']} {row['state'] or '?'} · {link}")
+        if calls is not None:
+            say(f"    Provider calls: {calls}")
+        _usage(row["tokens"], row["cost_usd"], indent="    ")
 
 
 def show_report(report) -> None:
