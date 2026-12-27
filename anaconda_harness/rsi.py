@@ -495,8 +495,9 @@ def _test_candidate(ctx, diff, new_tests):
     if new_tests:
         proof = {"must_pass": new_tests, "case_files": new_tests}
         targeted = _pytest_command(*new_tests)
+        per_file = {"require_each_red": True} if len(new_tests) > 1 else {}
         reasons, red = _test_patch(ctx, implementation._blocks_of(diff, new_tests), targeted,
-                                   require_red=True, **proof)
+                                   require_red=True, **per_file, **proof)
         if reasons:
             return reasons
         if not _test_receipts(red, 1, new_tests):
