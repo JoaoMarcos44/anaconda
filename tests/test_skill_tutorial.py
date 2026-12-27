@@ -370,6 +370,41 @@ def test_interactive_effort_help_groups_shortcuts_above_comparable_levels(
             assert "catalog" in text.lower()
 
 
+@pytest.mark.parametrize("topic", ["model", "models"])
+@pytest.mark.parametrize("width", [38, 39, 48, 64, 79, 100])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_model_guide_leads_with_paired_selection_and_preserves_the_current_chat(
+        topic, width, language, monkeypatch, rich_tty, tmp_path, capsys):
+    from anaconda_harness import codex, codex_models, i18n
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Local model help must work offline")
+
+    monkeypatch.setattr(codex_models, "catalog", unexpected)
+    monkeypatch.setattr(codex, "logged_in", unexpected)
+    rich_tty(width=width)
+    state = terminal.Session(data_dir=tmp_path / "profile", skill="code-review", effort="low")
+    state.chat.history = [("keep", "this")]
+    before = state.chat_settings()
+    with i18n.using(language):
+        state.execute("/help " + topic)
+        text = capsys.readouterr().out
+        rows = text.splitlines()
+        flat = " ".join(text.split())
+        assert " --- " not in text and all(get_cwidth(line) <= width for line in rows)
+        assert "Codex" in rows[0] and "Enter" in text
+        actions = ("/effort", "/effort 2 high", "/help effort", "/models", "/model 1", "/model ID", "/context-window")
+        for command in actions:
+            assert any(line.strip().startswith(i18n.usage(command) + "  ") for line in rows), command
+        assert text.index(i18n.usage("/effort 2 high")) < text.index(i18n.usage("/model 1"))
+        for notice in ("Changing models starts a new chat.", "Changing effort keeps this chat.",
+                       "The catalog can be cached. Listing a model does not verify account access."):
+            assert i18n.tr(notice) in flat
+        assert len(rows) <= (13 if width < 64 and language == "en" else 19)
+        assert state.chat_settings() == before and state.chat.history == [("keep", "this")]
+        assert not state.model_ids and not state.data_dir.exists()
+
+
 def test_model_help_explains_effort_without_checking_login_or_changing_settings(monkeypatch, capsys):
     from anaconda_harness import codex, codex_models
 
@@ -387,6 +422,7 @@ def test_model_help_explains_effort_without_checking_login_or_changing_settings(
     assert "/model gpt-6.3-astra persistent ---" in text and "only" in text
     assert "/effort auto ---" in text and "more tokens" in text and "catalog" in text
     assert "/context-window" in text and "account access" in text
+    assert text.count("/effort 2 high ---") == 2 and "/help effort ---" in text
     assert state.chat_settings() == initial and state.effort is None and not state.model_ids
 
 

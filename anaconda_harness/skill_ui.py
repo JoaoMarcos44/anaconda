@@ -220,15 +220,15 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             key = next((alias for alias in ENGLISH_HELP if command_name(alias) == command_name(key)), "")
         if not key:
             raise ValueError("Unknown help topic. Use /help for commands or /skill for review focuses.")
-        interactive_effort = key == "/effort" and theme.mode().rich
-        if not interactive_effort or original != key:
+        interactive_model = key in {"/model", "/models", "/effort"} and theme.mode().rich
+        if not interactive_model or original != key:
             emit(_usage(key))
         if original in COMMANDS and original != key:
             alias = original if language() == "en" else f"{original} {shown_param(original)}".rstrip()
             emit(Line(f"Also accepted as {alias}", "muted"))
-        if interactive_effort:
-            from .model_ui import interactive_effort_guide
-            emit(*interactive_effort_guide())
+        if interactive_model:
+            from .model_ui import interactive_effort_guide, interactive_model_guide
+            emit(*(interactive_effort_guide() if key == "/effort" else interactive_model_guide(theme.mode().width)))
             return
         if key == "/compact":
             emit(_entry("/compact preview keep 2", "Check the savings without changing the chat."),
@@ -256,6 +256,8 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  Line("Switching providers starts a new chat. The terminal restores saved choices for that provider.", "muted"))
         if key in {"/model", "/models"}:
             emit(Line("After /models, type a number and press Enter. Press Enter alone to cancel."),
+                 _entry("/effort 2 high", "Set the second listed model and its level in one step."),
+                 _entry("/help effort", "Compare levels and learn when to use them."),
                  _entry("/model 1", "Select the first model from the latest list. Changing models starts a new chat."),
                  _entry("/context-window", "See the selected model's window when the catalog reports it."),
                  Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
