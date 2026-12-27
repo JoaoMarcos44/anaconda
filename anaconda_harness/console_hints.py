@@ -221,11 +221,24 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
             footer = {"skill": "/skill off  |  " + shown_usage("/help skills"),
                       "model": shown_usage("/effort"), "effort": shown_usage("/help effort")}[picker.kind]
     show_footer = available >= 8 and get_cwidth(footer) <= width
-    description = description[:max(0, available - 2 - len(guide) - int(show_footer))]
+    limit = max(0, available - 2 - len(guide) - int(show_footer))
+    if len(description) > limit and picker.kind in {"effort", "skill"}:
+        # Reclaim the indent for short windows before cutting off an explanation.
+        indent = ""
+        description = theme.wrap(safe_text(picker.hints[index]), width)
+        if len(description) > limit and picker.kind == "effort" and focus == "auto":
+            from .model_ui import EFFORT_HINTS
+
+            description = theme.wrap(tr(EFFORT_HINTS["auto"]), width)
+    if len(description) > limit:
+        description = description[:limit]
+        if description:
+            description[-1] = _fit(description[-1] + ellipsis, width - len(indent), ellipsis=ellipsis)
     count = max(1, available - 1 - len(guide) - len(description) - int(show_footer))
     start = max(0, min(index - count // 2, len(values) - count))
     end = min(len(values), start + count)
-    page = f"  {start + 1}-{end}/{len(values)}" if count < len(values) else ""
+    visible = str(end) if count == 1 else f"{start + 1}-{end}"
+    page = f"  {visible}/{len(values)}" if count < len(values) else ""
     if detail and get_cwidth(step + title + page + dot + detail) > width:
         if picker.effort:
             detail = tr("Effort") + " " + safe_text(picker.effort)

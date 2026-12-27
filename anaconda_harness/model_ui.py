@@ -8,16 +8,16 @@ from .theme import Commands, Field, Line, Note, Title, emit
 
 
 EFFORT_HINTS = {
-    "auto": "Follow Codex settings for this model.",
+    "auto": "Follow Codex settings.",
     "none": "Skip extra reasoning for direct answers.",
     "minimal": "Make a quick edit or reformat a snippet.",
     "low": "Handle a small, well-defined change.",
-    "medium": "Balance speed and care for routine coding.",
+    "medium": "Balance speed and depth for coding.",
     "high": "Trace a bug or plan a multi-file change.",
-    "xhigh": "Check interactions and difficult edge cases.",
+    "xhigh": "Check interactions and edge cases.",
     "max": "Work through complex design tradeoffs.",
-    "ultra": "Spend more time on hard, multi-step tasks.",
-    "persistent": "Work for up to 24 hours. Ctrl+C cancels.",
+    "ultra": "Spend more time on multi-step tasks.",
+    "persistent": "Work up to 24 hours. Ctrl+C cancels.",
 }
 _EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and tokens."
 _NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
