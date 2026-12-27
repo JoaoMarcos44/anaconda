@@ -151,6 +151,38 @@ def test_each_focus_has_a_copyable_example_without_changing_the_chat(name, capsy
     assert session.skill == "context-builder" and session.chat.history == [("previous", "answer")]
 
 
+@pytest.mark.parametrize("name", SKILLS)
+@pytest.mark.parametrize("width", [40, 79])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_interactive_skill_help_is_short_local_and_shows_the_active_focus(
+        name, width, language, rich_tty, capsys, tmp_path):
+    from anaconda_harness import i18n, skill_ui
+    from anaconda_harness.commands import SKILL_HINTS
+
+    rich_tty(width=width)
+    state = terminal.Session(skill="code-review", data_dir=tmp_path / "profile")
+    state.chat.history = [("previous", "answer")]
+    with i18n.using(language):
+        state.execute(f"/help {name}")
+        text = capsys.readouterr().out
+        lines = text.splitlines()
+        heading = i18n.tr("Active focus" if name == state.skill else "Review focus")
+        assert "/" + name in lines[0] and heading in " ".join(lines[:2])
+        assert all(get_cwidth(line) <= width for line in lines)
+        assert " --- " not in text and "Input:" not in text
+        flat = " ".join(text.split())
+        assert i18n.tr(SKILL_HINTS[name]) in flat
+        assert f"/skill {name}" in flat and "/skill off" in flat
+        assert i18n.tr("Changing the focus starts a new chat. Selecting a focus sends nothing.") in flat
+        example = i18n.usage("/ask") + " " + i18n.tr(skill_ui._EXAMPLES[name])
+        assert example in flat and i18n.tr("Example question") in flat
+        if width >= 79:
+            assert len(lines) <= 11
+            assert any(line.strip() == example for line in lines)
+        assert state.skill == "code-review" and state.chat.history == [("previous", "answer")]
+        assert not state.data_dir.exists()
+
+
 def test_repository_help_distinguishes_static_sources_from_running_tests(capsys):
     session = terminal.Session()
     session.execute("/help forensics")
