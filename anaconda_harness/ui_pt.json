@@ -1545,6 +1545,7 @@
  "request the official Codex Daybreak Blue program (special account access required). The provider confirms enablement": "pedir o programa oficial Codex Daybreak Blue (exige acesso especial na conta). O provedor confirma a ativação",
  "require a new pytest file to prove a failure on the baseline and a pass on the candidate": "exigir um arquivo pytest novo que comprove falha na base e sucesso no candidato",
  "require the exact manifest digest shown by the preview": "exigir o mesmo SHA-256 do manifesto exibido na prévia",
+ "require_complete must be a boolean.": "require_complete deve ser um valor booleano.",
  "require_red must be a boolean.": "require_red deve ser um valor booleano.",
  "require_red requires pytest and the same nonempty files in must_pass and case_files.": "require_red exige pytest e a mesma lista não vazia de arquivos em must_pass e case_files.",
  "reserve this many output tokens per cycle": "reservar esta quantidade de tokens de saída por ciclo",

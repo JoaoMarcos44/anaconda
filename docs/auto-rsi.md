@@ -105,7 +105,7 @@ Use `--orcamento-bytes N` ou `--budget-bytes N` em `base`, `avaliar-diff` e `cic
 anaconda rsi base --repo . --dev-set ../dev --orcamento-bytes 5400 --mostrar-casos 5 --format json
 ```
 
-Com a opção ativa, as prévias, o resultado da base e o relatório do diff local informam `budget_bytes`. O RSI exige que a base e o candidato confirmem o mesmo valor inteiro em `orcamento_bytes`. Quando o braço `anaconda` informa `bytes_prompt` para um caso, o tamanho precisa ser inteiro, incluir todos os bytes do contexto e respeitar o limite. Uma divergência no limite ou no tamanho impede a comparação e produz `budget_mismatch`. Medições antigas sem tamanho individual continuam válidas.
+Com a opção ativa, as prévias, o resultado da base e o relatório do diff local informam `budget_bytes`. O RSI exige que a base e o candidato confirmem o mesmo valor inteiro em `orcamento_bytes`. O contexto de cada caso precisa caber no orçamento, inclusive nas medições antigas sem o tamanho do prompt. Quando o braço `anaconda` informa `bytes_prompt`, o tamanho precisa ser inteiro, incluir todos os bytes do contexto e respeitar o limite. Uma divergência no limite ou no tamanho impede a comparação e produz `budget_mismatch`.
 
 Sem a opção, o avaliador recebe os argumentos habituais e usa seu próprio limite. O avaliador A/B deste repositório usa 32.000 bytes por padrão.
 

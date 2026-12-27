@@ -35,7 +35,7 @@ def matches_prompt_budget(data: dict, requested: int) -> bool:
     try:
         for case in data["casos"]:
             line = case["bracos"][ARM]
-            if not _integer(line["bytes"]):
+            if not _integer(line["bytes"]) or line["bytes"] > requested:
                 return False
             if "bytes_prompt" not in line:  # Older evaluators and failed selections omit the size.
                 continue
