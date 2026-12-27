@@ -162,10 +162,15 @@ def _preview_gap_fits(picker: Picker, width: int, rows: int) -> bool:
     return all(len(theme.wrap(label + hint, width)) + limits < rows for hint in set(picker.hints))
 
 
+def frame_inset(width: int) -> str:
+    """Use the same left inset for the prompt and its menus when the frame has room."""
+    return " " if width >= 36 else ""
+
+
 def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: int, *,
                  model_label: str = "", framed: bool = False) -> theme.Fragments:
     """Keep the current row, its purpose and the keyboard prompt in view as the terminal resizes."""
-    inset = " " if framed and width >= 36 else ""
+    inset = frame_inset(width) if framed else ""
     width -= len(inset)
     fragments = [("", inset)] if inset else []
     ellipsis = "…" if mode.unicode else "."

@@ -17,6 +17,7 @@ from prompt_toolkit.filters import Condition, is_done, to_filter
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout.margins import Margin
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
 from prompt_toolkit.utils import get_cwidth
@@ -31,7 +32,7 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
                        command_name, english_alias, parse_command, english_name, rsi_shell_action,
                        shown_description, shown_english_help, shown_param)
 from .console_completion import _ConsoleCompleter, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION, _PATH_COMMANDS
-from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
+from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left, frame_inset,
                             idle_toolbar, picker_lines, question_toolbar, welcome_actions, welcome_links, welcome_path)
 from .i18n import language, tr, tr_field, usage as shown_usage, word
 from .choice_ui import Picker
@@ -121,6 +122,19 @@ def _console_bindings(ctrl_c: _CtrlC, menu: MenuGuard | None = None) -> KeyBindi
     return bindings
 
 
+class _InputMargin(Margin):
+    """Reserve the space between a wrapped question and the right edge of its frame."""
+
+    def __init__(self, inset):
+        self.inset = inset
+
+    def get_width(self, get_ui_content):
+        return len(self.inset())
+
+    def create_margin(self, window_render_info, width, height):
+        return []
+
+
 class _ConsoleUI:
     inline_choices = True
 
@@ -151,6 +165,7 @@ class _ConsoleUI:
         self._choice_bindings(bindings)
         self._session = ProtectedSession(
             message=self._message,
+            prompt_continuation=lambda width, line, wrap: " " * width if self._inset() else "",
             completer=ConditionalCompleter(self._completer, Condition(lambda: not self._session.masked)),
             complete_while_typing=False,
             history=history,
@@ -166,7 +181,9 @@ class _ConsoleUI:
         )
         menu.watch(self._session)
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
-        self._session.app.layout.current_window.dont_extend_height = to_filter(True)
+        editor = self._session.app.layout.current_window
+        editor.dont_extend_height = to_filter(True)
+        editor.right_margins = [_InputMargin(self._inset)]
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
         self._session.default_buffer.on_text_changed += self._reset_choice_cycle
         self._session.default_buffer.on_cursor_position_changed += self._reset_choice_cycle
@@ -319,6 +336,9 @@ class _ConsoleUI:
             return [*motion.snake_frame(frame, mode, compact=compact), ("", " "), prompt]
         return [("class:accent", bird + " "), prompt]
 
+    def _inset(self) -> str:
+        return "" if is_done() else frame_inset(self._width() - 4)
+
     def _message(self):
         """One context line above the prompt: ``repo · scope · model`` and the active focus if it fits.
 
@@ -334,7 +354,8 @@ class _ConsoleUI:
                                  model_label=self._context[2], framed=True)
             return [*lines, *self._prompt_fragments(mode)]
         ellipsis = "…" if mode.unicode else "."
-        width = max(1, self._width() - 4)
+        inset = self._inset()
+        width = max(1, self._width() - 4 - len(inset))
         repo, scope, model = self._context
         root_scope = scope == "."
         scope, model = tr_field("Scope", "root")[1] if root_scope else _safe(scope), _safe(model)
@@ -352,9 +373,9 @@ class _ConsoleUI:
                 focus = tr(f"Focus {self._skill}")
                 if room >= get_cwidth(model) + 3 + get_cwidth(focus):
                     line += [separator, ("class:accent", focus)]
-        mark = [("class:accent", theme.glyph("diamond", mode) + " ")]
+        mark = [("class:accent", inset + theme.glyph("diamond", mode) + " ")]
         return [*mark, *fit_left(line, max(1, width - 2), ellipsis=ellipsis),
-                ("", "\n"), *self._prompt_fragments(mode)]
+                ("", "\n" + inset), *self._prompt_fragments(mode)]
 
     def _placeholder(self):
         """Fit the hint after the prompt, keeping the frame within the terminal width."""
