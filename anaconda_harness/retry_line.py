@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from . import lazy_re as re
-from .commands import command_name
+from .commands import command_name, parse_command
 
 _MAX = 60  # a longer line is a question of its own
 _SHOWN = 80
@@ -25,8 +25,11 @@ def asked(line: str) -> bool:
 
 
 def is_setting(line: str) -> bool:
-    """Picker answers are stored as explicit commands, never as free-form text."""
-    return line.startswith("/") and command_name(line.split(maxsplit=1)[0]) in _SETTINGS
+    """Distinguish local shortcuts from questions such as 'effort estimates for testing'."""
+    parts = line.split(maxsplit=1)
+    if not parts or command_name(parts[0]) not in _SETTINGS:
+        return False
+    return line.startswith("/") or parse_command(line) is not None
 
 
 def after_success(line: str, pending: str, command: str | None) -> str:
