@@ -79,6 +79,47 @@ def test_preview_replaces_source_only_when_code_arrives_and_clears_stale_code(wa
     assert waiting.frames[-1] == ""
 
 
+@pytest.mark.parametrize("wire", ["json", "block"])
+@pytest.mark.parametrize("source", [None, ("cart.py", ((2, "return initial_value"),))], ids=["empty", "source"])
+@pytest.mark.parametrize("delayed", [False, True], ids=["immediate", "queued"])
+def test_replaced_patch_loses_old_lines_while_the_new_snapshot_is_incomplete(monkeypatch, wire, source, delayed):
+    from types import SimpleNamespace
+    from anaconda_harness import live_code
+    from tests.test_waiting_preview import Screen, waiting
+
+    def partial(diff, path="cart.py"):
+        header = {**HEADER, "arquivos_tocados": [path]}
+        if wire == "block":
+            return json.dumps(header) + "\n<<<PATCH\n" + diff
+        return json.dumps({**header, "patch": diff})[:-2]
+
+    clock = 1.0
+    monkeypatch.setattr(live_code, "time", SimpleNamespace(monotonic=lambda: clock))
+    screen = Screen(columns=62)
+    with waiting(screen) as progress, live_code.showing(progress, patch=True, source=source) as preview:
+        def show(text):
+            nonlocal clock
+            clock += 0.01 if delayed else 1
+            preview.update(text, complete=False)
+            progress.tick()
+            return "\n".join(screen.visible())
+
+        assert "return sum(items)" in show(partial(DIFF))
+        reset = show(partial(""))
+        assert "return sum(items)" not in reset and "Draft" not in reset
+        assert ("return initial_value" in reset) == bool(source)
+        assert "return sum(items)" in show(partial(DIFF))
+        same = show(partial(DIFF.partition("@@")[0]))
+        assert "return sum(items)" not in same and ("return initial_value" in same) == bool(source)
+        assert "return sum(items)" in show(partial(DIFF))
+        other = DIFF.replace("cart.py", "tax.py")
+        replaced = show(partial(other.partition("@@")[0], "tax.py"))
+        assert "Draft" in replaced and "tax.py" in replaced
+        assert all(word not in replaced for word in ("cart.py", "return", "Total the items", "---", "+++"))
+        assert "return new_total" in show(partial(other.replace("sum(items)", "new_total"), "tax.py"))
+    assert not screen.visible() and screen.cursor_visible
+
+
 def test_new_source_sample_has_the_same_line_numbers_as_the_prompt(tmp_path):
     repo = tmp_path / "shop"
     fixture_repository(repo, {"cart.py": "def total(items):\n    return 0\n"}, "base")
