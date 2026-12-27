@@ -64,6 +64,10 @@ Use `verificar` para conferir se os arquivos ainda correspondem ao selo. Um conj
 
 Durante a medição, `--validar-casos` também confere se cada ID de `casos.jsonl` aparece uma única vez no resultado, com a linguagem correta. A ordem pode mudar. Se a base divergir, a execução para antes da primeira proposta e o JSON indica `case_mismatch`. Se apenas o candidato divergir, o RSI rejeita esse patch por métricas inconsistentes. O relatório e o diário não mostram os IDs.
 
+O RSI confere se o recall informado corresponde a uma contagem inteira de linhas do gabarito. Com três linhas essenciais, só são possíveis 0, 1/3, 2/3 e 1. As linhas essenciais também contam como relevantes. O total de linhas selecionadas, a precisão e o recall das linhas relevantes precisam concordar com as fontes e entre si.
+
+Se o avaliador informar o recall das linhas relevantes e omitir o total selecionado, o RSI verifica se existe uma seleção possível. Por exemplo, com dois acertos relevantes, uma precisão de 2/3 exige três linhas selecionadas. Uma precisão de 75% exigiria 8/3 de linha. O RSI rejeita a segunda medição com `inconsistent_metrics`, mesmo sem `--mostrar-casos`.
+
 ### Selar e verificar o conjunto
 
 Prepare os arquivos em uma pasta separada. Na raiz do repositório, substitua `../dev` pela pasta do conjunto e execute os comandos no terminal.
@@ -103,7 +107,7 @@ Use `--orcamento-bytes N` ou `--budget-bytes N` em `base`, `avaliar-diff` e `cic
 anaconda rsi base --repo . --dev-set ../dev --orcamento-bytes 5400 --mostrar-casos 5 --format json
 ```
 
-Com a opção ativa, as prévias, o resultado da base e o relatório do diff local informam `budget_bytes`. O RSI exige que a base e o candidato confirmem o mesmo valor inteiro em `orcamento_bytes`. Quando o braço `anaconda` informa `bytes_prompt` para um caso, o tamanho precisa ser inteiro, incluir todos os bytes do contexto e respeitar o limite. Uma divergência no limite ou no tamanho impede a comparação e produz `budget_mismatch`. Medições antigas sem tamanho individual continuam válidas.
+Com a opção ativa, as prévias, o resultado da base e o relatório do diff local informam `budget_bytes`. O RSI exige que a base e o candidato confirmem o mesmo valor inteiro em `orcamento_bytes`. O contexto de cada caso precisa caber no orçamento, inclusive nas medições antigas sem o tamanho do prompt. Quando o braço `anaconda` informa `bytes_prompt`, o tamanho precisa ser inteiro, incluir todos os bytes do contexto e respeitar o limite. Uma divergência no limite ou no tamanho impede a comparação e produz `budget_mismatch`.
 
 Sem a opção, o avaliador recebe os argumentos habituais e usa seu próprio limite. O avaliador A/B deste repositório usa 32.000 bytes por padrão.
 
@@ -123,13 +127,19 @@ O prazo começa depois da confirmação. O padrão é 1.800 segundos. Use `--pra
 
 Com `--format json`, os avisos e o pedido de confirmação vão para a saída de erro. A saída padrão contém um objeto com `status` igual a `measured`, `schema_version` igual a 1, `source` igual a `local_baseline`, `commit`, `manifest_sha256`, `evaluator_sha256`, `reference_sha256` e `metrics`. As métricas incluem casos completos, total de casos, recall essencial, precisão, bytes e falhas. Uma medição avulsa fica fora do histórico de `status`. Um ciclo posterior mede a própria base novamente.
 
+Para exigir as mesmas referências nessa nova medição, copie `reference_sha256` e use `--referencias-sha256 SHA256` ou `--reference-sha256 SHA256` com `ciclo` ou `avaliar-diff`. O hash inclui o orçamento, a identidade dos casos e os resultados dos outros braços do A/B. A ordem dos casos pode mudar. O RSI compara o hash antes de solicitar uma proposta ou executar os testes do candidato. Se houver divergência, a execução para e o diff local informa `reference_mismatch`.
+
+A prévia mostra `expected_reference_sha256` e `reference_check` igual a `pending`. O resultado do diff local só indica `verified` depois de conferir a base. O candidato também precisa preservar os resultados de referência da base, mesmo quando a opção foi omitida.
+
 Para investigar o resultado, inclua `--mostrar-casos N` (`--show-cases N`), com N de 1 a 100. Essa opção ativa a validação dos casos. O relatório começa pelas falhas e depois prioriza menor recall, menor precisão e a ordem das linhas de `casos.jsonl`. Os números de linha começam em 1 e incluem linhas em branco.
+
+Ao combinar `--mostrar-casos` com `--orcamento-bytes`, o relatório mostra o tamanho do prompt em `prompt_bytes` e o saldo em `remaining_bytes` quando o avaliador fornece essa medição. No diff local, uma diferença de tamanho aparece mesmo sem alteração da pontuação se os dois lados informarem o tamanho. Se só um lado tiver a medição, ela aparece apenas quando outra métrica do caso mudar. Esses detalhes ficam fora do diário.
 
 ```shell
 anaconda rsi base --repo . --dev-set ../dev --mostrar-casos 5 --format json
 ```
 
-O campo opcional `case_details` informa a linha do registro (`line`), o total de linhas essenciais (`essential_lines`), quantas faltaram (`missing_lines`), recall, precisão (`precision`), bytes e se a seleção falhou (`failed`). Um recall incompatível com uma quantidade inteira de linhas resulta em `inconsistent_metrics`. A saída omite IDs, perguntas, nomes de fontes, gabaritos e mensagens do avaliador.
+O campo opcional `case_details` informa a linha do registro (`line`), o total de linhas essenciais (`essential_lines`), quantas faltaram (`missing_lines`), recall essencial (`recall`), precisão (`precision`), bytes e se a seleção falhou (`failed`). Quando medido, o recall de todas as linhas relevantes aparece em `relevant_recall`. Um recall incompatível com uma quantidade inteira de linhas resulta em `inconsistent_metrics`. A saída omite IDs, perguntas, nomes de fontes, gabaritos e mensagens do avaliador.
 
 ## Avaliar um diff local sem provedor
 
@@ -148,7 +158,7 @@ Cada alvo de produção pode ter até 768 KiB no commit escolhido. A prévia con
 
 Para executar, retire `--previa`. Confira o commit, o manifesto, o diff e o aviso de isolamento. Digite `EXECUTAR` seguido de um espaço e dos 12 primeiros caracteres do SHA-256 mostrado. Essa confirmação autoriza o código da base e do candidato em cópias descartáveis. No Windows e no macOS, o código pode acessar a rede e os arquivos locais. Se recusar, a execução termina antes da medição e da abertura do diário.
 
-O RSI usa a cópia do diff lida para revisão, mesmo que alguém substitua o arquivo. O prazo padrão é de 7.200 segundos. Para exigir uma prova com teste novo, adicione `--exigir-red-green`. Para manter cada caso já completo, inclua `--preservar-completos`. A avaliação exige melhora estrita e deixa o patch validado para revisão. A árvore de trabalho original permanece intacta.
+O RSI usa a cópia do diff lida para revisão, mesmo que alguém substitua o arquivo. O prazo padrão é de 7.200 segundos. O RSI sempre verifica os testes novos. Para exigir que o diff inclua um arquivo pytest novo, adicione `--exigir-red-green`. Toda avaliação exige uma melhora estrita, preserva os casos completos e deixa o patch validado para revisão. A árvore de trabalho original permanece intacta.
 
 Com `--format json`, a revisão aparece na saída de erro e o relatório na saída padrão. O resultado traz `source` igual a `local_diff`, consumo do provedor zerado, `patch_id`, métricas e variações. A prévia válida e o resultado `validated` retornam código 0. A rejeição, o cancelamento, o prazo esgotado ou a falha retornam 1. Erros de argumentos podem retornar 2. Para uma rejeição, consulte `reason`. Por exemplo, `red_unproven` significa que não houve prova de falha na base e `green_unproven` indica que não houve prova de sucesso no candidato. Consulte o registro depois com `anaconda rsi status --execucao ultima --tentativas` no mesmo perfil.
 
@@ -160,7 +170,7 @@ Acrescente `--mostrar-casos N` ou `--show-cases N` a `avaliar-diff`, com N de 1 
 anaconda rsi avaliar-diff --repo . --scope anaconda_harness --alvo anaconda_harness/retrieval.py --arquivo-diff ../candidato.diff --dev-set ../dev --mostrar-casos 5
 ```
 
-O relatório compara os casos pelo ID validado e mostra apenas os que mudaram. Ele prioriza novas falhas, depois perdas de casos completos, outras quedas de recall e as demais mudanças. Dentro de cada grupo, vale a ordem das linhas físicas de `casos.jsonl`, incluindo as linhas em branco.
+O relatório compara os casos pelo ID validado e mostra apenas os que mudaram. Ele prioriza novas falhas, depois perdas de casos completos, outras quedas de recall essencial, perdas de precisão, quedas no recall das linhas relevantes e as demais mudanças. Dentro de cada grupo, vale a ordem das linhas físicas de `casos.jsonl`, incluindo as linhas em branco.
 
 Por exemplo, `casos.jsonl linha 9 · linhas essenciais ausentes 0 → 2 de 4` indica que a base recuperou as quatro linhas essenciais e o candidato deixou duas de fora. Em seguida aparecem as métricas de cada versão.
 
@@ -194,11 +204,12 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--previa` ou `--preview` | desligada | Preparar apenas o plano local. |
 | `--format text` ou `--format json` | `text` | Gerar texto ou JSON. JSON só está disponível na prévia do ciclo. |
 | `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
+| `--referencias-sha256 SHA256` | sem valor fixado | Exigir os resultados de referência de uma medição anterior. Requer `--dev-set`. |
 | `--commit-esperado COMMIT` | sem valor fixado | Exigir o mesmo commit completo da prévia. |
 | `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
-| `--preserve-complete` ou `--preservar-completos` | desligada | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |
-| `--no-new-failures` ou `--sem-novas-falhas` | desligada | Rejeitar o candidato se um caso que rodou sem erro na base passar a falhar. |
-| `--require-red-green` ou `--exigir-red-green` | desligada | Exigir que testes novos demonstrem uma falha na base e passem no candidato. |
+| `--preserve-complete` ou `--preservar-completos` | sempre ativa | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |
+| `--no-new-failures` ou `--sem-novas-falhas` | sempre ativa | Rejeitar o candidato se um caso que rodou sem erro na base passar a falhar. |
+| `--require-red-green` ou `--exigir-red-green` | desligada | Exigir que o patch inclua ao menos um arquivo pytest novo. |
 | `--alvo CAMINHO` ou `--target CAMINHO` | seleção do escopo | Restringir a edição a um arquivo de produção existente. Repita para selecionar outros arquivos. |
 | `--max-cycles N` ou `--max-ciclos N` | `3` | Número máximo de ciclos. |
 | `--max-tokens N` | `200000` | Teto de tokens somados de todos os ciclos. |
@@ -214,13 +225,15 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 
 Com `--alvo`, o ciclo só aceita mudanças nos arquivos indicados e testes Python novos em `tests/`. O programa rejeita alterações em dependências de leitura antes de pedir a revisão. Se o commit ou a seleção mudar entre a estimativa e a geração, repita o planejamento. Para pedir um módulo de produção novo, use [`implementar --novo`](anaconda.md#desenvolver-com-patches).
 
-Para exigir a prova **RED/GREEN**, passe `--exigir-red-green` na prévia e no ciclo. A prévia e a consulta `status --run latest` mostram `require_red_green` com valor `true` no JSON quando a opção está ativa. Você pode combinar essa regra com `--preservar-completos`.
+Todo patch que acrescenta arquivos pytest em `tests/` precisa comprovar **RED/GREEN**. A prévia e a consulta `status --run latest` identificam essa regra com `prove_new_tests` igual a `true`. A opção `--exigir-red-green` também exige a presença de um arquivo novo e aparece como `require_red_green` igual a `true`. Sem a opção, mudanças apenas em produção continuam sujeitas à suíte e à comparação A/B.
 
 Após a aprovação do diff, o RSI aplica somente os arquivos pytest novos de `tests/` ao commit de base. Pelo menos um teste precisa falhar durante a execução do caso. Uma falha de coleta, preparação ou limpeza não comprova RED. Um caso obrigatório pulado ou excluído também invalida a prova. Se o teste importa um módulo que só existirá após a mudança, faça essa importação dentro do teste para que a coleta possa terminar.
 
-Em outra cópia, o RSI aplica o diff inteiro e roda os mesmos arquivos explicitamente para comprovar GREEN. Ele compara os identificadores e parâmetros dos testes nas duas execuções. No pytest 9, a comparação inclui os nomes, parâmetros e repetições dos subtestes informados pelo pytest. O pytest 8 não fornece esses registros separados. Quando os parâmetros registrados não podem ser comparados, a validação termina antes da medição A/B.
+Em outra cópia, o RSI aplica o diff inteiro e roda os mesmos arquivos explicitamente para comprovar GREEN. Ele compara os identificadores e parâmetros dos testes nas duas execuções. No pytest 8 e no 9, a prova de `unittest.subTest` inclui o rótulo, o tipo e o valor de cada parâmetro e a quantidade de repetições. O pytest 9 também oferece a fixture nativa `subtests`. Os subtestes podem mudar de ordem. Uma omissão, substituição ou repetição adicional invalida a prova. Quando os parâmetros registrados não podem ser comparados, a validação termina antes da medição A/B.
 
 A suíte completa roda em uma cópia limpa após a prova dirigida. Uma suíte personalizada na API Python segue a mesma regra. Se o comando for idêntico ao da prova, o RSI aproveita o resultado do GREEN. Todas as etapas compartilham o prazo do ciclo. O diário e o pedido seguinte recebem apenas motivos fixos, sem a saída do pytest.
+
+Na suíte padrão e nos comandos personalizados `python -m pytest`, o RSI confere a coleta, a execução e a finalização da sessão. Exige pelo menos um teste aprovado e rejeita casos excluídos, interrupções com saída zero, falhas ocultas, `xfail`, `xpass` e pulos durante a chamada. Na suíte completa, um `skipif` com condição booleana verdadeira e motivo declarado permite omitir a chamada de um teste de outra plataforma. Essa exceção não vale para os testes obrigatórios da prova RED/GREEN. Outros comandos personalizados continuam sujeitos ao código de saída e ao prazo.
 
 Antes de enviar qualquer coisa, o comando confere o selo do conjunto e mostra o orçamento, a estimativa de tokens e custo por ciclo, o provedor e uma limitação. Em seguida, pede a confirmação literal:
 
@@ -259,9 +272,27 @@ Em `status --run latest --format json`, cada candidato medido pode trazer `case_
 | `new_failures` | A seleção passou a registrar erro no caso. |
 | `recovered` | A seleção voltou a terminar sem erro no caso. |
 
-Por exemplo, um ganho líquido de um caso completo pode corresponder a dois ganhos e uma perda. A opção `--preservar-completos` bloqueia esse candidato mesmo quando a pontuação geral melhora. Use a opção tanto na prévia quanto no ciclo. O JSON inclui `preserve_complete` com valor `true` quando a regra está ativa. Na API Python, passe `preserve_complete=True` a `execute_cycle`.
+### Critérios obrigatórios de aprovação
 
-Uma falha nova também pode ficar escondida no total. Se o caso A se recupera e o caso B passa a falhar, o total fica igual. A opção `--sem-novas-falhas` compara os casos por ID e rejeita essa troca. Um caso que já falhava na base pode continuar falhando. A regra vale para erros de execução do braço avaliado, inclusive em casos que já estavam incompletos. Para ativá-la no ciclo ou no diff local, use a opção na prévia e na execução. O JSON e o histórico indicam `no_new_failures` quando ativa. Na API Python, passe `no_new_failures=True` a `execute_cycle`.
+O ciclo e a avaliação de diff comparam cada candidato com a base original. O candidato precisa melhorar a quantidade de casos completos, o recall essencial médio ou a precisão média. Se os três valores empatarem, precisa usar menos bytes de contexto. Uma queda de precisão média impede a aprovação mesmo quando mais casos ficam completos.
+
+Mesmo com ganho nas métricas gerais, o RSI recusa cinco tipos de regressão por ID, nesta ordem.
+
+| Motivo da rejeição | Exemplo |
+| --- | --- |
+| `complete_case_lost` | Dois casos ficam completos e um caso antes completo perde uma linha essencial. |
+| `new_case_failure` | O caso A se recupera e o caso B passa a falhar. O total de falhas permanece igual. |
+| `case_recall_lost` | Um caso passa de 3 para 2 linhas essenciais recuperadas em 4, enquanto outro sobe de 1 para 3 em 4. |
+| `case_precision_lost` | A precisão de um caso cai de 50% para 25%, enquanto a de outro sobe de 50% para 100%. |
+| `case_relevant_recall_lost` | O caso mantém suas duas linhas essenciais, mas perde uma das outras duas relevantes. Seu recall de linhas relevantes cai de 100% para 75%. |
+
+A comparação individual usa os valores de recall e precisão sem arredondamento, mesmo quando a média arredondada indica empate. A precisão média vem dos resultados de cada caso. O diário registra apenas as quatro contagens de `case_changes`, sem IDs nem pontuações individuais.
+
+Se a base informar o recall de linhas relevantes de um caso, o candidato precisa informar um valor válido para o mesmo ID. Omitir o valor gera `inconsistent_metrics` e invalida a medição inteira. A regra preserva medições antigas sem esse indicador. Aumentar apenas esse recall não basta para aprovar o candidato.
+
+O RSI também recalcula os agregados opcionais informados para o conjunto inteiro e por linguagem. Ele confere o recall médio de linhas relevantes, a fração de casos completos, os totais de bytes das linhas e de tokens e o custo em bytes e tokens por caso completo. Para cada custo, usa o total dividido pela quantidade de completos, arredondado a uma casa decimal, ou `null` quando nenhum caso ficou completo. Uma divergência ou a ausência dos valores necessários para conferir um agregado invalida a medição.
+
+A prévia e o histórico das novas execuções mostram `preserve_complete`, `no_new_failures`, `preserve_case_recall`, `preserve_precision`, `preserve_case_precision` e `preserve_case_relevant_recall` com valor `true`. O histórico antigo mostra somente as regras registradas à época. A CLI ainda aceita as opções antigas. Na API Python, passar `preserve_complete=False` ou `no_new_failures=False` a `execute_cycle` mantém as verificações obrigatórias.
 
 Cada contagem compara o candidato à base da própria execução. A consulta `status --compare` entre duas medições continua mostrando diferenças agregadas. Sem os IDs individuais no diário, não é possível reconstruir as trocas de casos entre dois candidatos.
 
@@ -327,7 +358,7 @@ Quem usa `execute_cycle` em Python deve passar o comando de testes sem dados sen
 
 Na API Python, `approve_patch(diff, sha256)` deve retornar `True` para autorizar o teste daquele diff ou `False` para recusá-lo. Qualquer outro valor rejeita a proposta e interrompe a execução com `ValueError` antes de testar o candidato ou pedir outra proposta.
 
-A guarda exige melhora estrita. Para o recall essencial e a precisão, a média informada e a média recalculada a partir dos casos precisam coincidir nas nove casas decimais usadas na comparação. Se divergirem, o RSI rejeita o candidato ou, se a divergência estiver na base, interrompe a execução antes da primeira proposta.
+A guarda exige melhora estrita. Para o recall essencial e a precisão, a média informada e a média recalculada a partir dos casos precisam coincidir nas nove casas decimais usadas para classificar os ganhos. O RSI verifica perdas de precisão antes do arredondamento. Se as médias divergirem nas nove casas, o RSI rejeita o candidato ou, se a divergência estiver na base, interrompe a execução antes da primeira proposta.
 
 Ao comparar vários casos, o RSI exige um identificador de texto não vazio e único para cada um. Quando o avaliador inclui resultados por linguagem, o RSI confere cada grupo contra seus próprios casos, inclusive as contagens, os bytes e as médias. Os nomes das linguagens aparecem no pedido e passam pela verificação de privacidade. Um grupo ausente, extra ou trocado interrompe a medição da base ou rejeita o candidato, mesmo que o total geral esteja correto.
 

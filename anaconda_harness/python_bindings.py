@@ -393,6 +393,29 @@ def _unambiguous_import_spans(
     yield from (span for span in candidates if ambiguous_lines.isdisjoint(span))
 
 
+def _shared_import_spans(body, bindings):
+    """Keep a whole run of imports and literal bindings sharing physical lines."""
+    spans = {}
+    first = 0
+    for last, node in enumerate(body):
+        if last + 1 < len(body) and body[last + 1].lineno == node.end_lineno:
+            continue
+        if first < last:
+            group = body[first:last + 1]
+            imports = (ast.Import, ast.ImportFrom)
+            if (any(isinstance(item, imports) for item in group)
+                    and all(isinstance(item, imports) or (
+                        isinstance(item, ast.Assign) and len(item.targets) == 1
+                        and isinstance(item.targets[0], ast.Name) and isinstance(item.value, ast.Constant)
+                    ) for item in group)):
+                names, _ = _scope_binding_counts(group, [])
+                if "*" not in names and all(bindings[name] == 1 for name in names):
+                    lines = range(group[0].lineno, node.end_lineno + 1)
+                    spans.update(dict.fromkeys(range(first, last + 1), lines))
+        first = last + 1
+    return spans
+
+
 def _standalone_span(statements, index):
     statement = statements[index]
     following = statements[index + 1:index + 2]
@@ -557,7 +580,7 @@ def _literal_mapping_groups(tree, module_bindings, external):
 
 
 def _direct_helper_spans(tree, node, module_bindings, bound, external):
-    """Yield one uniquely bound module function called in the target's own scope."""
+    """Prefer one direct module helper, then a callable captured as a default."""
     if "*" in module_bindings:
         return
     candidates = {}
@@ -587,23 +610,41 @@ def _direct_helper_spans(tree, node, module_bindings, bound, external):
         return
 
     blocked = set(bound)
+    nonlocal_names = set()
     calls = set()
     pending = list(node.body)
     while pending:
         item = pending.pop()
         if isinstance(item, _SCOPES):
-            blocked.update(name for child in ast.walk(item) if isinstance(child, ast.Global) for name in child.names)
+            for child in ast.walk(item):
+                if isinstance(child, ast.Global):
+                    blocked.update(child.names)
+                elif isinstance(child, ast.Nonlocal):
+                    nonlocal_names.update(child.names)
             continue
         if isinstance(item, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             continue
         if isinstance(item, ast.Global):
             blocked.update(item.names)
-        elif isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in candidates:
+        elif isinstance(item, ast.Call) and isinstance(item.func, ast.Name):
             calls.add(item.func.id)
         pending.extend(ast.iter_child_nodes(item))
-    calls.difference_update(blocked)
-    if len(calls) == 1:
-        yield candidates[calls.pop()]
+    direct = calls.intersection(candidates) - blocked
+    if len(direct) == 1:
+        yield candidates[direct.pop()]
+    elif not direct and calls and (node.args.defaults or node.args.kw_defaults):
+        # Positional defaults align from the right. They bind in the defining scope,
+        # even when a parameter has the same name as its default.
+        args = node.args
+        positional = (*args.posonlyargs, *args.args)
+        pairs = chain(zip(reversed(positional), reversed(args.defaults)), zip(args.kwonlyargs, args.kw_defaults))
+        writes, _ = _scope_binding_counts(node.body, [])
+        captured = {value.id for param, value in pairs
+                    if param.arg in calls and not writes[param.arg] and param.arg not in nonlocal_names
+                    and isinstance(value, ast.Name) and value.id in candidates
+                    and candidates[value.id].stop <= node.lineno}
+        if len(captured) == 1:
+            yield candidates[captured.pop()]
 
 
 def _is_placeholder(node):

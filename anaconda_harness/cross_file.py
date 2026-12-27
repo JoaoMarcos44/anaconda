@@ -235,7 +235,15 @@ def _python_reexports(index, path, source, name, found, checks, files, proofs, d
     return exports
 
 
-def _returned_import(modules, path, source, name, *, selected=None):
+@dataclass(frozen=True)
+class _ReturnedImport:
+    site: tuple[str, str]
+    rows: dict[int, str]
+    span: range
+    awaited: bool
+
+
+def _returned_import(modules, path, source, name, *, selected=None) -> _ReturnedImport | None:
     """Prove a direct return through one explicit, unshadowed from-import."""
     from .python_aliases import _import_lines
     from .python_bindings import _standalone_span
@@ -243,13 +251,18 @@ def _returned_import(modules, path, source, name, *, selected=None):
     from .python_closure import _closure_parts
 
     _, _, tree, bindings, function, owner, used = _closure_parts(source, name)
-    if (not isinstance(function, ast.FunctionDef) or function.decorator_list
+    if (not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) or function.decorator_list
             or not owner and bindings[name] != 1):
         return None
     body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
     if len(body) != 1 or not isinstance(body[0], ast.Return):
         return None
     call = body[0].value
+    awaited = isinstance(function, ast.AsyncFunctionDef)
+    if awaited:
+        if not isinstance(call, ast.Await):
+            return None
+        call = call.value
     if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
         return None
     local = call.func.id
@@ -279,7 +292,8 @@ def _returned_import(modules, path, source, name, *, selected=None):
                     return None
             if max(len(lines[n - 1]) for n in (*numbers, call.lineno)) > _MAX_LINE:
                 return None
-            return site, {n: lines[n - 1] for n in numbers}, set(range(node.lineno, node.end_lineno + 1))
+            return _ReturnedImport(site, {n: lines[n - 1] for n in numbers},
+                                   range(node.lineno, node.end_lineno + 1), awaited)
 
 
 def _returned_chain(index, path, source, name, first, middle, deadline, target_rows) -> Dependency:
@@ -295,7 +309,7 @@ def _returned_chain(index, path, source, name, first, middle, deadline, target_r
     second = _returned_import(modules, first.path, middle, symbol)
     if not second:
         return first
-    (dest, target), imported, statement = second
+    dest, target = second.site
     if dest == path or dest not in index.entries:
         return first
     reserved = (path, first.path, dest)
@@ -303,21 +317,27 @@ def _returned_chain(index, path, source, name, first, middle, deadline, target_r
         return first
     _in_time(deadline)
     caller = _returned_import(modules, path, source, name, selected=target_rows)
-    if not caller or caller[0] != (first.path, symbol):
+    if not caller or caller.site != (first.path, symbol) or caller.awaited != second.awaited:
         return first
     _in_time(deadline)
     leaf = read_inventory(index, [dest], deadline=deadline).files.get(dest)
     if leaf is None or privacy_flags({dest: leaf}):
         return first
     rows, _, _, bindings, function, _, _ = _closure_parts(leaf, target)
-    if not isinstance(function, ast.FunctionDef) or function.decorator_list or bindings[target] != 1:
+    expected = ast.AsyncFunctionDef if second.awaited else ast.FunctionDef
+    if not isinstance(function, expected) or function.decorator_list or bindings[target] != 1:
         return first
+    if second.awaited:
+        from .python_flow import _function_body_nodes
+        # An async generator cannot be awaited, even though its declaration is an async def.
+        if any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in _function_body_nodes(function)):
+            return first
     rows = dependency_rows(dest, leaf, lean_rows(dest, leaf, rows), {target})
     _in_time(deadline)
     group = frozenset((first.path, dest))
-    joined = {n: text for n, text in first.rows if n not in statement}
+    joined = {n: text for n, text in first.rows if n not in second.span}
     had_import = len(joined) < len(first.rows)
-    joined.update(imported)
+    joined.update(second.rows)
     linked = replace(first, rows=tuple(sorted(joined.items())), together=group)
     last = Dependency(dest, tuple(sorted(rows.items())), ((target, "chamada"),), group)
     # A smaller prompt may not restore unrelated names from the same multiline import.

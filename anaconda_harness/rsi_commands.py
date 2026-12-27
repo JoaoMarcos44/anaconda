@@ -37,10 +37,16 @@ def _evaluator_for(checked: rsi_cases.CheckedCases | None, budget_bytes: int | N
             data = rsi.evaluate_with_ab(evaluator, worktree, dev_set, budget_bytes=budget_bytes)
             if not matches_prompt_budget(data, budget_bytes):
                 raise rsi.PromptBudgetMismatch
-        if checked is not None and not checked.matches(data):
-            raise rsi.CaseMismatch
-        if comparison is not None:
-            comparison.add(checked, data)
+        if checked is not None:
+            if not checked.matches(data):
+                raise rsi.CaseMismatch
+            try:
+                if comparison is None:
+                    checked.validate_scores(data)
+                else:
+                    comparison.add(checked, data)
+            except InconsistentMetrics:
+                raise InconsistentMetrics("The baseline metrics disagree with the individual cases.") from None
         return data
 
     return evaluate
@@ -69,7 +75,7 @@ def baseline(args) -> int:
             ctx = rsi._prepare(repo, args.dev_set, Path(folder), evaluate, (), digest, commit)
             ctx, data, metrics = rsi._measure_base(ctx)
             if args.show_cases:
-                details = checked.details(data, args.show_cases)
+                details = checked.details(data, args.show_cases, budget_bytes=args.budget_bytes)
             rsi._remaining()
     except _DeadlineReached:
         return status_error(args.format, "deadline", "The baseline deadline expired.")
@@ -302,20 +308,22 @@ def evaluate_diff(args) -> int:
         if not confirmed(local.diff, validation.sha256):
             return status_error(args.format, "invalid", "The commit or scope policy changed after review. Try again.")
         rsi._verify_dev_set(root, args.dev_set, manifest)
-        comparison = rsi_cases.CaseComparison(args.show_cases) if args.show_cases else None
+        comparison = rsi_cases.CaseComparison(args.show_cases, args.budget_bytes) if args.show_cases else None
         try:
             evaluate = _evaluator_for(checked, args.budget_bytes, comparison)
             report = rsi.execute_cycle(root, args.dev_set, generate_patch=local, evaluate=evaluate,
                                        approve_patch=confirmed, budget=None, data_dir=args.ledger_dir,
                                        target_paths=local.targets, expected_commit=local.commit, expected_manifest=manifest,
                                        preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
-                                       no_new_failures=args.no_new_failures)
+                                       no_new_failures=args.no_new_failures, reference_sha256=args.reference_sha256)
+        except rsi.ReferenceMismatch as exc:
+            return status_error(args.format, "failed", str(exc), reason="reference_mismatch")
         except rsi.CaseMismatch as exc:
             return status_error(args.format, "failed", str(exc), reason="case_mismatch")
         except rsi.PromptBudgetMismatch as exc:
             return status_error(args.format, "failed", str(exc), reason="budget_mismatch")
         except Exception as exc:
-            if comparison is not None and isinstance(exc, InconsistentMetrics):
+            if checked is not None and isinstance(exc, InconsistentMetrics):
                 return status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
                                     reason="inconsistent_metrics")
             # An evaluator exception can contain private case data. Keep its text out of the CLI.
@@ -329,6 +337,8 @@ def cycle(args) -> int:
         return rsi_cli.invalid_options(args, "Use --format json only with --preview.")
     if args.manifest_sha256 and args.dev_set is None:
         return rsi_cli.invalid_options(args, "--manifest-sha256 requires --dev-set.")
+    if args.reference_sha256 and args.dev_set is None:
+        return rsi_cli.invalid_options(args, "--reference-sha256 requires --dev-set.")
     if args.check_cases and args.dev_set is None:
         return rsi_cli.invalid_options(args, "--check-cases requires --dev-set.")
     if args.repo is None or not args.scope or (not args.preview and (not args.authorized or args.dev_set is None)):
@@ -410,6 +420,8 @@ def _run_cycle(args, checked: rsi_cases.CheckedCases | None) -> int:
                                target_paths=preparation.targets if target_paths else (),
                                expected_commit=preparation.commit, expected_manifest=manifest, deadline=deadline,
                                preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
-                               no_new_failures=args.no_new_failures)
+                               no_new_failures=args.no_new_failures, reference_sha256=args.reference_sha256)
+    if args.reference_sha256 and report.base is not None:
+        say("The baseline matches the expected reference results.")
     rsi_cli.show_report(report)
     return 0

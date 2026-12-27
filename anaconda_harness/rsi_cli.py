@@ -12,12 +12,12 @@ from .engineering_context import is_test_path
 from .i18n import say, tr
 from .privacy import display_path
 from .rsi_budget import PROMPT_BUDGET_ERROR, valid_prompt_budget
-from .rsi_dataset import MANIFEST
+from .rsi_dataset import MANIFEST, valid_sha256
 from .rsi_history import metric_delta
 
 
 def _sha256(value: str) -> str:
-    if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+    if not valid_sha256(value):
         raise argparse.ArgumentTypeError(tr("Enter a SHA-256 digest with 64 hexadecimal digits."))
     return value.lower()
 
@@ -133,12 +133,15 @@ def parse_args(argv, *, max_output, usd_per_mtok):
         command.add_argument("--dev-set", required=command is local, type=Path)
         command.add_argument("--manifest-sha256", type=_sha256, metavar="SHA256",
                              help=tr("require the exact manifest digest shown by the preview"))
+        command.add_argument("--reference-sha256", "--referencias-sha256", type=_sha256, metavar="SHA256",
+                             help=tr("require the reference results measured by the baseline"))
         command.add_argument("--check-cases", "--validar-casos", action="store_true",
                              help=tr("validate A/B cases before opening the profile"))
         command.add_argument("--scope", required=command is local)
-        command.add_argument("--preserve-complete", "--preservar-completos", action="store_true",
+        # Existing invocations can still request these checks explicitly.
+        command.add_argument("--preserve-complete", "--preservar-completos", action="store_true", default=True,
                              help=tr("reject any candidate that loses a previously complete case"))
-        command.add_argument("--no-new-failures", "--sem-novas-falhas", action="store_true",
+        command.add_argument("--no-new-failures", "--sem-novas-falhas", action="store_true", default=True,
                              help=tr("reject any new case failure even when another case recovers"))
         command.add_argument("--require-red-green", "--exigir-red-green", action="store_true",
                              help=tr("require a new pytest file to prove a failure on the baseline and a pass on the candidate"))
@@ -224,13 +227,28 @@ def _show_budget(max_cycles, max_tokens, max_cost, deadline) -> None:
         f"deadline {_budget_number(deadline, 0)} s.")
 
 
-def _show_rules(preserve_complete, no_new_failures, require_red_green):
-    if preserve_complete:
+_MANDATORY_RULES = {"preserve_complete": True, "no_new_failures": True, "preserve_precision": True,
+                    "preserve_case_recall": True, "preserve_case_precision": True,
+                    "preserve_case_relevant_recall": True, "prove_new_tests": True}
+
+
+def _show_rules(rules):
+    if rules.get("preserve_complete"):
         say("Every case complete in the baseline must stay complete.")
-    if no_new_failures:
+    if rules.get("no_new_failures"):
         say("No case that ran without errors in the baseline may fail.")
-    if require_red_green:
+    if rules.get("preserve_case_recall"):
+        say("Essential recall must not decrease for any case.")
+    if rules.get("preserve_precision"):
+        say("Mean precision must not decrease.")
+    if rules.get("preserve_case_precision"):
+        say("Precision must not decrease for any case.")
+    if rules.get("preserve_case_relevant_recall"):
+        say("Relevant-line recall must not decrease for any case measured in the baseline.")
+    if rules.get("require_red_green"):
         say("RED/GREEN required. New tests must fail on the baseline and pass on the candidate with identical cases.")
+    elif rules.get("prove_new_tests"):
+        say("New pytest files require RED/GREEN proof with the same cases and parameters.")
 
 
 def _show_prompt_budget(budget_bytes: int | None, *, file=None) -> None:
@@ -238,15 +256,24 @@ def _show_prompt_budget(budget_bytes: int | None, *, file=None) -> None:
         say(f"A/B prompts are limited to {budget_bytes} UTF-8 bytes.", file=file)
 
 
+def _pending_reference(digest: str | None) -> dict:
+    return {"expected_reference_sha256": digest, "reference_check": "pending"} if digest else {}
+
+
+def _show_reference(digest: str | None) -> None:
+    if digest:
+        say(f"Reference check pending until the baseline is measured. Expected SHA-256: {digest}")
+
+
 def local_plan(args, local, digest, manifest, new_tests) -> dict:
     return {
         "schema_version": 1, "source": "local_diff", "commit": local.commit,
         "diff_sha256": digest, "manifest_sha256": manifest, "deadline_s": local.timeout_s,
+        **_pending_reference(args.reference_sha256),
         **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
         "targets": [display_path(path) for path in local.targets],
         "new_tests": [display_path(path) for path in new_tests],
-        "preserve_complete": args.preserve_complete, "require_red_green": args.require_red_green,
-        "no_new_failures": args.no_new_failures,
+        **_MANDATORY_RULES, "require_red_green": args.require_red_green,
         "provider_calls": 0, "tokens": 0, "cost_usd": 0.0,
     }
 
@@ -256,6 +283,7 @@ def show_local_plan(plan: dict, *, preview: bool) -> None:
     say(f"Commit: {plan['commit']}")
     print(f"{MANIFEST}: {plan['manifest_sha256']}")
     say(f"Diff SHA-256: {plan['diff_sha256']}")
+    _show_reference(plan.get("expected_reference_sha256"))
     say(f"Time limit: {_budget_number(plan['deadline_s'], 0)} s.")
     _show_prompt_budget(plan.get("budget_bytes"))
     for title, key in (("Selected production files:", "targets"), ("New tests:", "new_tests")):
@@ -263,7 +291,7 @@ def show_local_plan(plan: dict, *, preview: bool) -> None:
             say(title)
             for path in plan[key]:
                 print(f"  - {safe_text(path)}")
-    _show_rules(plan["preserve_complete"], plan["no_new_failures"], plan["require_red_green"])
+    _show_rules(plan)
     if preview:
         say("Preview complete. Nothing was sent or executed.")
 
@@ -274,7 +302,10 @@ def show_local_result(plan: dict, report, output_format: str, *, case_details: l
     # Only a comparable candidate survives the evaluator, reference and deadline checks.
     if cycle is None or cycle.candidate is None:
         case_details = None
+    verified = report.base is not None and "expected_reference_sha256" in plan
     if output_format == "text":
+        if verified:
+            say("The baseline matches the expected reference results.")
         show_report(report)
         if case_details is not None:
             _show_case_changes(case_details)
@@ -284,6 +315,7 @@ def show_local_result(plan: dict, report, output_format: str, *, case_details: l
         status = "validated" if validated else "deadline" if report.stop == "prazo" else "rejected"
         print(json.dumps({
             **plan, "status": status, "stop": report.stop,
+            **({"reference_check": "verified"} if verified else {}),
             "patch_id": cycle.patch_id if cycle else None, "state": cycle.state if cycle else None,
             "reason": cycle.reason_code if cycle else status,
             "baseline": base, "candidate": candidate, "delta": metric_delta(base, candidate),
@@ -301,9 +333,9 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
         if args.format == "json":
             print(json.dumps({
                 "status": "preview", "commit": preparation.commit, "manifest_sha256": manifest,
+                **_pending_reference(args.reference_sha256),
                 **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
-                **({"preserve_complete": True} if args.preserve_complete else {}),
-                **({"no_new_failures": True} if args.no_new_failures else {}),
+                **_MANDATORY_RULES,
                 **({"require_red_green": True} if args.require_red_green else {}),
                 "provider": args.provider, "model": model, "effort": args.effort,
                 "targets": targets, "tests": tests, "neighbors": neighbors,
@@ -315,6 +347,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
             return
     if manifest is not None:
         print(f"{MANIFEST}: {manifest}")
+    _show_reference(args.reference_sha256)
     if args.preview:
         say("Local RSI cycle preview")
         say(f"Commit: {safe_text(preparation.commit)}")
@@ -328,7 +361,7 @@ def show_plan(args, preparation, model, budget, manifest, reserve, reserve_cost,
         say("Submission policy: " + ("allowed" if preparation.policy.allow_send else "blocked") + ".")
     _show_budget(budget.max_cycles, budget.max_tokens, budget.max_cost_usd, budget.timeout_s)
     _show_prompt_budget(args.budget_bytes)
-    _show_rules(args.preserve_complete, args.no_new_failures, args.require_red_green)
+    _show_rules({**_MANDATORY_RULES, "require_red_green": args.require_red_green})
     if args.effort is not None:
         say(f"Requested effort: {safe_text(args.effort)}.")
         if args.effort == "persistent":
@@ -393,6 +426,10 @@ def baseline_notice(commit: str, digest: str, duration: float, isolation: str, b
 def _case_metrics(case: dict, label: str = "") -> None:
     _metrics({"recall_essencial": case["recall"], "precisao": case["precision"],
               "bytes": case["bytes"], "falhas": int(case["failed"])}, label=label)
+    if "relevant_recall" in case:
+        say(f"Relevant-line recall {100 * case['relevant_recall']:.2f}%")
+    if "prompt_bytes" in case:
+        say(f"Prompt uses {case['prompt_bytes']} bytes with {case['remaining_bytes']} bytes remaining.")
 
 
 def _show_case_changes(changes: list[dict]) -> None:
@@ -540,7 +577,7 @@ def show_run(run: dict) -> None:
         say("Baseline metrics")
         _show_prompt_budget(run.get("budget_bytes"))
         _metrics(run["baseline"])
-    _show_rules(run.get("preserve_complete"), run.get("no_new_failures"), run.get("require_red_green"))
+    _show_rules(run)
     say(f"Cycles {run['cycles']} · validated {run['validated']} · rejected {run['rejected']}")
     _usage(run["tokens"], run["cost_usd"])
     if run["cycles"] != run["recorded_cycles"]:

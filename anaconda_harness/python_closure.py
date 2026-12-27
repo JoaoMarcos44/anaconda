@@ -17,7 +17,7 @@ from .python_aliases import _first_write
 from .python_bindings import (
     _SCOPES, _annotation_expressions, _concrete_definition, _definition_header, _header_loads, _module_bindings,
     _helper_receiver, _item_accesses, _literal_key, _scope_binding_counts,
-    _standalone_span, parse_source, physical_lines,
+    _shared_import_spans, _standalone_span, parse_source, physical_lines,
 )
 from .python_flow import _CollectionAliases, _ItemPaths, _unpacked_targets, _view_owner
 from .python_scope_reads import _scope_body_loads
@@ -420,6 +420,7 @@ class _ModuleClosure:
         self.expand_initializers = expand_initializers
         self.table, self.children = table, {}
         self.tree, self.bindings, self.lines, self.skip = tree, bindings, lines, None
+        self.import_spans = _shared_import_spans(tree.body, bindings)
         self.rows, self.resolved = set(), set()
         self.defining, self.mutating = defaultdict(list), defaultdict(list)
         self.inputs = defaultdict(list)
@@ -624,7 +625,7 @@ class _ModuleClosure:
     def include(self, index):
         """Always follow state and signatures. Only bound calls from helpers or a smaller fallback."""
         statement = self.tree.body[index]
-        self.rows.update(_isolated_lines(self.tree.body, index))
+        self.rows.update(self.import_spans.get(index) or _isolated_lines(self.tree.body, index))
         yield from self.captured(index)
         if isinstance(statement, _SCOPES):
             scope = self.scope(statement)

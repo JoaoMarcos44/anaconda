@@ -6,6 +6,7 @@ import pytest
 
 from anaconda_harness import cli, console_ui, i18n, providers, repository_discovery, terminal
 from anaconda_harness.experiment_data import fixture_repository
+from .discovery_support import discovery_root as discovery_root
 
 
 @pytest.fixture
@@ -77,8 +78,10 @@ def test_stopping_initial_consent_in_a_pipe_has_no_side_effects(
 
 @pytest.mark.parametrize("number, between", [("9", "/help"), ("1", None)])
 def test_retry_of_failed_checkout_choice_refreshes_the_list_without_sending_a_number(
-        shop, monkeypatch, number, between):
+        shop, discovery_root, monkeypatch, number, between):
     repo, profile, send = shop
+    assert repo.parent == discovery_root and repository_discovery.is_repository(repo)
+    assert not repository_discovery.is_repository(repo / "gone")
     discover = Mock(side_effect=[(repo / "gone",), (repo,)])
     monkeypatch.setattr(repository_discovery, "discover_repositories", discover)
     session = terminal.Session(repo=repo.parent, data_dir=profile)
@@ -92,6 +95,8 @@ def test_retry_of_failed_checkout_choice_refreshes_the_list_without_sending_a_nu
     assert session.repository_choices == (repo,) and session.repo == repo.parent
     session.execute("1")
     assert session.repo == repo and not session.use_sources and not profile.exists()
+    assert discover.call_count == 2 and not session.repository_choices
+    send.assert_not_called()
 
 
 @pytest.mark.parametrize("mode", [[], ["--console"]])

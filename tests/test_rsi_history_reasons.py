@@ -27,6 +27,7 @@ KNOWN_REASONS = [
     (rsi.OUTSIDE_WORKTREE, "outside_worktree"),
     (rsi.COMPLETE_CASE_LOST, "complete_case_lost"),
     (rsi.NEW_CASE_FAILURE, "new_case_failure"),
+    (rsi.CASE_RECALL_LOST, "case_recall_lost"),
     (rsi.REVIEW_REJECTED, "review_rejected"),
     (rsi.TIME_EXPIRED, "deadline"),
 ]
@@ -37,6 +38,7 @@ GUARD_REJECTIONS = [
     (rsi.Metrics(5, 0.8, 0.5, 1000, failures=1, cases=10), "falhas do braço aumentaram"),
     (rsi.Metrics(4, 0.8, 0.5, 1000, failures=0, cases=10), "completos piorou"),
     (rsi.Metrics(5, 0.7, 0.5, 1000, failures=0, cases=10), "recall essencial piorou"),
+    (rsi.Metrics(6, 0.9, 0.1, 1000, failures=0, cases=10), "precisão média piorou"),
     (BASE, "sem melhora estrita em (completos, recall essencial, precisão, -bytes)"),
 ]
 

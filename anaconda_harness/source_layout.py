@@ -39,6 +39,7 @@ class _Layout:
     protected: frozenset[int]
     comments: frozenset[int]
     imports: tuple[tuple[tuple[int, ...], frozenset[str] | None], ...]
+    scoped_imports: frozenset[int] = frozenset()
 
 
 def _normalized(source):
@@ -56,6 +57,7 @@ def _python_layout(source):
     starts = {getattr(tokenize, kind, None) for kind in ("FSTRING_START", "TSTRING_START")} - {None}
     ends = {getattr(tokenize, kind, None) for kind in ("FSTRING_END", "TSTRING_END")} - {None}
     protected, comments, code, opened = set(), set(), set(), []
+    shared, semicolon = set(), 0
     skip = {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
     for token in tokens:
         if token.type == tokenize.COMMENT:
@@ -63,19 +65,31 @@ def _python_layout(source):
             continue
         if token.type in skip:
             continue
+        if token.start[0] == semicolon:
+            shared.add(semicolon)
+        if token.type == tokenize.OP and token.string == ";":
+            semicolon = token.start[0]
         code.update(range(token.start[0], token.end[0] + 1))
         protected.update(range(token.start[0] + 1, token.end[0] + 1))
         if token.type in starts:
             opened.append(token.start[0])
         elif token.type in ends and opened:
             protected.update(range(opened.pop() + 1, token.end[0] + 1))
-    imports = []
+    imports, scoped = [], set()
+    top_level = set(tree.body)
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if node.lineno in shared or node.end_lineno in shared:
+                # The adjacent statement can use other imports. Treat this group as code.
+                protected.update(range(node.lineno, node.end_lineno + 1))
+                continue
+            if node not in top_level:
+                # Keep the closing delimiter when a scoped import spans several rows.
+                scoped.update(range(node.lineno, node.end_lineno + 1))
             names = {alias.asname or (alias.name if isinstance(node, ast.ImportFrom) else alias.name.split(".")[0])
                      for alias in node.names}
             imports.append((tuple(range(node.lineno, node.end_lineno + 1)), None if "*" in names else frozenset(names)))
-    return _Layout(frozenset(protected), frozenset(comments - code), tuple(imports))
+    return _Layout(frozenset(protected | scoped), frozenset(comments - code), tuple(imports), frozenset(scoped))
 
 
 def _skip_literal(line, index, state):

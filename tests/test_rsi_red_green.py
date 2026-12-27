@@ -36,7 +36,7 @@ def addition(path, name=PRIVATE_ID, *, change_parameter=False):
             f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{line}\n" for line in lines))
 
 
-PROPOSAL = diff_level(complete=6) + addition(NEW_TEST)
+PROPOSAL = diff_level(complete=6, recall=0.85) + addition(NEW_TEST)
 
 
 def outcome(code, *, cases=(DIGEST,), timeout=False):
@@ -98,6 +98,7 @@ def test_default_suite_runs_unchanged_after_targeted_green(environment, monkeypa
     assert red["complete"] == BASE["completos"] and green["complete"] == 6
     assert red["command"] == green["command"] == [*DEFAULT_SUITE[:-1], NEW_TEST]
     assert suite["command"] == DEFAULT_SUITE
+    assert suite["kwargs"] == {"require_complete": True}
     assert len(fake.evaluations) == 2
     assert all("RED" in request and "GREEN" in request for request in fake.requests)
     assert journal(environment[2])[0]["dados"]["exigir_red_green"] is True
@@ -222,7 +223,7 @@ def test_proof_output_and_case_names_do_not_reach_later_prompts_or_journal(envir
 
 def test_default_mode_keeps_existing_behavior_without_a_new_test(environment, monkeypatch):
     repo, dev, profile = environment
-    fake = Fakes(diff_level(complete=6))
+    fake = Fakes(diff_level(complete=6, recall=0.85))
     calls = []
 
     def execute(command, cwd, timeout_s, **kwargs):
@@ -269,7 +270,7 @@ def test_invalid_proof_option_has_no_side_effects(tmp_path, value):
 @pytest.mark.parametrize("change_parameter", [False, True], ids=["same-input", "same-id-new-input"])
 def test_real_cycle_compares_parameters_before_running_the_candidate_evaluator(environment, change_parameter):
     repo, dev, profile = environment
-    diff = diff_level(complete=6) + addition(NEW_TEST, change_parameter=change_parameter)
+    diff = diff_level(complete=6, recall=0.85) + addition(NEW_TEST, change_parameter=change_parameter)
     fake = Fakes(diff)
     report = rsi.execute_cycle(repo, dev, generate_patch=fake.generate, evaluate=fake.evaluate,
                                approve_patch=lambda *_: True, budget=GENEROUS_BUDGET,
@@ -317,7 +318,7 @@ def test_default_suite_runs_separately_from_targeted_proof(environment, old_fail
     git(repo, "add", "pytest.ini", "tests/test_base.py")
     git(repo, "-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "Discovery")
     path = NEW_TEST if old_failure else "tests/proof_test.py"
-    fake = Fakes(diff_level(complete=6) + addition(path))
+    fake = Fakes(diff_level(complete=6, recall=0.85) + addition(path))
     report = rsi.execute_cycle(repo, dev, generate_patch=fake.generate, evaluate=fake.evaluate,
                                approve_patch=lambda *_: True, budget=GENEROUS_BUDGET,
                                data_dir=profile, require_red_green=True)

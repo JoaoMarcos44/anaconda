@@ -5,6 +5,7 @@ from anaconda_harness import codex, console_ui, source_offer, terminal
 from anaconda_harness.display import Cancelled
 from anaconda_harness.policy import set_policy
 from tests.test_recent_changes import Repo
+from .discovery_support import discovery_root as discovery_root
 
 SHOP = {"src/loja.py": "def fechar(itens):\n    return total(itens)\n\n\ndef total(itens):\n    return sum(itens)\n",
         "src/frete.py": "def frete(cep):\n    return 10\n"}
@@ -223,9 +224,12 @@ def test_a_checkout_found_by_a_local_search_is_the_one_offered(console, shop, tm
 
 
 @pytest.fixture
-def neighbour(tmp_path):
-    repo = Repo(tmp_path / "estoque")
+def neighbour(discovery_root, shop):
+    projects = discovery_root / "Projects"
+    projects.mkdir()
+    repo = Repo(projects / "estoque")
     repo.commit({"src/estoque.py": "def total(itens):\n    return len(itens)\n"}, "Estoque")
+    assert source_offer.repository_discovery.discover_repositories(shop.path, "estoque") == (repo.path,)
     return repo.path
 
 

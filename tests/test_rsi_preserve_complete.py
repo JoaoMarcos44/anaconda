@@ -19,7 +19,7 @@ def measurements(*, lost):
     """Keep valid aggregates and reference data while changing cases by identity."""
     failures = 1 if lost else 0
     base = ab(5, 0.8, 0.5, 1000, failures=failures)
-    candidate = ab(6, 0.8, 0.5, 1000, failures=failures)
+    candidate = ab(6, 0.8 if lost else 0.85, 0.5, 1000, failures=failures)
     for index in range(10):
         identity = f"synthetic-private-case-{index:02}"
         base["casos"][index]["id"] = identity
@@ -65,7 +65,7 @@ def assert_private(trial):
 
 
 @pytest.mark.parametrize("preserve", [None, False, True], ids=["default", "disabled", "enabled"])
-def test_preserving_complete_cases_is_optional_and_counts_by_id(environment, monkeypatch, preserve):
+def test_complete_cases_are_always_preserved_and_counted_by_id(environment, monkeypatch, preserve):
     trial = run(environment, monkeypatch, preserve=preserve, cycles=1 if preserve is None else 2)
     report = trial.report
     base = rsi.Metrics.from_ab(trial.base)
@@ -79,26 +79,26 @@ def test_preserving_complete_cases_is_optional_and_counts_by_id(environment, mon
     assert len(report.cycles) == len(entries) == len(trial.fake.requests)
     for cycle, entry in zip(report.cycles, entries, strict=True):
         patch = ledger.patch_record(trial.profile, cycle.patch_id)
-        expected = "REJEITADO" if preserve is True else "VALIDADO"
-        assert cycle.state == entry["estado"] == patch["estado"] == expected
-        assert cycle.reasons == ((rsi.COMPLETE_CASE_LOST,) if preserve is True else ())
+        assert cycle.state == entry["estado"] == patch["estado"] == "REJEITADO"
+        assert cycle.reasons == (rsi.COMPLETE_CASE_LOST,)
         assert cycle.candidate == candidate
         assert cycle.case_changes == entry["mudancas_casos"] == patch["desfechos"]["mudancas_casos"] == counts
         assert entry["metricas_base"] == patch["desfechos"]["metricas_base"] == base.to_record()
         assert entry["metricas_candidato"] == patch["desfechos"]["metricas_candidato"] == candidate.to_record()
-    if preserve is True:
+    if preserve is not None:
         assert rsi.COMPLETE_CASE_LOST in trial.fake.requests[1]
     for request in trial.fake.requests:
-        assert ("Todo caso completo na base precisa continuar completo." in request) == (preserve is True)
+        assert "Todo caso completo na base precisa continuar completo." in request
     if preserve is not None:
         assert len(trial.fake.requests) == 2
     assert_private(trial)
 
 
-def test_guard_is_part_of_the_initial_request_only_when_enabled():
+def test_guard_is_always_part_of_the_initial_request():
     data = ab(5, 0.8, 0.5, 1000)
     rule = "Todo caso completo na base precisa continuar completo."
-    assert rule not in rsi.metrics_request(data)
+    assert rule in rsi.metrics_request(data)
+    assert rule in rsi.metrics_request(data, preserve_complete=False)
     assert rule in rsi.metrics_request(data, preserve_complete=True)
 
 

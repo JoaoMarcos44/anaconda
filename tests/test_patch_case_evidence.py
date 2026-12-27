@@ -70,8 +70,11 @@ def test_a_parameter_change_is_not_a_refactor_even_when_both_sides_pass(tmp_path
     _changed_case(tmp_path, _param("VALUE", body="assert data in (1, 2)"), kind=patch_kind.SAME)
 
 
-@pytest.mark.skipif(pytest.version_tuple[0] < 9, reason="pytest 9 reports subtests separately")
-@pytest.mark.parametrize("framework", ["unittest", "pytest"])
+@pytest.mark.parametrize("framework", [
+    "unittest",
+    pytest.param("pytest", marks=pytest.mark.skipif(pytest.version_tuple[0] < 9,
+                                                 reason="pytest 9 provides the native subtests fixture")),
+])
 @pytest.mark.parametrize("candidate, equivalent", [
     ([], False),
     ([("entry", True), ("entry", 1), ("total", 2)], False),

@@ -36,9 +36,12 @@ from .rsi_budget import (PROMPT_BUDGET_ERROR, Budget, Proposal, estimated_cost, 
                          validate_estimates, validate_spending)
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .rsi_local import LocalDiff
-from .rsi_metrics import ARM, CaseOutcomes, InconsistentMetrics, Metrics, case_transitions, check_breakdown
-from .rsi_reasons import (CASE_COUNT_CHANGED, COMPLETE_CASE_LOST, EVALUATOR_FAILED, FEWER_COMPLETE,
-                          GREEN_UNPROVEN, LOWER_RECALL, METRICS_INCONSISTENT, MORE_FAILURES, NEW_CASE_FAILURE,
+from .rsi_metrics import (ARM, CaseOutcomes, CaseScores, InconsistentMetrics, Metrics, case_scores,
+                          case_transitions, check_breakdown)
+from .rsi_reasons import (CASE_COUNT_CHANGED, CASE_PRECISION_LOST, CASE_RECALL_LOST, CASE_RELEVANT_RECALL_LOST,
+                          COMPLETE_CASE_LOST,
+                          EVALUATOR_FAILED, FEWER_COMPLETE, GREEN_UNPROVEN, LOWER_PRECISION, LOWER_RECALL,
+                          METRICS_INCONSISTENT, MORE_FAILURES, NEW_CASE_FAILURE,
                           NEW_TEST_REQUIRED, NO_IMPROVEMENT, OUTSIDE_WORKTREE, RED_UNPROVEN, REJECTION_CODES,
                           PROMPT_BUDGET_MISMATCH, REVIEW_REJECTED, SCALE_CHANGED, SUITE_FAILED, TEST_CASES_CHANGED,
                           TIME_EXPIRED)
@@ -99,8 +102,7 @@ class OutsideWorktree(IntegrityViolation):
 
 @dataclass(frozen=True)
 class Guard:
-    """Require strict lexicographic improvement without losing complete cases or essential recall. Reasons
-    are fixed because they enter the next request."""
+    """Require a strict aggregate gain with no loss of completeness, recall or precision."""
 
     def decide(self, base: Metrics, candidate: Metrics) -> tuple[bool, str]:
         if candidate.cases != base.cases:
@@ -112,6 +114,8 @@ class Guard:
             return False, FEWER_COMPLETE
         if c[1] < b[1]:
             return False, LOWER_RECALL
+        if candidate.precision < base.precision:
+            return False, LOWER_PRECISION
         if c > b:
             return True, "melhora lexicográfica estrita (completos, recall essencial, precisão, -bytes)"
         return False, NO_IMPROVEMENT
@@ -361,22 +365,24 @@ def _aggregate_line(label: str, a: dict) -> str:
             f"bytes {a.get('bytes_total')}, falhas {a.get('falhas', 0)}")
 
 
-def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_complete: bool = False,
-                    require_red_green: bool = False, no_new_failures: bool = False) -> str:
-    """Build a request using only overall and per-language aggregates."""
+def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_complete: bool = True,
+                    require_red_green: bool = False, no_new_failures: bool = True) -> str:
+    """Use only aggregates. Legacy boolean arguments cannot disable mandatory checks."""
     aggregates = data["agregados"]
     lines = ["Melhore a seleção de contexto do ANACONDA (braço anaconda do medidor A/B).",
               "Critério de aceite, nesta ordem: mais casos completos, maior recall essencial, maior precisão, "
-              "menos bytes; qualquer piora em completos ou recall essencial é rejeitada."]
-    if preserve_complete:
-        lines.append("Todo caso completo na base precisa continuar completo.")
-    if no_new_failures:
-        lines.append("Nenhum caso sem falha na base pode passar a falhar, mesmo que outro se recupere.")
+              "menos bytes. A precisão média não pode diminuir.",
+              "Todo caso completo na base precisa continuar completo.",
+              "Nenhum caso sem falha na base pode passar a falhar, mesmo que outro se recupere.",
+              "O recall essencial de cada caso precisa ser igual ou superior ao da base.",
+              "A precisão de cada caso precisa ser igual ou superior à da base.",
+              "O recall das linhas relevantes de cada caso medido na base não pode diminuir."]
     if require_red_green:
         lines.append("RED/GREEN: crie um arquivo pytest em tests/. O teste precisa ser coletado e falhar "
                      "na base e passar no candidato com os mesmos casos e parâmetros.")
     else:
-        lines.append("Inclua um teste novo em tests/ que falhe sem a mudança.")
+        lines.append("Inclua um teste novo em tests/ que falhe sem a mudança. Os mesmos casos e parâmetros "
+                     "precisam passar com a mudança.")
     lines += ["", "Métricas agregadas atuais:", _aggregate_line("geral", aggregates["geral"][ARM])]
     lines += [_aggregate_line(f"linguagem {lang}", arms[ARM])
                for lang, arms in sorted(aggregates.get("por_linguagem", {}).items()) if ARM in arms]
@@ -423,9 +429,8 @@ class _Context:
     manifest_sha: str
     reference_sha: str = ""
     base_cases: CaseOutcomes = field(default_factory=dict, repr=False)
-    preserve_complete: bool = False
+    base_scores: CaseScores = field(default_factory=dict, repr=False)
     require_red_green: bool = False
-    no_new_failures: bool = False
 
 
 def _check_manifest(ctx: _Context) -> None:
@@ -485,9 +490,9 @@ def _test_receipts(result, code, files):
 
 def _test_candidate(ctx, diff, new_tests):
     """Run the same selection on both copies, then any distinct suite on a clean candidate."""
-    if ctx.require_red_green:
-        if not new_tests:
-            return [NEW_TEST_REQUIRED]
+    if ctx.require_red_green and not new_tests:
+        return [NEW_TEST_REQUIRED]
+    if new_tests:
         proof = {"must_pass": new_tests, "case_files": new_tests}
         targeted = _pytest_command(*new_tests)
         reasons, red = _test_patch(ctx, implementation._blocks_of(diff, new_tests), targeted,
@@ -510,7 +515,8 @@ def _test_candidate(ctx, diff, new_tests):
             return []
         _check_manifest(ctx)
 
-    reasons, suite = _test_patch(ctx, diff, ctx.command_suite)
+    suite_checks = {"require_complete": True} if ctx.command_suite[1:3] == ("-m", "pytest") else {}
+    reasons, suite = _test_patch(ctx, diff, ctx.command_suite, **suite_checks)
     if reasons:
         return reasons
     return [SUITE_FAILED] if suite.code != 0 or suite.timed_out else []
@@ -529,9 +535,27 @@ def _validate_candidate(diff: str, inventory, policy, target_paths) -> tuple[Val
     return validation, new_tests
 
 
+def _score_loss(base: CaseScores, candidate: CaseScores) -> str | None:
+    """Check every paired ID before choosing a reason independently of row order."""
+    losses = set()
+    for name, (recall, precision, relevant) in candidate.items():
+        old_recall, old_precision, old_relevant = base[name]
+        if recall < old_recall:
+            losses.add(CASE_RECALL_LOST)
+        if precision < old_precision:
+            losses.add(CASE_PRECISION_LOST)
+        if old_relevant is not None:
+            if relevant is None:
+                raise InconsistentMetrics
+            if relevant < old_relevant:
+                losses.add(CASE_RELEVANT_RECALL_LOST)
+    priority = (CASE_RECALL_LOST, CASE_PRECISION_LOST, CASE_RELEVANT_RECALL_LOST)
+    return next((reason for reason in priority if reason in losses), None)
+
+
 def _candidate(ctx: _Context, diff: str, inventory, policy,
                approve_patch: Callable[[str, str], bool], *,
-               target_paths: Sequence[str] = ()) -> tuple[list[str], tuple[Metrics, dict[str, int]] | None]:
+               target_paths: Sequence[str] = ()) -> tuple[list[str], tuple[Metrics, dict[str, int], str | None] | None]:
     validation, new_tests = _validate_candidate(diff, inventory, policy, target_paths)
     if not validation.accepted:
         return list(validation.reasons), None
@@ -557,7 +581,7 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
             if _reference_digest(data) != ctx.reference_sha:
                 return [SCALE_CHANGED], None
             changes = case_transitions(ctx.base_cases, check_breakdown(data))
-            return [], (metrics, changes)
+            return [], (metrics, changes, _score_loss(ctx.base_scores, case_scores(data)))
         except OutsideWorktree:  # A candidate may exit with 97. Reject only that candidate.
             return [OUTSIDE_WORKTREE], None
         except (IntegrityViolation, SandboxError, _DeadlineReached):
@@ -585,24 +609,24 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
         reasons, measured = [TIME_EXPIRED], None
     candidate = changes = None
     if measured is not None:
-        candidate, changes = measured
+        candidate, changes, score_loss = measured
         accepted, reason = Guard().decide(base, candidate)
-        if accepted and ctx.preserve_complete and changes["lost"]:
+        if accepted and changes["lost"]:
             accepted, reason = False, COMPLETE_CASE_LOST
-        if accepted and ctx.no_new_failures and changes["new_failures"]:
+        if accepted and changes["new_failures"]:
             accepted, reason = False, NEW_CASE_FAILURE
+        if accepted and score_loss:
+            accepted, reason = False, score_loss
         reasons = [] if accepted else [reason]
     state = "REJEITADO" if reasons else "VALIDADO"
     outcomes = {"diff": proposal.diff, "motivos": reasons, "metricas_base": base.to_record(),
                 "metricas_candidato": candidate.to_record() if candidate else None,
                 "tokens": proposal.tokens, "custo_usd": proposal.cost_usd, "fonte": proposal.source,
-                "origem": "rsi", "diario_anterior": journal_hash}
+                "origem": "rsi", "diario_anterior": journal_hash, **_REQUIRED_CHECKS}
     if changes is not None:
         outcomes["mudancas_casos"] = changes
     if ctx.require_red_green:
         outcomes["exigir_red_green"] = True
-    if ctx.no_new_failures:
-        outcomes["sem_novas_falhas"] = True
     fields = {"diff_sha256": _sha(proposal.diff)} if proposal.diff else {}
     if state == "VALIDADO":
         fields["files"] = implementation._diff_files(proposal.diff)
@@ -645,7 +669,13 @@ def _measure_base(ctx: _Context) -> tuple[_Context, dict, Metrics]:
     with with_worktree(ctx.root, ctx.commit) as worktree:
         data, metrics = _measure(ctx, worktree)
     cases = check_breakdown(data)
-    return replace(ctx, reference_sha=_reference_digest(data), base_cases=cases), data, metrics
+    return replace(ctx, reference_sha=_reference_digest(data), base_cases=cases,
+                   base_scores=case_scores(data)), data, metrics
+
+
+_REQUIRED_CHECKS = {"preservar_completos": True, "sem_novas_falhas": True, "preservar_precisao": True,
+                    "preservar_recall_por_caso": True, "preservar_precisao_por_caso": True,
+                    "preservar_recall_relevante_por_caso": True, "provar_novos_testes": True}
 
 
 def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], Proposal] | LocalDiff, evaluate: Callable,
@@ -654,10 +684,13 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                    clock: Callable[[], float] = time.monotonic, reserve_tokens: int = 0,
                    reserve_cost: float = 0.0, target_paths: Sequence[str] = (),
                    expected_commit: str | None = None, expected_manifest: str | None = None,
-                   deadline: float | None = None, preserve_complete: bool = False,
-                   require_red_green: bool = False, no_new_failures: bool = False) -> Report:
-    """Run budgeted cycles from HEAD and leave approved patches pending human application."""
+                   deadline: float | None = None, preserve_complete: bool = True,
+                   require_red_green: bool = False, no_new_failures: bool = True,
+                   reference_sha256: str | None = None) -> Report:
+    """Leave approved patches pending human application. Legacy flags cannot relax case checks."""
     validate_spending(reserve_tokens, reserve_cost)
+    if reference_sha256 is not None and not rsi_dataset.valid_sha256(reference_sha256):
+        raise ValueError("Enter a SHA-256 digest with 64 hexadecimal digits.")
     if type(preserve_complete) is not bool:
         raise ValueError("preserve_complete deve ser True ou False.")
     if type(require_red_green) is not bool:
@@ -686,9 +719,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             return Report(None, (), "prazo", 0, 0.0, reserve_tokens, reserve_cost)
         limitations = (_ISOLATION, *LIMITATIONS[2:]) if local else LIMITATIONS
         start_hash = record(data_dir, "inicio", {"orcamento": limits, **origin, "limitacoes": list(limitations),
-                                                 "preservar_completos": preserve_complete,
-                                                 **({"sem_novas_falhas": True} if no_new_failures else {}),
-                                                 "exigir_red_green": require_red_green})
+                                                 **_REQUIRED_CHECKS, "exigir_red_green": require_red_green})
         cycles, tokens, cost, previous = [], 0, Fraction(0), []
 
         def charge(used, price):
@@ -705,8 +736,9 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             if local and policy_for(data_dir, ctx.root) != local.policy:
                 raise IntegrityViolation("The scope policy changed after review. Try again.")
             ctx, data_base, base = _measure_base(ctx)
-            ctx = replace(ctx, preserve_complete=preserve_complete, require_red_green=require_red_green,
-                          no_new_failures=no_new_failures)
+            if reference_sha256 is not None and ctx.reference_sha != reference_sha256.lower():
+                raise ReferenceMismatch
+            ctx = replace(ctx, require_red_green=require_red_green)
             measured_budget = data_base.get("orcamento_bytes")
             journal_hash = record(data_dir, "base", {
                 "commit": ctx.commit, "avaliador_sha256": ctx.evaluator_sha, "manifesto_sha256": ctx.manifest_sha,
@@ -717,8 +749,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             inventory, policy = _inventory(ctx.root, ctx.commit), policy_for(data_dir, ctx.root)
             while (stop := _stop(budget, len(cycles), tokens, cost, reserve, reserve_cost)) is None:
                 request = ("local_diff:" + origin["diff_sha256"] if local else
-                           metrics_request(data_base, previous, preserve_complete=preserve_complete,
-                                           require_red_green=require_red_green, no_new_failures=no_new_failures))
+                           metrics_request(data_base, previous, require_red_green=require_red_green))
                 if local:
                     attempt_execution = {"provider_calls": 0}
                     generate = partial(Proposal, local.diff, source="local_diff")
@@ -874,6 +905,13 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
             diff = ""
         return Proposal(diff, tokens, cost, source)
     return _ImplementationGenerator(prepare, send, max_output, usd_per_mtok, provider)
+
+
+class ReferenceMismatch(InconsistentMetrics):
+    """The confirmed baseline must use the pinned reference results."""
+
+    def __str__(self):
+        return "The baseline does not match the expected reference results."
 
 
 class PromptBudgetMismatch(InconsistentMetrics):

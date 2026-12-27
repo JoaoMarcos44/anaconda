@@ -24,6 +24,9 @@ def _fraction(value) -> bool:
 def _valid_case(line) -> bool:
     return (isinstance(line, dict) and _fraction(line.get("recall_essenciais"))
             and _fraction(line.get("precisao_relevantes")) and _integer(line.get("bytes"))
+            and ("recall_relevantes" not in line or _fraction(line["recall_relevantes"]))
+            and ("bytes_linhas" not in line or _integer(line["bytes_linhas"]))
+            and ("tokens_aprox" not in line or _integer(line["tokens_aprox"]))
             and line.get("completo") is (line["recall_essenciais"] == 1))
 
 
@@ -35,7 +38,7 @@ def matches_prompt_budget(data: dict, requested: int) -> bool:
     try:
         for case in data["casos"]:
             line = case["bracos"][ARM]
-            if not _integer(line["bytes"]):
+            if not _integer(line["bytes"]) or line["bytes"] > requested:
                 return False
             if "bytes_prompt" not in line:  # Older evaluators and failed selections omit the size.
                 continue
@@ -57,6 +60,35 @@ def _consistent_mean(reported, measured: float) -> bool:
             and _score(reported) == _score(measured))
 
 
+def _optional_aggregates(overall: dict, lines: list, complete: int, size: int) -> bool:
+    """Reproduce the evaluator's optional totals and rounding, even for a partial report."""
+    expected = {}
+    try:
+        if "recall_relevantes_medio" in overall:
+            expected["recall_relevantes_medio"] = statistics.fmean(line["recall_relevantes"] for line in lines)
+        if "fracao_completos" in overall:
+            expected["fracao_completos"] = complete / len(lines)
+        if "bytes_linhas_total" in overall:
+            expected["bytes_linhas_total"] = sum(line["bytes_linhas"] for line in lines)
+        if "bytes_por_caso_completo" in overall:
+            expected["bytes_por_caso_completo"] = round(size / complete, 1) if complete else None
+        if "tokens_total" in overall or "tokens_por_caso_completo" in overall:
+            tokens = sum(line["tokens_aprox"] for line in lines)
+            if "tokens_total" in overall:
+                expected["tokens_total"] = tokens
+            if "tokens_por_caso_completo" in overall:
+                expected["tokens_por_caso_completo"] = round(tokens / complete, 1) if complete else None
+    except (KeyError, OverflowError):
+        return False
+    for key, value in expected.items():
+        reported = overall[key]
+        if reported != value or isinstance(reported, bool):
+            return False
+        if isinstance(value, int) and not _integer(reported):
+            return False
+    return True
+
+
 def _consistent(overall: dict, lines: list) -> bool:
     """Recompute arm aggregates from individual cases and check counts and ranges."""
     if not lines or not all(_valid_case(line) for line in lines):
@@ -67,7 +99,8 @@ def _consistent(overall: dict, lines: list) -> bool:
     averages = {"recall_essenciais_medio": "recall_essenciais", "precisao_relevantes_media": "precisao_relevantes"}
     return (all(_integer(overall.get(k)) and overall[k] == v for k, v in integers.items())
             and all(_consistent_mean(overall.get(k), statistics.fmean(line[c] for line in lines))
-                    for k, c in averages.items()))
+                    for k, c in averages.items())
+            and _optional_aggregates(overall, lines, integers["completos"], integers["bytes_total"]))
 
 
 @dataclass(frozen=True)
@@ -93,8 +126,9 @@ class Metrics:
         # Check ranges before converting. A valid JSON number can be too large for a float.
         if not isinstance(overall, dict) or not _consistent(overall, lines):
             raise InconsistentMetrics("JSON do avaliador incoerente: agregados não batem com os casos.")
+        # A rounded evaluator aggregate must not hide a real loss in the measured precision.
         return cls(overall["completos"], float(overall["recall_essenciais_medio"]),
-                   float(overall["precisao_relevantes_media"]), overall["bytes_total"],
+                   statistics.fmean(line["precisao_relevantes"] for line in lines), overall["bytes_total"],
                    overall["falhas"], overall["casos"])
 
     def key(self) -> tuple:
@@ -102,6 +136,7 @@ class Metrics:
 
 
 CaseOutcomes = dict[str | None, tuple[bool, bool]]
+CaseScores = dict[str | None, tuple[float, float, float | None]]
 
 
 def check_breakdown(data: dict) -> CaseOutcomes:
@@ -138,6 +173,15 @@ def check_breakdown(data: dict) -> CaseOutcomes:
                 or not isinstance(aggregate, dict) or not _consistent(aggregate, lines)):
             raise InconsistentMetrics(error)
     return outcomes
+
+
+def case_scores(data: dict) -> CaseScores:
+    """Keep unrounded scores by ID. Legacy measurements may omit relevant-line recall."""
+    scores = {}
+    for case in data["casos"]:
+        arm = case["bracos"][ARM]
+        scores[case.get("id")] = arm["recall_essenciais"], arm["precisao_relevantes"], arm.get("recall_relevantes")
+    return scores
 
 
 def case_transitions(base: CaseOutcomes, candidate: CaseOutcomes) -> dict[str, int]:

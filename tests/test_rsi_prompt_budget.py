@@ -28,8 +28,8 @@ BAD_MEASURED_BUDGETS = [
 ]
 
 
-def measurement(complete=5, budget=MISSING):
-    data = ab(complete, BASE["recall"], BASE["precisao"], BASE["bytes"])
+def measurement(complete=5, budget=MISSING, *, total_bytes=BASE["bytes"]):
+    data = ab(complete, 0.85 if complete == 6 else BASE["recall"], BASE["precisao"], total_bytes)
     data["private_diagnostic"] = PRIVATE
     if budget is not MISSING:
         data["orcamento_bytes"] = budget
@@ -101,24 +101,26 @@ def test_invalid_budget_is_a_usage_error_before_profile_or_execution(tmp_path, m
 def test_baseline_reports_and_passes_requested_budget(baseline, monkeypatch, capsys,
                                                       action, option, budget, check_cases):
     repo, dev = baseline.repo, baseline.dev
-    evaluate = Mock(return_value=measurement(budget=budget))
+    evaluate = Mock(return_value=measurement(budget=budget, total_bytes=10 if budget == 1 else BASE["bytes"]))
     monkeypatch.setattr(rsi, "evaluate_with_ab", evaluate)
-    checked = SimpleNamespace(matches=Mock(return_value=True))
+    checked = SimpleNamespace(matches=Mock(return_value=True), validate_scores=Mock())
     monkeypatch.setattr(rsi_cases, "inspect_cases", Mock(return_value=checked))
     accepted(monkeypatch, repo)
     extra = [option, str(budget)] + (["--check-cases"] if check_cases else [])
     code = rsi.main_cli(arguments(repo, dev, action, *extra))
     data, _ = result(code, capsys, 0, "measured", private=[CASE_SECRET, PRIVATE])
     assert type(data["budget_bytes"]) is int and data["budget_bytes"] == budget
+    assert data["metrics"]["bytes"] == (10 if budget == 1 else BASE["bytes"])
     assert_evaluator_calls(evaluate, budget, 1)
     if check_cases:
         checked.matches.assert_called_once()
+        checked.validate_scores.assert_called_once_with(evaluate.return_value)
     baseline.unexpected.assert_not_called()
 
 
 @pytest.mark.parametrize("returned", BAD_MEASURED_BUDGETS)
 def test_baseline_rejects_missing_wrong_or_non_integer_evaluator_budget(baseline, monkeypatch, capsys, returned):
-    evaluate = Mock(return_value=measurement(budget=returned))
+    evaluate = Mock(return_value=measurement(budget=returned, total_bytes=10))
     monkeypatch.setattr(rsi, "evaluate_with_ab", evaluate)
     accepted(monkeypatch, baseline.repo)
     code = rsi.main_cli(arguments(baseline.repo, baseline.dev, "baseline", "--budget-bytes", "1"))
@@ -221,7 +223,7 @@ def local_run(environment, monkeypatch, capsys):
 ])
 @pytest.mark.parametrize("check_cases", [False, True])
 def test_local_result_and_both_measurements_use_same_budget(local_run, monkeypatch, action, option, check_cases):
-    checked = SimpleNamespace(matches=Mock(return_value=True))
+    checked = SimpleNamespace(matches=Mock(return_value=True), validate_scores=Mock())
     monkeypatch.setattr(rsi_cases, "inspect_cases", Mock(return_value=checked))
     evaluate = Mock(side_effect=[measurement(5, 1234), measurement(6, 1234)])
     extra = [option, "1234"] + (["--check-cases"] if check_cases else [])
@@ -233,11 +235,13 @@ def test_local_result_and_both_measurements_use_same_budget(local_run, monkeypat
     local_run.suite.assert_called_once()
     if check_cases:
         assert checked.matches.call_count == 2
+        assert checked.validate_scores.call_count == 2
+        assert checked.validate_scores.call_args_list == checked.matches.call_args_list
 
 
 @pytest.mark.parametrize("returned", BAD_MEASURED_BUDGETS)
 def test_local_stops_before_candidate_when_baseline_budget_is_invalid(local_run, returned):
-    evaluate = Mock(return_value=measurement(budget=returned))
+    evaluate = Mock(return_value=measurement(budget=returned, total_bytes=10))
     code, data = local_run.run(evaluate, extra=("--budget-bytes", "1"))
     assert code == 1 and data["status"] == "failed" and data["reason"] == "budget_mismatch"
     assert data.get("candidate") is None
@@ -247,7 +251,7 @@ def test_local_stops_before_candidate_when_baseline_budget_is_invalid(local_run,
 
 @pytest.mark.parametrize("returned", BAD_MEASURED_BUDGETS)
 def test_local_does_not_accept_candidate_with_invalid_budget(local_run, returned):
-    evaluate = Mock(side_effect=[measurement(5, 1), measurement(6, returned)])
+    evaluate = Mock(side_effect=[measurement(5, 1, total_bytes=10), measurement(6, returned, total_bytes=10)])
     code, data = local_run.run(evaluate, extra=("--orcamento-bytes", "1"))
     assert code == 1 and data["status"] == "rejected" and data["reason"] == "budget_mismatch"
     assert data.get("candidate") is None

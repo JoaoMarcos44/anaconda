@@ -40,7 +40,8 @@ def test_no_later_stage_or_validation_after_expiration(environment, monkeypatch,
         finish("review")
         return True
 
-    def execute(*args):
+    def execute(*args, require_complete):
+        assert require_complete is True
         finish("suite")
         return SimpleNamespace(code=0, timed_out=False)
 
@@ -67,9 +68,10 @@ def test_no_later_stage_or_validation_after_expiration(environment, monkeypatch,
 def test_review_and_checks_share_the_remaining_time(environment, monkeypatch):
     now = [10.0]
     times = []
-    fake = Fakes(diff_level(complete=6))
+    fake = Fakes(diff_level(complete=6, recall=0.85))
 
-    def execute(command, worktree, timeout_s, *, evaluation=None):
+    def execute(command, worktree, timeout_s, *, evaluation=None, require_complete=False):
+        assert require_complete is (evaluation is None)
         times.append(timeout_s)
         now[0] += 4
         if evaluation:

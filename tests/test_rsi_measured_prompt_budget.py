@@ -153,12 +153,13 @@ def test_prompt_sizes_on_other_arms_do_not_change_acceptance(monkeypatch, other_
 @pytest.mark.parametrize("check_cases", [False, True])
 def test_no_explicit_budget_keeps_legacy_behavior(monkeypatch, check_cases):
     data = _measurement([(20, PRIVATE)])
-    checked = SimpleNamespace(matches=Mock(return_value=True)) if check_cases else None
+    checked = SimpleNamespace(matches=Mock(return_value=True), validate_scores=Mock()) if check_cases else None
     evaluate, evaluate_with_ab = _evaluator(monkeypatch, data, None, checked)
     assert _invoke(evaluate) == data
     evaluate_with_ab.assert_called_once_with(sentinel.evaluator, sentinel.worktree, sentinel.dev_set)
     if checked is not None:
         checked.matches.assert_called_once_with(data)
+        checked.validate_scores.assert_called_once_with(data)
 
 
 def test_baseline_cli_rejects_invalid_prompt_size_without_private_input(baseline, monkeypatch, capsys):

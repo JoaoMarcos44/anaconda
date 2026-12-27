@@ -11,7 +11,7 @@ from pathlib import Path, PureWindowsPath
 from . import prompt_privacy
 from .contained_files import regular_file
 from .rsi_dataset import IntegrityViolation, validate_dataset_root
-from .rsi_metrics import ARM, InconsistentMetrics, _valid_case
+from .rsi_metrics import ARM, InconsistentMetrics, _fraction, _valid_case, matches_prompt_budget
 
 
 class CaseError(ValueError):
@@ -153,11 +153,69 @@ def _line_pairs(mapping, counts: dict[str, int], line: int) -> set[tuple[str, in
     return pairs
 
 
+def _hits(ratio, count: int) -> int:
+    """The frozen evaluator reports an exact quotient of two integer line counts."""
+    if not _fraction(ratio):
+        raise InconsistentMetrics
+    hits = round(ratio * count)
+    if (hits / count if count else 0.0) != ratio:
+        raise InconsistentMetrics
+    return hits
+
+
+def _possible_precision(precision, hits: int, unrelated: int) -> bool:
+    """Find an integer selection size using the same quotient as the evaluator."""
+    if hits == 0:
+        return precision == 0
+    low, high = hits, hits + unrelated
+    while low <= high:
+        count = (low + high) // 2
+        measured = hits / count
+        if measured == precision:
+            return True
+        if measured > precision:
+            low = count + 1
+        else:
+            high = count - 1
+    return False
+
+
 @dataclass(frozen=True)
 class _Case:
     line: int
     language: str
     essential_lines: int
+    relevant_lines: int
+    source_lines: int
+
+    def checked_scores(self, row: dict) -> tuple[dict, int]:
+        try:
+            scores = row["bracos"][ARM]
+        except (KeyError, TypeError):
+            raise InconsistentMetrics from None
+        if not _valid_case(scores):
+            raise InconsistentMetrics
+        essential = _hits(scores["recall_essenciais"], self.essential_lines)
+        relevant = None
+        if "recall_relevantes" in scores:
+            relevant = _hits(scores["recall_relevantes"], self.relevant_lines)
+        if "linhas" in scores:
+            selected = scores["linhas"]
+            if type(selected) is not int or not 0 <= selected <= self.source_lines:
+                raise InconsistentMetrics
+            matches = _hits(scores["precisao_relevantes"], selected)
+            if relevant is not None and matches != relevant:
+                raise InconsistentMetrics
+            if selected - matches > self.source_lines - self.relevant_lines:
+                raise InconsistentMetrics
+            relevant = matches
+        elif relevant is not None and not _possible_precision(
+                scores["precisao_relevantes"], relevant, self.source_lines - self.relevant_lines):
+            raise InconsistentMetrics
+        # Essential lines are included in the evaluator's set of relevant lines.
+        if relevant is not None and not 0 <= relevant - essential <= self.relevant_lines - self.essential_lines:
+            raise InconsistentMetrics
+        return scores, essential
 
 
 @dataclass(frozen=True)
@@ -179,26 +237,32 @@ class CheckedCases:
                 return False
         return True
 
-    def _scores(self, data: dict):
+    def validate_scores(self, data: dict) -> None:
+        """Validate every paired result even when the operator did not request case details."""
+        for row in data["casos"]:
+            self.by_id[row["id"]].checked_scores(row)
+
+    def _scores(self, data: dict, budget_bytes: int | None):
         """Use only numeric scores and a failure flag after checking identities."""
+        if budget_bytes is not None and not matches_prompt_budget(data, budget_bytes):
+            raise InconsistentMetrics
         for row in data["casos"]:
             case = self.by_id[row["id"]]
-            scores = row["bracos"][ARM]
-            if not _valid_case(scores):
-                raise InconsistentMetrics
-            recall = scores["recall_essenciais"]
-            hits = round(recall * case.essential_lines)
-            # The frozen evaluator reports the exact ratio of two line counts.
-            if hits / case.essential_lines != recall:
-                raise InconsistentMetrics
-            yield case, {"missing_lines": case.essential_lines - hits, "recall": recall,
-                         "precision": scores["precisao_relevantes"], "bytes": scores["bytes"],
-                         "failed": "erro" in scores}
+            scores, hits = case.checked_scores(row)
+            values = {"missing_lines": case.essential_lines - hits, "recall": scores["recall_essenciais"],
+                      "precision": scores["precisao_relevantes"], "bytes": scores["bytes"],
+                      "failed": "erro" in scores}
+            if "recall_relevantes" in scores:
+                values["relevant_recall"] = scores["recall_relevantes"]
+            if budget_bytes is not None and "bytes_prompt" in scores:
+                size = scores["bytes_prompt"]
+                values.update(prompt_bytes=size, remaining_bytes=budget_bytes - size)
+            yield case, values
 
-    def details(self, data: dict, limit: int) -> list[dict]:
+    def details(self, data: dict, limit: int, *, budget_bytes: int | None = None) -> list[dict]:
         """Summarize the weakest checked cases by input line, retaining no evaluator text."""
         def rows():
-            for case, scores in self._scores(data):
+            for case, scores in self._scores(data, budget_bytes):
                 yield {"line": case.line, "essential_lines": case.essential_lines, **scores}
 
         return nsmallest(limit, rows(), key=lambda r: (not r["failed"], r["recall"], r["precision"], r["line"]))
@@ -212,8 +276,13 @@ def _priority(change: dict) -> tuple[int, int]:
         rank = 1
     elif after["missing_lines"] > before["missing_lines"]:
         rank = 2
-    else:
+    elif after["precision"] < before["precision"]:
         rank = 3
+    elif ("relevant_recall" in before and "relevant_recall" in after
+          and after["relevant_recall"] < before["relevant_recall"]):
+        rank = 4
+    else:
+        rank = 5
     return rank, change["line"]
 
 
@@ -221,18 +290,20 @@ def _priority(change: dict) -> tuple[int, int]:
 class CaseComparison:
     """Two measurements of one local diff, kept outside the journal and patch history."""
     limit: int
+    budget_bytes: int | None = None
     details: list[dict] | None = field(default=None, init=False)
     _baseline: dict[int, dict] | None = field(default=None, init=False, repr=False)
 
     def add(self, checked: CheckedCases, data: dict) -> None:
         if self._baseline is None:
-            self._baseline = {case.line: scores for case, scores in checked._scores(data)}
+            self._baseline = {case.line: scores for case, scores in checked._scores(data, self.budget_bytes)}
             return
 
         def changes():
-            for case, candidate in checked._scores(data):
+            for case, candidate in checked._scores(data, self.budget_bytes):
                 baseline = self._baseline[case.line]
-                if baseline != candidate:
+                # Only compare optional measurements present on both sides.
+                if any(baseline[key] != candidate[key] for key in baseline.keys() & candidate.keys()):
                     yield {"line": case.line, "essential_lines": case.essential_lines,
                            "baseline": baseline, "candidate": candidate}
 
@@ -261,12 +332,12 @@ def inspect_cases(folder: Path) -> CheckedCases:
         essential = _line_pairs(raw_essentials, counts, oracle_line)
         if not essential:
             raise CaseError("empty_essentials", "gabarito.jsonl", oracle_line)
-        relevant = _line_pairs(raw_relevant, counts, oracle_line)
-        by_id[ident] = _Case(case_line, language, len(essential))
+        relevant = essential | _line_pairs(raw_relevant, counts, oracle_line)
+        by_id[ident] = _Case(case_line, language, len(essential), len(relevant), sum(counts.values()))
         languages.add(language)
         file_count += len(files)
         essential_count += len(essential)
-        relevant_count += len(essential | relevant)
+        relevant_count += len(relevant)
     for ident, (oracle_line, _, _) in oracles.items():
         if ident not in cases:
             raise CaseError("orphan_oracle", "gabarito.jsonl", oracle_line)

@@ -44,6 +44,8 @@ O JSON traz o orçamento, as métricas, as medições individuais dos quatro bra
 
 Para medir os oito casos de métodos, rode `python -B -m benchmarks.medir_contexto_python --methods` nas duas cópias. O SHA-256 das referências dessa matriz foi `5a3434b6efbceb618024f9554c38c564138c0293862ca77c201e7518f41cc0d2`.
 
+Use `--orcamento-bytes N` ou `--budget-bytes N` para reproduzir um limite específico de `rsi base`. Por exemplo, `python -B -m benchmarks.medir_contexto_python --returns --orcamento-bytes 5400` limita cada prompt da matriz de retornos a 5.400 bytes UTF-8. O padrão das quatro matrizes é 32.000 bytes. O limite faz parte do hash das referências, por isso use o mesmo valor ao comparar duas revisões. Para exportar os casos, passe `--export` sozinho ou com o seletor de matriz. O orçamento só se aplica à medição.
+
 ## Retornos Python
 
 A opção `--returns` seleciona 12 casos independentes. Seis cobrem uma chamada que passa por duas importações explícitas. Os outros seis cobrem uma função intermediária que retorna um literal quando o parâmetro é `None` e encaminha o valor para outra função nos demais casos. Cada grupo tem três exemplos positivos e três controles. As funções e os arquivos dos controles incluem alternativas que não devem ser selecionadas.
@@ -57,7 +59,32 @@ Na comparação local entre `52e969ad` e `c741484d`, com o mesmo script, orçame
 
 Os seis controles mantiveram exatamente os mesmos trechos. Os três braços de referência também permaneceram iguais, com `referencias_sha256` igual a `edc336e026cb6b2a62b36200f6651884717774227606dc7e385ef995dc0dba92`. As duas matrizes anteriores preservaram as linhas selecionadas e as métricas em todos os 27 casos.
 
-As três matrizes são de desenvolvimento. Algumas perguntas repetem as mesmas linhas em grafias diferentes. A medição avalia recuperação de código em exemplos conhecidos. A qualidade de respostas de modelos, o consumo faturado e a generalização para repositórios inéditos continuam sem medição neste ensaio.
+## Retornos com `await`
+
+A opção `--awaited` seleciona seis chamadas assíncronas através de duas importações e seis controles com parâmetros, funções locais e atributos homônimos. Os testes executam os 12 programas sintéticos e conferem o valor retornado e as linhas do gabarito. A medição usa a seleção real do chat sem enviar o prompt a um provedor.
+
+```shell
+python -B -m benchmarks.medir_contexto_python --awaited --orcamento-bytes 5400
+python -B -m benchmarks.medir_contexto_python --awaited --orcamento-bytes 32000
+```
+
+No Windows com Python 3.14.1, usamos o script de `25c33818` nas duas revisões. O orçamento limita cada prompt e os bytes de contexto na tabela somam os 12 casos.
+
+| Revisão | Orçamento | Casos completos | Recall essencial médio | Precisão média | Bytes de contexto | Falhas |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ab82b8fc` | 5.400 | 3/12 | 75,39% | 96,84% | 3.265 | 0 |
+| `25c33818` | 5.400 | 6/12 | 85,76% | 97,88% | 3.551 | 0 |
+| `ab82b8fc` | 32.000 | 4/12 | 79,56% | 96,84% | 3.280 | 0 |
+| `25c33818` | 32.000 | 7/12 | 89,93% | 97,88% | 3.566 | 0 |
+
+Em ambos os limites, três casos ganharam todas as linhas essenciais. Os outros nove e os 39 casos das três matrizes anteriores mantiveram as mesmas seleções e métricas individuais. Nenhum caso perdeu recall ou precisão. Os hashes de referência da matriz com `await` coincidiram entre revisões para cada orçamento.
+
+| Limite por prompt | `referencias_sha256` |
+| ---: | --- |
+| 5.400 | `8f63520ef095608414a0448f4f3b49ceac93c8a337ec7404f235120db5a89620` |
+| 32.000 | `574f2e48efdfbd9d39348ae58bd1f393ef7e126ff37a739c118bb6cd3120c366` |
+
+As quatro matrizes são de desenvolvimento. Algumas perguntas repetem as mesmas linhas em grafias diferentes. A medição avalia recuperação de código em exemplos conhecidos. A qualidade de respostas de modelos, o consumo faturado e a generalização para repositórios inéditos continuam sem medição neste ensaio.
 
 ## Usar os mesmos casos no RSI
 
@@ -67,11 +94,12 @@ No checkout do projeto, escolha uma pasta nova fora do repositório para cada ma
 python -B -m benchmarks.medir_contexto_python --export ../dev-original
 python -B -m benchmarks.medir_contexto_python --methods --export ../dev-metodos
 python -B -m benchmarks.medir_contexto_python --returns --export ../dev-retornos
+python -B -m benchmarks.medir_contexto_python --awaited --export ../dev-async
 anaconda rsi validar-casos --repo . --dev-set ../dev-metodos
 anaconda rsi selar --repo . --dev-set ../dev-metodos
 anaconda rsi base --repo . --dev-set ../dev-metodos --mostrar-casos 5 --format json
 ```
 
-Para medir outra matriz, troque `../dev-metodos` por `../dev-original` ou `../dev-retornos` nos três últimos comandos. A matriz original tem 19 casos com 33 arquivos e 78 linhas essenciais. A de métodos tem 8 casos com 24 arquivos e 36 linhas essenciais. A de retornos tem 12 casos com 24 arquivos e 68 linhas essenciais. Use o mesmo conjunto selado ao comparar revisões.
+Para medir outra matriz, troque `../dev-metodos` por `../dev-original`, `../dev-retornos` ou `../dev-async` nos três últimos comandos. A matriz original tem 19 casos com 33 arquivos e 78 linhas essenciais. A de métodos tem 8 casos com 24 arquivos e 36 linhas essenciais. A de retornos tem 12 casos com 24 arquivos e 68 linhas essenciais. A de chamadas assíncronas tem 12 casos com 37 arquivos e 88 linhas essenciais. Use o mesmo conjunto selado ao comparar revisões.
 
 O comando `base` mede o commit confirmado. O avaliador padrão pode usar o vocabulário local de `tiktoken` quando disponível, enquanto o script acima sempre estima tokens pelos bytes. Essa diferença pode mudar o hash das referências mesmo com os mesmos trechos de código. Compare hashes entre medições que usaram o mesmo contador de tokens.

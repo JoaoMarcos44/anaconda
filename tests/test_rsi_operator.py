@@ -338,7 +338,7 @@ def test_preview_review_and_verified_history_for_a_disposable_candidate(environm
         assert worktree != repo and evaluator.is_file() and dataset == dev.resolve()
         changed = "return b + a" in (worktree / "calc.py").read_text(encoding="utf-8")
         measured.append(changed)
-        return ab(6 if changed else 5, 0.8, 0.5, 1000)
+        return ab(6, 0.85, 0.5, 1000) if changed else ab(5, 0.8, 0.5, 1000)
 
     monkeypatch.setattr(rsi.implementation, "send", send)
     monkeypatch.setattr(rsi, "evaluate_with_ab", evaluate)
