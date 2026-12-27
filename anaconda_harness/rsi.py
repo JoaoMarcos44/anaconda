@@ -37,7 +37,7 @@ from .rsi_budget import (PROMPT_BUDGET_ERROR, Budget, Proposal, estimated_cost, 
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .rsi_local import LocalDiff
 from .rsi_metrics import (ARM, CaseOutcomes, CaseScores, InconsistentMetrics, Metrics, case_scores,
-                          case_transitions, check_breakdown)
+                          case_transitions, check_breakdown, metrics_request)
 from .rsi_reasons import (CASE_COUNT_CHANGED, CASE_PRECISION_LOST, CASE_RECALL_LOST, CASE_RELEVANT_RECALL_LOST,
                           COMPLETE_CASE_LOST,
                           EVALUATOR_FAILED, FEWER_COMPLETE, GREEN_UNPROVEN, LOWER_PRECISION, LOWER_RECALL,
@@ -357,40 +357,6 @@ def evaluate_with_ab(evaluator: Path, worktree: Path, dev_set: Path, *, budget_b
         return json.loads(data.decode("utf-8"))
 
 
-# Requests based on aggregates
-
-def _aggregate_line(label: str, a: dict) -> str:
-    return (f"- {label}: completos {a.get('completos')}/{a.get('casos')}, recall essencial médio "
-            f"{a.get('recall_essenciais_medio', 0):.3f}, precisão média {a.get('precisao_relevantes_media', 0):.3f}, "
-            f"bytes {a.get('bytes_total')}, falhas {a.get('falhas', 0)}")
-
-
-def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_complete: bool = True,
-                    require_red_green: bool = False, no_new_failures: bool = True) -> str:
-    """Use only aggregates. Legacy boolean arguments cannot disable mandatory checks."""
-    aggregates = data["agregados"]
-    lines = ["Melhore a seleção de contexto do ANACONDA (braço anaconda do medidor A/B).",
-              "Critério de aceite, nesta ordem: mais casos completos, maior recall essencial, maior precisão, "
-              "menos bytes. A precisão média não pode diminuir.",
-              "Todo caso completo na base precisa continuar completo.",
-              "Nenhum caso sem falha na base pode passar a falhar, mesmo que outro se recupere.",
-              "O recall essencial de cada caso precisa ser igual ou superior ao da base.",
-              "A precisão de cada caso precisa ser igual ou superior à da base.",
-              "O recall das linhas relevantes de cada caso medido na base não pode diminuir."]
-    if require_red_green:
-        lines.append("RED/GREEN: crie um arquivo pytest em tests/. O teste precisa ser coletado e falhar "
-                     "na base e passar no candidato com os mesmos casos e parâmetros.")
-    else:
-        lines.append("Inclua um teste novo em tests/ que falhe sem a mudança. Os mesmos casos e parâmetros "
-                     "precisam passar com a mudança.")
-    lines += ["", "Métricas agregadas atuais:", _aggregate_line("geral", aggregates["geral"][ARM])]
-    lines += [_aggregate_line(f"linguagem {lang}", arms[ARM])
-               for lang, arms in sorted(aggregates.get("por_linguagem", {}).items()) if ARM in arms]
-    if previous:
-        lines += ["", "Ciclos anteriores (motivos de rejeição):", *(f"- {m}" for m in previous)]
-    return "\n".join(lines)
-
-
 # Cycle
 
 def _stop(budget: Budget | None, cycles: int, tokens: int, cost: Fraction,
@@ -488,16 +454,48 @@ def _test_receipts(result, code, files):
             and all(type(case) is bytes and len(case) == 32 for case in result.cases))
 
 
+def _discover_test_files(ctx, test_diff, diff, files):
+    """Distinguish support modules from collected tests without executing any test calls."""
+    commands = [_pytest_command("tests")]
+    if ctx.command_suite[1:3] == ("-m", "pytest") and ctx.command_suite != commands[0]:
+        # Explicit selectors can include another module, or omit one the project normally runs.
+        commands.append(ctx.command_suite)
+    discovered = set()
+    for command in commands:
+        receipts = []
+        for patch, failure in ((test_diff, RED_UNPROVEN), (diff, GREEN_UNPROVEN)):
+            reasons, run = _test_patch(ctx, patch, command, require_complete=True,
+                                       collect_suite=True, discover_files=files)
+            if reasons:
+                return reasons, ()
+            if (run.timed_out or run.code or len(run.cases) != len(files)
+                    or any(case is not None and (type(case) is not bytes or len(case) != 32) for case in run.cases)):
+                return [failure], ()
+            receipts.append(run.cases)
+            _check_manifest(ctx)
+        if receipts[0] != receipts[1]:
+            return [TEST_CASES_CHANGED], ()
+        discovered.update(path for path, case in zip(files, receipts[0]) if case is not None)
+    return [], discovered
+
+
 def _test_candidate(ctx, diff, new_tests):
     """Run the same selection on both copies, then any distinct suite on a clean candidate."""
+    test_diff = implementation._blocks_of(diff, new_tests) if new_tests else ""
+    other = tuple(path for path in new_tests if not implementation._new_test(path))
+    if other:
+        reasons, discovered = _discover_test_files(ctx, test_diff, diff, other)
+        if reasons:
+            return reasons
+        # Helpers may be imported by the tests on the baseline. Keep them in test_diff.
+        new_tests = tuple(path for path in new_tests if path not in other or path in discovered)
     if ctx.require_red_green and not new_tests:
         return [NEW_TEST_REQUIRED]
     if new_tests:
         proof = {"must_pass": new_tests, "case_files": new_tests}
         targeted = _pytest_command(*new_tests)
         per_file = {"require_each_red": True} if len(new_tests) > 1 else {}
-        reasons, red = _test_patch(ctx, implementation._blocks_of(diff, new_tests), targeted,
-                                   require_red=True, **per_file, **proof)
+        reasons, red = _test_patch(ctx, test_diff, targeted, require_red=True, **per_file, **proof)
         if reasons:
             return reasons
         if not _test_receipts(red, 1, new_tests):
@@ -545,8 +543,10 @@ def _validate_candidate(diff: str, inventory, policy, target_paths) -> tuple[Val
     if not validation.accepted:
         return validation, ()
     new_tests = tuple(path for path in validation.files if path.startswith("tests/")
-                      and path not in inventory and implementation._new_test(path))
-    if target_paths and any(path not in target_paths and path not in new_tests for path in validation.files):
+                      and path not in inventory and path.endswith(".py"))
+    # A dynamic collection must never expand the paths allowed before review.
+    if target_paths and any(path not in target_paths and not (path in new_tests and implementation._new_test(path))
+                            for path in validation.files):
         reason = "patch contém arquivo fora dos alvos autorizados ou teste novo permitido"
         validation = replace(validation, accepted=False, reasons=(reason,))
     return validation, new_tests

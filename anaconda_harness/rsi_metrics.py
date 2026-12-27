@@ -1,4 +1,5 @@
 """Read A/B evaluation results for an RSI cycle and check them against individual cases."""
+from collections.abc import Sequence
 from dataclasses import dataclass
 import math
 import statistics
@@ -196,3 +197,36 @@ def case_transitions(base: CaseOutcomes, candidate: CaseOutcomes) -> dict[str, i
         if failed != now_failed:
             changes["new_failures" if now_failed else "recovered"] += 1
     return changes
+
+
+def _aggregate_line(label: str, a: dict) -> str:
+    return (f"- {label}: completos {a.get('completos')}/{a.get('casos')}, recall essencial médio "
+            f"{a.get('recall_essenciais_medio', 0):.3f}, precisão média {a.get('precisao_relevantes_media', 0):.3f}, "
+            f"bytes {a.get('bytes_total')}, falhas {a.get('falhas', 0)}")
+
+
+def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_complete: bool = True,
+                    require_red_green: bool = False, no_new_failures: bool = True) -> str:
+    """Use only aggregates. Legacy boolean arguments cannot disable mandatory checks."""
+    aggregates = data["agregados"]
+    lines = ["Melhore a seleção de contexto do ANACONDA (braço anaconda do medidor A/B).",
+              "Critério de aceite, nesta ordem: mais casos completos, maior recall essencial, maior precisão, "
+              "menos bytes. A precisão média não pode diminuir.",
+              "Todo caso completo na base precisa continuar completo.",
+              "Nenhum caso sem falha na base pode passar a falhar, mesmo que outro se recupere.",
+              "O recall essencial de cada caso precisa ser igual ou superior ao da base.",
+              "A precisão de cada caso precisa ser igual ou superior à da base.",
+              "O recall das linhas relevantes de cada caso medido na base não pode diminuir."]
+    if require_red_green:
+        lines.append("Para comprovar RED/GREEN, crie um arquivo pytest em tests/.")
+    else:
+        lines.append("Inclua um teste novo em tests/ que falhe sem a mudança.")
+    lines += ["Em cada arquivo pytest novo, ao menos um caso precisa falhar na base durante a chamada.",
+              "Erros de coleta, preparação ou limpeza não comprovam a falha.",
+              "Os mesmos casos e parâmetros precisam passar com a mudança."]
+    lines += ["", "Métricas agregadas atuais:", _aggregate_line("geral", aggregates["geral"][ARM])]
+    lines += [_aggregate_line(f"linguagem {lang}", arms[ARM])
+               for lang, arms in sorted(aggregates.get("por_linguagem", {}).items()) if ARM in arms]
+    if previous:
+        lines += ["", "Ciclos anteriores (motivos de rejeição):", *(f"- {m}" for m in previous)]
+    return "\n".join(lines)

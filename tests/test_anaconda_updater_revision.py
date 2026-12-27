@@ -173,6 +173,18 @@ def test_an_unexpected_answer_never_selects_a_revision(monkeypatch, tmp_path, he
         updater._upstream("git", tmp_path, {})
 
 
+@pytest.mark.parametrize("branch", ["main", "stable"])
+@pytest.mark.parametrize("length", [39, 40, 41, 63, 64, 65])
+def test_only_complete_git_object_ids_can_identify_update_revisions(monkeypatch, tmp_path, branch, length):
+    commit = "a" * length
+    _remote(monkeypatch, **{"main": LOCAL, branch: commit})
+    if length in (40, 64):
+        assert updater._upstream("git", tmp_path, {}) == commit
+    else:
+        with pytest.raises(updater.UpdateError, match="revisão oficial"):
+            updater._upstream("git", tmp_path, {})
+
+
 def test_an_unknown_channel_is_refused_before_any_work(monkeypatch):
     monkeypatch.setattr(updater, "_distribution", Mock(side_effect=AssertionError("started")))
     with pytest.raises(updater.UpdateError, match="anaconda update main"):

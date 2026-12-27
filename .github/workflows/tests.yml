@@ -189,16 +189,16 @@ jobs:
           ANACONDA_LANG: en
         run: |
           import hashlib
-          import json
           import os
           from pathlib import Path
+          import runpy
           import subprocess
           from tempfile import TemporaryDirectory
           import tomllib
           import venv
 
-          repo = "https://github.com/JoaoMarcos44/anaconda.git"
           checkout = Path(os.environ["GITHUB_WORKSPACE"])
+          verifier = runpy.run_path(str(checkout / "tools" / "check_windows_update.py"))
           project = tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8"))
           wheel, = Path.cwd().glob("*.whl")
           for kind, modes in (("wheel", ("terminal", "console")), ("sdist", ("console", "terminal"))):
@@ -216,25 +216,10 @@ jobs:
                       subprocess.run([python, "-I", "-c", build, root], cwd=checkout, check=True)
                       package, = root.glob("*.tar.gz")
                   subprocess.run([*pip, "install", package], cwd=root, check=True)
-                  read = ("from importlib.metadata import distribution; "
-                          "print(distribution('anaconda-research-harness').read_text('direct_url.json'))")
-                  before = json.loads(subprocess.check_output([python, "-I", "-c", read], cwd=root))
+                  before = verifier["installed_origin"](root, python)
                   if before["archive_info"]["hashes"]["sha256"] != hashlib.sha256(package.read_bytes()).hexdigest():
                       raise SystemExit(f"The installed {kind} differs from the local package")
-                  rows = subprocess.check_output(["git", "ls-remote", "--exit-code", "--refs", repo,
-                                                  "refs/heads/main", "refs/heads/stable"], cwd=root, text=True).split()
-                  heads = dict(zip(rows[1::2], rows[::2]))
-                  expected = heads.get("refs/heads/stable", heads["refs/heads/main"])
-                  for turn, mode in enumerate(modes):
-                      stamp = exe.stat().st_mtime_ns
-                      cmd, line = (["update"], None) if mode == "terminal" else (["--console"], "anaconda update\n")
-                      output = subprocess.check_output([exe, *cmd], cwd=root, input=line, encoding="utf-8", timeout=900)
-                      if f"Official revision verified: {expected}" not in output or (turn and exe.stat().st_mtime_ns != stamp):
-                          raise SystemExit(f"Unexpected revision or redundant installation for {kind} via {mode}")
-                      origin = json.loads(subprocess.check_output([python, "-I", "-c", read], cwd=root))
-                      if origin["url"].rstrip("/").casefold() != repo.casefold() or origin["vcs_info"]["commit_id"] != expected:
-                          raise SystemExit(f"Installed origin differs from the update channel for {kind} via {mode}")
-                      print(f"Verified Windows update {kind} {mode} {turn + 1} {expected}", flush=True)
+                  verifier["verify_updates"](root, python, exe, kind, modes)
                   subprocess.run([*pip, "check"], cwd=root, check=True)
                   subprocess.run([exe, "--version"], cwd=root, check=True)
       - name: Test installed modules in sequential batches
