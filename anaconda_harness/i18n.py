@@ -206,7 +206,8 @@ def say(text: str, **options) -> None:
 
 # Words of ours that are too short for a catalogue entry, because they can also be somebody's file or folder.
 _WORDS = {
-    "unavailable": {"pt": "indisponível"}, "default": {"pt": "padrão"}, "error": {"pt": "erro"},
+    "available": {"pt": "disponível"}, "unavailable": {"pt": "indisponível"},
+    "default": {"pt": "padrão"}, "error": {"pt": "erro"},
     "chamada perigosa": {"en": "dangerous call"}, "função envolvente": {"en": "wrapper function"},
     "proteção": {"en": "guard"}, "origem de dados": {"en": "data source"}, "suportada": {"en": "supported"}, "não suportada": {"en": "not supported"}, "conversa": {"en": "chat"},
     "auditoria": {"en": "review"}, "humano": {"en": "set by a person"}, "lente": {"en": "from a lens"},

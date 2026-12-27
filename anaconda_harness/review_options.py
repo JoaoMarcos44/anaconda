@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import re
 
-from . import providers
+from . import providers, theme
 from .display import safe_text as _safe
-from .i18n import tr
+from .i18n import tr, word
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
 from .terminal_reports import _show_program
 from .terminal_views import _DAYBREAK_NOTE, _rich, restart_chat
-from .theme import Field, Line, emit
+from .theme import Field, Line, Note, emit
 
 
 def configure(session, command: str, arg: str) -> None:
@@ -50,16 +50,30 @@ def configure(session, command: str, arg: str) -> None:
                 session.identity_warned = False
         validate_settings(session.provider, session.model, session.blue, session.skill)
         destination, model = DESTINATIONS[session.provider], _safe(session.model)
-        if _rich():
+        mode = theme.mode()
+        compact = mode.rich and mode.width < 64
+        if mode.rich:
             blocks = [Field("Destination", destination), Field("Model", model, data=True)]
         else:
             blocks = [Field("Destination", f"{tr(destination)} · {tr('Model')}: {model}", data=True)]
+        if session.provider == "codex":
+            blocks.append(Field("Effort", session.effort or "auto", data=True))
+        blocks.append(Field("Active focus", session.skill or "general"))
         capabilities = providers.get(session.provider).capabilities()
         for key, label in (("conversation", "Chat"), ("formal_audit", "Formal review")):
             capability = capabilities[key]
             supported = capability["supported"]
-            blocks.append(Field(label, f"{'available' if supported else 'unavailable'}. {capability['reason']}",
-                                tone="ok" if supported else "warn"))
+            status = "available" if supported else "unavailable"
+            value = word(status) if compact else f"{status}. {capability['reason']}"
+            blocks.append(Field(label, value, tone="ok" if supported else "warn"))
+        if compact:
+            reason = capabilities["formal_audit"]["reason"]
+            if session.provider == "codex" and not capabilities["formal_audit"]["supported"]:
+                reason = "Codex cannot verify the model ID. Formal reviews stop before sending."
+            blocks.append(Line(reason, "muted"))
+        if session.effort == "persistent":
+            from .model_ui import PERSISTENT_NOTE
+            blocks.append(Note(PERSISTENT_NOTE, "warn"))
         emit(*blocks)
         return
     previous = session.chat_settings()
