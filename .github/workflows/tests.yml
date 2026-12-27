@@ -249,9 +249,15 @@ jobs:
           tests = sorted((Path(os.environ["GITHUB_WORKSPACE"]) / "tests").glob("test_*.py"))
           if not tests:
               raise SystemExit("No test modules found.")
+          failed = []
           for start in range(0, len(tests), 3):
-              subprocess.run([sys.executable, "-m", "pytest", "-q", "--import-mode=importlib",
-                              "-p", "no:cacheprovider", *tests[start:start + 3]], check=True)
+              batch = tests[start:start + 3]
+              done = subprocess.run([sys.executable, "-m", "pytest", "-q", "--import-mode=importlib",
+                                     "-p", "no:cacheprovider", *batch])
+              if done.returncode:
+                  failed += [test.name for test in batch]
+          if failed:  # Only after the last batch, so that one run shows every failure of the system.
+              raise SystemExit("Batches with failures: " + ", ".join(failed))
       - name: Testar o pacote instalado
         if: github.event_name != 'workflow_dispatch'
         working-directory: ${{ runner.temp }}
