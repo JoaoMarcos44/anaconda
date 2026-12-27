@@ -515,6 +515,115 @@ def test_exit_while_a_preview_write_is_stalled(monkeypatch, interrupt):
     assert "+ cancelled" not in written
 
 
+@pytest.mark.parametrize("operation", ["erase", "cursor", "hide", "write", "newline"])
+def test_a_stalled_drawing_operation_finishes_before_the_next_prompt(monkeypatch, operation):
+    start, blocked, release = threading.Event(), threading.Event(), threading.Event()
+    requested, displayed = threading.Event(), threading.Event()
+    errors = []
+
+    class SlowScreen(Screen):
+        def stall(self, name):
+            if start.is_set() and operation == name and not blocked.is_set():
+                blocked.set()
+                if not release.wait(5):
+                    errors.append("drawing operation did not resume")
+
+        def erase_end_of_line(self):
+            self.stall("erase")
+            super().erase_end_of_line()
+
+        def cursor_up(self, amount):
+            self.stall("cursor")
+            if self.row < amount:
+                errors.append("cursor moved above the preview")
+                raise OSError("cursor above the screen")
+            super().cursor_up(amount)
+
+        def hide_cursor(self):
+            self.stall("hide")
+            super().hide_cursor()
+
+        def write(self, text):
+            self.stall("newline" if text == "\r\n" else "write")
+            super().write(text)
+
+    screen = SlowScreen()
+    screen.lines, screen.row = ["previous user line", ""], 1
+    old = motion.Waiting("Old", stream=screen, output=screen, m=theme.Mode(rich=True),
+                         wait=lambda _: not start.wait(3))
+    monkeypatch.setattr(motion, "_hide_typed_keys", lambda: None)
+    monkeypatch.setattr(motion, "_show_typed_keys", lambda: None)
+
+    def show():
+        requested.set()
+        try:
+            theme.emit(theme.Line("Cancelled."), stream=screen)
+            screen.write("New question")
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            displayed.set()
+
+    next_output = threading.Thread(target=show)
+    try:
+        with pytest.raises(KeyboardInterrupt), old:
+            old.preview(draft(("", "+ old\n")))
+            old.defer_preview(lambda: draft(("", "+ cancelled\n")))
+            start.set()
+            assert blocked.wait(3)
+            raise KeyboardInterrupt
+        assert old._thread.is_alive() and old not in motion._current
+        next_output.start()
+        assert requested.wait(2)
+        overlapped = displayed.wait(0.1)
+    finally:
+        release.set()
+        old._thread.join(timeout=3)
+        if next_output.ident is not None:
+            next_output.join(timeout=3)
+    assert not old._thread.is_alive() and not next_output.is_alive() and displayed.is_set()
+    assert not errors
+    assert screen.visible() == ["previous user line", "Cancelled.", "New question"]
+    assert screen.cursor_visible and not overlapped
+
+
+def test_an_unresponsive_terminal_cannot_drop_its_pending_cleanup(monkeypatch):
+    start, blocked, release = threading.Event(), threading.Event(), threading.Event()
+
+    class SlowScreen(Screen):
+        def erase_end_of_line(self):
+            if start.is_set() and not blocked.is_set():
+                blocked.set()
+                assert release.wait(5)
+            super().erase_end_of_line()
+
+    screen = SlowScreen()
+    screen.lines, screen.row = ["earlier text", ""], 1
+    old = motion.Waiting("Old", stream=screen, output=screen, m=theme.Mode(rich=True),
+                         wait=lambda _: not start.wait(3))
+    monkeypatch.setattr(motion, "_hide_typed_keys", lambda: None)
+    monkeypatch.setattr(motion, "_show_typed_keys", lambda: None)
+    monkeypatch.setattr(motion, "_HANDOFF_TIMEOUT", 0.01)
+    try:
+        with old:
+            old.preview(draft(("", "+ old\n")))
+            start.set()
+            assert blocked.wait(3)
+        for language, message in (("en", "The terminal"), ("pt", "O terminal")):
+            with i18n.using(language), pytest.raises(TimeoutError, match=message):
+                theme.emit(theme.Line("New prompt"), stream=screen)
+        assert "New prompt" not in screen.visible()
+        log = io.StringIO()
+        theme.emit(theme.Line("Other output"), stream=log)
+        assert log.getvalue() == "Other output\n"
+    finally:
+        release.set()
+        old._thread.join(timeout=3)
+    assert not old._thread.is_alive()
+    theme.emit(theme.Line("New prompt"), stream=screen)
+    assert screen.visible() == ["earlier text", "New prompt"] and screen.cursor_visible
+
+
 @pytest.mark.parametrize("next_output", ["message", "preview", "other_stream"])
 def test_late_preview_cleanup_does_not_erase_new_output(monkeypatch, next_output):
     start, blocked, release = threading.Event(), threading.Event(), threading.Event()
