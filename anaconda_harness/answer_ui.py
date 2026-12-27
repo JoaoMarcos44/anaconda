@@ -199,6 +199,16 @@ class CodeBlock(NamedTuple):
     closing: str
 
     @property
+    def diff(self) -> bool:
+        return self.name.partition(" ")[0].casefold() in {"diff", "patch"}
+
+    @property
+    def language(self) -> str:
+        from .languages import fence_language
+
+        return "Diff" if self.diff else fence_language(self.name)
+
+    @property
     def text(self) -> str:
         return "\n".join(self.rows) + "\n" * bool(self.rows)
 
@@ -245,6 +255,10 @@ def codes(answer: str) -> list[str]:
     return [part.text for part in sections(answer) if isinstance(part, CodeBlock)]
 
 
+def diff_style(row: str) -> str:
+    return _DIFF.get(row[:1], "")
+
+
 def _code_blocks(code: CodeBlock, m: Mode, copy_command: str, number: int) -> Iterator[Block]:
     margin = "  " + ("│ " if m.unicode and m.color else "> ") * code.depth
     label = f"{copy_command} {number}"
@@ -257,9 +271,9 @@ def _code_blocks(code: CodeBlock, m: Mode, copy_command: str, number: int) -> It
                     hang=len(margin), data=True)
     elif code.name:
         yield Line(margin + code.name, "muted", hard=True)
-    diff = code.name.casefold() in {"diff", "patch"}
+    diff = code.diff
     for row in code.rows:
-        yield Line(margin + "  " + readable(row), _DIFF.get(row[:1], "") if diff else "", hard=True)
+        yield Line(margin + "  " + readable(row), diff_style(row) if diff else "", hard=True)
     if not m.color and code.closing:
         yield Line(margin + code.closing, "muted", hard=True)
 
