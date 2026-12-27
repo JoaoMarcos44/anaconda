@@ -577,19 +577,48 @@ def _undo_advice(repo, record: dict, reference: str) -> list:
         if implementation._head(root) != record["commit_base"]:
             return [Note(f"The current commit differs from the base of patch {reference}. Check the project and review /patches {reference}.", "warn")]
         changed, new = _applied_files(root, record)
-        if not implementation._changes(root, files, staged=True):
+        conflicts = implementation._changes(root, files, staged=True)
+        if not conflicts:
             if diff := implementation.recorded_diff(record):
                 parts = implementation._parts(root, files, changed, diff)
-                expected = implementation._postimages(root, record["commit_base"], parts)
-                conflicts = [name for name in files if not _matches(root / name, expected[root / name])]
+                if "originais" in record["desfechos"] and changed:
+                    conflicts = _restore_conflicts(root, changed, record)
+                if not conflicts:
+                    expected = implementation._postimages(root, record["commit_base"], parts)
+                    conflicts = [name for name in files if not _matches(root / name, expected[root / name])]
             else:  # A legacy record without a diff cannot identify any local changes as its own.
                 conflicts = implementation._check_tree(root, [], changed) + [name for name in new if (root / name).exists()]
-            if not conflicts:
-                return _undo_blocks(changed, new)
+            # Reconstructing a patch takes time. A later git add changes the source used by git restore.
+            if not conflicts and implementation._head(root) == record["commit_base"]:
+                conflicts = implementation._changes(root, files, staged=True)
+                if not conflicts:
+                    return _undo_blocks(changed, new)
     except (OSError, ValueError, RuntimeError, KeyError):
         pass
-    names = _safe(", ".join(conflicts))
+    names = _safe(", ".join(conflicts or files))
     return [Note(f"Possible undo conflict in {names}. Compare /patches {reference} with your files and undo only the patch lines.", "warn")]
+
+
+def _restore_conflicts(root, changed, record) -> list[str]:
+    """Check Git's actual checkout bytes and permissions without touching the project or updating the index."""
+    from pathlib import Path
+    from .kept_files import fingerprint, postimage
+    from .processes import temporary_workdir
+
+    values = record["desfechos"]["originais"]
+    if not isinstance(values, list) or len(values) != len(record["arquivos"]):
+        return changed
+    saved = dict(zip(record["arquivos"], values, strict=True))
+    # Advice must not depend on running custom file filters.
+    attrs = implementation._git(root, ["--literal-pathspecs", "check-attr", "-z", "filter", "--", *changed])
+    if attrs.timed_out or attrs.code or attrs.output != "".join(f"{path}\0filter\0unspecified\0" for path in changed):
+        return changed
+    with temporary_workdir(prefix="anaconda-restore-") as directory:
+        out = Path(directory)
+        result = implementation._git(root, ["--literal-pathspecs", "checkout-index", f"--prefix={out.as_posix()}/", "--", *changed])
+        if result.timed_out or result.code:
+            return changed
+        return [path for path in changed if (image := postimage(out / path)) is None or saved.get(path) != fingerprint(image)]
 
 
 def _matches(path, expected) -> bool:

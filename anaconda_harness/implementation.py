@@ -14,7 +14,7 @@ import unicodedata
 
 from . import lazy_re as re
 from . import engineering_context, patch_kind, patch_sources, plain_names, prompt_privacy, providers, scope_lookup, snapshot
-from .kept_files import Kept, Postimage, git_image, postimage
+from .kept_files import Kept, Postimage, crlf_paths, git_image, postimage
 from .ledger import patch_attempt, patch_record, transition_patch, verify_patch
 from .ledger_patches import latest_patch, matching_patch_ids, record_verification
 from .ledger_store import patiently
@@ -720,12 +720,9 @@ def _parts(root: Path, files: list[str], existing: list[str], diff: str) -> list
         result = _git(root, ["--literal-pathspecs", "ls-files", "--eol", "-z", "--", *existing])
         if result.code != 0 or result.timed_out:
             raise ValueError("Não foi possível ler os fins de linha dos arquivos tocados. Nada foi aplicado.")
-        for entry in filter(None, result.output.split("\0")):
-            attributes, _, path = entry.partition("\t")
-            if attributes.split()[:2] == ["i/lf", "w/crlf"]:
-                converted.append(path)
+        converted = crlf_paths(result.output)
     if not converted:
-        return [_Part([], existing, diff)]
+        return [_Part(["-c", "core.autocrlf=false"] if existing else [], existing, diff)]
     options, others = ["-c", "core.autocrlf=true"], [path for path in existing if path not in converted]
     if not others:
         return [_Part(options, existing, diff)]
@@ -752,7 +749,7 @@ def _check_tree(root: Path, extra: list[str], existing: list[str]) -> list[str]:
 
 
 def _changes(root: Path, files: list[str], options=(), *, staged=False) -> list[str]:
-    """Inspect one side of the index without refreshing the user's cached file metadata."""
+    """Check for changes without refreshing the index."""
     if not files:
         return []
     kind = ["--cached", "--ita-visible-in-index"] if staged else []
@@ -830,12 +827,12 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
         existing, new = files_to_write(root, record, diff)
         files = [*existing, *new]
         parts = _parts(root, files, existing, _blocks_of(diff, files)) if files else []
-        fields = {"outcomes": {**(record["desfechos"] or {}), **verification}} if verification else {}
         for part in parts:  # A read-only refusal must never trigger a write to the project.
             checked = _git(root, [*part.options, *_APPLY, "--check", "-"], part.diff.encode("utf-8"))
             if checked.code != 0 or checked.timed_out:
                 raise ValueError("git apply recusou o patch na árvore de trabalho: " + checked.output[-500:].strip())
         kept = Kept(root, existing, new)
+        outcomes = {**record["desfechos"], **(verification or {}), "originais": kept.originals(record["arquivos"])}
         attempted = []
         interrupted = None
         recording = False
@@ -856,7 +853,7 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
             if kept.modes_changed():
                 kept.preserve_modes(_postimages(root, record["commit_base"], attempted), opened)
             recording = True
-            applied = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
+            applied = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", outcomes=outcomes)
             if applied is None:
                 raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
         except BaseException as exc:

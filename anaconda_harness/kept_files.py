@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, nullcontext, suppress
+import hashlib
 import os
-from os import chmod
+from os import chmod, fstat
 from pathlib import Path
 import stat
 import time
@@ -24,9 +25,19 @@ def postimage(path: Path, limit: int = -1) -> Postimage | None:
     """Read the contents and permissions from the same file. Absence is different from an empty file."""
     try:
         with regular_file(path, single_link=True) as stream:
-            return Postimage(stream.read(limit), os.fstat(stream.fileno()).st_mode)
+            return Postimage(stream.read(limit), fstat(stream.fileno()).st_mode)
     except FileNotFoundError:
         return None
+
+
+def crlf_paths(entries: str) -> list[str]:
+    """Identify CRLF checkouts whose index blobs use LF from git ls-files --eol -z."""
+    paths = []
+    for entry in entries.split("\0"):
+        attributes, _, path = entry.partition("\t")
+        if attributes.split()[:2] == ["i/lf", "w/crlf"]:
+            paths.append(path)
+    return paths
 
 
 def git_image(path: Path) -> tuple[bytes | None, int]:
@@ -42,13 +53,31 @@ class _File(NamedTuple):
     stream: BinaryIO | None = None
 
 
+def fingerprint(image: Postimage | _File) -> str:
+    """Bind the original file type and permissions to its exact bytes, including BOM and line endings."""
+    digest = hashlib.sha256(image.mode.to_bytes(4))
+    digest.update(image.contents)
+    return digest.hexdigest()
+
+
+def _keep(path: Path) -> _File:
+    image = postimage(path)
+    if image is None:
+        raise FileNotFoundError(path)
+    return _File(*image)
+
+
 class Kept:
     def __init__(self, root: Path, changed: list[str], new: list[str]):
-        self.files = {root / path: _File((root / path).read_bytes(), (root / path).stat().st_mode) for path in changed}
+        self.files = {root / path: _keep(root / path) for path in changed}
         self.new = [root / path for path in new]
         folders = {folder for path in self.new for folder in path.parents if folder != root and folder.is_relative_to(root) and not folder.exists()}
         self.folders = sorted(folders, key=lambda folder: len(folder.parts), reverse=True)
         self.root = root
+
+    def originals(self, names: list[str]) -> list[str | None]:
+        """Keep the patch order. New and previously applied files have no original in this attempt."""
+        return [fingerprint(before) if (before := self.files.get(self.root / name)) else None for name in names]
 
     def modes_changed(self) -> bool:
         return any((info := _stamp(path)) and info[-1] != before.mode for path, before in self.files.items())
