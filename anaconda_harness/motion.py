@@ -1,13 +1,13 @@
 """Pixel snakes for the opening, prompt and progress line of the ANACONDA console.
 
 Motion happens only on a real terminal (rich mode) and never with ``CI``,
-``ANACONDA_REDUCED_MOTION`` or ``ANACONDA_NO_ANIMATION`` set: reduced motion shows one
-static line, plain output shows nothing. Every frame is one line, at most ``width``
-cells, drawn only with prompt_toolkit ``Output`` methods; the final state is always
-the static layout (or an erased line).
+``ANACONDA_REDUCED_MOTION`` or ``ANACONDA_NO_ANIMATION`` set: reduced motion shows a
+static indicator, plain output shows nothing. An optional code preview appears above
+the indicator and is erased with it when the wait ends.
 """
 from __future__ import annotations
 
+from collections import deque
 from contextlib import contextmanager, suppress
 import os
 import sys
@@ -228,6 +228,40 @@ def spinner_frame(t: int, elapsed: float, width: int, m: theme.Mode, label: str 
     return fit(leading + icon + parts)
 
 
+def _preview_lines(fragments: theme.Fragments, width: int, rows: int, m: theme.Mode) -> list[theme.Fragments]:
+    """Keep the supplied header and last code lines within the available screen."""
+    if not fragments or width < 2 or rows < 2:
+        return []
+    from .console_hints import fit_fragments
+
+    lines: deque[theme.Fragments] = deque(maxlen=7)
+    header: theme.Fragments | None = None
+    line: theme.Fragments = []
+    for style, text in fragments:
+        chunks = text.split("\n")
+        for index, chunk in enumerate(chunks):
+            if chunk:
+                line.append((style, chunk))
+            if index < len(chunks) - 1:
+                if header is None:
+                    header = line
+                else:
+                    lines.append(line)
+                line = []
+    if line:
+        if header is None:
+            header = line
+        else:
+            lines.append(line)
+    if header is None:
+        return []
+    def fit(parts):
+        return fit_fragments(parts, width - 1, ellipsis="…" if m.unicode else ".")
+
+    room = min(7, rows - 2)
+    return [fit(header), *(fit(parts) for parts in list(lines)[-room:])] if room else [fit(header)]
+
+
 class Waiting:
     """Context manager that draws the active indicator while the main thread waits.
 
@@ -252,6 +286,10 @@ class Waiting:
         self._refresh = threading.Event()
         self._wait = wait or self._stop.wait
         self._drawn = self._paused = False
+        self._drawn_lines = 0
+        self._preview: theme.Fragments = []
+        self._preview_changed = False
+        self._last_size: tuple[int, int] | None = None
         self._thread: threading.Thread | None = None
         self._start = 0.0
         self._t = 0
@@ -274,6 +312,18 @@ class Waiting:
             self.label = label
             if self.static:
                 self._refresh.set()
+
+    def preview(self, fragments: theme.Fragments) -> None:
+        """Replace the temporary preview; the first line is its already-safe heading."""
+        with self._lock:
+            if not self.active or self._thread is None or self._stop.is_set():
+                return
+            self._preview = list(fragments)
+            self._preview_changed = True
+        try:
+            self.tick()  # Show even a preview produced immediately before exit.
+        except Exception:  # noqa: BLE001 - decoration must not interrupt the operation
+            self._pause_drawing()
 
     @property
     def active(self) -> bool:
@@ -309,7 +359,11 @@ class Waiting:
             if self._thread is not None and self._thread.is_alive():
                 self._thread.join(timeout=1)
         finally:
-            self._pause_drawing()
+            try:
+                self._pause_drawing()
+            finally:
+                with self._lock:
+                    self._preview.clear()
 
     def _loop(self) -> None:
         try:
@@ -321,8 +375,14 @@ class Waiting:
                     return
                 self.tick()
                 if self.static:
-                    # A confirmation can erase the line, or still be open when the delay expires.
-                    self._refresh.wait()
+                    # Update a still frame on resize without animating it.
+                    while not self._refresh.wait(max(self.interval, 0.1)):
+                        try:
+                            size = self.output.get_size()
+                            if (size.columns, size.rows) != self._last_size:
+                                break
+                        except Exception:  # noqa: BLE001 - a missing terminal size needs no redraw
+                            pass
                 elif self._wait(self.interval):
                     return
         except Exception:  # noqa: BLE001 - a drawing failure must never surface as a traceback
@@ -355,11 +415,24 @@ class Waiting:
                 return
             fragments = spinner_frame(self._t, self.clock() - self._start, self._width(), self.m, self.label,
                                       static=self.static, prompt=self.prompt)
+            keep_preview = False
+            try:
+                size = self.output.get_size()
+                keep_preview = (self._drawn and not self._preview_changed
+                                and self._last_size == (size.columns, size.rows))
+                self._last_size = (size.columns, size.rows)
+                preview = [] if keep_preview else _preview_lines(self._preview, size.columns, size.rows, self.m)
+            except Exception:  # noqa: BLE001 - a terminal without a size still gets its indicator
+                preview = []
+            self._preview_changed = False
             self._t += 1
-            self._erase()
+            self._erase(keep_preview=keep_preview)
             self.output.hide_cursor()
-            self._write(fragments)
             self._drawn = True
+            for line in preview:
+                self._write([*line, ("", "\n")])
+                self._drawn_lines += 1
+            self._write(fragments)
 
     def _write(self, fragments) -> None:
         if self.m.color:
@@ -368,14 +441,29 @@ class Waiting:
             print_formatted_text(FormattedText(fragments), end="", output=self.output, style=theme.STYLE,
                                  include_default_pygments_style=False)
         else:
-            self.output.write("".join(text for _, text in fragments))
+            self.output.write("".join(text for _, text in fragments).replace("\n", "\r\n"))
         self.output.flush()
 
-    def _erase(self) -> None:
+    def _erase(self, *, keep_preview: bool = False) -> None:
         if self._drawn:
             # Flush together with the next frame or cursor restoration to avoid a blank flash.
-            self.output.write_raw("\r")
-            self.output.erase_end_of_line()
+            if os.name == "nt":
+                from prompt_toolkit.output.win32 import Win32Output
+                native_windows = isinstance(self.output, Win32Output)
+            else:
+                native_windows = False
+
+            def erase_line():
+                self.output.write_raw("\r")
+                if native_windows:  # Native console cursor methods bypass the buffered write.
+                    self.output.flush()
+                self.output.erase_end_of_line()
+
+            erase_line()
+            while self._drawn_lines and not keep_preview:
+                self.output.cursor_up(1)
+                self._drawn_lines -= 1
+                erase_line()
             self._drawn = False
 
     @contextmanager

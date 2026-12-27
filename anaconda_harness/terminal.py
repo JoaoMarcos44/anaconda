@@ -184,7 +184,8 @@ class Session:
             label = "Preparing question"
         else:
             label = f"Contacting {DESTINATIONS.get(self.provider, self.provider)}"
-        with _working(label, prompt=True) as waiting:
+        from .live_code import showing
+        with _working(label, prompt=True) as waiting, showing(waiting):
             def confirm_paused(context):
                 confirmed.append(context)
                 with waiting.paused():

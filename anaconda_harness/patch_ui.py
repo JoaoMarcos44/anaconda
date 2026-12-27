@@ -171,7 +171,7 @@ def _summary(session, preparation) -> None:
     emit(*blocks)
 
 
-_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+_HUNK = re.compile(r"@@ -(?P<old>\d+)(?:,(?P<old_count>\d+))? \+(?P<new>\d+)(?:,(?P<new_count>\d+))? @@")
 
 
 def _diff_styles(lines: list[str]) -> list[str]:
@@ -180,9 +180,12 @@ def _diff_styles(lines: list[str]) -> list[str]:
     old = new = 0  # lines that the current hunk still has on each side
     for line in lines:
         inside = old or new
-        if hunk := None if inside else _HUNK.match(line):
+        if line.startswith("diff --git "):
+            styles.append("")
+            old = new = 0
+        elif hunk := _HUNK.match(line):
             styles.append("diff.hunk")
-            old, new = (int(count) if count else 1 for count in hunk.groups())
+            old, new = (int(hunk[name]) if hunk[name] is not None else 1 for name in ("old_count", "new_count"))
         elif not inside and line.startswith(("+++", "---")):
             styles.append("muted")
         elif line.startswith("+"):
@@ -209,7 +212,8 @@ def _cutoff(text: str, limit: int) -> str:
 def _diff_summary(lines: list[str]) -> str:
     """``2 arquivos · +12 −3`` (files from the ``+++`` headers)."""
     styles = _diff_styles(lines)
-    files = sum(1 for line, style in zip(lines, styles) if style == "muted" and line.startswith("+++ "))
+    files = len(_diff_sections(lines, styles)) or sum(
+        1 for line, style in zip(lines, styles) if style == "muted" and line.startswith("+++ "))
     more, less = styles.count("diff.add"), styles.count("diff.del")
     m = theme.mode()
     return (f"{files} {'file' if files == 1 else 'files'} {theme.glyph('dot', m)} "
@@ -218,15 +222,142 @@ def _diff_summary(lines: list[str]) -> str:
 
 def _lines(diff: str) -> list[str]:
     """Lines of the diff (LF only), a CRLF's ``\\r`` dropped and tabs as spaces (readable, still escaped later)."""
-    return [readable(line.removesuffix("\r")) for line in diff.removesuffix("\n").split("\n")]
+    terminated = diff.endswith("\n")
+    lines = diff.removesuffix("\n").split("\n")
+    return [readable(line.removesuffix("\r") if terminated or index < len(lines) - 1 else line)
+            for index, line in enumerate(lines)]
+
+
+def _diff_sections(lines: list[str], styles: list[str]) -> list[tuple[int, int]]:
+    """Find file sections without mistaking changed header-like lines for file headers."""
+    starts: list[int] = []
+    has_markers = False
+    for index, (line, style) in enumerate(zip(lines, styles)):
+        if line.startswith("diff --git ") and not style:
+            starts.append(index)
+            has_markers = False
+        elif (style == "muted" and line.startswith("--- ") and index + 1 < len(lines)
+              and styles[index + 1] == "muted" and lines[index + 1].startswith("+++ ")):
+            if not starts or has_markers:
+                starts.append(index)
+            has_markers = True
+    return [(start, starts[index + 1] if index + 1 < len(starts) else len(lines))
+            for index, start in enumerate(starts)]
+
+
+def _diff_path(lines: list[str], styles: list[str]) -> str:
+    before = after = ""
+    for line, style in zip(lines, styles):
+        if style == "muted" and line.startswith("--- "):
+            before = line[4:]
+        elif style == "muted" and line.startswith("+++ "):
+            after = line[4:]
+    path = after if after and after != "/dev/null" else before
+    if path and path != "/dev/null":
+        return path[2:] if path.startswith(("a/", "b/")) else path
+    if lines and lines[0].startswith("diff --git "):
+        return lines[0].rpartition(" b/")[2] or lines[0][len("diff --git "):]
+    return ""
+
+
+def _diff_numbers(lines: list[str], styles: list[str]) -> list[tuple[int | None, int | None]]:
+    """Track the old and new positions independently, including zero-length ranges."""
+    positions: list[tuple[int | None, int | None]] = []
+    old = new = old_left = new_left = 0
+    for line, style in zip(lines, styles):
+        old_number = new_number = None
+        if style == "diff.hunk" and (hunk := _HUNK.match(line)):
+            old, new = int(hunk["old"]), int(hunk["new"])
+            old_left, new_left = (int(hunk[name]) if hunk[name] is not None else 1
+                                  for name in ("old_count", "new_count"))
+        elif style == "diff.del" and old_left:
+            old_number, old, old_left = old, old + 1, old_left - 1
+        elif style == "diff.add" and new_left:
+            new_number, new, new_left = new, new + 1, new_left - 1
+        elif not style and line.startswith(" ") and old_left and new_left:
+            old_number, new_number = old, new
+            old, new, old_left, new_left = old + 1, new + 1, old_left - 1, new_left - 1
+        positions.append((old_number, new_number))
+    return positions
+
+
+def _diff_wrapped(out: theme.Fragments, parts: theme.Fragments, mode: theme.Mode, *,
+                  prefix: str = "  ", prefix_style: str = "", continuation: str | None = None) -> None:
+    """Wrap safe styled text by terminal cells without discarding spaces or code."""
+    continuation = continuation if continuation is not None else "  " + theme.glyph("cont", mode)
+    out.append((prefix_style, prefix))
+    column = theme.cells(prefix)
+    for style, value in parts:
+        index = 0
+        while index < len(value):
+            start = index
+            while index < len(value) and column + theme.cells(value[index]) <= mode.width:
+                column += theme.cells(value[index])
+                index += 1
+            if index > start:
+                out.append((style, value[start:index]))
+            if index < len(value):
+                out.extend((("", "\n"), ("class:muted", continuation)))
+                column = theme.cells(continuation)
+    out.append(("", "\n"))
+
+
+def _diff_fragments(diff: str, mode: theme.Mode | None = None, *, preview: bool = False) -> theme.Fragments:
+    """Render a complete or partial diff as safe rich fragments for review or a live preview."""
+    mode = mode or theme.mode()
+    lines = _lines(diff)
+    styles = _diff_styles(lines)
+    sections = _diff_sections(lines, styles)
+    out: theme.Fragments = []
+
+    def raw(start: int, end: int) -> None:
+        for line, style in zip(lines[start:end], styles[start:end]):
+            _diff_wrapped(out, [(f"class:{style}" if style else "", _safe(line))], mode)
+
+    raw(0, sections[0][0] if sections else len(lines))
+    for start, end in sections:
+        file_lines, file_styles = lines[start:end], styles[start:end]
+        positions = _diff_numbers(file_lines, file_styles)
+        old_width = max((len(str(old)) for old, _ in positions if old is not None), default=1)
+        new_width = max((len(str(new)) for _, new in positions if new is not None), default=1)
+        heading = [("class:title", _safe(_diff_path(file_lines, file_styles))), ("", "  "),
+                   ("class:diff.add", f"+{file_styles.count('diff.add')}"), ("", " "),
+                   ("class:diff.del", f"-{file_styles.count('diff.del')}")]
+        if preview:
+            # Keep Git metadata in the final review. Only format the visible rows while streaming.
+            if not any(pair != (None, None) for pair in positions):
+                continue
+            out.extend([*heading, ("", "\n")])
+            file_lines, file_styles, positions = file_lines[-7:], file_styles[-7:], positions[-7:]
+        else:
+            _diff_wrapped(out, heading, mode)
+        for line, style, (old, new) in zip(file_lines, file_styles, positions):
+            parts = [(f"class:{style}" if style else "", _safe(line))]
+            if old is None and new is None:
+                if not preview:
+                    _diff_wrapped(out, parts, mode)
+                continue
+            gutter = f"{str(old) if old is not None else '':>{old_width}} {str(new) if new is not None else '':>{new_width}} "
+            indent = "  " if mode.width - theme.cells(gutter) >= 5 else ""
+            gutter = indent + gutter
+            if preview:
+                out.extend([("class:muted", gutter), *parts, ("", "\n")])
+            elif mode.width - theme.cells(gutter) < 3:
+                numbers = " ".join(f"{label} {number}" for label, number in (("old", old), ("new", new))
+                                   if number is not None)
+                _diff_wrapped(out, [("class:muted", numbers)], mode, prefix="", continuation=theme.glyph("cont", mode))
+                _diff_wrapped(out, parts, mode, prefix="", continuation=theme.glyph("cont", mode))
+            else:
+                continuation = " " * theme.cells(gutter) + theme.glyph("cont", mode)
+                _diff_wrapped(out, parts, mode, prefix=gutter, prefix_style="class:muted", continuation=continuation)
+    return out
 
 
 def _show_diff(diff: str) -> None:
     lines = _lines(diff)  # only LF splits: safe_text shows any other break as \u000d etc.
     styles = _diff_styles(lines)
-    if _rich():  # broken by cell, the line style kept, a continuation marker in the sign column
-        from .terminal import code_fragments
-        theme.emit_fragments(code_fragments(list(zip(lines, styles)), indent=2))
+    if _rich():
+        theme.emit_fragments(_diff_fragments(diff))
         return
     emit(*(Spans((("", "  "), (style, _safe(line))), hang=4, data=True) for line, style in zip(lines, styles)))
 
@@ -390,7 +521,9 @@ def offer_patch(session, preparation: implementation.Preparation, *,
         return None
     if not authorized and not console_ui.agreed("Send this patch request? Type yes to send (Enter cancels): "):
         raise Cancelled("Cancelled. Nothing was sent.")
-    with _working(f"Requesting patch from {DESTINATIONS[session.provider]}"):
+    from .live_code import showing
+    with _working(f"Requesting patch from {DESTINATIONS[session.provider]}") as waiting, \
+            showing(waiting, patch=True, source=getattr(preparation, "source_sample", None)):
         extra = {"effort": session.effort} if session.effort else {}
         result = implementation.implement(preparation, provider=session.provider, model=session.model,
                                            blue=session.blue, data_dir=session.data_dir, **extra)

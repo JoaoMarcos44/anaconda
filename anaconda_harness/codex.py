@@ -155,7 +155,7 @@ def login_chatgpt(*, device: bool = False) -> None:
         raise ProviderError("authentication_rejected", "Sign-in did not finish. Try again with /login sign-in, or use /login device to sign in with a code.")
 
 
-def _read_events(stream, reply, *, stream_reply=False):
+def _read_events(stream, reply, *, stream_reply=False, preview=None):
     completed = False
     final_text = ""
     total = 0
@@ -188,6 +188,8 @@ def _read_events(stream, reply, *, stream_reply=False):
         if kind == "thread.started":
             session(reply.execution, event.get("thread_id"))
         elif kind in {"turn.failed", "error"}:
+            if preview:
+                preview.clear()
             detail = event.get("error", event)
             message = str(detail.get("message", "")) if isinstance(detail, dict) else ""
             if kind == "turn.failed":
@@ -203,6 +205,12 @@ def _read_events(stream, reply, *, stream_reply=False):
                                                    or item.get("type") == "tool_call" and item.get("tool") == "update_plan")
             if not harmless:
                 raise ProviderError("unexpected_output", "O Codex registrou uma ação fora da revisão textual.")
+            if (preview and not stream_reply and item["type"] == "agent_message"
+                    and item.get("phase") in (None, "final_answer")):
+                if item.get("status") not in (None, "in_progress", "completed"):
+                    preview.clear()
+                elif isinstance(item.get("text"), str):
+                    preview.update(item["text"], complete=kind == "item.completed")
             if stream_reply and item["type"] == "agent_message":
                 # A later draft or partial update invalidates any earlier message.
                 final = (kind == "item.completed" and item.get("phase") in (None, "final_answer")
@@ -258,6 +266,8 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
         options.extend(["--cyber-access-program", "daybreak_blue"])
     settings = {"protocol": "codex-exec-json-v1", "requested_options": options, "timeout": timeout}
     # Read the context here. The JSONL reader runs in a separate thread.
+    from .live_code import current
+    preview = current()
     stream_reply = in_private_turn()
     if stream_reply:
         settings["output"] = "agent_message"
@@ -303,7 +313,8 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
                 raise ProviderError("timeout", "Codex excedeu o limite de execução.")
             with _BREAKER.call():
                 reply.execution["provider_calls"] = 1
-                done = capture([*args, "-"], workspace, data, lambda stream: _read_events(stream, reply, stream_reply=stream_reply),
+                done = capture([*args, "-"], workspace, data,
+                               lambda stream: _read_events(stream, reply, stream_reply=stream_reply, preview=preview),
                                deadline, label="Codex", env=env,
                                diagnose=lambda code, output: codex_failures.of_exit(code, output, _NEWEST_WINDOWS_RELEASE))
                 if not done:

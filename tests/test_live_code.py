@@ -1,0 +1,334 @@
+"""Only user-facing code may reach the transient TUI, before the final review."""
+from contextlib import nullcontext
+from io import BytesIO
+import json
+import sys
+from unittest.mock import Mock
+
+import pytest
+
+from anaconda_harness import claude_code, codex, implementation, patch_ui, prompt_privacy, terminal, theme
+from anaconda_harness.experiment_data import fixture_repository
+from anaconda_harness.provenance import Reply
+from anaconda_harness.review import ProviderError
+
+
+MODEL = "example-1"
+DIFF = ("diff --git a/cart.py b/cart.py\n--- a/cart.py\n+++ b/cart.py\n"
+        "@@ -1,2 +1,2 @@\n def total(items):\n-    return 0\n+    return sum(items)\n")
+HEADER = {"justificativa": "Total the items.", "arquivos_tocados": ["cart.py"], "testes_novos": [], "riscos": []}
+
+
+def event(text, kind="item.completed", **item):
+    return {"type": kind, "item": {"type": "agent_message", "text": text, **item}}
+
+
+def stream(*events):
+    return BytesIO(b"".join(json.dumps(event).encode() + b"\n" for event in events))
+
+
+@pytest.fixture
+def waiting():
+    output = Mock(active=True, m=theme.Mode(rich=True, color=False, width=80))
+    output.frames = []
+    output.preview.side_effect = lambda parts: output.frames.append("".join(t for _, t in parts))
+    return output
+
+
+def test_codex_partial_patch_is_visible_before_turn_completed(waiting):
+    from anaconda_harness import live_code
+
+    text = json.dumps({**HEADER, "patch": DIFF})
+    partial = text[:text.index("+    return")] + "+    ret"
+    events = stream(event(partial, "item.updated", status="in_progress"), event(text, phase="final_answer"),
+                    {"type": "turn.completed", "usage": {"input_tokens": 10}})
+    seen = []
+
+    class Observe:
+        def readline(self, size):
+            seen.append(list(waiting.frames))
+            return events.readline(size)
+
+    reply = Reply()
+    with live_code.showing(waiting, patch=True):
+        assert codex._read_events(Observe(), reply, preview=live_code.current())
+    assert live_code.current() is None and reply.text == "" and reply.usage == {"input_tokens": 10}
+    assert "cart.py" in seen[1][-1] and "-    return 0" in seen[1][-1] and "+    ret" not in seen[1][-1]
+    assert "Draft" in seen[2][-1] and "+    return sum(items)" in seen[2][-1]
+    assert all("justificativa" not in text and "Total the items" not in text for text in waiting.frames)
+    assert "diff --git" not in seen[2][-1] and "@@" not in seen[2][-1]
+    assert "+1 -1" in seen[2][-1] and "def total(items)" in seen[2][-1]
+
+
+def test_preview_replaces_source_only_when_code_arrives_and_clears_stale_code(waiting):
+    from anaconda_harness import live_code
+
+    with live_code.showing(waiting, patch=True, source=("cart.py", ((2, "return 0"),))) as preview:
+        partial = json.dumps(HEADER) + "\n<<<PATCH\n"
+        preview.update(partial, complete=False)
+        assert "Current code" in waiting.frames[-1] and "return 0" in waiting.frames[-1]
+        preview.update(partial + DIFF + "PATCH>>>")
+        assert "Draft" in waiting.frames[-1]
+        preview.update("x" * (live_code.MAX_REPLY_BYTES + 1))
+        assert waiting.frames[-1] == ""
+        preview.update(partial + DIFF + "PATCH>>>")
+        assert "Draft" in waiting.frames[-1]
+        preview.update("invalid")
+        assert waiting.frames[-1] == ""
+    preview.update(partial + DIFF + "PATCH>>>")
+    assert waiting.frames[-1] == ""
+
+
+def test_new_source_sample_has_the_same_line_numbers_as_the_prompt(tmp_path):
+    repo = tmp_path / "shop"
+    fixture_repository(repo, {"cart.py": "def total(items):\n    return 0\n"}, "base")
+    prepared = implementation.prepare(repo, ".", tmp_path / "profile", "Sum the items.", target_paths=("cart.py",))
+    assert prepared.source_sample == ("cart.py", ((1, "def total(items):"), (2, "    return 0")))
+
+
+@pytest.mark.parametrize("request_text, expected", [
+    ("Update cart.py:12 to use the new rate.", 12),
+    ("Fix the total function in cart.py.", 22),
+])
+def test_source_preview_prioritizes_the_requested_line_or_function(tmp_path, request_text, expected):
+    repo = tmp_path / "shop"
+    lines = [f"item_{n} = {n}" for n in range(1, 22)] + ["def total(items):", "    return 0"]
+    fixture_repository(repo, {"cart.py": "\n".join(lines) + "\n"}, "base")
+    prepared = implementation.prepare(repo, ".", tmp_path / "profile", request_text, target_paths=("cart.py",))
+    path, sample = prepared.source_sample
+    assert path == "cart.py" and len(sample) == 7
+    assert (expected, lines[expected - 1]) in sample
+    assert all(lines[n - 1] == text for n, text in sample)
+
+
+def test_preview_never_fills_gaps_from_outside_the_approved_excerpt():
+    from anaconda_harness.patch_sources import preview_rows
+
+    text = "\n".join(str(number) for number in range(1, 21))
+    included = (1, 2, 3, 5, 6, 16, 17, 18, 19)
+    rows = preview_rows("cart.py", text, "Edit cart.py:17", included)
+    assert len(rows) == 7 and (17, "17") in rows
+    assert all(number in included and value == str(number) for number, value in rows)
+    assert not preview_rows("cart.py", text, "Edit cart.py:10", ())
+
+
+def test_draft_only_renders_recent_numbered_rows_from_the_latest_file(waiting):
+    from anaconda_harness import live_code
+
+    second = ("diff --git a/tests/new.py b/tests/new.py\nnew file mode 100644\n--- /dev/null\n+++ b/tests/new.py\n"
+              "@@ -0,0 +1,100 @@\n" + "".join(f"+value = {n}\n" for n in range(1, 101)))
+    with live_code.showing(waiting, patch=True) as preview:
+        preview.update(json.dumps({**HEADER, "patch": DIFF + second}))
+    lines = waiting.frames[-1].splitlines()
+    assert len(lines) == 8 and "tests/new.py" in lines[0] and "+100 -0" in lines[0]
+    assert "94" in lines[1] and lines[-1].endswith("+value = 100")
+    assert "cart.py" not in waiting.frames[-1]
+
+
+def test_private_noninteractive_and_nonfinal_events_never_render(waiting):
+    from anaconda_harness import live_code
+
+    with prompt_privacy.private_turn(), live_code.showing(waiting):
+        assert live_code.current() is None
+    with live_code.showing(Mock(active=False)):
+        assert live_code.current() is None
+    answer = "~~~python\nprint(123)\n~~~"
+    with live_code.showing(waiting):
+        events = stream(event(answer, type="reasoning"), event(answer, phase="commentary"),
+                        event(answer, status="failed"), {"type": "turn.completed"})
+        codex._read_events(events, Reply(), preview=live_code.current())
+        private = stream(event(answer), {"type": "turn.completed"})
+        codex._read_events(private, Reply(), stream_reply=True, preview=live_code.current())
+    assert not any(waiting.frames)
+
+
+def test_preview_does_not_change_transport_checks(waiting):
+    from anaconda_harness import live_code
+
+    with live_code.showing(waiting, patch=True):
+        with pytest.raises(ProviderError) as error:
+            codex._read_events(stream(event("invalid", type="tool_call", tool="shell")), Reply(),
+                               preview=live_code.current())
+        assert error.value.kind == "unexpected_output"
+    assert not any(waiting.frames)
+
+
+def test_chat_previews_only_code_and_escapes_terminal_sequences(waiting):
+    from anaconda_harness import live_code
+
+    answer = "Introduction not shown\n~~~python\nprint('hello')\x1b[2J\n~~~\nExplanation not shown."
+    with live_code.showing(waiting):
+        codex._read_events(stream(event(answer), {"type": "turn.completed"}), Reply(), preview=live_code.current())
+    text = "".join(waiting.frames)
+    assert "print('hello')" in text and "\\u001b" in text and "\x1b" not in text
+    assert "Introduction" not in text and "Explanation" not in text and "~~~" not in text
+
+
+def test_a_literal_backslash_n_does_not_finish_a_partial_patch_line(waiting):
+    from anaconda_harness import live_code
+
+    text = json.dumps({**HEADER, "patch": DIFF.replace("sum(items)", r"sum(items)  # \n still writing")})
+    with live_code.showing(waiting, patch=True) as preview:
+        preview.update(text.partition(" still writing")[0], complete=False)
+        assert "sum(items)" not in "".join(waiting.frames)
+        preview.update(text)
+        assert r"sum(items)  # \n still writing" in waiting.frames[-1]
+
+
+@pytest.mark.parametrize("replacement", [event("", status="failed"), {"type": "error", "message": "retry"}])
+def test_codex_withdrawn_draft_disappears_before_the_next_message(waiting, replacement):
+    from anaconda_harness import live_code
+
+    draft = "~~~python\nprint(123)\n~~~"
+    with live_code.showing(waiting):
+        events = stream(event(draft), replacement, {"type": "turn.completed"})
+        assert codex._read_events(events, Reply(), preview=live_code.current())
+    assert "print(123)" in waiting.frames[0]
+    assert waiting.frames[-1] == ""
+
+
+def test_claude_deltas_outside_an_assistant_message_stay_hidden(waiting):
+    from anaconda_harness import live_code
+
+    def part(kind, **details):
+        return {"type": "stream_event", "event": {"type": kind, "index": 0, **details}}
+
+    events = stream(
+        part("message_start", message={"role": "assistant", "model": MODEL}),
+        part("message_stop"),
+        part("content_block_start", content_block={"type": "text", "text": ""}),
+        part("content_block_delta", delta={"type": "text_delta", "text": "~~~python\nprint(123)\n~~~\n"}),
+        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "stop_reason": "end_turn",
+         "result": "Complete.", "modelUsage": {MODEL: {}}})
+    reply = Reply()
+    with live_code.showing(waiting):
+        claude_code._read_events(events, MODEL, reply, preview=live_code.current())
+    assert reply.text == "Complete." and not any(waiting.frames)
+
+
+@pytest.mark.parametrize("patch", [True, False])
+def test_sensitive_and_invalid_output_cannot_be_previewed(waiting, patch):
+    from anaconda_harness import live_code
+
+    value = 'password = "synthetic-value-password"'
+    text = json.dumps({**HEADER, "patch": DIFF.replace("return sum(items)", value)}) if patch else f"~~~\n{value}\n~~~"
+    with live_code.showing(waiting, patch=patch):
+        events = stream(event("not code"), event(text), event("x" * 262145), {"type": "turn.completed"})
+        assert codex._read_events(events, Reply(), preview=live_code.current())
+    assert not any(waiting.frames)
+
+
+def test_claude_code_text_deltas_preview_only_finished_lines(waiting):
+    from anaconda_harness import live_code
+
+    def part(kind, **details):
+        return {"type": "stream_event", "event": {"type": kind, "index": 0, **details}}
+
+    partial = json.dumps(HEADER) + "\n<<<PATCH\n" + DIFF
+    text = partial + "PATCH>>>"
+    events = stream(
+        part("message_start", message={"role": "assistant", "model": MODEL}),
+        part("content_block_start", content_block={"type": "thinking", "thinking": ""}),
+        part("content_block_delta", delta={"type": "thinking_delta", "thinking": "not public"}),
+        part("content_block_stop"),
+        part("content_block_start", content_block={"type": "text", "text": ""}),
+        part("content_block_delta", delta={"type": "text_delta", "text": partial}),
+        part("content_block_delta", delta={"type": "text_delta", "text": "PATCH>>>"}),
+        part("content_block_stop"),
+        {"type": "assistant", "message": {"model": MODEL, "content": [{"type": "text", "text": text}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "stop_reason": "end_turn",
+         "result": text, "modelUsage": {MODEL: {}}})
+    reply = Reply()
+    with live_code.showing(waiting, patch=True):
+        claude_code._read_events(events, MODEL, reply, preview=live_code.current())
+    assert reply.text == text
+    assert "sum(items)" in waiting.frames[0] and "not public" not in "".join(waiting.frames)
+
+
+@pytest.mark.parametrize("client", [codex, claude_code])
+def test_native_reader_shows_intermediate_code_only_in_a_public_console(client, waiting, monkeypatch):
+    """Run a synthetic client in a subprocess so capture() uses its normal reader thread."""
+    from anaconda_harness import live_code
+
+    script = r"""
+import json, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+def emit(**event):
+    print(json.dumps(event), flush=True)
+
+if args == ["--version"]:
+    print("2.1.300 (Claude Code)")
+    sys.exit()
+mode = sys.stdin.read()
+partial = "~~~python\nprint(1)\n"
+answer = partial + "print(2)\n~~~"
+if "-p" in args:
+    assert ("--include-partial-messages" in args) == (mode == "public")
+    model = args[args.index("--model") + 1]
+    if mode == "public":
+        emit(type="stream_event", event={"type": "message_start", "message": {"role": "assistant", "model": model}})
+        emit(type="stream_event", event={"type": "content_block_start", "index": 0, "content_block": {"type": "text"}})
+        emit(type="stream_event", event={"type": "content_block_delta", "index": 0,
+                                        "delta": {"type": "text_delta", "text": partial}})
+    emit(type="assistant", message={"model": model, "content": [{"type": "text", "text": answer}]})
+    emit(type="result", subtype="success", is_error=False, stop_reason="end_turn", num_turns=1,
+         result=answer, modelUsage={model: {}})
+else:
+    if "-o" in args:
+        Path(args[args.index("-o") + 1]).write_bytes(answer.encode())
+    emit(type="item.updated", item={"type": "agent_message", "text": partial})
+    emit(type="item.completed", item={"type": "agent_message", "text": answer})
+    emit(type="turn.completed")
+"""
+    monkeypatch.setattr(client, "verified_binary", lambda: ([sys.executable, "-I", "-B", "-c", script], "a" * 64))
+    monkeypatch.setattr(codex, "_login_status", lambda *args: True)
+    monkeypatch.setattr(claude_code, "_check_auth", lambda *args: None)
+
+    def request(mode):
+        if client is codex:
+            return codex.native(mode, MODEL, False)
+        return claude_code.complete(mode, MODEL, authorized=True)
+
+    with live_code.showing(waiting):
+        public = request("public")
+    first, final = waiting.frames
+    assert "print(1)" in first and "print(2)" not in first
+    assert "print(2)" in final and "print(2)" in public.text
+    waiting.frames.clear()
+    with prompt_privacy.private_turn(), live_code.showing(waiting):
+        assert request("private").text == public.text
+    assert request("plain").text == public.text
+    assert waiting.frames == []
+
+
+def test_live_patch_preview_precedes_validation_and_never_applies(tmp_path, waiting, monkeypatch, capsys):
+    from anaconda_harness import live_code
+
+    repo = tmp_path / "shop"
+    source = "def total(items):\n    return 0\n"
+    fixture_repository(repo, {"cart.py": source, "tests/test_cart.py": "def test_total(): pass\n"}, "base")
+    session = terminal.Session(repo=repo, data_dir=tmp_path / "profile")
+    preparation = implementation.prepare(repo, ".", session.data_dir, "Sum the cart items.",
+                                         tests=("tests/test_cart.py",), target_paths=("cart.py",))
+    monkeypatch.setattr(patch_ui, "_working", lambda _: nullcontext(waiting))
+    original = implementation._evaluate
+
+    def send(*args, **kwargs):
+        assert live_code.current() is not None
+        assert "Current code" in waiting.frames[-1] and "return 0" in waiting.frames[-1]
+        return Reply(json.dumps({**HEADER, "patch": DIFF}), {}, {})
+
+    def evaluate(prepared, raw):
+        assert "Draft" in waiting.frames[-1] and "return sum(items)" in waiting.frames[-1]
+        return original(prepared, raw)
+
+    monkeypatch.setattr(implementation, "send", send)
+    monkeypatch.setattr(implementation, "_evaluate", evaluate)
+    result = patch_ui.offer_patch(session, preparation, authorized=True)
+    assert result.state == "VALIDADO" and live_code.current() is None
+    assert (repo / "cart.py").read_text() == source
+    text = capsys.readouterr().out
+    assert "Proposed diff" in text and "Nothing was applied" in text
+    assert text.count("return sum(items)") == 1

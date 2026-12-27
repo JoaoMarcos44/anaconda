@@ -1,4 +1,8 @@
 {
+ "Checking proposed changes": "Conferindo alterações propostas",
+ "Current code": "Código atual",
+ "Draft": "Rascunho",
+ "Draft code": "Código proposto",
  "Change from baseline · complete cases {} · essential recall {} · precision {} · {} bytes · failures {}": "Variação em relação à base · casos completos {0} · recall essencial {1} · precisão {2} · {3} bytes · falhas {4}",
  "No change from baseline.": "Sem variação em relação à base.",
  "    call ": "    chamada ",

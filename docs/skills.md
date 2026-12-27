@@ -103,6 +103,10 @@ Use **`/help forensics`** for Java and Rust examples. Static inspection reads co
 
 ### Find a project and request a change
 
+After you confirm a patch request, **Current code** shows an excerpt from the selected source when available. **Draft** shows the proposed changes as code arrives. Some providers return complete blocks only near the end. The preview is temporary and can change before validation. The final diff shows the path, addition and removal totals, and old and new line numbers. Review the proposal before **`/test`** or **`/apply`**.
+
+For chat answers, **Draft code** shows recent lines from code blocks. Private turns and redirected output skip live previews.
+
 You can describe an edit directly in English or Portuguese. Use a project you are authorized to inspect. Each line below is a separate example for the console.
 
 | What to type | What happens |

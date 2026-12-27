@@ -143,6 +143,8 @@ The last request prepares a patch. Check the targets, read-only context, tests, 
 
 For a local preview, type **`Preview a fix for src/cart.py`** in your project. Use **`/ask TEXT`** to ask a question without starting a patch. See [how discovery and review work](docs/skills.md#find-a-project-and-request-a-change).
 
+After you approve a patch request, the interactive terminal shows a short **Current code** excerpt when available. **Draft** shows proposed changes as the provider returns them. Some clients deliver the code only at the end. The final diff includes line numbers and additions and removals by file. You still review, test and apply the change separately. Private questions and redirected output have no live preview.
+
 After an interrupted application, check `git status`, `git diff` and `/patches PATCH_ID`. If ANACONDA cannot confirm the saved decision, it leaves the files in place. Once you can read the record, retry `/apply PATCH_ID` only if the proposal is still validated. ANACONDA checks the existing edits and deletions before completing the remaining changes.
 
 ### Start a new Python project
