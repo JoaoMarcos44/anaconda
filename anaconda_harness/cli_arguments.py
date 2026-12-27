@@ -8,7 +8,7 @@ import re
 from difflib import get_close_matches
 from pathlib import Path
 
-from ._version import package_version
+from ._version import version_label
 from .cli_help import Parser
 from .commands import (COMMANDS, ENGLISH_TOPICS, SOURCE_PATH_COMMANDS, SUGGESTION_NAMES, command_name, meant_command,
                        english_alias, parse_command)
@@ -26,7 +26,7 @@ def _choices(values) -> str:
 
 def _build_parser() -> Parser:
     parser = Parser(prog="anaconda", allow_abbrev=False)
-    parser.add_argument("--version", action="version", version="%(prog)s " + (package_version() or "(checkout local)"),
+    parser.add_argument("--version", action="version", version="%(prog)s " + version_label(),
                         help="show the version and exit")
     parser.add_argument("words", nargs="*", metavar="TEXT", help="session command or question for the model")
 

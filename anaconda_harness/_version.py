@@ -9,3 +9,12 @@ def package_version() -> str | None:
     except (metadata.PackageNotFoundError, UnicodeDecodeError):
         # An interrupted install may truncate a UTF-8 character anywhere in METADATA.
         return None
+
+
+def version_label() -> str:
+    """Keep the launcher's fast path and the argument parser in the same language."""
+    if version := package_version():
+        return version
+    from .i18n import tr
+
+    return tr("(checkout local)")

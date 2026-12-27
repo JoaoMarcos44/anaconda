@@ -128,10 +128,10 @@ def _run() -> int:
     if sys.argv[1:] == ["--version"]:
         from argparse import HelpFormatter
 
-        from ._version import package_version
+        from ._version import version_label
 
         formatter = HelpFormatter(prog="anaconda")
-        formatter.add_text("%(prog)s " + (package_version() or "(checkout local)"))
+        formatter.add_text("%(prog)s " + version_label())
         sys.stdout.write(formatter.format_help())
         return 0
 

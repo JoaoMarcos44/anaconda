@@ -1403,6 +1403,7 @@
  "caminho inválido": "invalid path",
  "caminho inválido: {}": "invalid path: {0}",
  "chamadas ao provedor": "provider calls",
+ "(checkout local)": "(local checkout)",
  "checkout local, sem distribuição instalada": "local checkout, without an installed distribution",
  "checksum configurado": "checksum configured",
  "checksum não configurado": "checksum not configured",
