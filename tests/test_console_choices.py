@@ -140,6 +140,138 @@ def test_effort_only_shortcuts_do_not_load_the_catalog(session, catalog):
     catalog.assert_not_called()
 
 
+@pytest.mark.parametrize("line, model, level", [
+    ("effort high", "gpt-small", "high"),
+    ("effort AUTO", "gpt-small", None),
+    ("effort 2 xhigh", "gpt-6.3-astra", "xhigh"),
+    ("effort gpt-6.3-astra high", "gpt-6.3-astra", "high"),
+    ("esforço 2 HIGH", "gpt-6.3-astra", "high"),
+    ("esforco gpt-6.3-astra high", "gpt-6.3-astra", "high"),
+])
+def test_unambiguous_effort_shortcuts_are_local_without_a_slash(session, catalog, line, model, level):
+    session.execute(line)
+    session.ask.assert_not_called()
+    assert (session.model, session.effort) == (model, level)
+    assert catalog.call_count == int(model != "gpt-small")
+
+
+@pytest.mark.parametrize("text", [
+    "effort estimates for testing", "effort high enough?", "effort versus cost",
+    "effort required?", "esforço high vale a pena?", "effort 2 hours?",
+])
+def test_effort_questions_remain_conversational(session, catalog, text):
+    session.ask = Mock()
+    session.execute(text)
+    session.ask.assert_called_once_with(text)
+    catalog.assert_not_called()
+
+
+@pytest.mark.parametrize("args, kind", [
+    (["effort"], "effort-model"), (["effort", "2"], "effort"),
+    (["effort", "gpt-6.3-astra"], "effort"), (["skill"], "skill"), (["skills"], "skill"),
+])
+def test_shell_shortcuts_open_the_requested_interactive_step(tmp_path, catalog, monkeypatch, args, kind):
+    from anaconda_harness import cli
+
+    ui = Mock(inline_choices=True)
+    ui.read.side_effect = ["", "/exit"]
+    profile = tmp_path / "profile"
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(terminal, "interactive_console", lambda _: ui)
+    monkeypatch.setattr(terminal, "repository_root", lambda _: None)
+    monkeypatch.setattr(terminal, "repository_state", lambda _: "none")
+    monkeypatch.setattr(terminal.Session, "ask", Mock(side_effect=AssertionError("provider question")))
+    assert cli.main(["--ledger-dir", str(profile), *args]) == 0
+    picker = ui.read.call_args_list[0].kwargs["picker"]
+    assert picker.kind == kind
+    if kind == "effort":
+        assert picker.model == "gpt-6.3-astra" and "high" in picker.values
+    assert ui.read.call_args_list[-1].kwargs["picker"] is None and not profile.exists()
+    assert catalog.call_count == int(kind != "skill")
+
+
+@pytest.mark.parametrize("selector", ["gpt-6.3-astra", "2"])
+@pytest.mark.parametrize("pair", [False, True])
+def test_redirected_effort_shortcuts_explain_the_next_step_without_persisting(
+        tmp_path, catalog, monkeypatch, selector, pair, capsys):
+    from anaconda_harness import cli, i18n
+
+    profile = tmp_path / "profile"
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: False)
+    monkeypatch.setattr(terminal, "interactive_console", Mock(side_effect=AssertionError("unexpected prompt")))
+    monkeypatch.setattr(terminal.Session, "ask", Mock(side_effect=AssertionError("provider question")))
+    args = ["--ledger-dir", str(profile), "effort", selector]
+    with i18n.using("en"):
+        if pair:
+            assert cli.main([*args, "low"]) == 1
+            assert "high" in capsys.readouterr().err
+            args.append("high")
+        assert cli.main(args) == 0
+    out, err = capsys.readouterr()
+    assert not err and "gpt-6.3-astra" in out and "high" in out
+    assert "anaconda --console" in out and not profile.exists()
+    assert "press Enter" not in out and "Choose a model number" not in out
+    if pair:
+        assert "--model gpt-6.3-astra --effort high" in out
+    else:
+        assert "Choose effort" in out and "xhigh" in out and "24 hours" in out
+    assert catalog.call_count == 1 + int(pair)
+
+
+def test_explicit_shell_level_stays_offline_and_explains_how_to_keep_it(tmp_path, catalog, monkeypatch, capsys):
+    from anaconda_harness import cli, i18n
+
+    profile = tmp_path / "profile"
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(terminal, "interactive_console", Mock(side_effect=AssertionError("unexpected prompt")))
+    with i18n.using("en"):
+        assert cli.main(["--ledger-dir", str(profile), "effort", "high"]) == 0
+    assert "anaconda --console --effort high" in capsys.readouterr().out
+    assert not profile.exists()
+    catalog.assert_not_called()
+
+
+@pytest.mark.parametrize("shortcut", ["effort 2", "effort gpt-6.3-astra", "esforço 2"])
+def test_bare_model_shortcut_waits_for_a_level_before_changing_chat(session, catalog, shortcut):
+    session.inline_choices = True
+    session.execute(shortcut)
+    assert session.picker.kind == "effort" and session.picker.model == "gpt-6.3-astra"
+    assert session.model == "gpt-small" and session.chat.history
+    session.execute("high")
+    assert session.model == "gpt-6.3-astra" and session.effort == "high"
+    session.ask.assert_not_called()
+    catalog.assert_called_once_with()
+
+
+@pytest.mark.parametrize("args, hint", [
+    (["effort", "auto"], "anaconda --console effort auto"),
+    (["effort", "2", "auto"], "anaconda --console --model gpt-6.3-astra effort auto"),
+    (["effort"], "anaconda --console effort"),
+])
+def test_redirected_defaults_never_suggest_an_invalid_effort_flag(args, hint, tmp_path, catalog, monkeypatch, capsys):
+    from anaconda_harness import cli
+
+    profile = tmp_path / "profile"
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(terminal, "interactive_console", Mock(side_effect=AssertionError("unexpected prompt")))
+    assert cli.main(["--ledger-dir", str(profile), "--format", "text", *args]) == 0
+    out = capsys.readouterr().out
+    assert hint in out and "--effort auto" not in out
+    assert not profile.exists() and catalog.call_count == int(len(args) == 3)
+
+
+@pytest.mark.parametrize("arg", ["turbo", "hiigh"])
+def test_single_level_typos_stay_offline(arg, tmp_path, catalog, monkeypatch):
+    from anaconda_harness import cli
+
+    profile = tmp_path / "profile"
+    monkeypatch.setattr(console_ui, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(terminal, "interactive_console", Mock(side_effect=AssertionError("unexpected prompt")))
+    assert cli.main(["--ledger-dir", str(profile), "effort", arg]) == 1
+    catalog.assert_not_called()
+    assert not profile.exists()
+
+
 def test_empty_catalog_never_accepts_a_quick_pair(session, catalog):
     session.inline_choices = True
     catalog.return_value = {"models": []}
@@ -364,6 +496,26 @@ def test_welcome_explains_active_choices_without_wrapping_them(monkeypatch, widt
         assert any(SKILL_HINTS["code-review"] in line for line in lines)
         if effort:
             assert any(EFFORT_HINTS[effort] in line for line in lines)
+
+
+@pytest.mark.parametrize("width", [40, 72, 80, 100])
+def test_skill_picker_pairs_the_saved_effort_with_its_model(session, monkeypatch, width):
+    from prompt_toolkit.data_structures import Size
+
+    output = DummyOutput()
+    output.get_size = lambda: Size(rows=25, columns=width)
+    session.inline_choices = True
+    session.skill = "code-review"
+    session.execute("/skill")
+    with create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=output)
+        monkeypatch.setattr(ui._session, "prompt", lambda **kw: "")
+        ui.read("shop", ".", "gpt-6.3-astra", effort="max", skill=session.skill, picker=session.picker)
+        lines = "".join(text for _, text in ui._message()).splitlines()
+    assert all(theme.cells(line) <= width - 4 for line in lines)
+    assert "Review skills" in lines[0] and "code-review" in lines[0]
+    assert ("gpt-6.3-astra" in lines[0]) == (width >= 72)
+    assert ("max" in lines[0]) == (width >= 72)
 
 
 @pytest.mark.parametrize("width, height", [(18, 10), (20, 10), (24, 8), (40, 14)])

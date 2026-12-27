@@ -871,7 +871,8 @@ def session(*, data_dir: Path | None = None, provider: str = "codex", model: str
             print(f"{tr(label)}: {value}")
     if state.effort:
         from .model_ui import effort_blocks
-        if blocks := effort_blocks(state.effort, show_value=not state.inline_choices or command is not None):
+        show_value = not state.inline_choices or (command is not None and not state.picker)
+        if blocks := effort_blocks(state.effort, show_value=show_value):
             emit(*blocks)
     if welcome_state == "none":
         emit(Note("No Git repository here. Use /repo PATH or type “List local repositories”.", "warn"))

@@ -11,7 +11,7 @@ from review_ledger.models import LedgerError
 
 from . import asked_actions, cli_views, profile_cli, prompt_privacy, providers, repository_actions, sarif, source_offer, theme
 from .claims import claim_graph
-from .commands import command_name, parse_command
+from .commands import command_name, effort_model_ref, parse_command
 from .conversation import ChatSettings, Conversation, GitScope
 from .development_intent import request_intent
 from .display import ErrorContext, human_error, kilobytes, print_answer, safe_text
@@ -378,8 +378,10 @@ def _run(argv, *, ast_cache, on_json) -> int:
                 raise ValueError("Para dispensar a confirmação de envio, informe --repo e --scope ou --case-id.")
             keep_open = args.console
             if args.format is None and command and (
-                    command[0] == "_development" or
-                    args.provider == "codex" and command in (("/modelos", ""), ("/modelo", ""), ("/esforco", ""))):
+                    command[0] == "_development" or command == ("/skill", "") or
+                    args.provider == "codex" and (
+                        command in (("/modelos", ""), ("/modelo", ""), ("/esforco", "")) or
+                        command[0] == "/esforco" and effort_model_ref(command[1]))):
                 # A terminal can accept a choice. Redirected listings and --models must exit.
                 from .console_ui import interactive_terminal
                 keep_open = keep_open or interactive_terminal()
