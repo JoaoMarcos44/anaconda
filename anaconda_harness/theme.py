@@ -353,17 +353,21 @@ def _split_cells(text: str, limit: int) -> tuple[str, str]:
 def _hard_wrap(text: str, width: int) -> list[str]:
     lines = []
     for para in text.split("\n"):
-        if not para:
-            lines.append("")
+        # A single code point occupies at most two terminal cells.
+        if len(para) * 2 <= width:
+            lines.append(para)
             continue
         if para.isascii() and para.isprintable():
             lines.extend(para[i:i + width] for i in range(0, len(para), width))
             continue
-        start = 0
-        while start < len(para):
-            end = _cell_end(para, start, width)
-            lines.append(para[start:end])
-            start = end
+        start = used = 0
+        for index, size in enumerate(map(_char_cells, para)):
+            used += size
+            # An overwide character must still advance on a one-column line.
+            if used > width and index > start:
+                lines.append(para[start:index])
+                start, used = index, size
+        lines.append(para[start:])
     return lines
 
 

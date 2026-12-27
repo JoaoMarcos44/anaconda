@@ -37,6 +37,8 @@ CHANNELS = {"stable": ("stable", "main"), "main": ("main",)}
 
 
 _PIP_SECONDS, _EXCHANGE_SECONDS = 600, 120
+_LINUX_HELPER = Path(__file__).with_name("_update_linux.py")
+_LINUX_LAUNCH = [sys.executable, "-I", "-S", str(_LINUX_HELPER)]
 _GIT_OPTIONS = ("--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false")
 _REASONS = (
     (r"index\.lock", "Outro Git usa a pasta da instalação, ou foi interrompido nela. Se nenhum estiver aberto, apague o arquivo .git/index.lock e tente de novo."),
@@ -123,6 +125,13 @@ def _stop(process: subprocess.Popen) -> None:
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             subprocess.run([str(taskkill), "/PID", str(process.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    elif sys.platform == "linux" and process.args[:4] == _LINUX_LAUNCH:
+        # Ask the supervisor to kill and reap the installer group first.
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            process.terminate()
+            process.send_signal(signal.SIGCONT)
+            process.wait(timeout=5)
+            return
     else:
         with contextlib.suppress(OSError):
             os.killpg(process.pid, signal.SIGKILL)
@@ -175,10 +184,16 @@ def _apart(command: list[str], *, scratch: Path, env: dict[str, str], descriptio
     """
     before, told, deadline = _set_aside(), False, time.monotonic() + _PIP_SECONDS
     alone: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+    # Preserve direct launch for repairs of an incomplete package.
+    supervised = os.name != "nt" and sys.platform == "linux" and _LINUX_HELPER.is_file()
+    if supervised:
+        command = [*_LINUX_LAUNCH, *command]
     log = scratch / "pip.log"
-    with log.open("wb") as output, _defer_ctrl_c() as check_interrupt:
+    report = tempfile.TemporaryFile(dir=scratch) if supervised else contextlib.nullcontext()
+    with report as status, log.open("wb") as output, _defer_ctrl_c() as check_interrupt:
         try:
-            process = subprocess.Popen(command, cwd=cwd or scratch, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, **alone)
+            process = subprocess.Popen(command, cwd=cwd or scratch, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=status or output, stderr=output, **alone)
         except OSError:
             raise UpdateError(f"Não foi possível {description}.") from None
         while True:
@@ -199,11 +214,19 @@ def _apart(command: list[str], *, scratch: Path, env: dict[str, str], descriptio
             elif not told or time.monotonic() >= deadline:
                 _stop(process)
                 raise error
-    if process.returncode:
+        code = process.returncode
+        if status is not None and code:
+            status.seek(0)
+            detail = status.read(16).strip()
+            if detail == b"launch":
+                raise UpdateError(f"Não foi possível {description}.")
+            if re.fullmatch(rb"-[0-9]+", detail):
+                code = int(detail)
+    if code:
         with log.open("rb") as output:
             output.seek(max(0, log.stat().st_size - 65536))
             reason = _why(output.read().decode("utf-8", "replace"))
-        raise UpdateError(f"Falha ao {description} (código {process.returncode}).{reason}", process.returncode)
+        raise UpdateError(f"Falha ao {description} (código {code}).{reason}", code)
 
 
 def _git(git: str, cwd: Path, env: dict[str, str], *args: str,
@@ -230,6 +253,8 @@ def _abandoned(dist: metadata.Distribution) -> bool:
 
 def _distribution() -> metadata.Distribution:
     """The installed package. The metadata that an interrupted pip set aside still tell where it came from, so they can repair it."""
+    # Pip can replace .dist-info folders within a single directory timestamp tick.
+    metadata.MetadataPathFinder.invalidate_caches()
     found = [dist for dist in metadata.distributions(path=_site_paths())
              if re.sub(r"[-_.]+", "-", dist.metadata.get("Name") or "").casefold() == DISTRIBUTION]
     if not found:

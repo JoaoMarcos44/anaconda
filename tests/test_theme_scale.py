@@ -89,3 +89,34 @@ def test_word_batches_keep_empty_tokens_paths_and_indentation(length):
     for fragment in ("x", " ", "\u754c", "a\u0301", "pkg/"):
         paragraph = " start  " + fragment * length + "   mid " + "a  b " * length + " end  "
         assert list(theme._words(paragraph)) == paragraph.split(" ")
+
+
+@pytest.mark.parametrize("width", [1, 2, 8, 17, 80, 4096])
+def test_hard_wrapping_does_not_measure_the_first_character_of_every_line_twice(monkeypatch, width):
+    text = "\u00e1a\u0301\u754c \u7247\u4eee\u540d\t" * 1200
+    measure = theme._char_cells
+    count = 0
+
+    def visit(char):
+        nonlocal count
+        count += 1
+        return measure(char)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(theme, "_char_cells", visit)
+        lines = theme.wrap(text, width, hard=True)
+    assert count <= len(text)
+    assert "".join(lines) == text
+    assert all(row and (theme.cells(row) <= width or len(row) == 1) for row in lines)
+    for left, right in zip(lines, lines[1:]):
+        assert theme.cells(left + right[0]) > width
+
+
+@pytest.mark.parametrize("width,text,expected", [
+    (1, "\u754c\n\n\u30ef ", ["\u754c", "", "\u30ef", " "]),
+    (2, "a\u0301\u0301\u30ad\u0308ab", ["a\u0301\u0301", "\u30ad\u0308", "ab"]),
+    (3, " \u754c\u0308 \u754c \n", [" \u754c\u0308", " \u754c", " ", ""]),
+    (4, "a\u0301bc\u00f1\x00d", ["a\u0301bc\u00f1\x00", "d"]),
+])
+def test_hard_wrap_preserves_literal_cells_spaces_and_empty_lines(width, text, expected):
+    assert theme.wrap(text, width, hard=True) == expected
