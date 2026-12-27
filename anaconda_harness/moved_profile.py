@@ -305,29 +305,29 @@ def moves_of(data_dir: Path) -> dict[str, str]:
         return moves(conn)
 
 
-def offer(data_dir: Path) -> None:
-    """In the console, ask once at the start whether the history of the old folder continues here."""
+def offer(data_dir: Path) -> bool:
+    """Ask before adopting a moved history. Skip its preferences if adoption did not succeed."""
     from . import console_ui
     from .display import safe_text
     from .theme import Field, Line, Note, emit
     if (came := origin(data_dir)) is None:
-        return
+        return True
     emit(Note("O histórico local desta pasta foi criado em outra: o projeto foi movido, renomeado ou copiado.", "warn"),
          *([Field("Pasta anterior", safe_text(display_path(came.base)))] if came.base else []),
          Line("Aceite só se foi você que mudou o projeto de lugar. Um histórico que veio pronto com o código de outra pessoa não é confiável.", "muted"))
     if not console_ui.agreed("Continuar com o histórico, a política e os patches nesta pasta? Digite sim para continuar (Enter deixa como está): "):
         emit(Line("Nada mudou. Para começar um histórico novo, mova a pasta .anaconda para outro lugar.", "muted"))
-        return
+        return False
     try:
         moved = adopt(data_dir, came)
     except _PolicyConflict:
         emit(Note("Há mais de uma política possível para esta pasta. Nada mudou. Confira as regras no perfil original.", "error"))
-        return
+        return False
     except _ProjectConflict:
         message = ("Já há registros de outro projeto no destino. Nada mudou. Confira os projetos no perfil original."
                    if came.base else "Não foi possível vincular os projetos ao destino. Nada mudou. Confira a pasta de origem.")
         emit(Note(message, "error"))
-        return
+        return False
     except (sqlite3.Error, OSError, LedgerError, _DamagedHistory) as exc:
         if isinstance(exc, sqlite3.OperationalError):
             exc = storage_failure(exc, _store(data_dir).path)
@@ -340,7 +340,8 @@ def offer(data_dir: Path) -> None:
         else:
             reason = "O histórico está danificado. Restaure uma cópia do perfil."
         emit(Note("Não foi possível trazer o histórico. Nada mudou.", "error"), Line(reason, "muted"))
-        return
+        return False
     emit(Note("O histórico agora é desta pasta.", "ok"))
     if not moved:
         emit(Line("Não deu para saber qual era o projeto. Confira em /politica se as regras de envio estão como você quer.", "muted"))
+    return True

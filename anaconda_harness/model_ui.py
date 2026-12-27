@@ -1,65 +1,153 @@
-"""List Codex models and resolve only selections made from this session's list."""
+"""Choose a Codex model and reasoning level without changing the chat mid-selection."""
+from .choice_ui import Picker
 from .commands import numbered_choice as model_by_number
 from .display import safe_text as _safe
-from .i18n import word
-from .review import validate_settings
+from .i18n import tr, word
+from .review import ProviderError, validate_settings
 from .theme import Commands, Field, Line, Note, Title, emit
 
 
-def effort_blocks(effort):
-    blocks = [Field("Requested effort", effort or "Codex default")]
+EFFORT_HINTS = {
+    "auto": "Use the model's default for everyday work.",
+    "none": "Skip extra reasoning for direct answers.",
+    "minimal": "Make a quick edit or reformat a snippet.",
+    "low": "Handle a small, well-defined change.",
+    "medium": "Balance speed and care for routine coding.",
+    "high": "Trace a bug or plan a multi-file change.",
+    "xhigh": "Check interactions and difficult edge cases.",
+    "max": "Work through complex design tradeoffs.",
+    "ultra": "Spend more time on hard, multi-step tasks.",
+    "persistent": "Work for up to 24 hours. Ctrl+C cancels.",
+}
+_EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and tokens."
+_NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
+
+
+def effort_guide():
+    return [Line(_EFFORT_GUIDE),
+            Commands(tuple(EFFORT_HINTS.items()), column=12, data=True),
+            Line("Available levels depend on the model. Use /effort to choose both.", "muted")]
+
+
+def effort_blocks(effort, *, show_value=True):
+    blocks = [Field("Requested effort", effort or "Codex default")] if show_value else []
     if effort == "persistent":
         blocks.append(Note("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "warn"))
     return blocks
 
 
-def show_models(session):
+def _load_models(session):
+    from .codex_models import catalog
+    from .motion import Waiting
+
     session.clear_model_catalog()
+    with Waiting("Loading Codex models"):
+        models = catalog()["models"]
+    session.model_ids = tuple(model["id"] for model in models)
+    session.model_efforts = {model["id"]: tuple(model["reasoning_efforts"]) for model in models}
+    session.model_defaults = {model["id"]: model.get("default_reasoning_effort") for model in models}
+    session.model_windows = {
+        model["id"]: (model.get("context_window"), model.get("max_context_window"))
+        for model in models if "context_window" in model or "max_context_window" in model
+    }
+
+
+def _levels(session, model):
+    default = session.model_defaults.get(model)
+    return ", ".join(_safe(level) + (f" ({word('default')})" if level == default else "")
+                     for level in session.model_efforts[model]) or tr("No levels reported")
+
+
+def _window(session, model):
+    """Keep a maximum distinct from the model's reported context window."""
+    window, maximum = session.model_windows.get(model, (None, None))
+    if window:
+        return tr(f"{window:,} tokens"), tr(f"max {maximum:,}") if maximum and maximum > window else ""
+    return (tr(f"max {maximum:,} tokens") if maximum else ""), ""
+
+
+def show_models(session, *, with_effort=False):
     if session.provider != "codex":
+        session.clear_model_catalog()
         emit(Note("The catalog is available through Codex. Use /provider codex to switch "
                   "or select a model manually with /model ID.", "info"))
         return
 
-    from .codex_models import catalog
-
-    models = catalog()["models"]
-    blocks = [Title("OpenAI models", note="Codex · ChatGPT login"),
-              Field("Selected model", _safe(session.model), data=True)]
+    if not with_effort or not session.model_ids:
+        _load_models(session)
+    models = session.model_ids
+    windows = tuple(_window(session, model) for model in models)
+    levels = tuple(_levels(session, model) for model in models)
+    choosing = bool(models) and not session.one_shot
+    if choosing:
+        session.picker = Picker("effort-model" if with_effort else "model", "Choose a model",
+                                _EFFORT_GUIDE if with_effort else "Choose a model for this chat.",
+                                models, levels, session.model, effort=session.effort or "auto",
+                                defaults=tuple(session.model_defaults.get(model) for model in models),
+                                windows=windows)
+        if session.inline_choices:
+            return
+    if with_effort:
+        blocks = [Title("Choose a model", note="1/2"), Line(_EFFORT_GUIDE)]
+    else:
+        blocks = [Title("OpenAI models", note="Codex · ChatGPT login")]
+    blocks.append(Field("Selected model", _safe(session.model), data=True))
     if session.effort:
         blocks.extend(effort_blocks(session.effort))
     rows = []
-    listed = False
-    for number, model in enumerate(models, 1):
-        default = model["default_reasoning_effort"]
-        efforts = ", ".join(_safe(level) + (f" ({word('default')})" if level == default else "")
-                            for level in model["reasoning_efforts"])
-        selected = model["id"] == session.model
-        listed |= selected
-        marker = "* " if selected else "  "
-        rows.append((f"{marker}{number}. {_safe(model['id'])}", efforts or "No levels reported"))
-    choosing = bool(rows) and not session.one_shot
+    listed = session.model in models
+    for number, (model, efforts) in enumerate(zip(models, levels), 1):
+        marker = "* " if model == session.model else "  "
+        size, maximum = windows[number - 1]
+        if size:
+            efforts += "  |  " + size + (f" ({maximum})" if maximum else "")
+        rows.append((f"{marker}{number}. {_safe(model)}", efforts))
     if rows:
         if not listed:
             blocks.append(Note("The selected ID is not in this catalog. Choose a listed model or use /model ID.", "info"))
         blocks.extend((Title("Models and reasoning levels", note="* selected" if listed else "", level=2),
                        Commands(tuple(rows), column=23, stack=True, data=True)))
-        if choosing:
+        if with_effort:
+            blocks.append(Line("Choose a model number to see its levels, or type N LEVEL to set both.", "muted"))
+        elif choosing:
             blocks.append(Line("Use /model N LEVEL to set effort or /context-window to check limits.", "muted"))
         else:
             blocks.append(Line("Run anaconda --console models to choose a number or use --model ID.", "muted"))
     else:
-        blocks.append(Note("No models were listed by Codex. Check /login or select a known model with /model ID.", "info"))
+        blocks.append(Note(_NO_MODELS, "info"))
+        if with_effort:
+            blocks.extend(effort_guide())
     blocks.append(Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
     if choosing:
         blocks.append(Line("Type a model number and press Enter. Press Enter alone to cancel.", "brand"))
     emit(*blocks)
-    session.model_ids = tuple(model["id"] for model in models)
-    session.choosing_model = choosing
-    session.model_efforts = {model["id"]: tuple(model["reasoning_efforts"]) for model in models}
-    session.model_windows = {
-        model["id"]: (model.get("context_window"), model.get("max_context_window"))
-        for model in models if "context_window" in model or "max_context_window" in model
-    }
+
+
+def _choose_effort(session, model):
+    from .codex_models import selectable_efforts
+
+    if model not in session.model_ids:
+        raise ValueError("Choose a listed model with /effort, or use /model ID for a custom model.")
+    levels = ("auto", *selectable_efforts(model, session.model_efforts[model]))
+    current = (session.effort or "auto") if model == session.model else None
+    hints = tuple(tr(EFFORT_HINTS[level]) for level in levels)
+    if (default := session.model_defaults.get(model)) in levels:
+        hints = (f"{tr('Use the model default')} ({default}).", *hints[1:])
+    if not session.one_shot:
+        session.picker = Picker("effort", "Choose effort", _EFFORT_GUIDE, levels, hints, current, model)
+        if session.inline_choices:
+            return
+    rows = tuple((f"{'*' if level == current else ' '} {number}. {level}", hint)
+                 for number, (level, hint) in enumerate(zip(levels, hints), 1))
+    blocks = [Title("Choose effort", note="2/2"), Field("Model", _safe(model), data=True),
+              Commands(rows, column=17, data=True)]
+    if model != session.model:
+        blocks.append(Line("Changing the model starts a new chat when you confirm.", "muted"))
+    if session.one_shot:
+        blocks.append(Line("Run anaconda --console effort to choose both settings.", "muted"))
+    else:
+        blocks.append(Line("Type a level or number. Use back for models. Press Enter alone to cancel.", "brand"))
+    emit(*blocks)
 
 
 def resolve_model(session, value):
@@ -74,35 +162,60 @@ def resolve_model(session, value):
 def configure_model(session, command, arg):
     """Apply a model and its requested effort together, after validating both."""
     model, effort = session.model, session.effort
-    if command == "/modelo":
-        if not arg:
+    effort_menu = command == "/esforco"
+    if effort_menu and session.provider != "codex":
+        raise ValueError("Use /provider codex before setting a reasoning level.")
+    if not arg:
+        if not effort_menu:
             show_models(session)
-            return
-        words = arg.split()
-        if len(words) > 2:
-            raise ValueError("Use /model ID [LEVEL] or /model N [LEVEL].")
+        elif session.one_shot:
+            emit(Field("Selected model", _safe(model), data=True), *effort_blocks(effort), *effort_guide())
+        else:
+            try:
+                show_models(session, with_effort=True)
+            except ProviderError as exc:
+                emit(Note(str(exc), "warn"), *effort_blocks(effort), *effort_guide())
+        return
+    words = arg.split()
+    if len(words) > 2:
+        raise ValueError("Use /effort ID [LEVEL] or /effort N [LEVEL]." if effort_menu else
+                         "Use /model ID [LEVEL] or /model N [LEVEL].")
+    paired = len(words) == 2
+    level_only = effort_menu and not paired and words[0].casefold() in EFFORT_HINTS
+    if level_only:
+        effort = words[0].casefold()
+    else:
+        # A direct /effort ID or /effort N LEVEL can be the first command of the session.
+        if effort_menu and not session.one_shot and not session.model_ids:
+            validate_settings(session.provider, words[0], session.blue, session.skill)
+            _load_models(session)
+            if not session.model_ids:
+                raise ValueError(_NO_MODELS)
         model = resolve_model(session, words[0])
+        if effort_menu and session.model_ids and model not in session.model_ids:
+            raise ValueError("Choose a listed model with /effort, or use /model ID for a custom model.")
         validate_settings(session.provider, model, session.blue, session.skill)
+        if effort_menu and not paired:
+            _choose_effort(session, model)
+            return
         if model != session.model:
             effort = None
-        if len(words) == 2:
+        if paired:
             effort = words[1].casefold()
-    elif session.provider != "codex":
-        raise ValueError("Use /provider codex before setting a reasoning level.")
-    elif arg:
-        effort = None if arg.casefold() == "auto" else arg.casefold()
 
+    if effort == "auto":
+        effort = None
     if effort is not None:
         from .codex_models import validate_effort
-        validate_effort(session.provider, model, effort)
         if model in session.model_efforts and effort not in session.model_efforts[model]:
-            raise ValueError("This reasoning level is missing from the model's catalog entry. Check /models.")
+            levels = ", ".join(("auto", *session.model_efforts[model]))
+            raise ValueError(f"Choose a supported level for {_safe(model)}. Available levels: {levels}.")
+        validate_effort(session.provider, model, effort)
     session.model, session.effort = model, effort
-    if command == "/modelo":
-        session.choosing_model = False
+    session.picker = None
+    if not effort_menu or paired:
         emit(Field("Selected model", _safe(model), tone="ok", data=True))
-    if command == "/esforco" or effort:
+    if effort_menu or effort:
         emit(*effort_blocks(effort))
-    if command == "/esforco" and not arg:
-        levels = session.model_efforts.get(model, ())
-        emit(Line(", ".join(levels) if levels else "Run /models to see the available levels.", "muted"))
+        if effort != "persistent":
+            emit(Line(EFFORT_HINTS[effort or "auto"], "muted"))

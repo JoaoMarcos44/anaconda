@@ -6,6 +6,7 @@ import re
 from prompt_toolkit.utils import get_cwidth
 
 from . import theme
+from .choice_ui import Picker
 from .commands import first_steps, numbered_choice
 from .display import safe_text
 from .i18n import tr, usage as shown_usage, word
@@ -100,7 +101,7 @@ def welcome_actions(provider: str, width: int):
     column = max(map(get_cwidth, commands)) + 4
     claude = provider == "claude-code"
     hints = tuple(map(tr, ("Check Claude Code" if claude else "ChatGPT via Codex",
-                           "Local analysis", "Skill tutorial", "All commands")))
+                           "Local analysis", "Review skills", "All commands")))
     if width >= column + max(map(get_cwidth, full_hints)):
         hints = full_hints
     show_hints = width >= column + max(map(get_cwidth, hints))
@@ -112,6 +113,120 @@ def welcome_actions(provider: str, width: int):
         if show_hints:
             parts.append(("", " " * (column - 2 - get_cwidth(usage)) + hint))
         yield theme.Spans(tuple(parts))
+
+
+def _model_rows(picker: Picker, index: int, room: int, width: int) -> tuple[list[str], list[str]]:
+    """Align reported capacities, keeping the focused model's full levels below the list."""
+    hints = [f"{word('default')} {safe_text(level)}" if level else "" for level in picker.defaults]
+    offset = max(map(get_cwidth, hints)) + 3
+    detail = safe_text(picker.hints[index])
+    if picker.defaults[index]:
+        detail = detail.replace(f" ({word('default')})", "")
+    if detail != tr("No levels reported"):
+        detail = tr("Levels") + "  " + detail
+    description = theme.wrap(detail, width)
+    for i, (size, maximum) in enumerate(picker.windows):
+        if not size:
+            continue
+        full = f"{size} ({maximum})" if maximum else size
+        padding = " " * (offset - get_cwidth(hints[i]))
+        if offset + get_cwidth(full) <= room:
+            hints[i] += padding + full
+        elif offset + get_cwidth(size) <= room:
+            hints[i] += padding + size
+            if i == index and maximum:
+                description.append(maximum + " tokens")
+        elif i == index:
+            if get_cwidth(full) <= width:
+                description.append(full)
+            else:
+                description.extend(part for part in (size, maximum) if part and get_cwidth(part) <= width)
+    return hints, description
+
+
+def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: int) -> theme.Fragments:
+    """Keep the current row, its purpose and the keyboard prompt in view as the terminal resizes."""
+    fragments = []
+    ellipsis = "…" if mode.unicode else "."
+    dot = " " + theme.glyph("dot", mode) + " "
+
+    def line(*parts):
+        fragments.extend(fit_fragments(list(parts), width, ellipsis=ellipsis))
+        fragments.append(("", "\n"))
+
+    values = picker.values
+    answer = text.partition(" ")[0]
+    if picker.kind in {"effort", "skill"}:
+        answer = answer.casefold()
+    choice = numbered_choice(values, answer) or (answer if answer in values else None)
+    focus = choice or (picker.current if picker.current in values else values[0])
+    index = values.index(focus)
+    step = {"effort-model": "1/2  ", "effort": "2/2  "}.get(picker.kind, "")
+    title = tr(picker.title)
+    detail = safe_text(picker.model if picker.kind == "effort" else picker.current or word("geral"))
+    if picker.effort:
+        detail += dot + safe_text(picker.effort)
+    labels = [("/" if picker.kind == "skill" else "") + safe_text(value) for value in values]
+    hints = [safe_text(tr(hint)) for hint in picker.hints]
+    column = max(map(get_cwidth, labels))
+    # Prefer the full row. A single long list of levels shouldn't hide the other models' defaults.
+    digits = len(str(len(values)))
+    room = width - column - digits - 6
+    compact = max(map(get_cwidth, hints)) > room or any(size for size, _ in picker.windows)
+    available = max(1, rows - 5)
+    description = []
+    if compact and picker.defaults:
+        hints, description = _model_rows(picker, index, room, width)
+    elif compact:
+        description = theme.wrap(hints[index], width)
+        hints = [""] * len(values)
+    guide = theme.wrap(tr(picker.guide), width) if available >= 8 else []
+    if len(guide) > 2:
+        guide = []
+    footer = tr({
+        "skill": "/skill off  |  /help NAME  |  /help skills",
+        "effort-model": "Type N LEVEL to set both. Changing models starts a new chat.",
+        "model": "Use /effort to choose a model and reasoning level together.",
+        "effort": "Changing models starts a new chat." if picker.current is None else "Changing effort keeps this chat.",
+    }[picker.kind])
+    if get_cwidth(footer) > width:
+        if picker.kind == "effort-model":
+            example = picker.defaults[index] or "auto"
+            footer = shown_usage(f"/effort {index + 1} {example}")
+        else:
+            footer = {"skill": "/skill off  |  " + shown_usage("/help skills"),
+                      "model": shown_usage("/effort"), "effort": shown_usage("/help effort")}[picker.kind]
+    show_footer = available >= 8 and get_cwidth(footer) <= width
+    description = description[:max(0, available - 2 - len(guide) - int(show_footer))]
+    count = max(1, available - 1 - len(guide) - len(description) - int(show_footer))
+    start = max(0, min(index - count // 2, len(values) - count))
+    end = min(len(values), start + count)
+    page = f"  {start + 1}-{end}/{len(values)}" if count < len(values) else ""
+    if get_cwidth(step + title + page + dot + detail) > width:
+        detail = picker.effort or detail
+        if get_cwidth(step + title + dot + detail) <= width:
+            page = ""
+        else:
+            detail = ""
+    if get_cwidth(step + title + page) > width:
+        page = ""
+    if available > 1:
+        line(("class:brand", step + title), ("class:muted", page), ("class:accent", dot + detail if detail else ""))
+    for part in guide:
+        line(("class:muted", part))
+    for i in range(start, end):
+        active = values[i] == picker.current
+        selected = values[i] == choice
+        marker = theme.glyph("marker", mode) if selected else "*" if active else " "
+        style = "class:completion-menu.completion.current" if selected else "class:brand" if active else "class:title"
+        padding = " " * (column - get_cwidth(labels[i]) + 2)
+        hint = padding + hints[i] if hints[i] and get_cwidth(hints[i]) <= room else ""
+        line((style, f"{marker} {i + 1:>{digits}}. {labels[i]}"), ("class:muted", hint))
+    for part in description:
+        line(("class:info", part))
+    if show_footer:
+        line(("class:muted", footer))
+    return fragments
 
 
 def bar(segments: list[tuple[int, list[tuple[str, str]]]], width: int) -> list[tuple[str, str]]:
@@ -207,13 +322,18 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
     if indicator:
         status = [("class:bottom-toolbar.value", indicator)]
         small = [("class:bottom-toolbar.value", indicator.partition(" | ")[0])]
-        help_keys = [(key, "/skill"), sep, (key, shown_usage("/context-window"))]
+        choices = [(key, "/skill")]
+        if destination.startswith("codex"):
+            choices += [sep, (key, shown_usage("/effort"))]
+        help_keys = choices + [sep, (key, shown_usage("/context-window"))]
         for left, right in (
             (provider + git + [sep] + status, help_keys),
             (git + [sep] + status, help_keys),
-            (git + [sep] + status, help_keys[:1]),
-            (git + [sep] + small, help_keys[:1]),
-            (small, help_keys[:1]),
+            (provider + git + [sep] + status, choices),
+            (git + [sep] + status, choices),
+            (git + [sep] + small, choices),
+            (small, choices),
+            (small, choices[:1]),
             (small, []),
         ):
             room = width - sum(get_cwidth(text) for _, text in left + right)

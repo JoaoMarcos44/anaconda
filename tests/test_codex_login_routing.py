@@ -208,6 +208,88 @@ def test_failed_login_does_not_report_success(clients, capsys):
     ask.assert_not_called()
 
 
+@pytest.mark.parametrize("command", ["/login sign-in", "/login device"])
+@pytest.mark.parametrize("effort", ["high", "persistent"])
+def test_successful_login_keeps_current_effort_and_clears_catalog(command, effort, clients, monkeypatch, tmp_path, capsys):
+    from anaconda_harness import console_preferences, i18n
+
+    state = terminal.Session(provider="codex", model="gpt-6.3-astra", effort=effort,
+                             skill="code-review", blue=True, data_dir=tmp_path)
+    state.inline_choices = True
+    state.model_ids = (state.model,)
+    state.model_efforts[state.model] = (effort,)
+    load = Mock(side_effect=AssertionError("login should keep the current selection without reading preferences"))
+    monkeypatch.setattr(console_preferences, "load", load)
+    with i18n.using("en"):
+        state.execute(command)
+    assert (state.provider, state.model, state.effort, state.skill, state.blue) == (
+        "codex", "gpt-6.3-astra", effort, "code-review", True,
+    )
+    assert not state.model_ids and not state.model_efforts
+    if effort == "persistent":
+        output = capsys.readouterr().out
+        assert "persistent" in output and "24 hours" in output
+    load.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [ProviderError("authentication_rejected", "Synthetic failure."), KeyboardInterrupt()])
+def test_failed_explicit_login_still_clears_effort_and_catalog(failure, clients):
+    login, _, _, _ = clients
+    login.side_effect = failure
+    state = terminal.Session(provider="codex", model="gpt-6.3-astra", effort="persistent")
+    state.model_ids = (state.model,)
+    state.model_efforts[state.model] = ("persistent",)
+
+    with pytest.raises(type(failure)):
+        state.execute("/login sign-in", interactive=False)
+    assert state.model == "gpt-6.3-astra" and state.effort is None
+    assert not state.model_ids and not state.model_efforts
+
+
+@pytest.mark.parametrize("provider,command", [("codex", "/login"), ("claude-code", "/login codex")])
+def test_status_does_not_read_saved_preferences(provider, command, clients, monkeypatch):
+    from anaconda_harness import console_preferences
+
+    load = Mock(side_effect=AssertionError("status must not read preferences"))
+    monkeypatch.setattr(console_preferences, "load", load)
+    state = terminal.Session(provider=provider)
+    state.inline_choices = True
+    state.execute(command)
+    load.assert_not_called()
+
+
+def test_successful_login_keeps_explicit_auto_without_reading_preferences(clients, monkeypatch):
+    from anaconda_harness import console_preferences
+
+    load = Mock(side_effect=AssertionError("login must not override explicit auto"))
+    monkeypatch.setattr(console_preferences, "load", load)
+    state = terminal.Session(provider="codex", model="gpt-6.3-astra", effort=None)
+    state.inline_choices = True
+    state.execute("/login sign-in")
+    assert state.effort is None
+    load.assert_not_called()
+
+
+def test_login_does_not_restore_effort_for_a_different_model(clients):
+    login, _, _, _ = clients
+    state = terminal.Session(provider="codex", model="gpt-6.3-astra", effort="persistent")
+    login.side_effect = lambda: setattr(state, "model", "gpt-6.2-astra")
+    state.execute("/login sign-in")
+    assert state.model == "gpt-6.2-astra" and state.effort is None
+
+
+def test_login_from_another_provider_does_not_read_preferences(clients, monkeypatch):
+    from anaconda_harness import console_preferences
+
+    load = Mock(side_effect=AssertionError("login for another provider must not read preferences"))
+    monkeypatch.setattr(console_preferences, "load", load)
+    state = terminal.Session(provider="claude-code", model="claude-sonnet-4-6", skill="code-review")
+    state.inline_choices = True
+    state.execute("/login sign-in")
+    assert (state.provider, state.model, state.skill) == ("claude-code", "claude-sonnet-4-6", "code-review")
+    load.assert_not_called()
+
+
 def test_cancelled_browser_login_returns_to_the_console(clients, monkeypatch, capsys):
     login, status, _, ask = clients
     login.side_effect = KeyboardInterrupt

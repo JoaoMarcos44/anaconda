@@ -32,6 +32,21 @@ def _entry(command: str, purpose: str) -> Spans:
     return Spans((("", "  "), ("brand", command), ("muted", " --- "), ("", tr(purpose))), hang=4)
 
 
+def show_catalog(active: str | None = None) -> None:
+    emit(
+        Title("Review skills"),
+        Field("Active focus", active or "general"),
+        Line("Choose a focus for questions and reviews."),
+        *(Spans((("muted", f"  {number:>2}. "), ("brand", f"/{name}"),
+                 ("", " " * (23 - len(name))), ("muted", SKILL_HINTS[name])), hang=6)
+          for number, name in enumerate(SKILLS, 1)),
+        Line("Type a number and press Enter. Press Enter alone to cancel."),
+        Line("Or use /skill N or a shortcut. Use /help NAME for details."),
+        Line("/skill off returns to general. /help skills opens the full guide."),
+        Line("Changing focus starts a new chat.", "muted"),
+    )
+
+
 def show_tutorial(active: str | None = None) -> None:
     emit(
         Title("Skill tutorial"),
@@ -61,7 +76,8 @@ def show_tutorial(active: str | None = None) -> None:
         _entry("/login sign-in", "Sign in to ChatGPT with the Codex CLI."),
         _entry("/models", "List models, then type a number and press Enter to select one."),
         _entry("/model 1", "Select the first listed model. Changing models starts a new chat."),
-        _entry("/help effort", "Learn when to use persistent and how to reset it."),
+        _entry("/effort", "Choose a model and its reasoning level together."),
+        _entry("/help effort", "Compare levels and learn when to use them."),
         Title("Work with a repository", level=2),
         _entry("List local repositories", "Type a project number and press Enter."),
         _entry("/repo PATH", "Select a Git checkout by path."),
@@ -122,7 +138,10 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
     elif key == "/keys":
         emit(Title("Keyboard shortcuts and accessibility"),
              _entry("Tab", "Complete a command or show matching choices."),
-             _entry("Up / Down", "Recall recent commands."),
+             _entry("Up / Down", "Move through choices or recall recent commands."),
+             _entry("Enter", "Confirm a choice. An empty line cancels the selection."),
+             _entry("Backspace", "Return to the model list from an empty effort prompt."),
+             _entry("Esc", "Cancel a selection without changing settings."),
              _entry("Ctrl+C", "Clear the current line or cancel the operation."),
              _entry("Ctrl+D", "Exit on an empty line. You can also press Ctrl+C twice."),
              _entry("Ctrl+L", "Clear the screen without clearing the chat."),
@@ -132,7 +151,7 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
         if short and theme.mode().rich:
             from .terminal_views import command_index
             blocks: list[Block] = [Title("Session commands"),
-                                   Line("Open /skill for a tutorial. In the shell, omit the slash.")]
+                                   Line("Open /skill to choose a focus. In the shell, omit the slash.")]
             for group in COMMAND_GROUPS.values():
                 names = [alias for name in group for alias in ENGLISH_HELP if command_name(alias) == name]
                 blocks += [Title(_HEADINGS[group[0]], level=2), command_index(names)]
@@ -141,7 +160,7 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             return
         blocks = [
             Title("Session commands"),
-            Line("Open /skill for a tutorial. Use /help COMMAND for details or /help keys for keyboard shortcuts."),
+            Line("Open /skill to choose a focus. Use /help COMMAND for details or /help keys for keyboard shortcuts."),
             Line("In the shell, omit the slash. Try anaconda read src/shop.py."),
         ]
         for group in COMMAND_GROUPS.values():
@@ -154,7 +173,7 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
         if key not in ENGLISH_HELP:
             key = next((alias for alias in ENGLISH_HELP if command_name(alias) == command_name(key)), "")
         if not key:
-            raise ValueError("Unknown help topic. Use /help for commands or /skill for the skill tutorial.")
+            raise ValueError("Unknown help topic. Use /help for commands or /skill for review focuses.")
         emit(_usage(key))
         if original in COMMANDS and original != key:
             emit(Line(f"Also accepted as {original} {shown_param(original)}".rstrip(), "muted"))
@@ -181,14 +200,20 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  Line("Formal reviews require verified model identity. Codex supports chat and patch requests, "
                       "but its current output cannot confirm the model used for a formal review."),
                  Line("Claude Code supports formal reviews when the response confirms the requested model."),
-                 Line("Switching providers starts a new chat and resets model and effort settings.", "muted"))
+                 Line("Switching providers starts a new chat. The terminal restores saved choices for that provider.", "muted"))
         if key in {"/model", "/models"}:
             emit(Line("After /models, type a number and press Enter. Press Enter alone to cancel."),
                  _entry("/model 1", "Select the first model from the latest list. Changing models starts a new chat."),
                  _entry("/context-window", "See the selected model's window when the catalog reports it."),
                  Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
         if key == "/effort":
-            emit(_entry("/model gpt-6.3-astra persistent", "Use persistent only if the Codex catalog lists it for this model."),
+            from .model_ui import effort_guide
+            emit(*effort_guide(),
+                 Line("The terminal remembers your confirmed model, effort and skill for this profile.", "muted"),
+                 _entry("/effort gpt-6.3-astra", "Go straight to this model's reasoning levels."),
+                 _entry("/effort 2 high", "Set the second listed model and its level in one step."),
+                 _entry("/effort high", "Change just the level and keep your chat."),
+                 _entry("/model gpt-6.3-astra persistent", "Use persistent only if the Codex catalog lists it for this model."),
                  _entry("/effort auto", "Return to the Codex default without starting a new chat."),
                  Line("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "muted"))
         if key == "/repo":

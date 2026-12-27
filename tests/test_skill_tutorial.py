@@ -19,7 +19,7 @@ def offline(monkeypatch):
     monkeypatch.setattr(Prompt, "submit", unexpected)
 
 
-@pytest.mark.parametrize("command", ["/skill", "/skills", "/help skill", "/help /skills"])
+@pytest.mark.parametrize("command", ["/help skill", "/help /skills"])
 def test_tutorial_is_english_and_read_only(command, capsys, tmp_path):
     state = terminal.Session(data_dir=tmp_path / "profile", skill="code-review")
     state.chat.history.append(("private question", "private answer"))
@@ -50,6 +50,22 @@ def test_tutorial_is_english_and_read_only(command, capsys, tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("command", ["/skill", "/skills"])
+def test_skill_catalog_is_short_english_and_read_only(command, capsys, tmp_path):
+    state = terminal.Session(data_dir=tmp_path / "profile", skill="code-review")
+    state.chat.history.append(("private question", "private answer"))
+    state.chat.approved = True
+    state.execute(command)
+    text = capsys.readouterr().out
+    assert "Review skills" in text and "Active focus: code-review" in text
+    for number, name in enumerate(SKILLS, 1):
+        assert f"{number}. /{name}" in text
+    assert "/help skills" in text and "/skill off" in text and "private" not in text
+    assert len(text.splitlines()) <= 23
+    assert state.skill == "code-review" and state.chat.approved and len(state.chat.history) == 1
+    assert not list(tmp_path.iterdir())
+
+
 def test_command_and_explanation_fit_together_in_an_80_column_console(capsys):
     terminal.Session().execute("/skill")
     lines = capsys.readouterr().out.splitlines()
@@ -75,7 +91,7 @@ def test_discovery_explanations_follow_the_interface_language(capsys):
 
     state = terminal.Session()
     with i18n.using("pt"):
-        for command in ("/skill", "/help repo", "/help search", "/help implement"):
+        for command in ("/help skills", "/help repo", "/help search", "/help implement"):
             state.execute(command)
     text = capsys.readouterr().out
     assert "/repo CAMINHO --- Selecionar" in text and "Use /limpar para esquecer" in text
@@ -217,7 +233,7 @@ def test_english_help_covers_all_session_commands_and_examples(capsys):
 
 def test_tutorial_help_uses_only_real_commands_and_retains_the_active_focus(capsys):
     state = terminal.Session(skill="evidence-review")
-    state.execute("/skill")
+    state.execute("/help skills")
     lines = capsys.readouterr().out.splitlines()
     rows = [line.strip().partition(" --- ") for line in lines if line.lstrip().startswith("/")]
     assert len(rows) >= len(SKILLS) + 12
@@ -464,7 +480,7 @@ def test_context_errors_explain_how_to_recover_without_sending_a_question(capsys
     assert "Question exceeds the limit of 2 UTF-8 bytes" in out
     assert "Prompt exceeds the local budget" in out and "/budget" in out
     assert "/cache takes no arguments" in out and "/help cache" in out
-    assert "Skill tutorial" in out
+    assert "Review skills" in out
     assert cli.main(["budget", "tokens", "Long", "--budget-bytes", "100"]) == 1
     assert "anaconda budget" in capsys.readouterr().err
 

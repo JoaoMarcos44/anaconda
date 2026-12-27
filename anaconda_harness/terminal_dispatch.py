@@ -117,13 +117,20 @@ def _login(session: Session, arg):
     if not login_args:
         validate_settings(session.provider, session.model, session.blue, session.skill)
     if login_args in (["entrar"], ["codex", "entrar"], ["dispositivo"], ["codex", "dispositivo"]):
+        provider, model, effort = session.provider, session.model, session.effort
         session.reset_models()
         if login_args[-1] == "dispositivo":
             codex.login_chatgpt(device=True)
         else:
             emit(Note("Starting sign-in through the official Codex client.", "info"))
             codex.login_chatgpt()
+        restored = provider == "codex" and (session.provider, session.model) == (provider, model) and session.effort is None
+        if restored:
+            session.effort = effort
         _codex_login_ready(session)
+        if restored and effort == "persistent":
+            from .model_ui import effort_blocks
+            emit(*effort_blocks(effort))
     elif login_args not in ([], ["codex"], ["claude-code"]):
         raise ValueError(f"Use {'anaconda login' if session.one_shot else '/login'} {ENGLISH_HELP['/login'][0]}.")
     elif (login_args[0] if login_args else session.provider) == "claude-code":
@@ -339,7 +346,11 @@ def _checkpoint(session: Session, command, arg):
 
 def _resume(session: Session):
     saved = resume(session.data_dir, session.repo)
-    session.reset_models()  # Only after the checkpoint loads: a failed /resume keeps the current effort.
+    # A checkpoint stores the model, not its reasoning level. Keep the current one only for an exact match.
+    if (session.provider, session.model) == (saved["provider"], saved["model"]):
+        session.clear_model_catalog()
+    else:
+        session.reset_models()
     session.investigation_id = saved.get("investigation_id")
     session.scope, session.model, session.budget = saved["scope"], saved["model"], saved["budget_tokens"]
     session.audit_id = saved["audit_id"]

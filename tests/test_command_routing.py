@@ -74,6 +74,49 @@ def test_bare_commands_with_their_own_arguments_stay_local(line, expected):
     assert parse_command(line) == expected
 
 
+@pytest.mark.parametrize("line, focus", [
+    ("skills 1", "context-builder"), ("SKILLS 4", "code-review"),
+    ("skills 0004", "code-review"), ("skills 13", "responsible-disclosure"),
+    ("/skills 1", "context-builder"),
+])
+def test_plural_skill_number_selects_locally(line, focus, monkeypatch, tmp_path):
+    session = terminal.Session(data_dir=tmp_path / "profile")
+    monkeypatch.setattr(session, "ask", lambda *a, **kw: pytest.fail("skill selection sent to chat"))
+    assert parse_command(line) == ("/skill", line.split(maxsplit=1)[1])
+    session.execute(line)
+    assert session.skill == focus and not session.data_dir.exists()
+
+
+@pytest.mark.parametrize("number", ["0", "14", "999999999999999999", "\u0661", "+1", "-1", "1.5"])
+def test_invalid_plural_skill_number_is_rejected_locally(number, monkeypatch, tmp_path):
+    session = terminal.Session(data_dir=tmp_path / "profile", skill="code-review")
+    session.chat.history.append(("keep", "this"))
+    monkeypatch.setattr(session, "ask", lambda *a, **kw: pytest.fail("invalid skill sent to chat"))
+    assert parse_command("skills " + number) == ("/skill", number)
+    with pytest.raises(ValueError):
+        session.execute("skills " + number)
+    assert session.skill == "code-review" and session.chat.history == [("keep", "this")]
+    assert not session.data_dir.exists()
+
+
+@pytest.mark.parametrize("name", ["code-review", "off", "code-revew"])
+def test_plural_skill_names_keep_existing_local_routing(name):
+    assert parse_command("skills " + name) == ("/skill", name)
+
+
+@pytest.mark.parametrize("question", [
+    "skills available for testing?", "skills existentes", "skills unknown",
+    "skills 1 could be useful?", "skills 1.5 is a rating?",
+])
+def test_plural_skill_questions_stay_conversational(question, monkeypatch):
+    asked = []
+    session = terminal.Session()
+    monkeypatch.setattr(session, "ask", lambda text, **kw: asked.append(text))
+    assert parse_command(question) is None
+    session.execute(question)
+    assert asked == [question]
+
+
 @pytest.mark.parametrize("line, expected", [
     ("/orçamento", ("/orcamento", "")), ("/orçamento prever total()", ("/orcamento", "prever total()")),
     ("/HISTÓRICO", ("/historico", "")), ("/esforço high", ("/esforco", "high")), ("/política", ("/politica", "")),

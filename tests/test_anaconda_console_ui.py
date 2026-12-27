@@ -417,7 +417,7 @@ class ConsoleDisplayTests(unittest.TestCase):
                     lines = "".join(output.text).strip().splitlines()
                     self.assertEqual(len(lines[lines.index("▸ Get started") + 1:]), 4)
                     self.assertIn("Inspect committed code locally", next(line for line in lines if "/analyze" in line))
-                    self.assertIn("Open the skill tutorial", next(line for line in lines if "/skill" in line))
+                    self.assertIn("Choose a review skill", next(line for line in lines if "/skill" in line))
 
     def test_welcome_shows_version_and_fits_narrow_width(self):
         with patch.object(console_ui, "package_version", return_value="9.8.7"), \
