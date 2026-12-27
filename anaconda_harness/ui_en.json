@@ -302,6 +302,7 @@
  "Classe fora do catálogo: {}. Use CWE-n, CAPEC-n, um nome comum, como sql injection, ou uma família: {}.": "Class outside the catalog: {0}. Use CWE-n, CAPEC-n, a common name, such as sql injection, or a family: {1}.",
  "Classe {} ({}), bucket {}: hipótese para verificação humana; a revisão estática não a confirma.": "Class {0} ({1}), bucket {2}: a hypothesis for a person to verify. The static review does not confirm it.",
  "Classes de falha": "Failure classes",
+ "Claude (API retirada)": "Claude (retired API)",
  "Claude Code excedeu o limite de execução.": "Claude Code exceeded the time limit.",
  "Cobertura": "Coverage",
  "Cole aqui a mensagem de erro inteira. O ANACONDA acha os arquivos e as linhas dela no projeto.": "Paste the whole error message here. ANACONDA finds its files and lines in the project.",
