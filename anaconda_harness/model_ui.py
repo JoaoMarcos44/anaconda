@@ -32,6 +32,7 @@ EFFORT_SUMMARIES = {
     "ultra": "Multi-step tasks",
     "persistent": "Up to 24 hours",
 }
+AUTO_GUIDE = "Use Codex settings and keep this chat."
 _EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and tokens."
 _NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
 _UNLISTED = "Choose a listed model with /effort, or use /model ID for a custom model."
@@ -51,7 +52,7 @@ def interactive_effort_guide():
             (f"/effort {ASTRA}", "Go straight to this model's reasoning levels."),
             ("/effort 2 high", "Use high effort with the second model."),
             ("/effort high", "Change just the level and keep your chat."),
-            ("/effort auto", "Restore the default for this model."),
+            ("/effort auto", AUTO_GUIDE),
         )),
         Title("Reasoning levels", note="Available levels depend on the Codex catalog.", level=2),
         Commands(levels, data=True),
@@ -66,7 +67,7 @@ def effort_guide(*, one_shot=False):
 
 
 def effort_blocks(effort, *, show_value=True):
-    blocks = [Field("Requested effort", effort or "Codex default")] if show_value else []
+    blocks = [Field("Requested effort", effort or "auto", data=True)] if show_value else []
     if effort == "persistent":
         blocks.append(Note("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "warn"))
     return blocks
