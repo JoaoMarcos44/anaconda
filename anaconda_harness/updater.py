@@ -110,8 +110,13 @@ def _run(command: list[str], *, cwd: Path, env: dict[str, str], description: str
 
 def _why(output: str) -> str:
     """The next step for a failure that is not of ANACONDA, from what pip or Git wrote. The text itself is not shown."""
+    # All patterns are lowercase. Fold large ASCII logs once and keep Unicode regex semantics otherwise.
+    flags = re.IGNORECASE
+    if output.isascii():
+        output = output.lower()
+        flags = 0
     for pattern, step in _REASONS:
-        if re.search(pattern, output, re.IGNORECASE):
+        if re.search(pattern, output, flags):
             return " " + step
     return ""
 
@@ -278,7 +283,7 @@ def _upstream(git: str, scratch: Path, env: dict[str, str], channel: str = "stab
     refs = [f"refs/heads/{branch}" for branch in branches]
     result = _git(git, scratch, env, "ls-remote", "--exit-code", "--refs", OFFICIAL_REPOSITORY, *refs)
     rows = [line.split() for line in result.stdout.splitlines()]
-    found = {row[1]: row[0] for row in rows if len(row) == 2 and re.fullmatch(r"[0-9a-f]{40,64}", row[0])}
+    found = {row[1]: row[0] for row in rows if len(row) == 2 and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", row[0])}
     if len(found) != len(rows) or not found.keys() <= set(refs) or refs[-1] not in found:
         raise UpdateError("Não foi possível identificar a revisão oficial de main.")
     branch = next(branch for branch, ref in zip(branches, refs) if ref in found)
