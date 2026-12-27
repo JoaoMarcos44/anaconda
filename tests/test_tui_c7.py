@@ -111,6 +111,18 @@ def _failed(*_args):
             {"testes": {"codigo": 1, "saida": output, "tempo": 1.5, "estourou_prazo": False}})
 
 
+def test_reviewed_test_timeout_is_explained_in_english(environment, monkeypatch, crow):
+    from anaconda_harness import i18n
+
+    session, patch_id = environment
+    responses(monkeypatch, ["yes", implementation.short_id(patch_id)])
+    monkeypatch.setattr(implementation, "verify_after_review", lambda *_: (["testes excederam o prazo de 300 s"], {}))
+    with i18n.using("en"), pytest.raises(ValueError) as caught:
+        patch_ui.handle_patch(session, "/aplicar", patch_id)
+    assert "tests timed out after 300 s" in str(caught.value)
+    assert "testes excederam" not in str(caught.value)
+
+
 def test_rejected_apply_shows_situation_output_and_next_step(environment, monkeypatch, capsys, crow):
     session, patch_id = environment
     responses(monkeypatch, ["sim", implementation.short_id(patch_id)])
