@@ -206,22 +206,24 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     guide = theme.wrap(tr(picker.guide), width) if available >= 8 else []
     if len(guide) > 2:
         guide = []
-    footer = tr({
-        "skill": "/skill off  |  /help NAME  |  /help skills",
-        "effort-model": "Type N LEVEL to set both. Changing models starts a new chat.",
-        "model": "Use /effort to choose a model and reasoning level together.",
-        "effort": "Changing models starts a new chat." if picker.current is None else "Changing effort keeps this chat.",
-    }[picker.kind])
     if text and (not matches or levels == ()):
         footer = ""
-    elif levels:
+    elif levels or picker.kind == "effort-model":
         footer = tr("Changing effort keeps this chat." if focus == picker.current else
                     "Changing models starts a new chat.")
-    elif get_cwidth(footer) > width:
-        if picker.kind == "effort-model":
-            example = picker.defaults[index] or "auto"
-            footer = shown_usage(f"/effort {index + 1} {example}")
-        else:
+        if not levels:
+            pair = f"{index + 1} {picker.defaults[index] or 'auto'}"
+            example = tr(f"Type {pair} to set both.")
+            footer = example + "  " + footer
+            if get_cwidth(footer) > width:
+                footer = shown_usage(f"/effort {pair}")
+    else:
+        footer = tr({
+            "skill": "/skill off  |  /help NAME  |  /help skills",
+            "model": "Use /effort to choose a model and reasoning level together.",
+            "effort": "Changing models starts a new chat." if picker.current is None else "Changing effort keeps this chat.",
+        }[picker.kind])
+        if get_cwidth(footer) > width:
             footer = {"skill": "/skill off  |  " + shown_usage("/help skills"),
                       "model": shown_usage("/effort"), "effort": shown_usage("/help effort")}[picker.kind]
     show_footer = bool(footer) and available >= 8 and get_cwidth(footer) <= width
