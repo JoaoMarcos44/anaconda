@@ -291,7 +291,9 @@ def test_tab_cancels_an_open_list_if_the_source_changed(shop, change, monkeypatc
         choices = list(buffer.completer.get_completions(original, CompleteEvent(completion_requested=True)))
         assert [item.text for item in choices] == [FIRST, CALLER, PUBLIC]
         buffer.complete_state = CompletionState(original, choices)
-        tab, = ui._session.key_bindings.get_bindings_for_keys((Keys.ControlI,))
+        # The model and skill picker has its own Tab handler, inactive for Git paths.
+        bindings = ui._session.key_bindings.get_bindings_for_keys((Keys.ControlI,))
+        tab, = (binding for binding in bindings if binding.filter())
         event = SimpleNamespace(current_buffer=buffer)
         tab.handler(event)
         assert buffer.text == "/read " + FIRST
