@@ -225,7 +225,7 @@ def show_keys() -> None:
         emit(Title("Keyboard shortcuts and accessibility"), *(_entry(k, hint) for k, hint in keys + settings))
         return
     indent = "" if compact else "  "
-    emit(Title("Keyboard shortcuts", lead=False),
+    emit(Title("Keyboard shortcuts", note="F1 Quick help", lead=False),
          Commands(keys, indent=indent, compact=compact),
          Title("Accessibility", note="Environment variables", level=2, lead=not compact),
          Commands(settings, indent=indent, compact=compact))
