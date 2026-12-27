@@ -215,6 +215,8 @@ class ConsoleDisplayTests(unittest.TestCase):
                 ("rsi exemplo --repo .", "anaconda rsi exemplo"),
                 ("/rsi validar-casos", "anaconda rsi validar-casos"),
                 ("anaconda rsi check-cases", "anaconda rsi check-cases"),
+                ("rsi baseline --repo .", "anaconda rsi baseline"),
+                ("/rsi base", "anaconda rsi base"),
                 ("anaconda-audit rsi ciclo --repo .", "anaconda rsi ciclo"),
                 ("ANACONDA-AUDIT.EXE rsi status", "anaconda rsi status"),
             ):

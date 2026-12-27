@@ -89,6 +89,22 @@ Na primeira selagem pelo terminal, o Windows usa renomeação exclusiva. Em Linu
 
 A CLI guarda o SHA-256 da estimativa até medir a base, inclusive enquanto espera sua confirmação ou o acesso ao perfil. Na API Python, passe o valor devolvido por `verify_seal(pasta)` em `execute_cycle(..., expected_manifest=valor)` para exigir a mesma versão. Se os arquivos divergirem do selo ou o manifesto mudar durante a execução, a verificação seguinte levanta `IntegrityViolation` (alias `IntegridadeViolada`). O ciclo para e o diário registra `abortado`, com o consumo já informado. Uma nova execução mede a base de novo.
 
+## Medir a base sem provedor
+
+Para saber em quantos casos o contexto selecionado pelo commit atual inclui todas as linhas essenciais, use o conjunto já selado.
+
+```shell
+anaconda rsi base --repo . --dev-set ../dev --validar-casos --prazo 300 --format json
+```
+
+`base` (`baseline`) exibe o commit completo, o SHA-256 do manifesto, o prazo e as condições de isolamento. Confira esses dados antes de digitar `MEDIR`, um espaço e os 12 primeiros dígitos do commit, exatamente como aparecem no terminal. Uma recusa cancela a medição. Se o commit ou o selo mudar enquanto você responde, repita o comando e reveja os dados.
+
+Essa operação executa o avaliador congelado e código do commit em uma cópia descartável. No Linux, requer Bubblewrap. No Windows e no macOS, o código ainda pode acessar a rede e arquivos locais. Use apenas um commit em que confie. A medição dispensa provedor, perfil e diário. Ela não executa a suíte de testes nem gera propostas.
+
+O prazo começa depois da confirmação. O padrão é 1.800 segundos. Use `--prazo` (`--deadline`) com um valor positivo em segundos. O avaliador tem seu próprio teto de 1.800 segundos. Use `--manifest-sha256` para exigir um selo específico e `--validar-casos` (`--check-cases`) para conferir o formato A/B antes da confirmação.
+
+Com `--format json`, os avisos e o pedido de confirmação vão para a saída de erro. A saída padrão contém um objeto com `status` igual a `measured`, `schema_version` igual a 1, `source` igual a `local_baseline`, `commit`, `manifest_sha256`, `evaluator_sha256`, `reference_sha256` e `metrics`. As métricas incluem casos completos, total de casos, recall essencial, precisão, bytes e falhas. Uma medição avulsa fica fora do histórico de `status`. Um ciclo posterior mede a própria base novamente.
+
 ## Rodar o ciclo
 
 Também é possível usar `anaconda rsi cycle` com as mesmas opções e confirmações de `anaconda rsi ciclo`.

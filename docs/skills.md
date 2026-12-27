@@ -195,6 +195,8 @@ To prepare the development set outside the checkout, run `anaconda rsi seal --de
 
 Use `anaconda rsi verify --dev-set ../dev --changes` to count additions, modifications and removals before replacing the manifest. File names stay private.
 
+Run `anaconda rsi baseline --repo . --dev-set ../dev --check-cases --deadline 300 --format json` to measure a trusted commit without a provider or journal. Review the commit, manifest and isolation notice, then type the exact `MEDIR` phrase shown. This runs project code in a disposable worktree. On Windows and macOS the code can still access the network and local files. The prompt goes to stderr and the JSON report on stdout includes the aggregate metrics and the digests of the manifest, evaluator and reference results.
+
 Add `--format json` to the preview to inspect how many cycles fit the estimated token and cost budget. Use `anaconda rsi status --runs` to find a run or `anaconda rsi status --run latest` to see the latest recorded decisions and usage. Use `anaconda rsi status --compare FROM TO` with two run or cycle entry numbers to measure changes on the same evaluation set. Use the same `--ledger-dir` throughout. See the [RSI operator guide](auto-rsi.md) for historical runs and journal checkpoints.
 
 Use **`anaconda rsi cycle --help`** to see the options. For session commands, **`anaconda search --help`** displays the same explanation as **`/help search`**.
