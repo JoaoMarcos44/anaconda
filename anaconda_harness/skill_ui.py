@@ -116,19 +116,26 @@ def show_tutorial(active: str | None = None) -> None:
 
 
 def show_focus(name: str, active: str | None = None, *, full: bool = False) -> None:
-    if theme.mode().rich:
-        actions = [(f"/skill {name}", "Keep using this focus." if active == name else "Use this focus."),
-                   ("/skill off", "Return to general assistance.")]
+    mode = theme.mode()
+    compact = False
+    if mode.rich:
+        actions = [("Use", f"/skill {name}", "Keep using this focus." if active == name else "Use this focus."),
+                   ("Off", "/skill off", "Return to general assistance.")]
         if not full:
-            actions.append((f"/help {name} all", "Read the full instructions."))
+            actions.append(("More", f"/help {name} all", "Read the full instructions."))
+        column = max(len(tr_usage(command)) for _, command, _ in actions)
+        compact = mode.width < column + 4 + theme.MIN_DESCRIPTION
+        if compact:
+            controls = [Field(label, tr_usage(command), data=True) for label, command, _ in actions]
+        else:
+            controls = [Line(""), Commands(tuple((command, hint) for _, command, hint in actions), column=column)]
         emit(Title(f"/{name}", note="Active focus" if active == name else "Review focus", lead=False),
-             Line(SKILLS[name] if full else SKILL_HINTS[name]), Line(""),
-             Commands(tuple(actions), column=34),
+             Line(SKILLS[name] if full else SKILL_HINTS[name]), *controls,
              Line("Changing the focus starts a new chat. Selecting a focus sends nothing.", "muted"))
     else:
         emit(Title("Review focus"), _entry(f"/{name}", SKILLS[name]),
              Line(f"Activate with /{name} or /skill {name}. Use /skill off to return to general assistance."))
-    emit(Title("Example question", level=2),
+    emit(Title("Example question", level=2, lead=not compact),
          Spans((("brand", "/ask"), ("", " " + tr(_EXAMPLES[name]))), hang=2),
          Line("Help stays local. /ask sends your question to the selected provider.", "muted"))
 
