@@ -20,6 +20,7 @@ class Picker:
     defaults: tuple[str | None, ...] = ()
     windows: tuple[tuple[str, str], ...] = ()
     model_levels: tuple[tuple[str, ...], ...] = ()
+    summaries: tuple[str, ...] = ()  # Short descriptions for a narrower list.
 
     @property
     def action(self) -> tuple[str, str] | None:

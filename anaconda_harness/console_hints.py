@@ -145,10 +145,10 @@ def _model_rows(picker: Picker, index: int, room: int, width: int) -> tuple[list
     return hints, description
 
 
-def _model_gap_fits(picker: Picker, width: int, rows: int) -> bool:
-    """Only pad above the list if every model leaves room for the gap."""
+def _preview_gap_fits(picker: Picker, width: int, rows: int) -> bool:
+    """Only pad above the list if every preview leaves room for the gap."""
     limits = max((bool(size) + bool(maximum) for size, maximum in picker.windows), default=0)
-    label = tr("Levels") + "  "
+    label = tr("Levels") + "  " if picker.model_levels else ""
     return all(len(theme.wrap(label + hint, width)) + limits < rows for hint in set(picker.hints))
 
 
@@ -182,6 +182,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     digits = len(str(len(values)))
     room = width - column - digits - 5  # at least one space before the hint
     compact = max(map(get_cwidth, hints)) > room or any(size for size, _ in picker.windows)
+    summarize = compact and bool(picker.summaries) and max(map(get_cwidth, picker.summaries)) <= room
+    below_list = summarize or bool(picker.model_levels)
     available = max(1, rows - 5)
     model_line = ""
     if picker.kind == "effort" and get_cwidth(step + title + dot + detail) > width:
@@ -191,10 +193,13 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
             model_line = cut_right(detail, width, left=True, ellipsis=ellipsis)
             detail = ""
             available -= 1
-    # Attach a wrapped explanation to its own row, even before the user starts typing.
+    # On a very narrow screen keep the full explanation beside its own option.
     indent = " " * (digits + 4 if width >= 32 else 2 if width >= 20 else 0)
-    if picker.model_levels and 20 <= width < 32:
-        indent = " " * (digits + 2)  # #N and a space
+    if below_list and width >= 20:
+        # Keep a space after #N. Shorten the margin if a full sentence can then fit.
+        tight = digits + 2
+        if width < 32 or summarize and width - len(indent) < get_cwidth(hints[index]) <= width - tight:
+            indent = " " * tight
     detail_width = width - len(indent)
     description = []
     if compact and picker.defaults:
@@ -204,7 +209,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     elif compact:
         if not text or matches:
             description = theme.wrap(hints[index], detail_width)
-        hints = [""] * len(values)
+        hints = list(picker.summaries) if summarize else [""] * len(values)
     if levels:
         from .model_ui import EFFORT_HINTS
 
@@ -282,7 +287,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         line(("class:muted", part))
     spare = count - len(values)
     preview_rows = available - len(guide) - len(values) - 2  # title and footer
-    if guide and spare >= 1 and (not picker.model_levels or _model_gap_fits(picker, detail_width, preview_rows)):
+    if guide and spare >= 1 and (not below_list or _preview_gap_fits(picker, detail_width, preview_rows)):
         line()
     # Budget for the actual defaults and context sizes, not the unabridged level lists.
     spacing = 1 if any(get_cwidth(hint) == room for hint in hints) else 2
@@ -304,11 +309,11 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
                 tail = tail[boundary:]
             label = label[:head].rstrip("-") + ellipsis + tail
         line((style, f"{marker} {i + 1:>{digits}}. {label}"), ("class:muted", hint))
-        if i == index and not picker.model_levels:
+        if i == index and not below_list:
             for part in description:
                 line(("class:info", indent + part))
-    if picker.model_levels and description:
-        # A moving row of levels would shift every model below the cursor.
+    if below_list and description:
+        # Keep the numbered rows in place as the focused explanation changes.
         tag = f"#{index + 1}"
         prefix = tag.ljust(len(indent)) if len(tag) < len(indent) else indent
         for part in description:

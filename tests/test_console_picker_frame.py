@@ -144,3 +144,63 @@ def test_short_preview_names_the_row_even_when_model_ids_are_abbreviated(frame, 
     lines = frame(command, "2", width=24, height=18)
     assert any(line.startswith("#2 ") for line in lines)
     assert any("128,000 tokens" in line for line in lines)
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width", [48, 50, 56, 64])
+def test_mid_width_skill_rows_explain_every_visible_action(frame, width, language):
+    from anaconda_harness import commands
+
+    with i18n.using(language):
+        positions = []
+        for number in (1, 4, 13):
+            lines = frame("/skill", str(number), width=width, height=25)
+            items = [(i, line.strip()) for i, line in enumerate(lines) if re.search(r"\d+\. /", line)]
+            assert len(items) == 13
+            positions.append([i for i, _ in items])
+            descriptions = []
+            for (_, row), name in zip(items, SKILL_HINTS):
+                label = "/" + name
+                description = row.partition(label)[2].strip()
+                assert description and "…" not in description, row
+                assert description in (i18n.tr(commands.SKILL_SUMMARIES[name]), i18n.tr(SKILL_HINTS[name]))
+                descriptions.append(description)
+            assert len(set(descriptions)) == len(items)
+            detail = " ".join(" ".join(lines[items[-1][0] + 1:]).split())
+            assert f"#{number}" in detail
+            assert i18n.tr(tuple(SKILL_HINTS.values())[number - 1]) in detail
+        assert positions[0] == positions[1] == positions[2]
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width", [50, 56])
+def test_mid_width_effort_compares_every_available_level(tmp_path, monkeypatch, language, width):
+    from anaconda_harness import console_hints, model_ui
+
+    models = [{"id": "gpt-6.3-astra", "reasoning_efforts": list(codex_models.EFFORTS),
+               "default_reasoning_effort": "medium"}]
+    monkeypatch.setattr(codex_models, "catalog", lambda: {"models": models})
+    state = terminal.Session(data_dir=tmp_path / "profile", model="gpt-6.3-astra", effort="medium")
+    state.inline_choices = True
+    mode = theme.Mode(rich=True, width=width)
+    with i18n.using(language):
+        state.execute("/effort 1")
+        picker = state.picker
+        for n, value in enumerate(picker.values, 1):
+            parts = console_hints.picker_lines(picker, str(n), mode, width - 4, 23, framed=True)
+            lines = "".join(text for _, text in parts).splitlines()
+            assert all(theme.cells(line) <= width - 4 for line in lines)
+            rows = [line for line in lines if re.search(r"\d+\. \w+", line)]
+            assert len(rows) == len(picker.values)
+            for row, key in zip(rows, picker.values):
+                description = row.partition(". " + key)[2].strip()
+                assert description and "…" not in description, row
+                assert description == i18n.tr(model_ui.EFFORT_SUMMARIES[key])
+            detail = " ".join(" ".join(lines[lines.index(rows[-1]) + 1:]).split())
+            assert f"#{n}" in detail and picker.hints[n - 1] in detail
+    assert state.effort == "medium" and not state.data_dir.exists()
+
+
+def test_summary_fits_the_last_narrow_row_without_wrapping_a_single_word(frame):
+    lines = frame("/effort 2", "2", width=48, height=20)
+    assert any("#2" in line and "Trace a bug or plan a multi-file change." in line for line in lines)
