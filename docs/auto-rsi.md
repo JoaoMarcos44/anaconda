@@ -79,6 +79,8 @@ anaconda rsi ciclo --previa --repo . --scope anaconda_harness --dev-set ../dev -
 
 Com `--format json`, os dois comandos retornam `manifest_sha256` e o estado `sealed` ou `verified`. Um conjunto inválido resulta em código 1. O diário registra esse SHA-256 no campo `manifesto_sha256` da entrada `base`. Compare resultados apenas quando o conjunto for o mesmo.
 
+Ao criar ou substituir um manifesto, a CLI ordena os caminhos relativos por código Unicode, usa `/` entre pastas e grava UTF-8 com quebras de linha LF. Arquivos com os mesmos nomes e bytes agora geram o mesmo selo em Windows, Linux e macOS. As quebras de linha das fontes continuam contando no hash. Um selo válido anterior conserva seus bytes e seu hash até uma substituição explícita. A função Python `seal_dataset` mantém o formato nativo anterior.
+
 Antes de substituir o manifesto, use `verificar --mudancas` (`verify --changes`). A consulta conta os arquivos atuais, inalterados, adicionados, removidos e modificados. Não grava o selo nem exibe caminhos. Uma renomeação conta como remoção e adição. Se houver mudanças, o retorno é 1 e o JSON traz `status` igual a `changed`. O campo `manifest_sha256` ainda identifica o manifesto anterior. Se o manifesto estiver ilegível ou malformado, o resultado é `invalid`, sem contagens.
 
 Use arquivos e pastas regulares no conjunto, inclusive na raiz. A CLI recusa pastas vazias, links simbólicos e junções. O manifesto deve ser um arquivo independente, sem outros vínculos físicos. A API Python `seal_dataset` (também `selar_conjunto`) continua aceitando a inicialização de uma pasta vazia. Esvaziar um conjunto que já continha arquivos e tentar selá-lo novamente produz um erro e preserva o manifesto existente.

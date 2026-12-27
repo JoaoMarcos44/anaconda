@@ -19,6 +19,24 @@ def test_prepare_creates_and_verifies_a_manifest(tmp_path):
     assert digest == sha256(manifest.read_bytes()).hexdigest() == rsi_dataset.verify_seal(tmp_path)
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_prepare_uses_identical_bytes_across_platforms(tmp_path, monkeypatch, ending):
+    # Path order and the host's native line ending must not affect a new CLI seal.
+    files = {"z.txt": b"one\r\n", "Zebra/ação.py": b"two\n", "Zebra.txt": b"three"}
+    for name, data in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+    expected = "".join(f"{sha256(files[name]).hexdigest()}  {name}\n" for name in sorted(files)).encode()
+    monkeypatch.setattr(os, "linesep", ending)
+    manifest = tmp_path / rsi_dataset.MANIFEST
+    for replace in (False, True):
+        digest = rsi_dataset.prepare_dataset(tmp_path, replace=replace)
+        assert manifest.read_bytes() == expected
+        assert digest == sha256(expected).hexdigest() == rsi_dataset.verify_seal(tmp_path)
+        assert all((tmp_path / name).read_bytes() == data for name, data in files.items())
+
+
 @pytest.mark.parametrize("ending", [b"\n", b"\r\n"])
 def test_existing_valid_seal_is_idempotent_and_keeps_exact_bytes(tmp_path, ending):
     (tmp_path / "case.txt").write_bytes(b"case data")

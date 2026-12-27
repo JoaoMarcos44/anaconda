@@ -61,7 +61,8 @@ def _manifest_state(path: Path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def publish_manifest(folder: Path, files: dict[str, str], *, expected_state=_UNSPECIFIED) -> Path:
+def publish_manifest(folder: Path, files: dict[str, str], *, expected_state=_UNSPECIFIED,
+                     portable: bool = False) -> Path:
     """Reseal using a sibling temporary file so a failed write leaves the previous manifest intact."""
     if any("\r" in name or "\n" in name for name in files):
         raise IntegrityViolation("Caminho com CR ou LF no conjunto.")
@@ -87,8 +88,12 @@ def publish_manifest(folder: Path, files: dict[str, str], *, expected_state=_UNS
         # an existing set of records or supply an evaluation baseline.
         if not files and original and destination.read_bytes().strip():
             raise IntegrityViolation("O conjunto de desenvolvimento está vazio.")
-        lines = (f"{digest}  {name}" for name, digest in files.items())
-        data = (os.linesep.join(lines) + os.linesep).encode()
+        # Native Path ordering and line endings vary by platform. Keep the legacy
+        # seal_dataset format, but make new CLI seals reproducible from identical files.
+        items = sorted(files.items()) if portable else files.items()
+        ending = "\n" if portable else os.linesep
+        lines = (f"{digest}  {name}" for name, digest in items)
+        data = (ending.join(lines) + ending).encode("utf-8")
         with tempfile.NamedTemporaryFile(dir=folder, prefix=".manifest-", delete=False) as output:
             pending = folder / Path(output.name).name
             if output.write(data) != len(data):
@@ -164,7 +169,7 @@ def prepare_dataset(folder: Path, *, replace: bool = False) -> str:
     if not files:
         raise IntegrityViolation("O conjunto de desenvolvimento está vazio.")
     validate_dataset_root(folder)
-    publish_manifest(folder, files, expected_state=original)
+    publish_manifest(folder, files, expected_state=original, portable=True)
     return verify_seal(folder)
 
 
