@@ -103,6 +103,65 @@ def test_auto_uses_codex_settings_in_help_and_confirmation(
         catalog.assert_not_called()
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width", [38, 39, 48, 79, 100])
+@pytest.mark.parametrize("command, expected_model, level", [
+    ("/model 1", ASTRA, None),
+    ("/model 2 auto", OTHER, None),
+    ("/model 2", OTHER, "high"),
+    ("/effort 1 medium", ASTRA, "medium"),
+    ("/effort high", OTHER, "high"),
+    ("/effort auto", OTHER, None),
+    ("/effort 1 persistent", ASTRA, "persistent"),
+])
+def test_model_confirmation_shows_the_pair_and_explains_the_result(
+        listing, language, width, command, expected_model, level, rich_tty, tmp_path, capsys):
+    from anaconda_harness import console_preferences, i18n, model_ui, theme
+
+    rich_tty(width=width)
+    state = terminal.Session(model=OTHER, effort="high", data_dir=tmp_path / "profile")
+    state.inline_choices = True
+    state.chat.history = [("keep", "this")]
+    with i18n.using(language):
+        state.execute("/models")
+        capsys.readouterr()
+        state.execute(command)
+        output = capsys.readouterr().out
+        rows = output.splitlines()
+        assert all(theme.cells(row) <= width for row in rows)
+        assert i18n.tr("Model" if width < 48 else "Selected model") in rows[0]
+        assert expected_model in rows[0]
+        assert i18n.tr("Effort" if width < 48 else "Requested effort") in rows[1]
+        assert rows[1].split()[-1] == (level or "auto")
+        if level == "persistent":
+            assert "24" in output and "Ctrl+C" in output
+        else:
+            assert i18n.tr(model_ui.EFFORT_HINTS[level or "auto"]) in " ".join(output.split())
+    assert state.chat.history == ([("keep", "this")] if expected_model == OTHER else [])
+    assert console_preferences.load(state.data_dir, "codex") == {"model": expected_model, "effort": level}
+    listing.assert_called_once_with()
+
+
+def test_claude_model_confirmation_does_not_suggest_codex_effort(rich_tty, tmp_path, capsys):
+    rich_tty(width=39)
+    state = terminal.Session(provider="claude-code", model="claude-a", data_dir=tmp_path / "profile")
+    state.execute("/model claude-b")
+    text = capsys.readouterr().out
+    assert "claude-b" in text and "Codex" not in text and "effort" not in text.casefold()
+
+
+@pytest.mark.parametrize("command", ["/model 1", "/model 2 auto"])
+def test_plain_model_selection_explains_the_return_to_auto(listing, capsys, tmp_path, command):
+    state = terminal.Session(model=OTHER, effort="high", data_dir=tmp_path / "profile")
+    state.execute("/models")
+    capsys.readouterr()
+    state.execute(command)
+    text = capsys.readouterr().out
+    assert "Requested effort: auto" in text and "Follow Codex settings." in text
+    assert state.effort is None and not state.data_dir.exists()
+    listing.assert_called_once_with()
+
+
 def test_direct_level_explains_when_support_will_be_checked_without_a_lookup(listing, capsys):
     state = terminal.Session(model=OTHER)
     state.execute("/effort high")

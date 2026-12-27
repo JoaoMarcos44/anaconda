@@ -11,7 +11,7 @@ from . import motion, theme
 from .commands import (
     COMMANDS, COMMAND_EXAMPLES, COMMAND_GROUPS, ENGLISH_COMMANDS, ENGLISH_HELP, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP,
     KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, english_name, portuguese_name,
-    full_skill_topic, shown_description, shown_english_help, shown_param, unknown_command,
+    full_help_topic, shown_description, shown_english_help, shown_param, unknown_command,
 )
 from .display import Cancelled, ErrorContext, human_error, readable, safe_text as _safe, source_error
 from .i18n import language, tr, usage as tr_usage, using, word
@@ -272,7 +272,7 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
     first, _, subtopic = (topic or "").partition(" ")
     # /repo has the same spelling in both languages and /search predates the English aliases.
     discovery = language() == "pt" and (topic or "").casefold().removeprefix("/") in {"repo", "search"}
-    if first.casefold() == "english" or discovery or (topic and (english_alias(topic) or full_skill_topic(topic))):
+    if first.casefold() == "english" or discovery or (topic and (english_alias(topic) or full_help_topic(topic))):
         from .skill_ui import show_help
         # "/ajuda english" asks for that language. "/help read" in a Portuguese console does not.
         with using("en") if first.casefold() == "english" else nullcontext():

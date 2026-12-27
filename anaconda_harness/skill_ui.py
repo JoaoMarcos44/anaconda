@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from . import theme
 from .commands import (COMMANDS, COMMAND_GROUPS, ENGLISH_HELP, FOCUS_COMMANDS, SKILL_HINTS, SKILL_SUMMARIES,
-                       command_name, full_skill_topic, shown_description, shown_english_help, shown_param)
+                       command_name, full_help_topic, shown_description, shown_english_help, shown_param)
 from .i18n import language, tr, tr_field, usage as tr_usage
 from .review import SKILLS
 from .theme import Block, Commands, Field, Line, Spans, Title, emit
@@ -232,7 +232,7 @@ def show_keys() -> None:
 
 
 def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
-    full = full_skill_topic(topic)
+    full = full_help_topic(topic)
     key = full or "/" + topic.strip().removeprefix("/").casefold()
     if key == "/all":
         key, short = "/", False
@@ -284,7 +284,10 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
             return
         if rich_guide:
             from .model_ui import interactive_effort_guide, interactive_model_guide
-            emit(*(interactive_effort_guide() if key == "/effort" else interactive_model_guide(mode.width)))
+            if key == "/effort":
+                emit(*interactive_effort_guide(mode, short=short and not full))
+            else:
+                emit(*interactive_model_guide(mode.width))
             return
         if key == "/compact":
             emit(_entry("/compact preview keep 2", "Check the savings without changing the chat."),
@@ -312,7 +315,7 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  _entry("/context-window", "See the selected model's window when the catalog reports it."),
                  Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
         if key == "/effort":
-            from .model_ui import AUTO_GUIDE, effort_guide
+            from .model_ui import AUTO_GUIDE, PERSISTENT_NOTE, effort_guide
             emit(*effort_guide(),
                  Line("The terminal remembers your confirmed model, effort and skill for this profile.", "muted"),
                  _entry("/effort gpt-6.3-astra", "Go straight to this model's reasoning levels."),
@@ -320,7 +323,7 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  _entry("/effort high", "Change just the level and keep your chat."),
                  _entry("/model gpt-6.3-astra persistent", "Use persistent only if the Codex catalog lists it for this model."),
                  _entry("/effort auto", AUTO_GUIDE),
-                 Line("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "muted"))
+                 Line(PERSISTENT_NOTE, "muted"))
         if key == "/repo":
             emit(_entry("List local repositories", "Look in nearby development folders."),
                  Line("Type a number and press Enter to select a project. Press Enter alone to cancel."),

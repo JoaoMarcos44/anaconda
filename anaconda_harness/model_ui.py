@@ -1,10 +1,13 @@
 """Choose a Codex model and reasoning level without changing the chat mid-selection."""
+import shutil
+
+from . import theme
 from .choice_ui import Picker
 from .commands import effort_model_ref, numbered_choice as model_by_number
 from .display import safe_text as _safe
-from .i18n import tr, word
+from .i18n import tr, usage as tr_usage, word
 from .review import ProviderError, validate_settings
-from .theme import Commands, Field, Line, Note, Title, emit
+from .theme import Commands, Field, Line, Note, Spans, Title, emit
 
 
 EFFORT_HINTS = {
@@ -33,6 +36,7 @@ EFFORT_SUMMARIES = {
     "persistent": "Up to 24 hours",
 }
 AUTO_GUIDE = "Use Codex settings and keep this chat."
+PERSISTENT_NOTE = "Persistent can run up to 24 hours and use more tokens. Ctrl+C cancels."
 _EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and tokens."
 _NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
 _UNLISTED = "Choose a listed model with /effort, or use /model ID for a custom model."
@@ -62,13 +66,13 @@ def interactive_model_guide(width):
     ]
 
 
-def interactive_effort_guide():
-    """Keep the shortcuts and all level descriptions together on a 24-row console."""
+def interactive_effort_guide(mode, *, short):
+    """Keep every level above the prompt, with the full guide available on demand."""
     from .codex_models import ASTRA
 
     levels = tuple((level, tr(hint) + ("  " + tr(f"{ASTRA} only") if level == "persistent" else ""))
                    for level, hint in EFFORT_HINTS.items())
-    return [
+    guide = [
         Title("Model and effort", note="Confirmed choices are saved for this profile.", lead=False),
         Line(_EFFORT_GUIDE),
         Commands((
@@ -81,6 +85,19 @@ def interactive_effort_guide():
         Title("Reasoning levels", note="Available levels depend on the Codex catalog.", level=2),
         Commands(levels, data=True),
     ]
+    # The input box and toolbar occupy five rows. Count after translation and wrapping.
+    if not short or theme.render_text(guide, mode).count("\n") + 5 <= shutil.get_terminal_size().lines:
+        return guide
+    shortcuts = (("/effort", "Model and level"), ("/effort 2 high", "Model 2, high effort"))
+    # Align with the shortcuts where possible. Let longer rows wrap individually.
+    column = len(tr_usage("/effort 2 high")) if mode.width >= 38 else max(map(len, EFFORT_SUMMARIES))
+    return [
+        Title("Reasoning depth", note=tr_usage("/help effort all"), lead=False),
+        Commands(shortcuts, indent="", compact=True),
+        *(Spans((("accent", f"{level:<{column}}  "), ("", tr(hint)),
+                 ("muted", "  Ctrl+C" if level == "persistent" else "")), hang=2)
+          for level, hint in EFFORT_SUMMARIES.items()),
+    ]
 
 
 def effort_guide(*, one_shot=False):
@@ -90,10 +107,11 @@ def effort_guide(*, one_shot=False):
                  "Available levels depend on the model. Use /effort to choose both.", "muted")]
 
 
-def effort_blocks(effort, *, show_value=True):
-    blocks = [Field("Requested effort", effort or "auto", data=True)] if show_value else []
+def effort_blocks(effort, *, show_value=True, compact=False):
+    label = "Effort" if compact else "Requested effort"
+    blocks = [Field(label, effort or "auto", data=True)] if show_value else []
     if effort == "persistent":
-        blocks.append(Note("Persistent can use more tokens and run for up to 24 hours. Press Ctrl+C to cancel.", "warn"))
+        blocks.append(Note(PERSISTENT_NOTE, "warn"))
     return blocks
 
 
@@ -292,14 +310,18 @@ def configure_model(session, command, arg):
         validate_effort(session.provider, model, effort)
     session.model, session.effort = model, effort
     session.picker = None
-    if not effort_menu or paired:
-        emit(Field("Selected model", _safe(model), tone="ok", data=True))
-    if effort_menu or effort:
-        emit(*effort_blocks(effort))
+    mode = theme.mode()
+    compact = mode.rich and mode.width < 48
+    blocks = []
+    if mode.rich or not effort_menu or paired:
+        blocks.append(Field("Model" if compact else "Selected model", _safe(model), tone="ok", data=True))
+    if session.provider == "codex":
+        blocks.extend(effort_blocks(effort, compact=compact))
         if effort != "persistent":
-            emit(Line(EFFORT_HINTS[effort or "auto"], "muted"))
+            blocks.append(Line(EFFORT_HINTS[effort or "auto"], "muted"))
         if effort and model not in session.model_efforts:
-            emit(Line("Codex will check support before sending. Use /effort to see listed levels.", "muted"))
+            blocks.append(Line("Codex will check support before sending. Use /effort to see listed levels.", "muted"))
+    emit(*blocks)
     if effort_menu and session.one_shot:
         selected = f" --model {_safe(model)}" if paired else ""
         option = f"--effort {effort}" if effort else "effort auto"

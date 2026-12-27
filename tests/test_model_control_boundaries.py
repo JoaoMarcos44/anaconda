@@ -49,6 +49,36 @@ def test_retry_of_invalid_model_number_never_becomes_a_question(transport, lang,
         assert transport.call_args.args[1] == "gpt-alpha"
 
 
+@pytest.mark.parametrize("inline", [False, True], ids=["line", "tui"])
+@pytest.mark.parametrize("menu, mistake, correction, expected", [
+    ("/models", "09", "1", ("gpt-alpha", None, None)),
+    ("/models", "1 turbo", "1 high", ("gpt-alpha", "high", None)),
+    ("/effort", "09", "1 high", ("gpt-alpha", "high", None)),
+    ("/effort 1", "09", "2", ("gpt-alpha", "low", None)),
+    ("/skill", "99", "4", ("gpt-current", "low", "code-review")),
+    ("/skill", "skill 99", "4", ("gpt-current", "low", "code-review")),
+    ("/effort", "effort 09", "1 high", ("gpt-alpha", "high", None)),
+    ("/effort", "esforço 09", "1 high", ("gpt-alpha", "high", None)),
+])
+def test_retry_of_an_invalid_choice_leaves_the_menu_available_for_correction(
+        transport, tmp_path, inline, menu, mistake, correction, expected):
+    state = terminal.Session(model="gpt-current", effort="low", data_dir=tmp_path / "profile")
+    state.inline_choices = inline
+    state.execute(menu)
+    picker = state.picker
+    assert picker is not None
+    for line in (mistake, "retry", "try again"):
+        with pytest.raises(ValueError):
+            state.execute(line)
+        assert state.picker == picker
+        assert (state.model, state.effort, state.skill) == ("gpt-current", "low", None)
+        assert not state.data_dir.exists()
+    state.execute(correction)
+    assert state.picker is None and not state.failed_line
+    assert (state.model, state.effort, state.skill) == expected
+    transport.assert_not_called()
+
+
 @pytest.mark.parametrize("menu,answer,kind", [
     ("/models", "gpt-", "model"), ("/models", "gpt-unlisted", "model"),
     ("/effort", "gpt-", "effort-model"), ("/effort 2", "m", "effort"), ("/skill", "re", "skill"),
