@@ -743,14 +743,15 @@ class _ConsoleUI:
                 return bar([(1, [("class:warn", tr("Invalid number"))])], width)
             key = "class:bottom-toolbar.key"
             arrows = "↑↓" if self._mode().unicode else "Up/Down"
-            matches = self._picker.matches(text)
-            cancel = (3, [(key, "Esc"), ("", " " + tr("Cancel"))])
-            if paired and " " in text:
-                model, prefix = text.split(maxsplit=1)
-                matches = self._picker.paired_levels(model, prefix)
-                if not matches:
-                    hint = "No matching level" if len(self._picker.matches(model)) == 1 else "Choose a model"
+            matches, levels = self._picker.preview(text)
+            cancel = (3, [(key, "Esc"), ("", " " + tr("Cancel") if width >= 48 else "")])
+            if levels is not None:
+                if not levels:
+                    hint = "No matching level" if len(matches) == 1 else "Choose a model"
                     return bar([(4, [("class:warn", tr(hint))]), cancel], width)
+                matches = levels
+            if text and not matches and self._picker.model_levels and command_name(text.split()[0]) not in COMMANDS:
+                return bar([(4, [("class:warn", tr("No matching model"))]), cancel], width)
             if text and not matches and (action := self._picker.action):
                 name, purpose = action
                 if name.startswith(text.casefold()):
@@ -764,8 +765,11 @@ class _ConsoleUI:
                             (4, [(key, "Tab"), ("", " " + tr("Next match"))]),
                             cancel], width)
             move = ("Tab", tr("Next")) if self._choice_cycle else (arrows, tr("Levels" if paired else "Move"))
+            select = "Select"
+            if self._picker.kind == "effort-model" and levels is None:
+                select = "Choose effort" if width >= 32 else "Next"
             controls = [(2, [(key, move[0]), ("", " " + move[1])]),
-                        (4, [(key, "Enter" if text else "N+Enter"), ("", " " + tr("Select"))]),
+                        (4, [(key, "Enter" if text else "N+Enter"), ("", " " + tr(select))]),
                         cancel]
             if not text:
                 controls.insert(1, (1, [(key, "Tab"), ("", " " + tr("Complete"))]))

@@ -157,9 +157,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         fragments.append(("", "\n"))
 
     values = picker.values
-    answer, _, level = text.partition(" ")
-    matches = picker.matches(answer)
-    choice = matches[0] if matches else picker.pending_model
+    matches, levels = picker.preview(text)
+    choice = next(iter(matches), None if text else picker.pending_model)
     focus = choice or (picker.current if picker.current in values else values[0])
     index = values.index(focus)
     step = {"effort-model": "1/2  ", "effort": "2/2  "}.get(picker.kind, "")
@@ -189,12 +188,13 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     description = []
     if compact and picker.defaults:
         hints, description = _model_rows(picker, index, room, detail_width)
+        if text and not matches:
+            description = []
     elif compact:
         if not text or matches:
             description = theme.wrap(hints[index], detail_width)
         hints = [""] * len(values)
-    paired = bool(picker.model_levels and level)
-    if paired and (levels := picker.paired_levels(answer, level.strip())):
+    if levels:
         from .model_ui import EFFORT_HINTS
 
         if len(levels) == 1:
@@ -210,7 +210,9 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         "model": "Use /effort to choose a model and reasoning level together.",
         "effort": "Changing models starts a new chat." if picker.current is None else "Changing effort keeps this chat.",
     }[picker.kind])
-    if paired:
+    if text and (not matches or levels == ()):
+        footer = ""
+    elif levels:
         footer = tr("Changing effort keeps this chat." if focus == picker.current else
                     "Changing models starts a new chat.")
     elif get_cwidth(footer) > width:
@@ -220,7 +222,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         else:
             footer = {"skill": "/skill off  |  " + shown_usage("/help skills"),
                       "model": shown_usage("/effort"), "effort": shown_usage("/help effort")}[picker.kind]
-    show_footer = available >= 8 and get_cwidth(footer) <= width
+    show_footer = bool(footer) and available >= 8 and get_cwidth(footer) <= width
     limit = max(0, available - 2 - len(guide) - int(show_footer))
     if len(description) > limit and picker.kind in {"effort", "skill"}:
         # Reclaim the indent for short windows before cutting off an explanation.

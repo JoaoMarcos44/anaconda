@@ -60,6 +60,23 @@ class Picker:
         prefix = prefix.casefold()
         return tuple(level for level in levels if level.startswith(prefix))
 
+    def preview(self, text: str) -> tuple[tuple[str, ...], tuple[str, ...] | None]:
+        """Return matching rows and, when a level was typed, its matching choices."""
+        text = text.strip()
+        if not self.model_levels or not text:
+            return self.matches(text), None
+        first, *rest = text.split(maxsplit=1)
+        names = self.matches(first)
+        if rest:
+            return names, self.paired_levels(first, rest[0])
+        if self.kind == "effort-model" and not names and self.current in self.values:
+            from .codex_models import EFFORTS
+
+            # A bare /effort level applies to the current model, even after going back.
+            if first.casefold() in ("auto", *EFFORTS):
+                return (self.current,), self.paired_levels(self.current, first)
+        return names, None
+
     def accepts(self, text: str) -> bool:
         """A question can follow /models, even if its opening word matches a model."""
         text = text.strip()
