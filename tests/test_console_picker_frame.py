@@ -66,6 +66,37 @@ def test_margin_preserves_model_defaults_at_column_boundary(frame, width, model,
     assert any(model in line and line.endswith("default " + level) for line in lines)
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("choice,pair", [
+    ("", "1 medium"), ("1", "1 medium"), ("2", "2 high"), ("3", "3 low"),
+])
+def test_model_footer_teaches_a_working_pair_for_the_highlighted_row(frame, language, choice, pair):
+    with i18n.using(language):
+        for width in (80, 120):
+            lines = frame("/effort", choice, width=width)
+            footer = lines[-2].strip()
+            assert pair in footer
+            action = "Changing models starts a new chat." if choice in {"2", "3"} else "Changing effort keeps this chat."
+            assert i18n.tr(action) in footer
+            assert ("Type" if language == "en" else "Digite") in footer
+            assert "N LEVEL" not in footer and "N NÍVEL" not in footer
+
+
+@pytest.mark.parametrize("text", ["bad-model", "0", "2 low", "1 xhigh"])
+def test_unmatched_model_or_level_has_no_conflicting_shortcut(frame, text):
+    lines = frame("/effort", text, width=100)
+    view = "\n".join(lines)
+    assert "to set both" not in view and "/effort " not in view
+    assert "Changing models" not in view and "Changing effort" not in view
+
+
+def test_selected_level_replaces_the_example_with_its_own_explanation(frame):
+    lines = frame("/effort", "2 xh", width=100)
+    assert "Check interactions and edge cases." in "\n".join(lines)
+    assert "Changing models starts a new chat." in lines[-2]
+    assert "2 high" not in "\n".join(lines)
+
+
 @pytest.mark.parametrize("width", [71, 72, 80, 110])
 @pytest.mark.parametrize("height", [19, 20, 21, 22, 24])
 def test_whitespace_never_displaces_visible_skill_descriptions(frame, width, height):
