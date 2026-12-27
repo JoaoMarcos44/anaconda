@@ -1,4 +1,5 @@
 """A partial receipt or an interrupted parser cannot restore already consumed RSI budget."""
+from contextlib import nullcontext
 from decimal import localcontext
 import io
 import json
@@ -301,6 +302,12 @@ def test_interactive_profile_lock_respects_the_earlier_cutoff(
     monkeypatch.setattr(motion, "notice", notice)
     fake = Fakes("", tokens=100, cost=0.01)
 
+    # The simulated lock leaves 175 ms. Real Git startup must not consume this synthetic budget.
+    commit = rsi._head(repo)
+    monkeypatch.setattr(rsi, "_head", lambda root: commit)
+    worktree = Mock(side_effect=lambda *_: nullcontext(repo))
+    monkeypatch.setattr(rsi, "with_worktree", worktree)
+
     def start():
         return rsi.execute_cycle(repo, dev, generate_patch=fake.generate, evaluate=fake.evaluate,
                                  approve_patch=lambda *_: pytest.fail("no usable patch"), data_dir=profile,
@@ -319,8 +326,10 @@ def test_interactive_profile_lock_respects_the_earlier_cutoff(
     assert notice.call_count == 2 and notice.call_args.args == (None,)
     assert profile / ".anaconda.lock" not in locking._HELD
     if outcome == "max_tokens":
+        assert worktree.called
         assert len(fake.requests) == len(fake.evaluations) == 1
         assert journal(profile)[-1]["dados"] == {"parada": "max_tokens", "ciclos": 1, "tokens": 100, "custo_usd": 0.01}
     else:
+        worktree.assert_not_called()
         assert not fake.requests and not fake.evaluations
         assert not rsi.journal_path(profile).exists() and not ledger.patches(profile)
