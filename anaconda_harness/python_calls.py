@@ -13,6 +13,7 @@ from .python_aliases import (
     _MAX_ALIAS_LINES, _Bindings, _BranchImports, _Copy, _Import, _ModuleStep, _assignments,
     _copy_candidates, _copy_names, _copy_value, _dotted_name, _first_write, _written_member,
 )
+from .python_bindings import _scope_binding_counts
 from .python_flow import (
     _FUNCTION, _IterationScope, _StoredIterations, _function_locals, _named_binding, _nodes_without_nested_scope,
 )
@@ -35,7 +36,21 @@ def _imported_module(name, targets, *, relative=False):
     return path
 
 
-def _module_bindings(path, tree, definitions, targets):
+def _package_bindings(tree):
+    """Names a package can supply instead of its equally named submodule."""
+    if tree is None:
+        return {"*"}
+    counts, _ = _scope_binding_counts(tree.body, [])
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and not node.module:
+            # A package exposing its own child with `from . import child` is unambiguous.
+            for alias in node.names:
+                if alias.name != "*" and alias.asname in (None, alias.name):
+                    counts[alias.name] -= 1
+    return {name for name, count in counts.items() if count}
+
+
+def _module_bindings(path, tree, definitions, targets, package_binds):
     """Resolve simple, unique module bindings; invalid or competing bindings stay unknown."""
     bindings = {}
     non_imports = set()
@@ -104,7 +119,9 @@ def _module_bindings(path, tree, definitions, targets):
                     if parent and (parent, alias.name) in definitions:
                         options.append(("definition", parent, alias.name))
                     child = _imported_module(base + "." + alias.name, targets, relative=relative)
-                    if child:
+                    if child and parent and parent != path and package_binds(parent, alias.name):
+                        options.clear()
+                    elif child:
                         options.append(("module", child, ""))
                 add(bound, options[0] if len(options) == 1 else None, alias)
         else:
@@ -474,13 +491,13 @@ class _CallScope:
         return _CallLink(site, exported, first)
 
 
-def _direct_exports(path, tree, definitions, targets):
+def _direct_exports(path, tree, definitions, targets, package_binds):
     """Resolve one forwarding module. Its imports may only refer to real definitions."""
     module = _module(path)
     if not module or tree is None:
         return {}
     # Passing the underlying definitions here, without the index, also stops import cycles.
-    bindings = _module_bindings(path, tree, definitions, targets)
+    bindings = _module_bindings(path, tree, definitions, targets, package_binds)
     exports = {}
     for name in chain(bindings.names, bindings.copies):
         kind, source, leaf = bindings._binding(name)
@@ -509,6 +526,13 @@ class _ImportIndex:
         self._definitions = definitions
         self._load_tree = load_tree
         self._exports = {}
+        self._package_names = {}
+
+    def package_binds(self, path, name):
+        if path not in self._package_names:
+            self._package_names[path] = _package_bindings(self._load_tree(path))
+        names = self._package_names[path]
+        return name in names or "*" in names
 
     def export(self, site):
         if site is None or site in self._definitions:
@@ -516,11 +540,11 @@ class _ImportIndex:
         path, name = site
         if path not in self._exports:
             tree = self._load_tree(path)
-            self._exports[path] = _direct_exports(path, tree, self._definitions, self.modules)
+            self._exports[path] = _direct_exports(path, tree, self._definitions, self.modules, self.package_binds)
         return self._exports[path].get(name)
 
     def __contains__(self, site):
         return site in self._definitions or self.export(site) is not None
 
     def bindings(self, path, tree):
-        return _module_bindings(path, tree, self, self.modules)
+        return _module_bindings(path, tree, self, self.modules, self.package_binds)

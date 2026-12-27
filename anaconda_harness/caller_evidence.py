@@ -23,14 +23,14 @@ from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized, calle
 class PythonTargets:
     """Module names and their definitions from the same authorized lookup as the caller."""
 
-    def __init__(self, files, found, scope):
+    def __init__(self, files, found, scope, *, module_paths=None):
         self.files = files
         self.modules = {}
         self.definitions = set()
         self.owners = {}
         self._verified = {}
         self._caller_bindings = {}
-        for path in files:
+        for path in files if module_paths is None else module_paths:
             if path.casefold().endswith(".py"):
                 for name in _aliases(_module(path), scope):
                     self.modules.setdefault(name, set()).add(path)
@@ -44,8 +44,8 @@ class PythonTargets:
         files = self.files
 
         def load_tree(path):
-            source = files[path]
-            if "import" not in source:
+            source = files.get(path)
+            if source is None or ("import" not in source and not path.endswith("/__init__.py")):
                 return None
             try:
                 return parse_source(source)

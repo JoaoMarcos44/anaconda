@@ -17,7 +17,7 @@ from .architecture import _aliases, _module
 from .chat_context import SourceContext
 from .context_callers import (
     _HOMONYM_LINES, _INFERENCE_MAX_BYTES, _INFERENCE_MAX_FILES, _MAX_HOMONYMS, _batches, _definition_alone,
-    _definition_rows, _named, _oversized_note, _shown, _with_companions, _without_secrets,
+    _definition_rows, _named, _oversized_note, _python_targets, _shown, _with_companions, _without_secrets,
 )
 from .engineering_context import is_test_path
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, language_for
@@ -112,7 +112,7 @@ def _reaches(index, path, source, target):
 def _sites(index, files, found, name, targets, deadline, alternatives=()):
     """(the places that use the name, proven calls first and tests last; whether every file was looked into)."""
     leaf, sites, complete = scope_lookup.split(name)[1], [], True
-    links = question_focus.PythonTargets(files, [d for items in found.values() for d in items], index.scope)
+    links = _python_targets(index, files, [d for items in found.values() for d in items], deadline)
     alias = re.compile(rf"(?<![\w$]){re.escape(leaf)}\s+as\s+([A-Za-z_]\w*)")
     for path, source in files.items():
         if len(sites) >= _MAX_SITES or time.monotonic() >= deadline:

@@ -160,12 +160,12 @@ def _python_trees(files):
     return trees, counts
 
 
-def _python_references(files, _scope):
+def _python_references(files, _scope, _module_paths):
     trees, counts = _python_trees(files)
     return {path: forensics.python_outline(tree) for path, tree in trees.items()}, counts
 
 
-def _parsed_python(files, scope):
+def _parsed_python(files, scope, module_paths):
     trees, counts = _python_trees(files)
     functions, definitions = {}, {}
     for path, tree in trees.items():
@@ -180,7 +180,8 @@ def _parsed_python(files, scope):
 
     scope_directory = (scope.rpartition("/")[0] or ".") if scope in files else scope
     targets = defaultdict(set)
-    for path in trees:
+    # A competing module need not spell the query or fit in this capture.
+    for path in module_paths:
         for alias in _aliases(_module(path), scope_directory):
             targets[alias].add(path)
     imports = _ImportIndex(targets, definitions, trees.get)
@@ -294,13 +295,16 @@ def _large_files(index, query, requested_path):
 
 
 def _search_python(index, files, cache, analyze):
+    module_paths = (frozenset(p for p in index.resolution_paths if p.casefold().endswith(".py"))
+                    if analyze is _parsed_python else ())
     if cache is None:
-        return analyze(files, index.scope)
-    key = analyze, index.repo, index.commit, index.scope, MAX_AST_NODES, tuple((p, _entry(index, p)) for p in files)
+        return analyze(files, index.scope, module_paths)
+    key = (analyze, index.repo, index.commit, index.scope, MAX_AST_NODES, module_paths,
+           tuple((p, _entry(index, p)) for p in files))
     if cache.analysis is not None and cache.analysis[0] == key:
         cache.search_hits += 1
         return cache.analysis[1]
-    parsed = analyze(files, index.scope)
+    parsed = analyze(files, index.scope, module_paths)
     cache.search_paths = frozenset(files)
     cache.analysis = key, parsed
     return parsed
@@ -470,7 +474,7 @@ def _function_bodies(ordered, named, definitions, bindings, imports):
         scope = _CallScope(bindings[source], source, node, imports)
         for call, local in _function_calls(node, scope):
             target = scope.function_target(call, local)
-            if target and bindings[target[0]].names.get(target[1]) != ("definition", *target):
+            if target and (target[0] not in bindings or bindings[target[0]].names.get(target[1]) != ("definition", *target)):
                 target = None
             definition = definitions.get(target) if target else None
             yield call, target, None if definition is None else definition.lineno

@@ -17,9 +17,11 @@ from importlib import import_module
 from pathlib import PurePosixPath
 
 from . import lazy_re as re
-from .architecture import _aliases, _module, _relative_base
+from .architecture import _aliases, _lookup_module, _module, _relative_base
 from .languages import SCRIPT_SUFFIXES
 from .privacy import privacy_flags
+from .python_bindings import parse_source
+from .python_calls import _imported_module, _package_bindings
 from .python_parsing import parse_module
 from .review import ProviderError
 from .snapshot import read_inventory
@@ -89,9 +91,9 @@ class _Cited:
         scope = (self.scope.rpartition("/")[0] or ".") if self.scope in self.entries else self.scope
         modules = {}
         for path in self.entries:
-            if path != self.path and path.casefold().endswith(".py"):
+            if path.casefold().endswith(".py"):
                 for alias in _aliases(_module(path), scope):
-                    modules.setdefault(alias, []).append(path)
+                    modules.setdefault(alias, set()).add(path)
         return modules
 
 
@@ -135,21 +137,35 @@ def _python(cited, item):
     parts, minimum = _python_origin(cited, item.origin, item.name)
     if parts is None:
         return OUTSIDE
-    splits = []
+    options = []
+    relative = item.origin.startswith(".")
     for split in range(len(parts) - 1, minimum - 1, -1):
         module = ".".join(parts[:split])
-        paths = cited.python_modules.get(module, ())
-        if item.origin.startswith("."):
-            # _python_origin already resolved the package. A shortened alias can
-            # otherwise supply a definition from a different source root.
-            paths = [path for path in paths if _module(path) == module]
-        splits.append(paths)
-    if any(path[:-3] + "/__init__.py" in paths for paths in splits for path in paths):
-        # `x.py` beside `x/__init__.py`: the import alone does not prove which one Python loads.
-        return AMBIGUOUS
-    options = tuple((path, ".".join(parts[len(parts) - 1 - offset:]))
-                    for offset, paths in enumerate(splits) for path in paths)
-    return options or OUTSIDE
+        path, ambiguous = _lookup_module(cited.python_modules, module, relative=relative)
+        if ambiguous or (path and _imported_module(module, cited.python_modules, relative=relative) is None):
+            return AMBIGUOUS
+        if path and path != cited.path:
+            options.append((path, ".".join(parts[split:])))
+    return tuple(options) or OUTSIDE
+
+
+def _python_references(cited, unresolved):
+    """For `from pkg import x; x.y`, prefer the qualified use only when pkg.x is a module."""
+    roots = {(item.name, item.origin) for item in unresolved}
+    chosen, qualified = [], set()
+    for item in unresolved:
+        head, dot, _ = item.name.partition(".")
+        if dot and item.kind != "membro" and (head, item.origin) in roots:
+            parts, _ = _python_origin(cited, item.origin, head)
+            if not parts:
+                continue
+            module, multiple = _lookup_module(cited.python_modules, ".".join(parts),
+                                              relative=item.origin.startswith("."))
+            if not module and not multiple:
+                continue
+            qualified.add((head, item.origin))
+        chosen.append(item)
+    return [item for item in chosen if (item.name, item.origin) not in qualified]
 
 
 _TYPED = {".ts", ".tsx", ".mts", ".cts"}
@@ -321,11 +337,14 @@ def resolve(path, unresolved, entries, scope):
     safe = _safe(path, cited.entries)
     suffix = PurePosixPath(path).suffix.casefold()
     resolver = _RESOLVERS.get(suffix) if safe else None
+    if resolver is _python:
+        unresolved = _python_references(cited, tuple(unresolved))
     groups = {}
     for item in dict.fromkeys(unresolved):
-        groups.setdefault((item.name, item.kind), []).append(item)
+        # Distinct Python aliases can legitimately use two modules' definitions of the same symbol.
+        groups.setdefault((item.name, item.kind, item.origin if resolver is _python else None), []).append(item)
     found, omitted = [], []
-    for (name, kind), items in sorted(groups.items(), key=lambda pair: pair[0][1] not in _FIRST_KINDS):
+    for (name, kind, _), items in sorted(groups.items(), key=lambda pair: pair[0][1] not in _FIRST_KINDS):
         if resolver is None:
             omitted.append(Omission(name, kind, UNSUPPORTED if safe else OUTSIDE))
             continue
@@ -359,11 +378,33 @@ def _mentions(source, symbol):
     return all(re.search(rf"(?<![\w$]){re.escape(part)}(?![\w$])", source) for part in symbol.split("."))
 
 
+def _package_object(item, files, private, packages):
+    """An object declared in __init__.py may hide a same-named child of that package."""
+    head, dot, _ = item.name.partition(".")
+    if not dot or item.kind == "membro" or len(item.options) < 2:
+        return None
+    for path, symbol in item.options:
+        if symbol != item.name or not path.endswith("/__init__.py"):
+            continue
+        if path not in packages:
+            try:
+                tree = parse_source(files[path]) if path in files and path not in private else None
+            except _PARSE_ERRORS:
+                tree = None
+            packages[path] = _package_bindings(tree)
+        names = packages[path]
+        if "*" in names or head in names:
+            return path, head
+
+
 def _checks(found, files, private, package, deadline=None):
     """Options worth proving; an unreadable or private option leaves its reason when nothing else proves."""
-    checks, reasons = [], [NOT_FOUND] * len(found)
+    checks, reasons, packages = [], [NOT_FOUND] * len(found), {}
     for number, item in enumerate(found):
-        for (option, symbol), stage in zip(item.options, item.stages):
+        _in_time(deadline)
+        obj = _package_object(item, files, private, packages)
+        options = [(obj, 0)] if obj else zip(item.options, item.stages)
+        for (option, symbol), stage in options:
             _in_time(deadline)
             text = files.get(option)
             if text is None or option in private:
@@ -376,7 +417,7 @@ def _checks(found, files, private, package, deadline=None):
 
 
 def _read_options(index, found, package, deadline):
-    wanted = list(dict.fromkeys(option for item in found for option, _ in item.options))
+    wanted = list(dict.fromkeys(option for item in found for option, _ in item.options if option in index.entries))
     limits = {} if deadline is None else {"deadline": deadline}
     files = read_inventory(index, wanted, **limits).files if wanted else {}
     _in_time(deadline)
@@ -409,6 +450,11 @@ def _script_imports(index, path, imports, deadline):
     return [(option, files[option], symbol) for _, option, symbol, _ in checks]
 
 
+def _resolution_paths(index, path):
+    """Oversized Python modules can make an import ambiguous even though their text cannot be captured."""
+    return getattr(index, "resolution_paths", index.entries) if path.casefold().endswith(".py") else index.entries
+
+
 def collect(index, path, source, unresolved, root, *, name=None, question="", deadline=None):
     """Read candidate files once and keep the single proven definition of each name, up to MAX_FILES files.
 
@@ -419,7 +465,7 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
     """
     _in_time(deadline)
     extras = imported_values(path, source, unresolved)
-    found, omitted = resolve(path, [*unresolved, *extras], index.entries, index.scope)
+    found, omitted = resolve(path, [*unresolved, *extras], _resolution_paths(index, path), index.scope)
     extra = {(item.name, item.kind) for item in extras}
     found = sorted(found, key=lambda item: (item.name, item.kind) in extra)
     omitted = [item for item in omitted if (item.name, item.kind) not in extra]
@@ -440,6 +486,13 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
         selected[option] = {**selected.get(option, {}), **rows}
         names[option] = [*names.get(option, ()), label]
 
+    # A block for one of two imported homonyms cannot replace the other's import line.
+    origins = {}
+    if path.casefold().endswith(".py"):
+        for item in unresolved:
+            if "." not in item.name:
+                origins.setdefault(item.name, set()).add(item.origin)
+
     for item, candidates, reason in zip(found, proofs, reasons):
         if (item.name, item.kind) in extra:
             continue
@@ -449,10 +502,11 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
             omitted.append(Omission(item.name, item.kind, AMBIGUOUS if first else reason))
             continue
         (_, option, rows), = first
+        label = f"{_module(option)}.{item.name}" if len(origins.get(item.name, ())) > 1 else item.name
         if option not in selected and len(selected) >= MAX_FILES:
-            omitted.append(Omission(item.name, item.kind, LIMIT))
+            omitted.append(Omission(label, item.kind, LIMIT))
             continue
-        add(option, rows, (item.name, item.kind))
+        add(option, rows, (label, item.kind))
     for dependency in producers.dependencies if producers else ():
         files.setdefault(dependency.path, producers.sources[dependency.path])
         for label in dependency.names:
@@ -918,7 +972,8 @@ def _signature_types(index, path, source, lines, name, unresolved):
     header = _target_header(suffix, lines, name)
     if header is None:
         return None, []
-    found, _ = resolve(path, [item for item in unresolved if "." not in item.name], index.entries, index.scope)
+    found, _ = resolve(path, [item for item in unresolved if "." not in item.name], _resolution_paths(index, path),
+                       index.scope)
     known = {item.name for item in found}
     types = []
     squeezed = [_squeezed(line) for line in lines if len(line) <= _MAX_LINE]
