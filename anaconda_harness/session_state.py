@@ -1,20 +1,17 @@
 """Local operator checkpoints; restoring never starts or promotes a review."""
 from __future__ import annotations
 
-from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 import re
-import sqlite3
 import time
 
 from review_ledger.models import LedgerError
-from review_ledger.storage import MIN_SQLITE_VERSION, now
+from review_ledger.storage import now
 
 from . import ledger_schema, policy, snapshot
 from .languages import language_for
 from .ledger import _store
-from .ledger_store import damaged_database, storage_failure
 from .path_spelling import directory_scope, within_directory
 from .prompt_privacy import SensitivePrompt, check, sensitive, sensitive_entry
 from .reader import _safe_path
@@ -176,27 +173,16 @@ def _read(data_dir: Path, root: Path) -> dict:
     if not store.path.exists():
         raise ValueError("no session checkpoint for this repository")
     policy._ensure_untracked(store, policy._repository(root))
-    if sqlite3.sqlite_version_info < MIN_SQLITE_VERSION:
-        raise LedgerError("unsupported_sqlite", "SQLite 3.35 or newer is required")
-    store._preflight_journal()
-    try:
-        with damaged_database(store.path), closing(sqlite3.connect(
-                store.path.as_uri() + "?mode=ro", uri=True, timeout=store.busy_timeout_ms / 1000,
-                isolation_level=None)) as conn:
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA query_only=ON")
-            store._journal_mode(conn)
-            conn.execute("BEGIN")
-            try:
-                store._checked_version(conn)
-                exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                                      "AND name='anaconda_session_state'").fetchone()
-                row = conn.execute("SELECT * FROM anaconda_session_state WHERE repository=?",
-                                   (policy.repository_key(str(root.resolve())),)).fetchone() if exists else None
-            finally:
-                conn.rollback()
-    except sqlite3.OperationalError as exc:
-        raise storage_failure(exc, store.path) from exc
+    with store.read_only() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                  "AND name='anaconda_session_state'").fetchone()
+            row = conn.execute("SELECT * FROM anaconda_session_state WHERE repository=?",
+                               (policy.repository_key(str(root.resolve())),)).fetchone() if exists else None
+        finally:
+            conn.rollback()
     if row is None:
         raise ValueError("no session checkpoint for this repository")
     if not {"commit_id", "scope", "model", "budget_tokens", "audit_id", "updated_at"}.issubset(row.keys()):

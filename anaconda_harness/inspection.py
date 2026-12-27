@@ -77,7 +77,7 @@ def _related_reports_in_directory(data_dir, repo, finding_ids, directory) -> Non
     if _missing(store):
         raise ValueError("Achado não encontrado no diretório autorizado.")
     ids = set()
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -118,7 +118,7 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
     store = _store(data_dir)
     if _missing(store):
         return []
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)

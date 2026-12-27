@@ -318,7 +318,7 @@ def _read_patches(data_dir: Path, sql: str, parameters: tuple) -> Iterator[dict]
     store = _store(data_dir)
     if _missing(store):
         return
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)

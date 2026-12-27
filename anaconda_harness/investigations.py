@@ -510,7 +510,7 @@ def get(data_dir, investigation_id):
     store = _store(data_dir)
     if _missing(store):
         raise ValueError("unknown investigation ID")
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -531,7 +531,7 @@ def list_for_repo(data_dir, repo, limit=50):
     if _missing(store):
         return []
     policy._ensure_untracked(store, policy._repository(root))
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)

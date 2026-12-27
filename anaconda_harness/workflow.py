@@ -39,7 +39,7 @@ def prior_coverage(data_dir: Path, repository: str, paths=None) -> dict[str, str
     store = _store(data_dir)
     if _missing(store):
         return {}
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -80,7 +80,7 @@ def prior_git_blobs(data_dir: Path, repository: str, paths) -> dict[str, str | N
     store = _store(data_dir)
     if _missing(store):
         return {}
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -153,7 +153,7 @@ def _finding_candidates(data_dir: Path, prefix: str, repository: Path | None) ->
     if _missing(store):
         return []
     key = policy.repository_key(str(repository.resolve())) if repository is not None else None
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -199,7 +199,7 @@ def finding_detail(data_dir: Path, finding_id: str) -> dict | None:
     store = _store(data_dir)
     if _missing(store):
         return None
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -227,7 +227,7 @@ def audit_decisions(data_dir: Path, report: dict) -> dict[str, dict]:
     store = _store(data_dir)
     if _missing(store):
         raise ValueError("O perfil que contém as decisões está indisponível.")
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -242,7 +242,7 @@ def status(data_dir: Path, finding_id: str, *, repository: Path | None = None) -
     store = _store(data_dir)
     if _missing(store):
         raise ValueError(f"ID do achado não encontrado: {finding_id}.")
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)

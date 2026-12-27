@@ -16,9 +16,11 @@ import sqlite3
 from typing import NamedTuple
 
 from review_ledger.models import LedgerError
+from review_ledger.storage import Store
 
-from . import policy
-from .ledger_store import _has_table, _missing, _store, profile_key
+from . import ledger_schema, policy
+from .integrity import unique_object
+from .ledger_store import _has_table, _missing, _store, profile_key, storage_failure, valid_profile_key
 from .privacy import display_path
 from .snapshot import repository_root
 
@@ -30,6 +32,22 @@ _READ = 200  # saved reports that can name the old folder
 class Origin(NamedTuple):
     base: str  # the folder that held the history, or "" when nothing in it tells
     repositories: tuple[str, ...]
+
+
+class _DamagedHistory(ValueError):
+    """An incomplete map cannot establish which project a record belongs to."""
+
+
+def _valid_folder(path) -> bool:
+    if not isinstance(path, str) or "\x00" in path:
+        return False
+    if path.startswith("sha256:"):
+        return valid_profile_key(path[7:])
+    try:
+        path.encode("utf-8")
+    except UnicodeError:
+        return False
+    return _flavor(path).isabs(path)
 
 
 def _repositories(conn) -> tuple[str, ...]:
@@ -48,13 +66,16 @@ def _repositories(conn) -> tuple[str, ...]:
                 original(json.loads(raw)["repository"])
             except (ValueError, TypeError, KeyError, RecursionError):
                 continue
+    # A cap on report samples must not truncate the list of projects with their own state.
     if _has_table(conn, "anaconda_investigations"):
-        for (path,) in conn.execute("SELECT DISTINCT repository FROM anaconda_investigations LIMIT ?", (_READ,)):
+        for (path,) in conn.execute("SELECT DISTINCT repository FROM anaconda_investigations"):
             original(path)
     for table in _BY_FOLDER:
         if _has_table(conn, table):
-            found.update(dict.fromkeys(row[0] for row in conn.execute(f"SELECT DISTINCT repository FROM {table} LIMIT ?", (_READ,))))
-    return tuple(path for path in found if isinstance(path, str) and path.strip())
+            found.update(dict.fromkeys(row[0] for row in conn.execute(f"SELECT DISTINCT repository FROM {table}")))
+    if not all(map(_valid_folder, found)):
+        raise _DamagedHistory
+    return tuple(found)
 
 
 def _flavor(path: str):
@@ -67,13 +88,20 @@ def origin(data_dir: Path) -> Origin | None:
     if _missing(store) or store.path.is_symlink() or store.data_dir.is_symlink():
         return None
     try:
+        store._preflight_journal()
         with closing(sqlite3.connect(store.path.as_uri() + "?mode=ro", uri=True, timeout=1, isolation_level=None)) as conn:
-            row = conn.execute("SELECT value FROM ledger_meta WHERE key='profile_key'").fetchone()
-            if row is None or row[0] == store.profile_key:
-                return None
-            repositories = _repositories(conn)
-    except sqlite3.Error:
+            store._journal_mode(conn)
+            conn.execute("BEGIN")
+            return _origin(conn, store)
+    except (sqlite3.Error, LedgerError, OSError, _DamagedHistory):
         return None
+
+
+def _origin(conn, store) -> Origin | None:
+    row = conn.execute("SELECT value FROM ledger_meta WHERE key='profile_key'").fetchone()
+    if row is None or row[0] == store.profile_key or not valid_profile_key(row[0]):
+        return None
+    repositories = _repositories(conn)
     here = store.data_dir.resolve()
     inside = [here.parent.name, posixpath.join(here.parent.parent.name, here.parent.name)]
     for path in repositories:
@@ -108,6 +136,10 @@ class _PolicyConflict(ValueError):
     """We cannot assign exactly one established policy to the destination."""
 
 
+class _ProjectConflict(ValueError):
+    """A different project already has records under the requested destination."""
+
+
 def _move_policy(conn, old: str, destination: str, key: str) -> None:
     if not conn.execute("SELECT 1 FROM anaconda_scope_policy WHERE repository=?", (old,)).fetchone():
         return
@@ -138,11 +170,25 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
     destinations = {os.path.normcase(path): new for path in came.repositories
                     if base and (new := _destination(path, base, here))}
     moves = {old: policy.repository_key(new) for old, new in destinations.items()}
-    with closing(sqlite3.connect(store.path, timeout=2, isolation_level=None)) as conn:
+    existing = {_stored(path) for path in came.repositories}
+    if len(set(moves.values())) != len(moves) or any(new != _stored(old) and new in existing for old, new in moves.items()):
+        raise _ProjectConflict
+    if store.path.is_symlink() or store.data_dir.is_symlink():
+        raise LedgerError("unsafe_path", "Ledger path must not be a symlink")
+    store._preflight_journal()
+    with closing(sqlite3.connect(store.path.as_uri() + "?mode=rw", uri=True, timeout=2, isolation_level=None)) as conn:
+        store._journal_mode(conn)
         conn.execute("BEGIN IMMEDIATE")
         try:
-            row = conn.execute("SELECT value FROM ledger_meta WHERE key=?", (_MOVES,)).fetchone()
-            earlier = json.loads(row[0]) if row else {}
+            # The profile may have changed while the console was waiting for consent.
+            if _origin(conn, store) != came:
+                raise LedgerError("profile_changed", "O perfil mudou durante a confirmação. Abra o console de novo.")
+            previous = conn.execute("SELECT value FROM ledger_meta WHERE key='profile_key'").fetchone()[0]
+            Store(store.data_dir, previous)._checked_version(conn)
+            if _has_table(conn, "anaconda_schema_versions"):
+                for group in ("audits", "session", "policy", "investigations"):
+                    ledger_schema.writable_version(conn, group)
+            earlier = _read_moves(conn)
             known = {old: moves.get(new, new) for old, new in earlier.items()} | moves
             known = {_stored(old): _stored(new) for old, new in known.items()}
             conn.execute("UPDATE ledger_meta SET value=? WHERE key='profile_key'", (store.profile_key,))
@@ -154,7 +200,7 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
                         if table == "anaconda_scope_policy":
                             _move_policy(conn, old, destinations[old], new)
                         else:
-                            conn.execute(f"UPDATE OR REPLACE {table} SET repository=? WHERE repository=?", (new, old))
+                            conn.execute(f"UPDATE {table} SET repository=? WHERE repository=?", (new, old))
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -162,21 +208,32 @@ def adopt(data_dir: Path, came: Origin) -> dict[str, str]:
     return {_stored(old): new for old, new in moves.items()}
 
 
-def moves(conn) -> dict[str, str]:
-    """The old project folders of this history and where each one is now."""
+def _read_moves(conn) -> dict[str, str]:
     row = conn.execute("SELECT value FROM ledger_meta WHERE key=?", (_MOVES,)).fetchone()
     try:
-        value = json.loads(row[0]) if row else {}
+        value = json.loads(row[0], object_pairs_hook=unique_object) if row else {}
     except (ValueError, TypeError, RecursionError):
+        raise _DamagedHistory from None
+    if not isinstance(value, dict) or not all(_valid_folder(old) and _valid_folder(new) for old, new in value.items()):
+        raise _DamagedHistory
+    return value
+
+
+def moves(conn) -> dict[str, str]:
+    """An unreadable move map cannot authorize an alias, and adoption never replaces it."""
+    try:
+        return _read_moves(conn)
+    except _DamagedHistory:
         return {}
-    return value if isinstance(value, dict) else {}
 
 
 def moves_of(data_dir: Path) -> dict[str, str]:
     store = _store(data_dir)
     if _missing(store):
         return {}
-    with store.connect() as conn:
+    with store.read_only() as conn:
+        conn.execute("BEGIN")
+        store._checked_version(conn)
         return moves(conn)
 
 
@@ -198,8 +255,21 @@ def offer(data_dir: Path) -> None:
     except _PolicyConflict:
         emit(Note("Há mais de uma política possível para esta pasta. Nada mudou. Confira as regras no perfil original.", "error"))
         return
-    except (sqlite3.Error, OSError, LedgerError):
-        emit(Note("Não foi possível trazer o histórico. Nada mudou. Feche as outras janelas do ANACONDA e abra de novo.", "error"))
+    except _ProjectConflict:
+        emit(Note("Já há registros de outro projeto no destino. Nada mudou. Confira os projetos no perfil original.", "error"))
+        return
+    except (sqlite3.Error, OSError, LedgerError, _DamagedHistory) as exc:
+        if isinstance(exc, sqlite3.OperationalError):
+            exc = storage_failure(exc, _store(data_dir).path)
+        if isinstance(exc, LedgerError) and exc.code in {"schema_too_new", "newer_schema"}:
+            reason = "Uma versão mais nova gravou este histórico. Atualize o ANACONDA antes de tentar de novo."
+        elif isinstance(exc, LedgerError) and exc.code in {"storage_busy", "storage_error", "profile_changed"}:
+            reason = safe_text(exc)
+        elif isinstance(exc, OSError):
+            reason = "Confira as permissões da pasta do histórico."
+        else:
+            reason = "O histórico está danificado. Restaure uma cópia do perfil."
+        emit(Note("Não foi possível trazer o histórico. Nada mudou.", "error"), Line(reason, "muted"))
         return
     emit(Note("O histórico agora é desta pasta.", "ok"))
     if not moved:

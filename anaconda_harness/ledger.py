@@ -272,7 +272,7 @@ def load(data_dir: Path, audit_id: str) -> dict:
     store = _store(data_dir)
     if _missing(store):
         raise ValueError(f"ID de análise não encontrado: {audit_id}.")
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)

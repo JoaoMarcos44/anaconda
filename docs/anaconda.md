@@ -744,6 +744,8 @@ O histórico em `.anaconda` pertence à pasta em que foi criado. Quando o projet
 
 Se o novo caminho contiver dados sensíveis, o histórico usa o resumo SHA-256 para identificar a pasta. O console mantém o perfil intacto se já houver outra política para o destino ou se não for possível localizar uma raiz oculta entre vários projetos. Confira as regras no perfil original antes de tentar outra vez.
 
+Em um perfil compartilhado, os projetos dentro da pasta movida mantêm a posição relativa. Os projetos externos conservam seus caminhos. Se outro projeto já tiver registros no destino, o console cancela a mudança e preserva os checkpoints, as políticas e os relatórios de ambos. O console também cancela a mudança se o mapa de pastas estiver danificado ou se outro terminal já tiver aceitado a mudança.
+
 ## Executar uma auditoria
 
 No mesmo processo, três falhas transitórias consecutivas nos envios suspendem novas tentativas àquele provedor por 60 segundos. Após esse intervalo, somente a próxima solicitação autorizada testa a recuperação. Um sucesso libera o tráfego e outra falha transitória inicia novo intervalo. Cada provedor tem sua própria contagem. O bloqueio local aparece como `circuit_open`, com zero chamadas de envio, inclusive no diário experimental.
@@ -783,6 +785,8 @@ Para seguir uma hipótese entre módulos, acrescente `--target src/total.py`. A 
 ## Trabalhar com as evidências
 
 O diretório de dados padrão é `.anaconda` no diretório atual. Para compartilhar o mesmo SQLite com um perfil existente, passe `--ledger-dir` com o diretório de dados do plugin que contém `review-ledger.sqlite3`. Use o mesmo caminho em todas as operações. As revisões locais ficam nas tabelas `anaconda_*`, identificadas pelo repositório local, sem criar PRs no histórico nativo do Hermes.
+
+As consultas abrem o banco em modo somente leitura. Você pode consultar um perfil de uma versão anterior compatível sem atualizá-lo. Uma operação de gravação pode atualizar o esquema.
 
 ```powershell
 python harness.py --report AUDIT_ID

@@ -1,25 +1,21 @@
 """Persist repository scope policies in the local, profile-scoped ledger."""
 from __future__ import annotations
 
-from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 from threading import Event, Thread
 import time
 import unicodedata
 
 from review_ledger.models import LedgerError
-from review_ledger.storage import MIN_SQLITE_VERSION
 
 from . import git_cache, ledger_schema, snapshot
 from .integrity import digest, unique_object
 from .ledger import _store
-from .ledger_store import damaged_database, storage_failure
 from .snapshot import MAX_TREE_BYTES, MAX_TREE_ENTRIES, _MAX_PATH_BYTES, _environment, _git_executable, _scope
 
 
@@ -311,38 +307,27 @@ def policy_for(data_dir: Path, repository: Path) -> ScopePolicy:
     if not store.path.exists():
         return ScopePolicy()
     _ensure_untracked(store, root)
-    if sqlite3.sqlite_version_info < MIN_SQLITE_VERSION:
-        raise LedgerError("unsupported_sqlite", "SQLite 3.35 or newer is required")
-    store._preflight_journal()
-    try:
-        with damaged_database(store.path), closing(sqlite3.connect(
-            store.path.as_uri() + "?mode=ro", uri=True,
-            timeout=store.busy_timeout_ms / 1000, isolation_level=None,
-        )) as conn:
-            conn.execute("PRAGMA query_only=ON")
-            store._journal_mode(conn)
-            conn.execute("BEGIN")
+    with store.read_only() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'anaconda_scope_policy'"
+            ).fetchone()
+            row = _record(conn, root)[1] if table else None
+            if row is None:
+                return ScopePolicy()
+            _, allow, deny, send = row
+            if type(send) is not int or send not in (0, 1):
+                raise ValueError("invalid stored policy flag")
             try:
-                store._checked_version(conn)
-                table = conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'anaconda_scope_policy'"
-                ).fetchone()
-                row = _record(conn, root)[1] if table else None
-                if row is None:
-                    return ScopePolicy()
-                _, allow, deny, send = row
-                if type(send) is not int or send not in (0, 1):
-                    raise ValueError("invalid stored policy flag")
-                try:
-                    return ScopePolicy(_load_rules(allow), _load_rules(deny), bool(send), True)
-                except (TypeError, ValueError, RecursionError):
-                    # A JSON exception can retain the entire document or a duplicate sensitive key.
-                    pass
-                raise ValueError("invalid stored scope policy")
-            finally:
-                conn.rollback()
-    except sqlite3.OperationalError as exc:
-        raise storage_failure(exc, store.path) from exc
+                return ScopePolicy(_load_rules(allow), _load_rules(deny), bool(send), True)
+            except (TypeError, ValueError, RecursionError):
+                # A JSON exception can retain the entire document or a duplicate sensitive key.
+                pass
+            raise ValueError("invalid stored scope policy")
+        finally:
+            conn.rollback()
 
 
 def permitted_inventory(data_dir: Path, location: Path, scope: str, *, include_config: bool = False) -> snapshot.Inventory:
