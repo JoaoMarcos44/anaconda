@@ -207,6 +207,10 @@ class Cancelled(ValueError):
     """A confirmation the person declined: the console shows it as information, the exit code stays an error."""
 
 
+class InterruptedRecovery(KeyboardInterrupt):
+    """A cancelled attempt to finish writing a patch that is already partially present."""
+
+
 def repository_hint(repo, *, console: bool) -> str | None:
     """Why Git failed in ``repo`` when the folder says it (not Git, no commit yet, not all the files); None otherwise."""
     from .snapshot import incomplete_kind, repository_state  # lazy: snapshot is heavier than this module

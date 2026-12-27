@@ -47,7 +47,7 @@ from .terminal_reports import (
     _batch_hint, _show_policy, _show_privacy, _skipped_notes, code_fragments as code_fragments,
 )
 from .terminal_views import (
-    _CANCELLED, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NOTHING_FOUND, _NOTHING_SENT, _plan_hints,
+    _cancelled, _IDENTITY, _IDENTITY_AGAIN, _NEXT, _NOTHING_FOUND, _NOTHING_SENT, _plan_hints,
     _SEND_PROMPT, _argument, _count, _doctor_screen, _doctor_verdict, _error_blocks, _fields,
     _help as _help, _numbered, _path_label, _read_reference,
     _rich, _size, _usage as _usage, _when as _when, _working, client_missing, completion_commands, restart_chat,
@@ -787,10 +787,10 @@ class Session:
             if result is not False and _rich() and following:
                 emit(Line(following, "muted"))
             return result, parsed[0]
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as exc:
             if not interactive:
                 raise
-            emit(Note(_CANCELLED.get(action, "Command cancelled."), "warn"))
+            emit(Note(_cancelled(action, exc) or "Command cancelled.", "warn"))
             self.cancelled = True
             return None, None
 

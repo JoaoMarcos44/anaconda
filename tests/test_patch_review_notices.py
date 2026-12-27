@@ -94,7 +94,7 @@ def test_stopping_legacy_recovery_preserves_the_existing_partial_changes(proposa
     if not answers[-1]:
         assert isinstance(failure.value, patch_ui.Cancelled) and "No additional changes" in str(failure.value)
     else:
-        assert "does not match" in str(failure.value)
+        assert "does not match" in str(failure.value) and "Nothing was applied." not in str(failure.value)
     out = " ".join(capsys.readouterr().out.split())
     assert "already have its changes: calc.py" in out and "the tests run" not in out
     assert ledger.patch_record(session.data_dir, patch_id) == before
@@ -170,3 +170,89 @@ def test_document_check_is_not_described_as_a_test_or_a_missing_plan(proposal, m
     record = ledger.patch_record(session.data_dir, patch_id)
     assert record["estado"] == "APLICADO" and record["desfechos"]["aplicacao"]["codigo"] == 0
     assert "testes" not in record["desfechos"]
+
+
+@pytest.mark.parametrize("at", ["question", "id", "verification"])
+def test_interrupting_recovery_preserves_files_and_the_retry_command(proposal, monkeypatch, capsys, at):
+    from anaconda_harness import terminal
+
+    review, patch_id, checks = proposal(partial=True)
+    session = terminal.Session(data_dir=review.data_dir, repo=review.repo)
+    command = f"/apply {implementation.short_id(patch_id)}"
+    record = ledger.patch_record(session.data_dir, patch_id)
+    before = {name: (session.repo / name).read_bytes() for name in record["arquivos"]}
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    count_inputs(monkeypatch, ["yes", implementation.short_id(patch_id)] * 2)
+    if at == "question":
+        monkeypatch.setattr(patch_ui.console_ui, "agreed", stop)
+    elif at == "id":
+        monkeypatch.setattr(patch_ui.console_ui, "agreed", lambda question: True)
+        monkeypatch.setattr(patch_ui.console_ui, "ask", stop)
+    else:
+        monkeypatch.setattr(implementation, "verify_after_review", stop)
+
+    with i18n.using("en"):
+        assert session.execute(command) is None
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "already have its changes: calc.py" in shown
+    assert "No additional changes were made." in shown and "Nothing was applied." not in shown
+    assert session.failed_line == command
+    assert len(checks) == (1 if at == "verification" else 0)
+    assert ledger.patch_record(session.data_dir, patch_id) == record
+    assert {name: (session.repo / name).read_bytes() for name in before} == before
+    with pytest.raises(KeyboardInterrupt):
+        session.execute(command, interactive=False)
+
+
+@pytest.mark.parametrize("reviewed", [None, "wrong-patch"])
+def test_non_interactive_recovery_does_not_deny_prior_changes(proposal, monkeypatch, reviewed):
+    session, patch_id, checks = proposal(partial=True)
+    session.reviewed = reviewed
+    monkeypatch.setattr(patch_ui, "_interactive", lambda: False)
+    with pytest.raises(ValueError) as failure:
+        patch_ui.handle_patch(session, "/aplicar", patch_id)
+    message = str(failure.value)
+    assert "--yes-i-reviewed" in message and "Nothing was applied." not in message
+    assert not checks
+    assert "a + b" in (session.repo / "calc.py").read_text(encoding="utf-8")
+    assert "a - b" in (session.repo / "second.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("stage", ["initial", "shell"])
+@pytest.mark.parametrize("language, status", [
+    ("en", "No additional changes were made."), ("pt", "Nenhuma outra mudança foi feita."),
+])
+def test_recovery_interrupts_use_the_same_notice_on_startup_and_in_the_shell(
+        proposal, monkeypatch, capsys, stage, language, status):
+    from anaconda_harness import cli, terminal, terminal_dispatch
+
+    review, patch_id, checks = proposal(partial=True)
+    before = ledger.patch_record(review.data_dir, patch_id)
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(implementation, "verify_after_review", stop)
+    monkeypatch.setenv("ANACONDA_LANG", language)
+    with i18n.using(language):
+        if stage == "shell":
+            rc = cli.main(["--repo", str(review.repo), "--ledger-dir", str(review.data_dir),
+                           "apply", patch_id, "--yes-i-reviewed", patch_id])
+            captured = capsys.readouterr()
+            assert rc == 130, captured
+            notice = captured.err
+        else:
+            session = terminal.Session(data_dir=review.data_dir, repo=review.repo)
+            session.reviewed = patch_id
+            monkeypatch.setattr(patch_ui.console_ui, "interactive_terminal", lambda: True)
+            assert terminal_dispatch.initial_command(session, ("/aplicar", patch_id), None, authorized=False) is None
+            assert session.reviewed is None and session.failed_line == f"{i18n.usage('/apply')} {patch_id}"
+            notice = capsys.readouterr().out
+    assert status in " ".join(notice.split())
+    assert len(checks) == 1
+    assert ledger.patch_record(review.data_dir, patch_id) == before
+    assert "a + b" in (review.repo / "calc.py").read_text(encoding="utf-8")
+    assert "a - b" in (review.repo / "second.py").read_text(encoding="utf-8")

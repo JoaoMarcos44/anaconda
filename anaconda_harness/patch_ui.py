@@ -10,7 +10,7 @@ import shlex
 import sys
 
 from . import console_ui, finding_patches, implementation, motion, patch_checks, patch_kind, providers, theme
-from .display import Cancelled, readable, safe_text as _safe
+from .display import Cancelled, InterruptedRecovery, readable, safe_text as _safe
 from .i18n import tr
 from .ledger import patch_record, patches
 from .ledger_patches import matching_patch_ids
@@ -565,12 +565,12 @@ def _confirm_application(session, patch_id: str, *, test_only: bool = False, doc
     reviewed = getattr(session, "reviewed", None)
     if reviewed is not None:
         if reviewed != patch_id:
-            raise ValueError("--yes-i-reviewed must match the full patch ID exactly. Nothing was applied.")
+            raise ValueError("--yes-i-reviewed must match the full patch ID exactly. No changes were made.")
         return
     if not _interactive():
         action = "Testing" if test_only else "Applying"
         raise ValueError(f"{action} requires confirmation in an interactive terminal or --yes-i-reviewed PATCH_ID. "
-                         "Nothing was applied.")
+                         "No changes were made.")
     if legacy:
         question = "Review the diff above. Apply without running tests or committing? Type yes to continue (Enter cancels): "
     elif documents:
@@ -594,7 +594,7 @@ def _confirm_application(session, patch_id: str, *, test_only: bool = False, doc
             raise ValueError("The full patch ID does not match. Nothing was executed.")
         return
     if answer != implementation.short_id(patch_id):
-        raise ValueError("The short patch ID does not match. Nothing was executed." if test_only else
+        raise ValueError("The short patch ID does not match. Nothing was executed." if test_only or resuming else
                          "The short patch ID does not match. Nothing was applied.")
     # Another session can save a colliding patch while the confirmation prompt is open.
     if data_dir is not None and implementation.resolve_id(data_dir, answer) != patch_id:
@@ -667,14 +667,24 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
     emit(*blocks)
     # Before the review and the tests, which take time, and not only when the files are written.
     missing = [] if test_only else [path for paths in implementation.files_to_write(repository_root(session.repo), record, diff) for path in paths]
-    if _rich():
-        emit(Line("  " + _diff_summary(_lines(diff)), "muted"))
-    _show_diff(diff)
     resuming = not test_only and len(missing) < len(record["arquivos"])
-    if resuming:
-        written = ", ".join(path for path in record["arquivos"] if path not in missing)
-        emit(Note(f"An application of this patch was interrupted. These files already have its changes: {_safe(written)}. "
-                  "After confirmation, ANACONDA completes the remaining changes and updates the record.", "warn"))
+    try:
+        if _rich():
+            emit(Line("  " + _diff_summary(_lines(diff)), "muted"))
+        _show_diff(diff)
+        if resuming:
+            written = ", ".join(path for path in record["arquivos"] if path not in missing)
+            emit(Note(f"An application of this patch was interrupted. These files already have its changes: {_safe(written)}. "
+                      "After confirmation, ANACONDA completes the remaining changes and updates the record.", "warn"))
+        _complete_review(session, patch_id, record, test_only=test_only, documents=documents, legacy=legacy, resuming=resuming)
+    except KeyboardInterrupt:
+        if not resuming:
+            raise
+        raise InterruptedRecovery from None
+
+
+def _complete_review(session, patch_id: str, record: dict, *, test_only: bool, documents: bool,
+                     legacy: bool, resuming: bool) -> None:
     _confirm_application(session, patch_id, test_only=test_only, documents=documents, legacy=legacy, resuming=resuming)
     label = ("Checking the saved patch and base commit" if legacy else
              "Checking the document patch in a disposable worktree" if documents else
@@ -688,7 +698,7 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         elif verification.get("testes_base"):  # the new tests on the base commit (they must fail there)
             patch_checks.show_output(verification["testes_base"], "New tests on the base")
         next_step = "/implement again, adjusting the request or --tests=PATH."
-        if implementation.failed_on_base_and_candidate({**outcomes, **verification}):
+        if implementation.failed_on_base_and_candidate({**(record["desfechos"] or {}), **verification}):
             command = "anaconda implement" if session.one_shot else "/implement"
             next_step = f"{command} --preview --repair={implementation.command_id(session.data_dir, patch_id)} REQUEST."
         stopped = (verification.get("aplicacao") or verification.get("aplicacao_base")

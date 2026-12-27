@@ -13,7 +13,7 @@ from .commands import (
     KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, english_name, portuguese_name,
     full_help_topic, shown_description, shown_english_help, shown_param, unknown_command,
 )
-from .display import Cancelled, ErrorContext, human_error, readable, safe_text as _safe, source_error
+from .display import Cancelled, ErrorContext, InterruptedRecovery, human_error, readable, safe_text as _safe, source_error
 from .i18n import language, tr, usage as tr_usage, using, word
 from .local_tools import JOB_FIELDS, JOB_TITLE
 from .privacy import display_path
@@ -592,6 +592,13 @@ _CANCELLED = {"/perguntar": "Question cancelled.", "/privado": "Question cancell
               "/arquitetura": "Architecture map cancelled.", "/indexar": "Indexing cancelled.", "/cobertura": "Coverage check cancelled.",
               "/implementar": "Patch request cancelled.", "/testar": "Tests cancelled. Nothing was applied.",
               "/aplicar": "Cancelled. Nothing was applied."}  # `implementation.apply` returns the files to what they were, or names those it could not
+
+
+def _cancelled(command: str, exc: KeyboardInterrupt) -> str | None:
+    if isinstance(exc, InterruptedRecovery):
+        return "Cancelled. No additional changes were made."
+    return _CANCELLED.get(command)
+
 
 _INSTRUCTION = re.compile(r"(?<=[.?!])\s+(?=(?:Use|Digite|Consulte|Confira|Informe|Escolha|Selecione) )")
 _UNKNOWN = re.compile(r"Comando desconhecido\.(?: Você quis dizer (\S+)\?)? Digite /ajuda\.")
