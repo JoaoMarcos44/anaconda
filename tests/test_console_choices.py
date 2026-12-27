@@ -800,6 +800,43 @@ def test_small_screen_always_keeps_the_chosen_row_in_view(session, catalog, widt
             assert any(f"{text}. " in line and picker.values[-1][:5] in line for line in lines)
 
 
+@pytest.mark.parametrize("language", ["en", "pt"])
+@pytest.mark.parametrize("width,height", [(24, 10), (28, 14), (32, 16), (40, 16), (80, 24)])
+def test_effort_step_identifies_the_pending_model_before_confirmation(session, catalog, language, width, height):
+    from anaconda_harness import console_hints, i18n
+
+    session.inline_choices = True
+    with i18n.using(language):
+        session.execute("/effort 2")
+        parts = console_hints.picker_lines(session.picker, "3", theme.Mode(rich=True), width - 4, height)
+        lines = "".join(text for _, text in parts).splitlines()
+        assert lines[0].startswith("2/2") and i18n.tr("Effort").casefold() in lines[0].casefold()
+    assert "gpt-6.3-astra" in " ".join(lines[:2])
+    assert any("3. xhigh" in line for line in lines)
+    assert len(lines) <= height - 5 and all(theme.cells(line) <= width - 4 for line in lines)
+    assert session.model == "gpt-small" and session.effort == "low" and session.chat.history
+    session.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("unicode,mark", [(True, "…"), (False, ".")])
+def test_compact_effort_header_keeps_the_distinguishing_model_suffix(session, catalog, unicode, mark):
+    from anaconda_harness import console_hints
+
+    model = "gpt-example-long-shared-prefix-2026-advanced"
+    catalog.return_value["models"][1]["id"] = model
+    session.inline_choices = True
+    session.execute("/effort 2")
+    mode = theme.Mode(rich=True, unicode=unicode)
+    frame = console_hints.picker_lines(session.picker, "2", mode, 24, 15)
+    lines = "".join(text for _, text in frame).splitlines()
+    assert lines[1].startswith(mark) and lines[1].endswith("2026-advanced")
+    assert len(lines) <= 10 and all(theme.cells(line) <= 24 for line in lines)
+    assert any("2. high" in line for line in lines)
+    full = console_hints.picker_lines(session.picker, "2", mode, 88, 15)
+    assert model in "".join(text for _, text in full).splitlines()[0]
+    assert session.model == "gpt-small" and session.picker.model == model
+
+
 def test_persistence_failure_does_not_undo_a_valid_choice(session, monkeypatch, capsys):
     from anaconda_harness import console_preferences
 
@@ -1248,7 +1285,7 @@ def test_going_back_to_a_distant_model_keeps_it_visible_but_only_confirmation_sa
     catalog.assert_called_once_with()
 
 
-@pytest.mark.parametrize("width", [40, 48, 56, 72, 80, 120])
+@pytest.mark.parametrize("width", [24, 28, 32, 40, 48, 56, 72, 80, 120])
 def test_keyboard_can_discover_backspace_even_in_a_narrow_effort_menu(session, catalog, width):
     from prompt_toolkit.data_structures import Size
 
