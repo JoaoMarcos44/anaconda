@@ -226,6 +226,15 @@ class RichLayoutTests(unittest.TestCase):
         self.assertEqual(lines[overflow + 1].strip(), "consultar")
         self.assertEqual(lines[overflow + 1].index("consultar"), desc_x)
 
+    def test_compact_table_uses_narrow_columns_only_when_every_hint_fits(self):
+        rows = (("/item", "Small"), ("/other", "Read 試験"))
+        regular = theme.Commands(rows, indent="")
+        compact = theme.Commands(rows, indent="", compact=True)
+        self.assertEqual(len(theme.render_text([regular], rich(17)).splitlines()), 4)
+        self.assertEqual(theme.render_text([compact], rich(17)).splitlines(), ["/item   Small", "/other  Read 試験"])
+        self.assertEqual(len(theme.render_text([compact], rich(16)).splitlines()), 4)
+        self.assertEqual(theme.render_text([compact], PLAIN), theme.render_text([regular], PLAIN))
+
     def test_command_table_stacks_on_narrow_terminal(self):
         lines = theme.render_text([theme.Commands(COMMAND_ROWS)], rich(40)).splitlines()
         self.assertEqual(lines[0], "  /ajuda [COMANDO|GRUPO]")
