@@ -72,9 +72,22 @@ def _cleanup(files, directories):
 
 def create_example(folder: Path) -> None:
     """Create an example only at a new path whose parent already exists."""
+    data = {f"casos/{_ID}/{name}": text for name, text in _SOURCES.items()}
+    data["casos.jsonl"] = json.dumps(_CASE, ensure_ascii=False) + "\n"
+    data["gabarito.jsonl"] = json.dumps(_ORACLE, ensure_ascii=False) + "\n"
+    _write_dataset(folder, data)
+
+
+def _write_dataset(folder: Path, data: dict[str, str]) -> None:
+    """Write built-in examples exclusively, tracking each new directory and file for cleanup."""
+    from .rsi_cases import _portable
+
+    if not data or not all(_portable(name) for name in data):
+        raise ValueError(_ERROR)
+    parents = {folder / parent for name in data for parent in Path(name).parents}
     directories, files = [], []
     try:
-        for directory in (folder, folder / "casos", folder / "casos" / _ID):
+        for directory in sorted(parents, key=lambda path: (len(path.parts), path)):
             if not _owned_parents(directory, directories):
                 raise OSError
             directory.mkdir(mode=0o700)
@@ -85,11 +98,8 @@ def create_example(folder: Path) -> None:
             if not _owned_parents(directory, directories):
                 raise OSError
 
-        data = [(folder / "casos" / _ID / name, text) for name, text in _SOURCES.items()]
-        data.extend((folder / name, json.dumps(value, ensure_ascii=False) + "\n") for name, value in (
-            ("casos.jsonl", _CASE), ("gabarito.jsonl", _ORACLE),
-        ))
-        for path, text in data:
+        for name, text in data.items():
+            path = folder / name
             if not _owned_parents(path, directories):
                 raise OSError
             with path.open("x", encoding="utf-8", newline="\n") as stream:

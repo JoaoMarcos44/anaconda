@@ -1,6 +1,7 @@
 """Reproduce the original Python context comparisons or the separate method cohort offline."""
 import argparse
 import json
+from pathlib import Path
 
 from anaconda_harness.rsi import _reference_digest
 from anaconda_harness.rsi_metrics import Metrics, check_breakdown
@@ -112,7 +113,46 @@ def measure(*, methods=False):
     return {"referencias_sha256": _reference_digest(data), "metricas": metrics.to_record(), **data}
 
 
-if __name__ == "__main__":
+def _coordinates(pairs):
+    lines = {}
+    for path, number in sorted(pairs):
+        lines.setdefault(path, []).append(number)
+    return lines
+
+
+def _export(folder, samples):
+    from anaconda_harness.rsi import _check_separation
+    from anaconda_harness.rsi_example import _write_dataset
+
+    _check_separation(Path(__file__).resolve().parents[1], folder)
+    data, records, answers = {}, [], []
+    for case in samples:
+        data.update({f"casos/{case.id}/{name}": text for name, text in case.files.items()})
+        records.append({"id": case.id, "language": case.language, "files": list(case.files),
+                        "query": case.query, "target": {"file": case.target_file, "symbol": case.target_symbol}})
+        answers.append({"id": case.id, "defeito": case.defect, "essenciais": _coordinates(case.essential),
+                        "relevantes": _coordinates(case.relevant)})
+    for name, rows in (("casos.jsonl", records), ("gabarito.jsonl", answers)):
+        data[name] = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+    _write_dataset(folder, data)
+    return {"status": "created", "cases": len(records), "sealed": False}
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--methods", action="store_true", help="Measure qualified methods separately.")
-    print(json.dumps(measure(methods=parser.parse_args().methods), ensure_ascii=True, indent=2))
+    parser.add_argument("--export", type=Path, metavar="DIR", help="Write the selected dataset without measuring it.")
+    args = parser.parse_args(argv)
+    if args.export is not None:
+        try:
+            result = _export(args.export, method_cases() if args.methods else cases())
+        except ValueError as error:
+            parser.error(str(error))
+    else:
+        result = measure(methods=args.methods)
+    print(json.dumps(result, ensure_ascii=True, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
