@@ -1442,6 +1442,7 @@
  "enviado ao {}: {}": "sent to {0}: {1}",
  "este clone tem só uma parte do histórico: pode haver commits mais antigos": "this clone has only a part of the history: there may be older commits",
  "examinar fontes Rust do commit sem enviar código": "inspect the Rust sources of the commit without sending code",
+ "execute no terminal": "run in a terminal",
  "execute no terminal {}": "run in the shell {0}",
  "execução do patch recusada na revisão humana do diff": "running the patch was refused in the human review of the diff",
  "falhas do braço aumentaram": "the failures of the arm increased",

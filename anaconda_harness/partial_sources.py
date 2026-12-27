@@ -134,6 +134,41 @@ def _named_in_file(revision, files, name, budget, full=None):
     return full.context if full is not None and full.context.size_bytes <= context.size_bytes else context
 
 
+_EXPLANATION = re.compile(
+    r"^\s*(?:explain|how|why|what does|explique|explica|como|por que|o que)\b", re.I)
+_BROADER_REQUEST = re.compile(
+    r"[.?!;]\s*\S|\n|\b(?:whole|entire|all|every|full|overview|summari[sz]e|rest|other|imports?|"
+    r"tod[oa]s?|inteir[oa]|complet[oa]|geral|resum[oa]|restante|outr[oa]s?|importa[^\W\d]*)\b", re.I)
+_FOCUS_SUFFIXES = {".py", ".ts", ".tsx", ".java", ".go", ".rs"}
+
+
+def _focus_candidate(question, filename):
+    """A single code-like name beside a cited file or function label in a short explanation request."""
+    if (len(question) > 600 or isinstance(filename, _Frame)
+            or PurePosixPath(filename).suffix.casefold() not in _FOCUS_SUFFIXES or not _EXPLANATION.match(question)):
+        return None
+    text = question.replace(filename, "\0")
+    if _BROADER_REQUEST.search(text) or asks_comparison(question):
+        return None
+    words = named_words(text)
+    if len(words) != 1 or not words[0].isidentifier():
+        return None
+    name, = words
+    return name if any(m[m.lastgroup] == name for m in _PLAIN.finditer(text)) else None
+
+
+def _focused_name(question, filename, files):
+    """Keep the file route unless the question names exactly one definition in the captured text."""
+    if not (name := _focus_candidate(question, filename)):
+        return None
+    (path, source), = files.items()
+    # A second definition can have an ordinary name such as total. Do not hide it,
+    # or pick a winner when different owners declare the same method.
+    mentioned = set(re.findall(r"\w+", question.replace(filename, "\0")))
+    matches = [d.leaf for d in question_focus.definitions(path, source) if d.leaf in mentioned]
+    return name if matches == [name] else None
+
+
 def _plain_name(question, filename, files):
     """A word such as `vender` in "o que faz vender em loja.ts?" or "a função vender", when this file declares it, or None."""
     text = question.replace(filename, "\0")

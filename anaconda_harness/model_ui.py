@@ -78,7 +78,7 @@ def interactive_effort_guide(mode, *, short):
         Commands((
             ("/effort", tr("Model, then level.") + " " + tr("Changing models starts a new chat.")),
             (f"/effort {ASTRA}", "Go straight to this model's reasoning levels."),
-            ("/effort 2 high", "Use high effort with the second model."),
+            ("/effort 2 high", "Model 2 on high. In the menu, 2 3 picks level 3."),
             ("/effort high", "Change just the level and keep your chat."),
             ("/effort auto", AUTO_GUIDE),
         )),
@@ -219,6 +219,7 @@ def _choose_effort(session, model):
         hints = (tr(f"Follow Codex settings (listed default {default})."), *hints[1:])
     if not session.one_shot:
         session.picker = Picker("effort", "Choose effort", _EFFORT_GUIDE, levels, hints, current, model,
+                                model_number=session.model_ids.index(model) + 1 if model.isdecimal() else None,
                                 summaries=tuple(tr(EFFORT_SUMMARIES[level]) for level in levels))
         if session.inline_choices:
             return
@@ -286,7 +287,8 @@ def configure_model(session, command, arg):
         model = resolve_model(session, words[0])
         if paired and words[0].isdecimal() and session.failed_line:
             # Login can reorder the catalog. Replay the resolved ID and check its levels again.
-            session.failed_line = f"/effort {model} {words[1]}"
+            # A numeric ID would be reinterpreted as a position in the new catalog.
+            session.failed_line = "/effort" if model.isdecimal() else f"/effort {model} {words[1]}"
         if effort_menu and session.model_ids and model not in session.model_ids:
             raise ValueError(_UNLISTED)
         validate_settings(session.provider, model, session.blue, session.skill)
