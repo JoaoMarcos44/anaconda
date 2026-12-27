@@ -471,3 +471,45 @@ def test_concurrent_preview_updates_and_exit_complete():
             assert not worker.is_alive()
         assert sum(line.startswith("+") for line in screen.visible()) == 1
     assert screen.visible() == []
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_exit_while_a_preview_write_is_stalled(monkeypatch, interrupt):
+    from anaconda_harness import live_code
+
+    start, writing, release = threading.Event(), threading.Event(), threading.Event()
+    timed_out, restored = threading.Event(), threading.Event()
+    written = []
+
+    class SlowScreen(Screen):
+        def write(self, text):
+            written.append(text)
+            if text == "+ first":
+                writing.set()
+                if not release.wait(4):
+                    timed_out.set()
+            super().write(text)
+
+    screen = SlowScreen()
+    screen.lines, screen.row = ["previous user line", ""], 1
+    progress = motion.Waiting("Working", output=screen, m=theme.Mode(rich=True, color=False),
+                              wait=lambda _: not start.wait(3))
+    monkeypatch.setattr(motion, "_hide_typed_keys", lambda: None)
+    monkeypatch.setattr(motion, "_show_typed_keys", restored.set)
+    context = pytest.raises(KeyboardInterrupt) if interrupt else nullcontext()
+    try:
+        with context, progress, live_code.showing(progress):
+            progress.defer_preview(lambda: draft(("", "+ first\n+ cancelled\n")))
+            start.set()
+            assert writing.wait(3)
+            if interrupt:
+                raise KeyboardInterrupt
+        assert not timed_out.is_set(), "exit waited for the blocked output"
+        assert restored.is_set() and progress not in motion._current
+        assert not progress._preview and progress._pending_preview is None
+    finally:
+        release.set()
+        progress._thread.join(timeout=3)
+    assert not progress._thread.is_alive()
+    assert screen.visible() == ["previous user line"] and screen.cursor_visible
+    assert "+ cancelled" not in written

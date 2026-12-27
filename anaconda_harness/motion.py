@@ -385,7 +385,8 @@ class Waiting:
         if output is None and self.m.rich and not in_ci():
             self.output = theme._color_output(stream, self.m)
         self.static = reduced_motion()
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # State updates must not wait for a stalled terminal.
+        self._output_lock = threading.Lock()
         self._stop = threading.Event()
         self._refresh = threading.Event()
         self._wait = wait or self._stop.wait
@@ -478,12 +479,12 @@ class Waiting:
             if self._thread is not None and self._thread.is_alive():
                 self._thread.join(timeout=1)
         finally:
-            try:
-                self._pause_drawing()
-            finally:
-                with self._lock:
-                    self._pending_preview = None
-                    self._preview.clear()
+            with self._lock:
+                self._pending_preview = None
+                self._preview = []
+            if self.active:
+                _show_typed_keys()
+            self._pause_drawing(closing=True)
 
     def _loop(self) -> None:
         try:
@@ -510,18 +511,23 @@ class Waiting:
         except Exception:  # noqa: BLE001 - a drawing failure must never surface as a traceback
             self._pause_drawing()
 
-    def _pause_drawing(self) -> None:
-        """Release the cursor for confirmation or exit, even if the line cannot be erased."""
-        with self._lock:
-            self._paused = True
-            if not self.active:
+    def _pause_drawing(self, *, closing: bool = False) -> None:
+        """On exit a busy writer restores the cursor when its current write returns."""
+        if not self._output_lock.acquire(blocking=not closing):
+            return
+        try:
+            if not self.active or self._paused:
                 return
-            _show_typed_keys()
+            self._paused = True
+            if not closing:
+                _show_typed_keys()
             with suppress(Exception):
                 self._erase()
             with suppress(Exception):
                 self.output.show_cursor()
                 self.output.flush()
+        finally:
+            self._output_lock.release()
 
     def _width(self) -> int:
         try:
@@ -536,33 +542,49 @@ class Waiting:
         pending = self._pending_preview
         if pending is not None:
             ready = pending()
-        with self._lock:
-            if not self.active or self._paused or self._stop.is_set() and self._thread is not None:
+        try:
+            with self._output_lock:
+                with self._lock:
+                    if not self.active or self._paused or self._stop.is_set():
+                        return
+                    if pending is not None and pending is self._pending_preview:
+                        self._replace_preview(ready)
+                    preview, changed = self._preview, self._preview_changed
+                    self._preview_changed = False
+                self._draw_frame(preview, changed)
+        finally:
+            # Check after unlocking so exit cannot miss the handoff.
+            if self._stop.is_set():
+                self._pause_drawing(closing=True)
+
+    def _draw_frame(self, preview: theme.Fragments, changed: bool) -> None:
+        fragments = spinner_frame(self._t, self.clock() - self._start, self._width(), self.m, self.label,
+                                  static=self.static, prompt=self.prompt)
+        keep_preview = False
+        try:
+            size = self.output.get_size()
+            keep_preview = (self._drawn and not changed and self._last_size == (size.columns, size.rows))
+            self._last_size = (size.columns, size.rows)
+            lines = [] if keep_preview else _preview_lines(preview, size.columns, size.rows, self.m)
+        except Exception:  # noqa: BLE001 - a terminal without a size still gets its indicator
+            lines = []
+        if self._stop.is_set():
+            return
+        self._t += 1
+        self._erase(keep_preview=keep_preview)
+        self.output.hide_cursor()
+        self._drawn = True
+        for line in lines:
+            if self._stop.is_set():
                 return
-            if pending is not None and pending is self._pending_preview:
-                self._replace_preview(ready)
-            fragments = spinner_frame(self._t, self.clock() - self._start, self._width(), self.m, self.label,
-                                      static=self.static, prompt=self.prompt)
-            keep_preview = False
-            try:
-                size = self.output.get_size()
-                keep_preview = (self._drawn and not self._preview_changed
-                                and self._last_size == (size.columns, size.rows))
-                self._last_size = (size.columns, size.rows)
-                preview = [] if keep_preview else _preview_lines(self._preview, size.columns, size.rows, self.m)
-            except Exception:  # noqa: BLE001 - a terminal without a size still gets its indicator
-                preview = []
-            self._preview_changed = False
-            self._t += 1
-            self._erase(keep_preview=keep_preview)
-            self.output.hide_cursor()
-            self._drawn = True
-            for line in preview:
-                self._write(line)
-                self.output.write("\r\n")
-                # A successful newline write must be counted even if its flush fails.
-                self._drawn_lines += 1
-                self.output.flush()
+            self._write(line)
+            if self._stop.is_set():
+                return
+            self.output.write("\r\n")
+            # A successful newline write must be counted even if its flush fails.
+            self._drawn_lines += 1
+            self.output.flush()
+        if not self._stop.is_set():
             self._write(fragments)
 
     def _write(self, fragments) -> None:
@@ -604,9 +626,9 @@ class Waiting:
         try:
             yield
         finally:
-            with self._lock:
-                self._paused = False
-                if self.active:
+            with self._output_lock:
+                self._paused = self._stop.is_set()
+                if self.active and not self._paused:
                     _hide_typed_keys()
                 if self.static:
                     self._refresh.set()
