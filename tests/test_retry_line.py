@@ -157,6 +157,39 @@ def test_correcting_a_menu_choice_clears_the_failed_choice(session, wrong, tmp_p
     assert state.skill == "code-review" and not state.failed_line and not asked
 
 
+@pytest.mark.parametrize("choice", ["2 high", "/model 2 high", "/effort 2 high", "effort 2 high"])
+@pytest.mark.parametrize("availability", ["moved", "missing", "unsupported"])
+def test_retry_after_login_never_uses_a_different_model_at_the_same_number(
+        session, monkeypatch, tmp_path, choice, availability):
+    from anaconda_harness import codex, codex_models, console_preferences
+
+    state, asked, _ = session
+    state.data_dir = tmp_path / "profile"
+    state.inline_choices = True
+    state.model, state.effort = "gpt-current", "low"
+    models = [{"id": "gpt-current", "reasoning_efforts": ["low"]},
+              {"id": "gpt-chosen", "reasoning_efforts": ["low"]}]
+    monkeypatch.setattr(codex_models, "catalog", lambda: {"models": models})
+    monkeypatch.setattr(codex, "login_chatgpt", lambda: None)
+    state.execute("/effort")
+    with pytest.raises(ValueError, match="supported level"):
+        state.execute(choice)
+    models[0] = {"id": "gpt-other" if availability == "missing" else "gpt-chosen",
+                 "reasoning_efforts": ["low" if availability == "unsupported" else "high"]}
+    models[1] = {"id": "gpt-replacement", "reasoning_efforts": ["high"]}
+    state.execute("/login sign-in")
+    if availability == "moved":
+        state.execute("try again")
+        assert (state.model, state.effort) == ("gpt-chosen", "high")
+        assert console_preferences.load(state.data_dir, "codex") == {"model": "gpt-chosen", "effort": "high"}
+    else:
+        with pytest.raises(ValueError, match="listed model|supported level"):
+            state.execute("try again")
+        assert (state.model, state.effort) == ("gpt-current", "low")
+        assert not state.data_dir.exists()
+    assert not asked
+
+
 def test_the_login_reminds_of_the_question(session, capsys):
     state, _, failures = session
     failures.append(ProviderError("authentication_rejected", "x"))
