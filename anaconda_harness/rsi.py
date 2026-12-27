@@ -21,7 +21,7 @@ from typing import Callable, Sequence
 
 from review_ledger.models import LedgerError
 
-from . import codex_models, implementation, patch_kind, prompt_privacy, rsi_cli, rsi_dataset
+from . import codex_models, implementation, patch_kind, prompt_privacy, rsi_cases, rsi_cli, rsi_dataset
 from .engineering_context import is_test_path
 from .display import safe_text
 from .i18n import say, tr
@@ -867,15 +867,24 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
     return _ImplementationGenerator(prepare, send, max_output, usd_per_mtok, provider)
 
 
-def _check_cases(args, *, show: bool = False) -> int:
-    from .rsi_cases import CaseError, check_cases
-    try:
-        result = check_cases(args.dev_set)
-    except CaseError as exc:
-        return rsi_cli.show_case_error(exc, args.format)
-    if show:
-        rsi_cli.show_cases(result, args.format)
-    return 0
+class CaseMismatch(InconsistentMetrics):
+    """The evaluator measured a different set of cases or languages."""
+
+    def __str__(self):
+        return "The measured cases or languages do not match the checked dataset."
+
+
+def _evaluator_for(checked: rsi_cases.CheckedCases | None):
+    if checked is None:
+        return evaluate_with_ab
+
+    def evaluate(evaluator, worktree, dev_set):
+        data = evaluate_with_ab(evaluator, worktree, dev_set)
+        if not checked.matches(data):
+            raise CaseMismatch
+        return data
+
+    return evaluate
 
 
 def _baseline(args) -> int:
@@ -891,14 +900,13 @@ def _baseline(args) -> int:
     except (ValueError, OSError, RuntimeError):
         return _status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
     require_commit(commit, args.expected_commit)
-    if args.check_cases and _check_cases(args):
-        return 1
+    checked = rsi_cases.inspect_cases(args.dev_set) if args.check_cases else None
     if not _confirm_baseline(commit, digest, duration):
         return _status_error(args.format, "cancelled", "Baseline cancelled. No project code ran.")
     try:
         with _cycle_time(duration, time.monotonic, None), temporary_workdir(prefix="anaconda-rsi-base-") as folder:
             _remaining()
-            ctx = _prepare(repo, args.dev_set, Path(folder), evaluate_with_ab, (), digest, commit)
+            ctx = _prepare(repo, args.dev_set, Path(folder), _evaluator_for(checked), (), digest, commit)
             ctx, _, metrics = _measure_base(ctx)
             _remaining()
     except _DeadlineReached:
@@ -909,6 +917,8 @@ def _baseline(args) -> int:
         return _status_error(args.format, "invalid", "The commit, dataset or frozen evaluator changed. Check them and retry.")
     except SandboxError:
         return _status_error(args.format, "failed", "Could not confirm the local execution environment.")
+    except CaseMismatch as exc:
+        return _status_error(args.format, "failed", str(exc), reason="case_mismatch")
     except Exception:
         # The evaluator has access to the answer key. Never repeat its error or raw output.
         return _status_error(args.format, "failed", "Baseline evaluation failed. Check the evaluator and the A/B cases.")
@@ -943,7 +953,8 @@ def _dataset_command(args) -> int:
             say("Example created. Edit the files, then run check-cases before sealing the dataset.")
         return 0
     if args.action == "check-cases":
-        return _check_cases(args, show=True)
+        rsi_cli.show_cases(rsi_cases.check_cases(args.dev_set), args.format)
+        return 0
     seal = args.action == "seal"
     if seal:
         digest = rsi_dataset.prepare_dataset(args.dev_set, replace=args.replace)
@@ -1102,8 +1113,7 @@ def _evaluate_diff(args) -> int:
         return _status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
     if args.expected_commit:
         require_commit(_head(root), args.expected_commit)
-    if args.check_cases and _check_cases(args):
-        return 1
+    checked = rsi_cases.inspect_cases(args.dev_set) if args.check_cases else None
     with unlocked(args.ledger_dir):
         local = read_candidate(args, root)
         validation, tests = _validate_candidate(local.diff, _inventory(root, local.commit), local.policy, local.targets)
@@ -1142,11 +1152,13 @@ def _evaluate_diff(args) -> int:
             return _status_error(args.format, "invalid", "The commit or scope policy changed after review. Try again.")
         _verify_dev_set(root, args.dev_set, manifest)
         try:
-            report = execute_cycle(root, args.dev_set, generate_patch=local, evaluate=evaluate_with_ab,
+            report = execute_cycle(root, args.dev_set, generate_patch=local, evaluate=_evaluator_for(checked),
                                    approve_patch=confirmed, budget=None, data_dir=args.ledger_dir,
                                    target_paths=local.targets, expected_commit=local.commit, expected_manifest=manifest,
                                    preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
                                    no_new_failures=args.no_new_failures)
+        except CaseMismatch as exc:
+            return _status_error(args.format, "failed", str(exc), reason="case_mismatch")
         except Exception:
             # An evaluator exception can contain private case data. Keep its text out of the CLI.
             return _status_error(args.format, "failed", "Local evaluation failed. Check the journal and the A/B cases.")
@@ -1166,17 +1178,17 @@ def _cycle(args) -> int:
         return rsi_cli.invalid_options(args, "anaconda rsi cycle requires --repo, --dev-set, --scope and --authorized. Nothing was sent.")
     if args.expected_commit:
         require_commit(_head(repository_root(args.repo)), args.expected_commit)
+    checked = None
     if args.check_cases:
         # Bind the preflight to the exact set that will be read after unlocking the profile.
         args.manifest_sha256 = _verify_dev_set(repository_root(args.repo), args.dev_set, args.manifest_sha256)
-        if _check_cases(args):
-            return 1
+        checked = rsi_cases.inspect_cases(args.dev_set)
     from .profile_cli import unlocked
     with unlocked(args.ledger_dir):
-        return _run_cycle(args)
+        return _run_cycle(args, checked)
 
 
-def _run_cycle(args) -> int:
+def _run_cycle(args, checked: rsi_cases.CheckedCases | None) -> int:
     model = args.model if args.model is not None else implementation_default(args.provider)
     validate_settings(args.provider, model, args.blue, None)
     if args.effort is not None:
@@ -1232,7 +1244,7 @@ def _run_cycle(args) -> int:
                                       target_paths=preparation.targets if target_paths else (),
                                       expected_commit=preparation.commit, expected_targets=preparation.targets,
                                       effort=args.effort, deadline=deadline)
-    report = execute_cycle(args.repo, args.dev_set, generate_patch=generate, evaluate=evaluate_with_ab,
+    report = execute_cycle(args.repo, args.dev_set, generate_patch=generate, evaluate=_evaluator_for(checked),
                                approve_patch=_approve_patch_cli, budget=budget,
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
                                target_paths=preparation.targets if target_paths else (),
@@ -1272,6 +1284,8 @@ def main_cli(argv: Sequence[str]) -> int:
     except OSError as exc:
         from .launcher import io_error
         return io_error(exc)
+    except rsi_cases.CaseError as exc:
+        return rsi_cli.show_case_error(exc, args.format)
     except (ValueError, RuntimeError, LedgerError) as exc:
         if args.format == "json" and args.action != "status":
             return _status_error(args.format, "invalid", safe_text(tr(str(exc))))

@@ -62,6 +62,8 @@ As linhas começam em 1. Uma quebra LF, CRLF ou CR separa duas linhas físicas. 
 
 Use `verificar` para conferir se os arquivos ainda correspondem ao selo. Um conjunto pode ter todos os hashes corretos e faltar um gabarito. No ciclo padrão A/B, acrescente `--validar-casos` (`--check-cases`) à prévia e à execução para conferir o formato antes de abrir o perfil. A opção exige `--dev-set` e fixa o manifesto conferido até a preparação do pedido. Outros avaliadores podem usar um formato próprio, por isso a validação A/B é opcional no ciclo.
 
+Durante a medição, `--validar-casos` também confere se cada ID de `casos.jsonl` aparece uma única vez no resultado, com a linguagem correta. A ordem pode mudar. Se a base divergir, a execução para antes da primeira proposta e o JSON indica `case_mismatch`. Se apenas o candidato divergir, o RSI rejeita esse patch por métricas inconsistentes. O relatório e o diário não mostram os IDs.
+
 ### Selar e verificar o conjunto
 
 Prepare os arquivos em uma pasta separada. Na raiz do repositório, substitua `../dev` pela pasta do conjunto e execute os comandos no terminal.

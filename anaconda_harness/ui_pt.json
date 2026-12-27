@@ -999,6 +999,7 @@
  "The commit, dataset or frozen evaluator changed. Check them and retry.": "O commit, o conjunto ou o avaliador congelado mudou. Confira e tente novamente.",
  "The current commit differs from the base of patch {}. Check the project and review /patches {}.": "O commit atual difere da base do patch {0}. Confira o projeto e revise /patches {1}.",
  "The cycle does not repeat the baseline of its run.": "O ciclo não repete a base da própria execução.",
+ "The measured cases or languages do not match the checked dataset.": "Os casos medidos ou suas linguagens não correspondem ao conjunto verificado.",
  "The dataset differs from its manifest.": "O conjunto diverge do manifesto.",
  "The default is one full turn. Choose 0 to 8. Git sources stay unchanged.": "O padrão é um turno completo. Escolha de 0 a 8. As fontes Git não mudam.",
  "The device code expired.": "O código de dispositivo expirou.",

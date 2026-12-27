@@ -1,6 +1,7 @@
 """Check local A/B case metadata without returning private case data."""
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import io
 import json
 import ntpath
@@ -150,8 +151,28 @@ def _line_pairs(mapping, counts: dict[str, int], line: int) -> set[tuple[str, in
     return pairs
 
 
-def check_cases(folder: Path) -> dict[str, int]:
-    """Check A/B inputs locally, returning counts and no case-specific values."""
+@dataclass(frozen=True)
+class CheckedCases:
+    counts: dict[str, int]
+    languages: dict[str, str] = field(repr=False)
+
+    def matches(self, data: dict) -> bool:
+        """Compare each ID and its language without depending on evaluation order."""
+        rows = data.get("casos") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or len(rows) != len(self.languages):
+            return False
+        remaining = self.languages.copy()
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                return False
+            name = row["id"]
+            if name not in remaining or remaining.pop(name) != row.get("linguagem"):
+                return False
+        return True
+
+
+def inspect_cases(folder: Path) -> CheckedCases:
+    """Keep the checked identities in memory for matching against the evaluator."""
     folder = Path(folder)
     try:
         validate_dataset_root(folder)
@@ -179,5 +200,11 @@ def check_cases(folder: Path) -> dict[str, int]:
     for ident, (oracle_line, _, _) in oracles.items():
         if ident not in cases:
             raise CaseError("orphan_oracle", "gabarito.jsonl", oracle_line)
-    return {"cases": len(cases), "files": file_count, "languages": len(languages),
-            "essential_lines": essential_count, "relevant_lines": relevant_count}
+    totals = {"cases": len(cases), "files": file_count, "languages": len(languages),
+              "essential_lines": essential_count, "relevant_lines": relevant_count}
+    return CheckedCases(totals, {name: language for name, (_, language, _) in cases.items()})
+
+
+def check_cases(folder: Path) -> dict[str, int]:
+    """Check A/B inputs locally, returning counts and no case-specific values."""
+    return inspect_cases(folder).counts

@@ -15,7 +15,7 @@ _ERRORS = {"Exception", "RuntimeError", "ValueError", "TypeError", "OSError", "T
            "KeyboardInterrupt", "SystemExit", "AssertionError", "AttributeError", "KeyError",
            "LookupError", "MemoryError", "OverflowError", "PermissionError", "FileNotFoundError",
            "NotADirectoryError", "IsADirectoryError", "UnicodeError", "UnicodeDecodeError",
-           "IntegrityViolation", "InconsistentMetrics", "ProviderError", "LedgerError"}
+           "IntegrityViolation", "InconsistentMetrics", "CaseMismatch", "ProviderError", "LedgerError"}
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}"
                    r"(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\Z")
 

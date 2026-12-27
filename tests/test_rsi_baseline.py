@@ -252,17 +252,24 @@ def test_text_baseline_describes_identity_isolation_and_results(baseline, monkey
     repo, dev = baseline.repo, baseline.dev.parent / "São João"
     create_example(dev)
     rsi.seal_dataset(dev)
+    measured = ab(1, 1.0, 1.0, 200, cases=1)
+    measured["casos"][0].update(id="exemplo-python", linguagem="python")
+    groups = measured["agregados"]["por_linguagem"]
+    groups["python"] = groups.pop("py")
+    evaluate = Mock(return_value=measured)
+    monkeypatch.setattr(rsi, "evaluate_with_ab", evaluate)
     accepted(monkeypatch, repo)
     with i18n.using(language):
         code = rsi.main_cli([action, "--repo", str(repo), "--dev-set", str(dev), flag, "--prazo", "60.25"])
         out, err = capsys.readouterr()
         assert i18n.tr(rsi._ISOLATION) in err
-    assert code == 0 and len(baseline.fake.evaluations) == 1
+    assert code == 0
+    evaluate.assert_called_once()
     assert rsi._head(repo) in err and rsi.verify_seal(dev) in err and confirmation(repo) in err
     assert ("60,25 s" if language == "pt" else "60.25 s") in err
     assert ("Digite MEDIR" if language == "pt" else "Type MEDIR") in err
     assert ("Métricas da base" if language == "pt" else "Baseline metrics") in out
-    assert ("Casos completos 5/10" if language == "pt" else "Complete cases 5/10") in out
+    assert ("Casos completos 1/1" if language == "pt" else "Complete cases 1/1") in out
     assert ("SHA-256 do avaliador" if language == "pt" else "Evaluator SHA-256") in out
     assert CASE_SECRET not in out + err and not baseline.profile.exists()
     baseline.unexpected.assert_not_called()
