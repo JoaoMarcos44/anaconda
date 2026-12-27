@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import cli, ledger, policy, rsi
+from anaconda_harness import cli, ledger, policy, rsi, snapshot
 from tests.test_rsi import CASE_SECRET, FILES, ab, environment, git, journal
 from tests.test_rsi_local_preview import MARKER, NEW_TEST, NEW_TEST_DIFF, PRODUCTION_DIFF, _files
 
@@ -107,6 +107,19 @@ def test_local_diff_executes_the_confirmed_red_green_candidate(environment, loca
     assert code == 0
     assert evaluations == [(FILES["calc.py"], None), (EXPECTED_CALC, EXPECTED_TEST)]
     assert_recorded_cycle(environment[2], "VALIDADO", digest, 6)
+
+
+def test_local_diff_executes_a_small_change_in_an_oversized_source(environment, local_execution):
+    repo, _, profile = environment
+    prefix = "#" + "x" * snapshot.MAX_FILE_BYTES + "\n"
+    (repo / "calc.py").write_bytes((prefix + FILES["calc.py"]).encode())
+    git(repo, "add", "--", "calc.py")
+    git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "large file")
+    diff = DIFF.replace("@@ -1,2 +1,2 @@", "@@ -2,2 +2,2 @@")
+    code, evaluations, digest = local_execution(diff=diff)
+    assert code == 0
+    assert evaluations == [(prefix + FILES["calc.py"], None), (prefix + EXPECTED_CALC, EXPECTED_TEST)]
+    assert_recorded_cycle(profile, "VALIDADO", digest, 6, diff=diff)
 
 
 def test_local_diff_rejects_tied_metrics(environment, local_execution):

@@ -32,7 +32,8 @@ def read_candidate(args, root: Path) -> LocalDiff:
     index = snapshot.inventory(args.repo, implementation.option_path(args.scope), permits=policy.includes)
     if args.expected_commit and index.commit != args.expected_commit:
         raise ValueError("The selected revision does not match --expected-commit.")
-    if index.repo != root or not set(targets) <= index.entries.keys():
+    eligible = index.entries.keys() | snapshot.large_files(index).keys()
+    if index.repo != root or not set(targets) <= eligible:
         raise ValueError("Check that every target is a tracked production file in the permitted scope.")
     try:
         data = read_limited(args.diff_file, MAX_PATCH_REPLY_BYTES, follow_symlinks=False)

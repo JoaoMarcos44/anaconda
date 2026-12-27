@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from anaconda_harness import cli, i18n, policy, rsi
+from anaconda_harness import cli, i18n, policy, rsi, snapshot
 from tests.test_rsi import CASE_SECRET, environment, git
 
 
@@ -200,6 +200,33 @@ def test_new_tests_outside_the_selected_directory_require_the_git_root(environme
         assert cli.main([*args, "--repo", str(repo)]) == 0
         assert json.loads(capsys.readouterr().out)["new_tests"] == [NEW_TEST]
     assert not profile.exists()
+
+
+@pytest.mark.parametrize("size,expected", [
+    (snapshot.MAX_FILE_BYTES + 1, 0),
+    (snapshot.MAX_EXCERPT_FILE_BYTES, 0),
+    (snapshot.MAX_EXCERPT_FILE_BYTES + 1, 1),
+])
+def test_local_diff_uses_the_existing_explicit_source_limit_without_reading_blobs(
+    environment, preview, monkeypatch, size, expected,
+):
+    repo, _, _ = environment
+    path = repo / "calc.py"
+    original = path.read_bytes()
+    path.write_bytes(original + b"#".ljust(size - len(original) - 1, b" ") + b"\n")
+    git(repo, "add", "--", "calc.py")
+    git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "large source")
+    blocked = Mock(side_effect=AssertionError("unexpected capture in local metadata preview"))
+    monkeypatch.setattr(snapshot, "read_inventory", blocked)
+    monkeypatch.setattr(snapshot, "oversized_text", blocked)
+    code, captured, _ = preview(PRODUCTION_DIFF.encode())
+    assert code == expected
+    data = json.loads(captured.out)
+    if expected == 0:
+        assert data["targets"] == ["calc.py"] and data["provider_calls"] == 0
+    else:
+        assert data["status"] == "invalid"
+    blocked.assert_not_called()
 
 
 def test_preview_rejects_a_dataset_changed_after_sealing(environment, preview):

@@ -118,6 +118,8 @@ O conjunto de desenvolvimento precisa estar selado. A prévia verifica o manifes
 
 O arquivo indicado por `--arquivo-diff` (`--diff-file`) deve conter um diff Git com cabeçalhos LF, em UTF-8, com até 256 KiB. Indique cada alvo de produção com `--alvo` ou `--target`. Ao menos um deles precisa mudar. O diff também pode adicionar testes pytest em `tests/`. Nesse caso, informe a raiz Git em `--repo` e inclua os arquivos novos no diff. O Git ignora arquivos ainda não rastreados ao gerar o diff do exemplo. Arquivos protegidos e testes existentes continuam bloqueados. A avaliação local funciona mesmo quando a política desativa o envio ao provedor.
 
+Cada alvo de produção pode ter até 768 KiB no commit escolhido. A prévia confere o tamanho no inventário Git sem carregar o conteúdo dos arquivos de produção. O limite do diff continua em 256 KiB.
+
 Para executar, retire `--previa`. Confira o commit, o manifesto, o diff e o aviso de isolamento. Digite `EXECUTAR` seguido de um espaço e dos 12 primeiros caracteres do SHA-256 mostrado. Essa confirmação autoriza o código da base e do candidato em cópias descartáveis. No Windows e no macOS, o código pode acessar a rede e os arquivos locais. Se recusar, a execução termina antes da medição e da abertura do diário.
 
 O RSI usa a cópia do diff lida para revisão, mesmo que alguém substitua o arquivo. O prazo padrão é de 7.200 segundos. Para exigir uma prova com teste novo, adicione `--exigir-red-green`. Para manter cada caso já completo, inclua `--preservar-completos`. A avaliação exige melhora estrita e deixa o patch validado para revisão. A árvore de trabalho original permanece intacta.
