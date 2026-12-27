@@ -250,3 +250,20 @@ def test_wide_lines_are_joined_quickly():
         start = time.perf_counter()
         list(error_text.written("\n".join([line] * 400)))
         assert time.perf_counter() - start < 3.0, line[:10]
+
+
+def test_a_dotless_wrapped_path_can_end_with_an_extension_on_the_next_line():
+    first = "src/" + "a" * 36
+    second = "more/" + "b" * 35
+    places = list(error_text.written(f"{first}\n{second}\n.py:42: error"))
+    assert [(place.path, place.line) for place in places] == [(first + second + ".py", 42)]
+    lint = list(error_text.written("src/app.ts\n  83:4  warning  unused"))
+    assert [(place.path, place.line) for place in lint] == [("src/app.ts", 83)]
+
+
+def test_shortening_recognizes_errors_outside_the_last_chunk_without_creating_a_word_boundary():
+    text = "x" + "TypeError: " + "a" * (error_text._LONGEST_LINE - len("TypeError: "))
+    assert error_text.shortened(text, 400) == (text, 0)
+    middle = "Compare os erros.\n" + "outra linha\n" * 120 + "ValueError: x\n" + "detalhes\n" * 120
+    shorter, omitted = error_text.shortened(middle, 800)
+    assert "ValueError: x" in shorter and omitted > 0 and shorter.startswith("Compare os erros.")

@@ -4,6 +4,7 @@ Each tool writes a place in its own way, and PowerShell adds lines of its own to
 """
 from __future__ import annotations
 
+from itertools import groupby, islice
 from typing import NamedTuple
 
 from . import lazy_re as re
@@ -113,7 +114,8 @@ def _unwrapped(lines: list[str]) -> list[str]:
         while len(lines[last]) == width and _OPEN_PATH.search(lines[last]) and last + 1 < len(lines) and last - at < 3:
             last += 1
             joined = "".join(lines[at:last + 1])
-            if any(match.start() < len(joined) - len(lines[last]) < match.end() for match in _PLACE.finditer(joined)):
+            if "." in joined and any(match.start() < len(joined) - len(lines[last]) < match.end()
+                                     for match in _PLACE.finditer(joined)):
                 line = joined
                 at = last
                 break
@@ -124,6 +126,9 @@ def _unwrapped(lines: list[str]) -> list[str]:
 
 def written(text: str):
     """The places of the text, in its order."""
+    # Each supported location needs a filename extension, possibly on a wrapped line.
+    if "." not in text:
+        return
     above, lines = "", [line[:_LONGEST_LINE] for line in text.split("\n")]
     if len(lines) > _MOST_LINES:  # the first lines and the last ones: Python ends with the call that failed
         lines = lines[:_MOST_LINES // 2] + lines[-_MOST_LINES // 2:]
@@ -160,14 +165,20 @@ def shortened(text: str, limit: int, omitted=lambda count: f"[… {count} …]")
     What the person wrote goes, with the start and the end of the error and the first line of each kind of error. Then some
     more of each kind go, while they fit: the frames of a recursion and the same failure in 300 tests say nothing new.
     """
-    if len(text.encode("utf-8")) <= limit or not is_message(text):
+    if len(text.encode("utf-8")) <= limit:
+        return text, 0
+    # A traceback usually ends in the exception. Keep the original string for word boundaries.
+    tail = len(text) - _LONGEST_LINE
+    if not (tail > 0 and MESSAGE.search(text, tail)) and not is_message(text):
         return text, 0
     lines = [line if len(line) <= _LONGEST_LINE else f"{line[:_LONGEST_LINE]} […]" for line in text.replace("\r", "").split("\n")]
     typed = len(own.rstrip("\n").split("\n")) if (own := before(text)) != text else 0
-    errors = [number for number in range(typed, len(lines)) if MESSAGE.search(lines[number]) or _PLACE.search(lines[number]) or lines[number].startswith((">", "E  "))]
     kinds: dict[str, list[int]] = {}
-    for number in errors:
-        kinds.setdefault(_kind(lines[number]), []).append(number)
+    # Classify consecutive copies once. Only the first few positions of each kind can be selected.
+    for line, numbers in groupby(range(typed, len(lines)), lines.__getitem__):
+        if line.startswith((">", "E  ")) or ("." in line and _PLACE.search(line)) or MESSAGE.search(line):
+            positions = kinds.setdefault(_kind(line), [])
+            positions.extend(islice(numbers, _MOST_ALIKE - len(positions)))
     for share in (0.9, 0.7, 0.5, 0.3, 0.1):  # the marks of what stays out also take room
         chosen = _chosen(lines, typed, kinds, int(limit * share))
         shorter = _joined(lines, chosen, omitted)
