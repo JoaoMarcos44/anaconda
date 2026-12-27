@@ -585,7 +585,7 @@ class _ConsoleUI:
                     value = matches[0 if step == 1 else -1]
                     buffer.document = Document(str(items.index(value) + 1))
                 return
-            value = (model_by_number(items, text) or text) if text else self._picker.current
+            value = (model_by_number(items, text) or text) if text else self._picker.pending_model or self._picker.current
             index = items.index(value) if value in items else (-1 if step == 1 else 0)
             buffer.document = Document(str((index + step) % len(items) + 1))
 
@@ -691,7 +691,7 @@ class _ConsoleUI:
         if self._ctrl_c.armed_at is not None:
             hints = (_CTRL_C_HINT, "Press Ctrl+D to exit", "Ctrl+D", "^D")
         elif self._picker:
-            hints = ("Type a number or use the arrow keys", "Number + Enter", "N+Enter")
+            hints = ("Type a number or name", "Name or number", "N+Enter")
         elif self._choosing_model or self._repository_choices:
             kind = "repository" if self._repository_choices else "model"
             hints = (f"Type a {kind} number and press Enter", "Number + Enter", "N+Enter")
@@ -720,10 +720,16 @@ class _ConsoleUI:
                             (3, [(key, "Esc"), ("", " " + tr("Cancel"))])], width)
             move = ("Tab", tr("Next")) if self._choice_cycle else (arrows, tr("Move"))
             controls = [(2, [(key, move[0]), ("", " " + move[1])]),
-                        (4, [(key, "Enter" if text else "N + Enter"), ("", " " + tr("Select"))]),
+                        (4, [(key, "Enter" if text else "N+Enter"), ("", " " + tr("Select"))]),
                         (3, [(key, "Esc"), ("", " " + tr("Cancel"))])]
+            if not text:
+                controls.insert(1, (1, [(key, "Tab"), ("", " " + tr("Complete"))]))
             if self._picker.kind == "effort" and not text:
-                controls.append((1, [(key, "Backspace"), ("", " " + tr("Back"))]))
+                back = [(key, "Backspace"), ("", " " + tr("Back"))]
+                if width < 64:
+                    return bar([(1, [(key, arrows)]), (4, [(key, "N+Enter")]),
+                                (3, back), (2, [(key, "Esc")])], width)
+                controls.append((1, back))
             return bar(controls, width)
         if (self._repository_choices or self._choosing_model) and (number := text.rstrip()).isdecimal():
             if self._repository_choices or number.isascii():

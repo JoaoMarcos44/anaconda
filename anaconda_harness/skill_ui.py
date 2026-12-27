@@ -137,7 +137,8 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
         show_tutorial(active)
     elif key == "/keys":
         emit(Title("Keyboard shortcuts and accessibility"),
-             _entry("Tab", "Complete a command or show matching choices."),
+             _entry("Tab", "Complete a command or cycle through matching choices."),
+             _entry("Shift+Tab", "Go to the previous match in a menu."),
              _entry("Up / Down", "Move through choices or recall recent commands."),
              _entry("Enter", "Confirm a choice. An empty line cancels the selection."),
              _entry("Backspace", "Return to the model list from an empty effort prompt."),
