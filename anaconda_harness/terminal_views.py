@@ -282,7 +282,11 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
     if topic and topic.casefold().removeprefix("/") == "keys":
         group = KEYS_TOPIC
     if group == KEYS_TOPIC:
-        emit(Title(KEYS_TOPIC), *(Line(line) for line in KEYS_HELP))
+        if _rich():
+            from .skill_ui import show_keys
+            show_keys()
+        else:
+            emit(Title(KEYS_TOPIC), *(Line(line) for line in KEYS_HELP))
         return
     names = COMMAND_GROUPS[group] if group else None
     if topic and not group:

@@ -168,6 +168,32 @@ def _usage(key: str) -> Spans:
     return _entry(f"{key} {syntax}".rstrip(), purpose)
 
 
+def show_keys() -> None:
+    mode = theme.mode()
+    compact = mode.rich and mode.width < 68
+    keys = (
+        ("Tab", "Complete or cycle matches" if compact else "Complete a command or cycle through matching choices."),
+        ("Shift+Tab", "Previous menu match" if compact else "Go to the previous match in a menu."),
+        ("Up / Down", "Move or recall commands" if compact else "Move through choices or recall recent commands."),
+        ("Enter", "Confirm. Empty cancels." if compact else "Confirm a choice. An empty line cancels the selection."),
+        ("Backspace", "Models if effort is empty" if compact else "Return to the model list from an empty effort prompt."),
+        ("Esc", "Cancel without changes" if compact else "Cancel a selection without changing settings."),
+        ("Ctrl+C", "Clear the line or cancel" if compact else "Clear the current line or cancel the operation."),
+        ("Ctrl+D", "Exit on an empty line" if compact else "Exit on an empty line. You can also press Ctrl+C twice."),
+        ("Ctrl+L", "Clear screen, keep chat" if compact else "Clear the screen without clearing the chat."),
+    )
+    settings = (("NO_COLOR=1", "No colors" if compact else "Disable colors."),
+                ("ANACONDA_REDUCED_MOTION=1", "No motion" if compact else "Disable animations."))
+    if not mode.rich:
+        emit(Title("Keyboard shortcuts and accessibility"), *(_entry(k, hint) for k, hint in keys + settings))
+        return
+    indent = "" if compact else "  "
+    emit(Title("Keyboard shortcuts", lead=False),
+         Commands(keys, indent=indent, compact=compact),
+         Title("Accessibility", note="Environment variables", level=2, lead=not compact),
+         Commands(settings, indent=indent, compact=compact))
+
+
 def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
     full = full_skill_topic(topic)
     key = full or "/" + topic.strip().removeprefix("/").casefold()
@@ -181,18 +207,7 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
         else:
             show_tutorial(active)
     elif key == "/keys":
-        emit(Title("Keyboard shortcuts and accessibility"),
-             _entry("Tab", "Complete a command or cycle through matching choices."),
-             _entry("Shift+Tab", "Go to the previous match in a menu."),
-             _entry("Up / Down", "Move through choices or recall recent commands."),
-             _entry("Enter", "Confirm a choice. An empty line cancels the selection."),
-             _entry("Backspace", "Return to the model list from an empty effort prompt."),
-             _entry("Esc", "Cancel a selection without changing settings."),
-             _entry("Ctrl+C", "Clear the current line or cancel the operation."),
-             _entry("Ctrl+D", "Exit on an empty line. You can also press Ctrl+C twice."),
-             _entry("Ctrl+L", "Clear the screen without clearing the chat."),
-             _entry("NO_COLOR=1", "Disable colors."),
-             _entry("ANACONDA_REDUCED_MOTION=1", "Disable animations."))
+        show_keys()
     elif key in {"/", "/english"}:
         if short and theme.mode().rich:
             from .terminal_views import command_index

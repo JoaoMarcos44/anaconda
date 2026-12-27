@@ -393,7 +393,9 @@ def test_keyboard_guide_keeps_menu_controls_and_display_settings_together(
         for setting in ("NO_COLOR=1", "ANACONDA_REDUCED_MOTION=1"):
             assert any(line.strip().startswith(setting + "  ") for line in lines[divider + 1:]), setting
         if language == "en":
-            assert "models" in text and "empty" in text and "chat" in text
+            back = next(row.casefold() for row in lines if row.strip().startswith("Backspace"))
+            assert all(word in back for word in ("model", "effort", "empty"))
+            assert any("Ctrl+L" in line and "chat" in line for line in lines)
             if width >= 79:
                 assert "empty effort prompt" in text and "Ctrl+C twice" in text
         assert state.skill == "code-review" and state.chat.history == [("keep", "this")]
