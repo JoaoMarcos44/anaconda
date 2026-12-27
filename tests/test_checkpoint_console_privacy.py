@@ -1,12 +1,15 @@
 """Checkpoint data is local, literal and independent of the next chat's approval."""
+import shutil
 from uuid import uuid4
 
 import pytest
 
 from anaconda_harness import cli, console_ui, i18n, investigations, ledger, prompt_privacy, session_state, source_offer
+from anaconda_harness import repository_discovery, snapshot
 from anaconda_harness.console_history import CommandHistory
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.terminal import Session
+from .discovery_support import discovery_root as discovery_root
 
 
 @pytest.fixture
@@ -129,19 +132,36 @@ def test_a_new_search_cannot_leave_old_reading_for_more_or_the_next_checkpoint(s
     assert "Nenhuma página seguinte" in result and "src/loja.py" not in result
 
 
-def test_reading_in_another_checkout_of_the_same_commit_stays_local_to_it(session, tmp_path, capsys):
-    import shutil
-
-    nearby = tmp_path / "other"
+def test_reading_in_another_checkout_of_the_same_commit_stays_local_to_it(session, discovery_root, capsys):
+    nearby = discovery_root / "other"
     shutil.copytree(session.repo, nearby)
+    assert repository_discovery.is_repository(nearby)
+    assert snapshot.repository_context(nearby) == (nearby.resolve(), "repo")
     session.read_page("src/loja.py", location=nearby)
     assert session.page["location"] == nearby
+    assert session.repo != nearby and not session.use_sources
     session.execute("/checkpoint objetivo Conferir o escopo")
     session.execute("/resume")
     assert "Conferir o escopo" in capsys.readouterr().out
     session.execute("/more")
     result = capsys.readouterr().out
     assert "Nenhuma página seguinte" in result and "src/loja.py" not in result
+
+
+@pytest.mark.parametrize("parent", ["AppData", ".hidden", "node_modules"])
+def test_rejected_checkout_cannot_replace_a_local_page(session, discovery_root, capsys, parent):
+    blocked = discovery_root / parent / "other"
+    shutil.copytree(session.repo, blocked)
+    assert snapshot.repository_context(blocked) == (blocked.resolve(), "repo")
+    assert repository_discovery.is_repository(session.repo)
+    assert not repository_discovery.is_repository(blocked)
+    session.read_page("src/loja.py")
+    previous = dict(session.page)
+    capsys.readouterr()
+    with pytest.raises(ValueError, match="checkout is no longer available"):
+        session.read_page("src/loja.py", location=blocked)
+    assert session.page == previous and session.repo != blocked and not session.use_sources
+    assert not capsys.readouterr().out
 
 
 @pytest.mark.parametrize("invalid", [None, "off", 1])
