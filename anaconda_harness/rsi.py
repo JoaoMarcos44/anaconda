@@ -900,14 +900,16 @@ def _baseline(args) -> int:
     except (ValueError, OSError, RuntimeError):
         return _status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
     require_commit(commit, args.expected_commit)
-    checked = rsi_cases.inspect_cases(args.dev_set) if args.check_cases else None
+    checked = rsi_cases.inspect_cases(args.dev_set) if args.check_cases or args.show_cases else None
     if not _confirm_baseline(commit, digest, duration):
         return _status_error(args.format, "cancelled", "Baseline cancelled. No project code ran.")
     try:
         with _cycle_time(duration, time.monotonic, None), temporary_workdir(prefix="anaconda-rsi-base-") as folder:
             _remaining()
             ctx = _prepare(repo, args.dev_set, Path(folder), _evaluator_for(checked), (), digest, commit)
-            ctx, _, metrics = _measure_base(ctx)
+            ctx, data, metrics = _measure_base(ctx)
+            if args.show_cases:
+                details = checked.details(data, args.show_cases)
             _remaining()
     except _DeadlineReached:
         return _status_error(args.format, "deadline", "The baseline deadline expired.")
@@ -919,6 +921,9 @@ def _baseline(args) -> int:
         return _status_error(args.format, "failed", "Could not confirm the local execution environment.")
     except CaseMismatch as exc:
         return _status_error(args.format, "failed", str(exc), reason="case_mismatch")
+    except InconsistentMetrics:
+        return _status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
+                             reason="inconsistent_metrics")
     except Exception:
         # The evaluator has access to the answer key. Never repeat its error or raw output.
         return _status_error(args.format, "failed", "Baseline evaluation failed. Check the evaluator and the A/B cases.")
@@ -927,6 +932,8 @@ def _baseline(args) -> int:
         "manifest_sha256": ctx.manifest_sha, "evaluator_sha256": ctx.evaluator_sha,
         "reference_sha256": ctx.reference_sha, "metrics": metrics.to_record(),
     }
+    if args.show_cases:
+        report["case_details"] = details
     rsi_cli.show_baseline(report, args.format)
     return 0
 

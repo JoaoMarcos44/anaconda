@@ -111,6 +111,14 @@ O prazo começa depois da confirmação. O padrão é 1.800 segundos. Use `--pra
 
 Com `--format json`, os avisos e o pedido de confirmação vão para a saída de erro. A saída padrão contém um objeto com `status` igual a `measured`, `schema_version` igual a 1, `source` igual a `local_baseline`, `commit`, `manifest_sha256`, `evaluator_sha256`, `reference_sha256` e `metrics`. As métricas incluem casos completos, total de casos, recall essencial, precisão, bytes e falhas. Uma medição avulsa fica fora do histórico de `status`. Um ciclo posterior mede a própria base novamente.
 
+Para investigar o resultado, inclua `--mostrar-casos N` (`--show-cases N`), com N de 1 a 100. Essa opção ativa a validação dos casos. O relatório começa pelas falhas e depois prioriza menor recall, menor precisão e a ordem das linhas de `casos.jsonl`. Os números de linha começam em 1 e incluem linhas em branco.
+
+```shell
+anaconda rsi base --repo . --dev-set ../dev --mostrar-casos 5 --format json
+```
+
+O campo opcional `case_details` informa a linha do registro (`line`), o total de linhas essenciais (`essential_lines`), quantas faltaram (`missing_lines`), recall, precisão (`precision`), bytes e se a seleção falhou (`failed`). Um recall incompatível com uma quantidade inteira de linhas resulta em `inconsistent_metrics`. A saída omite IDs, perguntas, nomes de fontes, gabaritos e mensagens do avaliador.
+
 ## Avaliar um diff local sem provedor
 
 Use `avaliar-diff` (ou `evaluate-diff`) para medir uma alteração que você já tem. A partir da raiz do repositório, salve um diff Git em um arquivo separado. Por exemplo, para uma alteração em `retrieval.py`, use

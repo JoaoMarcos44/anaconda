@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from heapq import nsmallest
 import io
 import json
 import ntpath
@@ -10,6 +11,7 @@ from pathlib import Path, PureWindowsPath
 from . import prompt_privacy
 from .contained_files import regular_file
 from .rsi_dataset import IntegrityViolation, validate_dataset_root
+from .rsi_metrics import ARM, InconsistentMetrics
 
 
 class CaseError(ValueError):
@@ -152,23 +154,48 @@ def _line_pairs(mapping, counts: dict[str, int], line: int) -> set[tuple[str, in
 
 
 @dataclass(frozen=True)
+class _Case:
+    line: int
+    language: str
+    essential_lines: int
+
+
+@dataclass(frozen=True)
 class CheckedCases:
     counts: dict[str, int]
-    languages: dict[str, str] = field(repr=False)
+    by_id: dict[str, _Case] = field(repr=False)
 
     def matches(self, data: dict) -> bool:
         """Compare each ID and its language without depending on evaluation order."""
         rows = data.get("casos") if isinstance(data, dict) else None
-        if not isinstance(rows, list) or len(rows) != len(self.languages):
+        if not isinstance(rows, list) or len(rows) != len(self.by_id):
             return False
-        remaining = self.languages.copy()
+        remaining = self.by_id.copy()
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("id"), str):
                 return False
-            name = row["id"]
-            if name not in remaining or remaining.pop(name) != row.get("linguagem"):
+            case = remaining.pop(row["id"], None)
+            if case is None or case.language != row.get("linguagem"):
                 return False
         return True
+
+    def details(self, data: dict, limit: int) -> list[dict]:
+        """Summarize the weakest checked cases by input line, retaining no evaluator text."""
+        def rows():
+            for row in data["casos"]:
+                case = self.by_id[row["id"]]
+                scores = row["bracos"][ARM]
+                recall = scores["recall_essenciais"]
+                hits = round(recall * case.essential_lines)
+                # The frozen evaluator reports the exact ratio of two line counts.
+                if hits / case.essential_lines != recall:
+                    raise InconsistentMetrics
+                yield {"line": case.line, "essential_lines": case.essential_lines,
+                       "missing_lines": case.essential_lines - hits, "recall": recall,
+                       "precision": scores["precisao_relevantes"], "bytes": scores["bytes"],
+                       "failed": "erro" in scores}
+
+        return nsmallest(limit, rows(), key=lambda r: (not r["failed"], r["recall"], r["precision"], r["line"]))
 
 
 def inspect_cases(folder: Path) -> CheckedCases:
@@ -180,6 +207,7 @@ def inspect_cases(folder: Path) -> CheckedCases:
         raise CaseError("invalid_root") from None
     cases = _case_records(folder)
     oracles = _oracle_records(folder)
+    by_id = {}
     languages = set()
     file_count = essential_count = relevant_count = 0
     for ident, (case_line, language, files) in cases.items():
@@ -193,6 +221,7 @@ def inspect_cases(folder: Path) -> CheckedCases:
         if not essential:
             raise CaseError("empty_essentials", "gabarito.jsonl", oracle_line)
         relevant = _line_pairs(raw_relevant, counts, oracle_line)
+        by_id[ident] = _Case(case_line, language, len(essential))
         languages.add(language)
         file_count += len(files)
         essential_count += len(essential)
@@ -202,7 +231,7 @@ def inspect_cases(folder: Path) -> CheckedCases:
             raise CaseError("orphan_oracle", "gabarito.jsonl", oracle_line)
     totals = {"cases": len(cases), "files": file_count, "languages": len(languages),
               "essential_lines": essential_count, "relevant_lines": relevant_count}
-    return CheckedCases(totals, {name: language for name, (_, language, _) in cases.items()})
+    return CheckedCases(totals, by_id)
 
 
 def check_cases(folder: Path) -> dict[str, int]:

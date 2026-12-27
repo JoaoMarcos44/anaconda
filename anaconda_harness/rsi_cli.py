@@ -82,6 +82,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
                           help=tr("require the exact manifest digest shown by the preview"))
     baseline.add_argument("--check-cases", "--validar-casos", action="store_true",
                           help=tr("validate A/B cases before confirming execution"))
+    baseline.add_argument("--show-cases", "--mostrar-casos", type=_limit, metavar="N",
+                          help=tr("validate the dataset and show up to N cases, failures and lowest recall first"))
     baseline.add_argument("--deadline", "--prazo", type=float, help=tr("baseline time limit in seconds"))
     baseline.add_argument("--format", choices=("text", "json"), default="text")
 
@@ -367,6 +369,10 @@ def show_baseline(report: dict, output_format: str) -> None:
         return
     say("Baseline metrics")
     _metrics(report["metrics"])
+    for case in report.get("case_details", ()):
+        say(f"casos.jsonl line {case['line']} · missing essential lines {case['missing_lines']}/{case['essential_lines']}")
+        _metrics({"recall_essencial": case["recall"], "precisao": case["precision"],
+                  "bytes": case["bytes"], "falhas": int(case["failed"])})
     say(f"Evaluator SHA-256: {report['evaluator_sha256']}")
     say(f"Reference results SHA-256: {report['reference_sha256']}")
     say("Local measurement complete. No proposal or journal entry was created.")
