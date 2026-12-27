@@ -250,6 +250,28 @@ def test_compact_menu_identifies_the_visible_part_of_the_catalog(frame, language
     assert ("1/2" in lines[0].split()) == (command == "/effort")
 
 
+@pytest.mark.parametrize("width", [24, 28, 32, 40])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_moving_to_double_digits_keeps_the_same_menu_heading(tmp_path, monkeypatch, width, language):
+    from anaconda_harness import console_hints
+
+    models = [{"id": f"gpt-model-{i:02}", "reasoning_efforts": ["low", "medium", "high"]} for i in range(1, 20)]
+    monkeypatch.setattr(codex_models, "catalog", lambda: {"models": models})
+    state = terminal.Session(data_dir=tmp_path / "profile", model="gpt-model-01", effort="low")
+    state.inline_choices = True
+    with i18n.using(language):
+        for command in ("/effort", "/models", "/skill"):
+            state.execute(command)
+            headings = []
+            for answer in ("1", "13"):
+                parts = console_hints.picker_lines(state.picker, answer, theme.Mode(rich=True), width - 4, 12, framed=True)
+                first = "".join(text for _, text in parts).splitlines()[0]
+                page = re.search(r"\d+-\d+/\d+", first)
+                assert page and theme.cells(first) <= width - 4
+                headings.append((first[:page.start()].strip(), first[page.end():], page.end()))
+            assert headings[0] == headings[1], (command, headings)
+
+
 def test_summary_fits_the_last_narrow_row_without_wrapping_a_single_word(frame):
     lines = frame("/effort 2", "2", width=48, height=20)
     assert any("#2" in line and "Trace a bug or plan a multi-file change." in line for line in lines)
