@@ -1,12 +1,61 @@
 # ANACONDA
 
-ANACONDA is a terminal assistant for software engineering and defensive code review. Run `anaconda` in a Git checkout or start in your home directory and name the repository in your request. Use **`/effort`** to choose a Codex model and reasoning level, **`/skill`** to choose a review focus, or **`/help`** to browse commands.
+ANACONDA (`anaconda-research-harness`) is a local-first terminal assistant for software engineering and **defensive code review with verifiable evidence and human sign-off**. Run **`anaconda-audit`** (or **`anaconda`**) inside a Git checkout to inspect committed code, verify exact citations, compare controls, and review proposed patches before anything runs.
 
-To start from a checkout, use Python 3.12–3.14 and Git. Create a virtual environment outside the project you want to inspect. Run `python -m pip install .` for the console with TypeScript, JavaScript, Go, Rust and Java context selection. Use `python -m pip install ".[forensics]"` for additional language parsers.
+You can also start in your home directory and name the repository in your request. Use **`/effort`** to choose a Codex model and reasoning level, **`/skill`** to choose a review focus, or **`/help`** to browse commands.
+
+## Why ANACONDA (core workflow)
+
+1. **Select a focused review skill** — start with `--skill code-review` or `/code-review` (13 built-in review focuses, including `/permission-audit`, `/path-validation`, `/evidence-review`, and `/paired-evidence`).
+2. **Inspect committed code locally** — run static Python rules (`--analyze`), cross-language forensics (`--forense`), symbol/caller search (`--search`), and byte-budget previews (`/context-window`, `/compact preview`) without executing the target repo or contacting a provider.
+3. **Verify evidence with human sign-off** — findings record commit SHAs, Git blob OIDs, literal quotes, and Merkle roots in the local Hermes Review Ledger. Formal audits check model identity and exact source citations before you decide (`/findings`, `/state`, `/decide`).
+4. **Opt-in privacy controls** — keep secrets out of prompts and rest storage with local DLP checks, `/private` hidden input, `/vault`, and `--encrypt-profile` (two-layer encryption). Operational details live in `docs/` so this page stays focused on reviewing code.
+
+## Quickstart
+
+Requires **Python 3.12–3.14** and **Git**. Create a virtual environment outside the repository you want to inspect.
+
+```sh
+python -m pip install .
+python -m pip install ".[forensics]"   # optional extra language parsers
+anaconda-audit --help                  # alias of `anaconda` (avoids Conda PATH collision)
+anaconda-audit --repo . --scope src --authorized --analyze
+anaconda-audit --console --skill code-review
+```
 
 Run **`anaconda effort`** to choose a model and reasoning level from your terminal. Run **`anaconda skill`** to open the skills menu, **`anaconda --format text skill`** to print the tutorial, or **`anaconda --console --skill code-review`** to start with code review selected.
 
-## Skills and context
+### Example offline evidence workflow
+
+```sh
+# 1. Inspect committed Python sources offline (no model call, AST rules ANA101-ANA104)
+anaconda-audit --repo . --scope src --authorized --analyze
+
+# 2. Verify a sealed report and check literal citations against Git
+anaconda-audit --verify-evidence AUDIT_ID
+anaconda-audit --report AUDIT_ID --format markdown
+
+# 3. Reproduce the offline paired-control & context benchmarks
+anaconda-audit --benchmark-cases
+anaconda-experiment purple-team --suite all --strict --count-tokens --format text
+```
+
+## Benchmark summary (real recorded results)
+
+Every metric below comes from files in `benchmarks/` and [docs/experimentos.md](docs/experimentos.md). See [docs/benchmarks.md](docs/benchmarks.md) for full protocol, caveats, and open gaps.
+
+| Evaluation | Recorded result | Provider calls |
+| --- | --- | ---: |
+| Static rules (`ANA101`–`ANA104`, 8-file fixture, `1.4`) | TP 4 / FP 0 / FN 1 — Precision **1.00**, Recall **0.80**, F1 **0.89**, 4/4 literal quotes | 0 |
+| Assertion precision (`ANA104`, 24 cases, `0834efbe`) | TP 15 / FP 0 / FN 0 (down from 8 FP in `7aa03306`) | 0 |
+| Context slicing (6 dev cases, 320 B source budget, `1.3.0`) | 6,076 → 5,296 bytes (**−12.84%**) with 6/6 reference lines kept | 0 |
+| Python callers & bindings (`context-check`, 20 commits each) | TP 6→10, FP 2→0 (`callers`), 10/10 TN kept in both suites | 0 |
+| Purple Team suite (`purple-team --suite all`) | 96 synthetic pairs covering imports, scopes, aliases, budgets, and headers | 0 |
+| Discount fixture pilot (`1.4.0`, Claude Code `claude-sonnet-4-6`) | 3/5 sealed reports, **26/26** citations verified in Git blobs; semantic review pending | 5 |
+
+*Open gap:* comparative model-to-model quality benchmarks (`model_quality`) remain unmeasured.
+
+## Core commands
 
 | Command | What it does |
 | --- | --- |
@@ -17,62 +66,26 @@ Run **`anaconda effort`** to choose a model and reasoning level from your termin
 | **`/skill off`** | Return to general assistance. Changing the focus starts a new chat. |
 | **`/provider`** | Check chat and formal review support. See `/help audit` for model identity requirements. |
 | **`/private`** | Ask a single hidden question, isolated from the chat and Git. |
+| **`/vault`** | Open the local vault for confidential material. |
 | **`/models`** | List Codex models and reasoning levels. Type a number and press Enter to select a model. |
 | **`/effort`** | Choose a model, then compare its available reasoning levels. |
 | **`/help effort`** | Check the requirements for `persistent` and how to restore the default. |
 | **`/context-window`** | Inspect the local byte budget, token estimate and any window sizes reported by `/models`. |
 | **`/compact preview`** | Measure potential savings without changing history. |
 | **`/compact`** | Keep the latest turn intact and replace older turns with short local excerpts. |
+| **`/help keys`** | Keyboard shortcuts and accessibility settings. |
 
-The status bar shows the share of the local byte budget in use. Its token estimate uses four UTF-8 bytes per token. Use `/compact keep 2` to preserve two full turns or `/compact keep 0` to include the latest turn in compaction. Excerpts can lose details. These local commands do not send the chat to a provider.
+The status bar tracks the local UTF-8 byte budget (estimating 4 bytes per token). `/compact` keeps the latest turn intact by default (`keep 0`–`8`) and runs locally without contacting a provider, though excerpts can drop details.
 
-Use **`/help keys`** for keyboard shortcuts and accessibility settings. In the shell, **`anaconda --help`** lists flags and examples.
+## Privacy, governance, and deep dives
 
-[Full skill tutorial and context guide](docs/skills.md)
-
-## Encrypt a local profile
-
-Encryption is opt-in. To create an encrypted profile or convert the current project's `.anaconda` folder, close the other windows using it and **back up the whole folder to protected storage**. Run this in the project directory.
-
-```sh
-anaconda --encrypt-profile
-```
-
-Check the displayed folder. Confirm and enter a unique passphrase of at least 15 characters twice. The terminal hides both entries. Store it in a password manager. **There is no password reset or recovery key.** For a different profile, add `--ledger-dir PATH` to this command and to subsequent commands. Use an interactive terminal. Never put the passphrase in a command, prompt, file, environment variable or pipe.
-
-The next command that opens the profile asks for its passphrase. The console asks once per session. Commands such as `anaconda --help` stay available without it. Run `anaconda rsi status` to verify the journal.
-
-SQLCipher 4 protects the Ledger database and RSI journal with AES-256-CBC, HMAC-SHA512 per page and PBKDF2-HMAC-SHA512 with 256,000 iterations and a random database salt. Conversion verifies the encrypted copy before replacing the original. The RSI chain moves from `rsi/diario.jsonl` into the database. Keep `.anaconda-sqlcipher` with the database when backing up or moving a profile.
-
-A second layer encrypts confidential text and selected record fields separately with XChaCha20-Poly1305. A random 256-bit key is wrapped with a key derived by Argon2id from the same passphrase, with an independent salt. If the profile uses the earlier single layer, back it up, run `anaconda --encrypt-profile` again and enter its current passphrase once. Keep the upgraded profile with this version of ANACONDA.
-
-Private input controls remain active. Encryption covers these files at rest. Keep exports, Git, shell history, provider records, older backups and filesystem snapshots secure separately. Replacing a file cannot guarantee physical erasure of its old contents. [Recovery and migration details in Portuguese](docs/anaconda.md#criptografia-do-perfil).
-
-## Keep a confidential text locally
-
-The vault requires both encryption layers. Use **`anaconda vault`** or **`/vault`** with no text after the command. Enter the text only at the hidden prompt. The vault never takes a text as an argument.
-
-- **1** saves a line locally after confirmation. No model is involved.
-- **2** saves just the passages inside `[confidential]…[/confidential]` in a one-line question. A separate confirmation lets you send the remaining question with each passage replaced by `<redacted>`. Enter leaves the entries saved and sends nothing. Even `--authorized` requires both decisions.
-- **3** lists IDs and dates. **4** requires confirmation to display one text locally. Enter hides it, or it closes after 30 seconds. Terminal recording and screen sharing can capture it. **5** asks before deleting an entry from the active profile.
-
-Ordinary questions and `/private` never create vault entries. Mark free-form confidential passages yourself. The four names `private`, `privado`, `confidential` and `confidencial` work in both languages. Use the same name in each opening and closing pair.
-
-## Private questions
-
-Start **`anaconda private`** in your shell or type **`/private`** alone in the console. Wait for the hidden input prompt. The console clears queued input when this prompt opens and closes, including on cancellation. Wrap confidential parts in `[private]…[/private]` on a single line. Press Enter to submit the line or Ctrl+C to cancel. On Linux, keep the entire line within 4,094 UTF-8 bytes, including the markers and their contents. Wait for the confirmation prompt before typing again. For example, `How do I change the account [private]demo[/private]?` becomes `How do I change the account <redacted>?`. Only the remaining question goes to the selected provider. The command requires an interactive terminal and never includes Git sources, prior messages or the private turn in `/copy`. With Codex, the harness reads the private reply from the event stream in memory, without requesting a temporary answer file. A local receipt records execution metadata.
-
-Keep every occurrence of a confidential phrase inside the markers. The filter also looks for repeated phrases in public text, including variants with different capitalization, accents and spacing. A marked single letter can match a separate word such as an article. Rephrase the public question if needed.
-
-If a private request is still pending after cancellation, `try again` reopens hidden input. Enter the question again. The console keeps only the command for that retry. A separate successful private question can leave an earlier public question pending.
-
-All questions are checked locally, including when `--authorized` is set. Direct calls to the Python clients also check the prompt before starting the client. The harness checks operator messages and Git sources separately so that code can refer to an environment variable without exposing its value. ANACONDA rejects recognized credentials and common personal data before sending. Detection is heuristic. Keep real values out of shell arguments such as `--prompt`, which can be recorded before ANACONDA starts. Terminal scrollback, external logs and provider retention are outside this control.
-
-When selected Git sources contain literal text inside a `[private]…[/private]` or `[privado]…[/privado]` pair, ANACONDA flags that source and blocks its submission. It leaves the file on disk unchanged. Empty templates and examples with ellipses remain available for review.
-
-For selected files, the filter checks nested JSON and TOML lists, common YAML lists and records, and labelled columns in CSV, TSV and Markdown. A reference such as `${DB_PASS}` can stay in the example. Remove literal values from the entire example, including other cells and fallback values. In JSON and TOML, the numeric check for ordinary credential keys starts at four digits for bare integers. The filter checks quoted text and personal fields such as PIN separately. Treat even short codes as confidential.
-
-The check also covers common field names in pasted CSV, spreadsheets and Markdown tables, including tables inside JSON logs. It checks common command arguments such as `docker login -p` and `redis-cli -a` without running the command. Replace values with `<redacted>` before pasting. If the visual console masks a line, press Ctrl+C to clear it. Removing just a label such as `password=` leaves the value protected. Use `/private` for one-line questions that should stay out of chat history.
+- [Full skill tutorial and context guide](docs/skills.md)
+- [Privacy, profile encryption (`--encrypt-profile`), and `/vault`](docs/privacy-and-encryption.md) · [Detalhes em português](docs/anaconda.md#criptografia-do-perfil)
+- [Heuristic DLP rules, trade-offs, and limitations](docs/dlp-rules-and-limits.md)
+- [Benchmarks results & reproducible protocol](docs/benchmarks.md)
+- [External security & reliability audit checklist](docs/external-audit-checklist.md)
+- [CLI naming, Python version range, and licensing status](docs/cli-naming-and-license.md)
+- [Security policy & threat-model boundaries](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
 ## Language
 
