@@ -432,6 +432,55 @@ def test_short_model_hint_shows_a_supported_pair_for_this_row(session, catalog, 
         assert (session.effort or "auto") == example.split()[1]
 
 
+@pytest.mark.parametrize("kind,choice", [
+    ("skill", ""), ("skill", "4"), ("effort", ""), ("effort", "2"),
+])
+def test_compact_picker_description_follows_its_option_without_active_value(session, catalog, kind, choice):
+    from anaconda_harness import console_hints, i18n
+
+    session.inline_choices = True
+    before = (session.model, session.effort, session.skill, tuple(session.chat.history))
+    with i18n.using("en"):
+        if kind == "skill":
+            session.execute("/skill")
+        else:
+            session.execute("/effort")
+            session.execute("2")
+        picker = session.picker
+        assert picker.kind == kind and picker.current is None
+        number = int(choice or "1")
+        name, hint = picker.values[number - 1], picker.hints[number - 1]
+        mode = theme.Mode(rich=True, color=False, unicode=False, width=36)
+        lines = "".join(text for _, text in console_hints.picker_lines(picker, choice, mode, 36, 16)).splitlines()
+    assert all(theme.cells(line) <= 36 and "\x1b" not in line for line in lines)
+    label = "/" + name if kind == "skill" else name
+    row = next(i for i, line in enumerate(lines) if f"{number}. {label}" in line)
+    assert " ".join(" ".join(lines[row + 1:]).split()).startswith(" ".join(hint.split()))
+    assert (session.model, session.effort, session.skill, tuple(session.chat.history)) == before
+    session.ask.assert_not_called()
+
+
+def test_compact_effort_model_keeps_default_label_with_a_long_other_model(session, catalog):
+    import re
+    from anaconda_harness import console_hints, i18n
+
+    catalog.return_value["models"].append({
+        "id": "gpt-example-mini", "reasoning_efforts": ["low"], "default_reasoning_effort": "low",
+    })
+    session.inline_choices = True
+    with i18n.using("en"):
+        session.execute("/effort")
+        mode = theme.Mode(rich=True, color=False, unicode=False, width=36)
+        lines = "".join(text for _, text in console_hints.picker_lines(session.picker, "1", mode, 36, 16)).splitlines()
+    assert all(theme.cells(line) <= 36 and "\x1b" not in line for line in lines)
+    assert any("gpt-small" in line for line in lines)
+    assert any("gpt-example-mini" in line for line in lines)
+    without_example = " ".join(line for line in lines if "/effort" not in line)
+    assert re.search(r"\bdefault\W+medium\b|\bmedium\W+default\b", without_example, re.IGNORECASE)
+    assert (session.model, session.effort, session.skill) == ("gpt-small", "low", None)
+    session.ask.assert_not_called()
+
+
 @pytest.mark.parametrize("width, height", [(26, 10), (40, 18), (72, 24), (80, 24), (100, 24)])
 def test_focused_model_keeps_window_units_and_level_names_together(session, catalog, width, height):
     from anaconda_harness import console_hints, i18n
