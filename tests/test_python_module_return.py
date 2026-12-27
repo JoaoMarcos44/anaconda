@@ -66,6 +66,55 @@ def test_method_on_the_caller_side_keeps_the_awaited_leaf(tmp_path):
     assert _within_confirmed(selected.fallback_context, selected)
 
 
+def test_module_return_chain_stays_minimal_with_a_large_budget(tmp_path):
+    app = APP_SOURCE.replace("def ", "async def ").replace("return ", "return await ")
+    cost = COST_SOURCE.replace("def ", "async def ").replace("return ", "return await ")
+    tax = TAX_SOURCE.replace("def ", "async def ")
+    selected = _context(project(tmp_path, app=app, cost=cost, tax=tax), 32000)
+
+    assert dict(selected.lines_by_path) == {APP: (1, 2, 3), COST: (1, 2, 3), TAX: (1, 2)}
+    assert "return 17" in selected.text and "unrelated padding" not in selected.text
+    assert selected.size_bytes <= 32000
+
+
+@pytest.mark.parametrize("write,expected", [
+    ("", (APP, COST, TAX)),
+    ("mirror.rate = None\n", (APP, COST)),
+], ids=["unchanged", "member-written-through-alias"])
+def test_member_write_through_another_alias_stops_the_chain(tmp_path, write, expected):
+    cost = "from . import tax as fees, tax as mirror\n" + write + "def calc():\n    return fees.rate()\n"
+    selected = _context(project(tmp_path, app=APP_SOURCE, cost=cost))
+
+    assert selected.paths == expected
+    assert ("return 17" in selected.text) is (TAX in expected)
+
+
+def test_qualified_call_uses_the_imported_module_not_a_homonym(tmp_path):
+    app = "from . import other as prices\nasync def checkout():\n    return await prices.calc()\n"
+    cost = "from . import tax as fees\nasync def calc():\n    return await fees.rate()\n"
+    tax = "async def rate():\n    return 17\n"
+    other = "shop/other.py"
+    selected = _context(project(tmp_path, app=app, cost=cost, tax=tax,
+                                extra={other: "async def calc():\n    return 73\n" + PADDING}))
+
+    assert selected.paths == (APP, other)
+    assert dict(selected.lines_by_path) == {APP: (1, 2, 3), other: (1, 2)}
+    assert "return 73" in selected.text and "return 17" not in selected.text
+
+
+def test_method_receiver_does_not_select_an_imported_homonym(tmp_path):
+    app = ("from . import cost as prices\nclass Cart:\n"
+           "    async def checkout(self):\n        return await self.calc()\n"
+           "    async def calc(self):\n        return 41\n")
+    cost = "from . import tax as fees\nasync def calc():\n    return await fees.rate()\n"
+    selected = _context(project(tmp_path, app=app, cost=cost, tax="async def rate():\n    return 17\n"),
+                        name="Cart.checkout")
+
+    assert selected.paths == (APP,)
+    assert "return await self.calc()" in selected.text and "return 41" in selected.text
+    assert "return 17" not in selected.text
+
+
 @pytest.mark.parametrize("cost", [
     "from . import tax as fees\ndef calc(fees):\n    return fees.rate()\n",
     "from . import tax as fees\nfees = fallback\ndef calc():\n    return fees.rate()\n",
@@ -111,8 +160,15 @@ def test_module_chain_keeps_the_existing_limit_and_privacy_checks(tmp_path, monk
     assert TAX not in checks
 
 
+def test_parameter_shadowing_a_module_in_the_caller_does_not_select_it(tmp_path, visited):
+    app = "from . import cost as prices\ndef checkout(prices):\n    return prices.calc()\n"
+    selected = _context(project(tmp_path, app=app, cost=COST_SOURCE))
+
+    assert selected.paths == (APP,)
+    assert TAX not in visited and "return 17" not in selected.text
+
+
 @pytest.mark.parametrize("app", [
-    "from . import cost as prices\ndef checkout(prices):\n    return prices.calc()\n",
     "from . import cost as prices\nprices.calc = other\ndef checkout():\n    return prices.calc()\n",
     "from . import cost as prices\ndef checkout():\n    return prices.other.calc()\n",
     "from . import cost as prices\ndef checkout():\n    return factory().calc()\n",

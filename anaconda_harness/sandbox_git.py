@@ -482,7 +482,8 @@ if sys.path[:1] == [""]:
     del sys.path[0]
 import dataclasses, enum, hashlib, inspect, json, os, pathlib, pytest, struct, types
 sys.path.insert(0, os.getcwd())
-offset, required, case_files, receipt, require_red, require_complete, collect_suite, added_tests = json.loads(sys.argv.pop(1))
+(offset, required, case_files, receipt, require_red, require_each_red,
+ require_complete, collect_suite, added_tests) = json.loads(sys.argv.pop(1))
 if not required and not require_complete:
     raise SystemExit(offset + int(pytest.main(sys.argv[1:])))
 
@@ -830,6 +831,8 @@ class Results:
                 return False
             if not nodes <= self.selected or code != 2 and not nodes <= completed:
                 return False
+            if require_each_red and not nodes & self.failed:
+                return False
             if error or nodes & self.failed:
                 red = True
         return red == (code != 0)
@@ -877,18 +880,22 @@ raise SystemExit(offset + code)
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                      evaluation: tuple[Path, Path, Path] | None = None,
                      must_pass: tuple[str, ...] = (), case_files: tuple[str, ...] = (),
-                     require_red: bool = False, require_complete: bool = False, collect_suite: bool = False,
+                     require_red: bool = False, require_each_red: bool = False,
+                     require_complete: bool = False, collect_suite: bool = False,
                      added_tests: tuple[str, ...] = ()) -> Outcome:
     """Require complete pytest results for each named file, directory or node selector.
 
     The child writes one binary digest per case file to a private, already open file in the
     disposable checkout, independent of stdout. Strict RED compares whole files only. It
     requires a failed test call, no collection errors and comparable case identities.
+    require_each_red requires at least one such failure in every required file.
     Full-suite mode checks every collected test and requires at least one actual pass.
     collect_suite only inventories the baseline's cases and active conditional skips.
     """
     if type(require_red) is not bool:
         raise ValueError("require_red must be a boolean.")
+    if type(require_each_red) is not bool or require_each_red and not require_red:
+        raise ValueError("require_each_red must be a boolean and requires require_red.")
     if type(require_complete) is not bool:
         raise ValueError("require_complete must be a boolean.")
     if type(collect_suite) is not bool or collect_suite and not require_complete:
@@ -913,7 +920,8 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                if size or require_complete else nullcontext())
     with receipt as stream:
         name = Path(stream.name).name if stream else None
-        options = [offset, must_pass, case_files, name, require_red, require_complete, collect_suite, added_tests]
+        options = [offset, must_pass, case_files, name, require_red, require_each_red,
+                   require_complete, collect_suite, added_tests]
         runner = [cmd[0], "-c", _PYTEST, json.dumps(options)]
         result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
         if result.timed_out:
