@@ -127,7 +127,15 @@ Essa operação executa o avaliador congelado e código do commit em uma cópia 
 
 O prazo começa depois da confirmação. O padrão é 1.800 segundos. Use `--prazo` (`--deadline`) com um valor positivo em segundos. O avaliador tem seu próprio teto de 1.800 segundos. Use `--manifest-sha256` para exigir um selo específico e `--validar-casos` (`--check-cases`) para conferir o formato A/B antes da confirmação.
 
-Com `--format json`, os avisos e o pedido de confirmação vão para a saída de erro. A saída padrão contém um objeto com `status` igual a `measured`, `schema_version` igual a 1, `source` igual a `local_baseline`, `commit`, `manifest_sha256`, `evaluator_sha256`, `reference_sha256` e `metrics`. As métricas incluem casos completos, total de casos, recall essencial, precisão, bytes e falhas. Uma medição avulsa fica fora do histórico de `status`. Um ciclo posterior mede a própria base novamente.
+Com `--format json`, os avisos e o pedido de confirmação vão para a saída de erro. Em caso de sucesso, a saída padrão contém um objeto com `status` igual a `measured`, `schema_version` igual a 1, `source` igual a `local_baseline`, `commit`, `manifest_sha256`, `evaluator_sha256`, `reference_sha256` e `metrics`. As métricas incluem casos completos, total de casos, recall essencial, precisão, bytes e falhas. Uma medição avulsa fica fora do histórico de `status`. Um ciclo posterior mede a própria base novamente.
+
+Para exigir que todos os casos do ANACONDA sejam medidos sem erros, use `--exigir-zero-falhas` (`--require-zero-failures`). A opção valida os casos antes da confirmação e confere todos os resultados, mesmo quando `--mostrar-casos` limita a lista.
+
+```shell
+anaconda rsi base --repo . --dev-set ../dev --exigir-zero-falhas --mostrar-casos 5 --format json
+```
+
+Se houver erro de execução em algum caso, o comando devolve código 1 e o JSON mantém as métricas, com `status` igual a `failed` e `reason` igual a `case_failures`. Um caso com recall parcial ainda conta como medido. A opção considera apenas as falhas do ANACONDA no A/B. Sem a opção, uma medição concluída continua retornando código 0 e `status` igual a `measured`, mesmo que `metrics.falhas` seja maior que zero.
 
 Para exigir as mesmas referências nessa nova medição, copie `reference_sha256` e use `--referencias-sha256 SHA256` ou `--reference-sha256 SHA256` com `ciclo` ou `avaliar-diff`. O hash inclui o orçamento, a identidade dos casos e os resultados dos outros braços do A/B. A ordem dos casos pode mudar. O RSI compara o hash antes de solicitar uma proposta ou executar os testes do candidato. Se houver divergência, a execução para e o diff local informa `reference_mismatch`.
 
