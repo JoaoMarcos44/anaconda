@@ -302,6 +302,9 @@ def _assignments(line: str):
     """Yield assignments, including one inside the string given to an unrelated name."""
     position = 0
     while match := _ASSIGNMENT.search(line, position):
+        if match["quote"] in ("'", '"') and credential_text.closes_a_label(line, match.start("quote")):
+            position = match.end("quote")
+            continue
         yield match
         # A YAML command such as run: TOKEN="..." also fits the optional type annotation.
         position = match.end() if credential_name(match.group("name")) else match.end("name")

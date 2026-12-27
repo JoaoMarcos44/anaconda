@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import lazy_re as re, patch_kind, prompt_privacy, review
+from . import credential_text, lazy_re as re, patch_kind, prompt_privacy, review
 from .review_answer import parsed, strictly_parsed
 from .privacy import privacy_flags, sensitive_fragment
 from .python_bindings import physical_lines
@@ -136,10 +136,20 @@ def sensitive_diff(diff: str) -> bool:
     if not diff:
         return False
     lines = _HASHES.sub(r"\1index", diff).splitlines()
-    body = "\n".join(line[1:] if line.startswith(("+", "-", " ")) else line for line in lines)
-    # Keep the language of each file for prose rules. The aggregate still checks complete commands.
-    return bool(privacy_flags({"proposta.diff": body}) or prompt_privacy.sensitive_literal(body)
-                or _private_changes(lines))
+    # Keep the language of each file for prose rules. The aggregate of a file still checks complete commands.
+    return any(privacy_flags({path: body}) or prompt_privacy.sensitive_literal(body, path) for path, body in _aggregates(lines)) or _private_changes(lines)
+
+
+def _aggregates(lines: list[str]):
+    """Each file of the diff without its marks. A test keeps that condition, because it can have an invented password."""
+    path, body = "proposta.diff", []
+    for line in lines:
+        if line.startswith("diff --git "):
+            yield path, "\n".join(body)
+            names = _fragment_paths(line)
+            path, body = "tests/proposta.diff" if all(map(credential_text.is_test, names)) else "proposta.diff", []
+        body.append(line[1:] if line.startswith(("+", "-", " ")) else line)
+    yield path, "\n".join(body)
 
 
 def build_request(request: str, target_files: dict[str, str], neighbors: dict[str, str], mapping: str,
