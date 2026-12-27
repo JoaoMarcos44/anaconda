@@ -7,7 +7,7 @@ import os
 import sys
 import unicodedata
 
-from . import credential_commands as commands, credential_fields as fields, lazy_re as re, privacy
+from . import credential_commands as commands, credential_fields as fields, credential_text, lazy_re as re, privacy
 from .display import whole_characters
 from .languages import language_for
 
@@ -617,7 +617,8 @@ def _private_marker(text: str) -> bool:
 
 
 def _identifiable(text: str, *, operator: bool = False) -> bool:
-    if next(privacy.configured_positions(text, operator=operator), None) is not None:
+    # The files of a proposal are also checked one by one, with their names.
+    if next(privacy.configured_positions(text, operator=operator, path="" if operator else ".diff"), None) is not None:
         return True
     # Only exact tags may omit a span. A near match must stop the turn instead.
     return bool(_private_marker(text) or privacy.credential_format(text)
@@ -662,6 +663,9 @@ def _environment_reference(text: str, start: int) -> bool:
     return end == len(text) or text[end].isspace() or text[end] in ",;)]}"
 
 
+_QUOTED_VALUE = re.compile(r"""(["'\x60])((?:(?!\1)[^\\\r\n]){1,300})\1""")
+
+
 def _has_literal(text: str) -> bool:
     if _identifiable(text):
         return True
@@ -671,6 +675,9 @@ def _has_literal(text: str) -> bool:
             continue
         name = match["name"] or match["flag"]
         if _field_name(name) and _literal(text, start) and not _environment_reference(text, start):
+            if (quoted := _QUOTED_VALUE.match(text, start)) and (
+                    credential_text.built_by_the_program(quoted[2]) or credential_text.fetch_mode(name, quoted[2])):
+                continue
             if fields.inline_example(text, match, name) or match.start() >= 2 and commands.SHELL_SLICE.match(text, match.start() - 2):
                 continue
             return True

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from . import lazy_re as re
+from . import credential_text, lazy_re as re
 
 
 _LABELS = {"name", "key", "id", "type", "field", "nome", "chave", "tipo", "campo"}
@@ -130,7 +130,23 @@ def _rows(text, sensitive):
 _ELEMENT = re.compile(r"<((?:[\w.-]{1,64}:)?([a-z_][\w.-]{0,127}))((?:\s(?:[^<>]++|<redacted>)*+)?/?)>", re.I)
 _ATTR = re.compile(rf"""\b(?P<key>{_FIELD})\s*+=\s*+(?P<item>"[^"]*+"?|'[^']*+'?|[^\s"']++)""", re.I)
 _CONTENT = re.compile(r"\s*+(?P<item>[^<\s][^<]*+)")
+# `"reset/<uidb64>/<token>/"` and `"<td name='token'>" + token` go on with code, not with the text of an element.
+_CODE_AFTER = re.compile(r"""/["'](?=[\s,)])|[/\\]?["'][^<\w\r\n]*(?:[\r\n]|$|[+.]\s*[^\W\d])|/[^<\w\r\n]*(?:[\r\n]|$)""")
 _CDATA = re.compile(r"\s*+<!\[CDATA\[\s*+(?P<item><?[^<]*+)")
+
+
+# `/// <param name="token">The <see cref="JsonToken"/> to write.</param>` documents an argument of C#.
+_DOCUMENTED = re.compile(r"[^<\r\n]*+<(?:/param>|(?:see|paramref|typeparamref|c)\b)")
+_DOC_LINE = re.compile(r"\s*(?:///|/?\*)")
+
+
+def _explained(text, element):
+    start = max(text.rfind("\n", 0, element.start()), text.rfind("\r", 0, element.start())) + 1
+    if not _DOC_LINE.match(text, start):
+        return False
+    body = text[element.end():text.index("<", element.end())]
+    return (credential_text.explains(body, 0) or credential_text.continues(body, 0)
+            or body.strip().casefold() in {"a", "an", "the"} and not text.startswith("</", element.end() + len(body)))
 
 
 def _markup(text, sensitive):
@@ -145,6 +161,8 @@ def _markup(text, sensitive):
             position += len(raw) - len(interior.lstrip())
             record.add(field["key"].casefold(), raw, position)
         yield from record.supplied(sensitive)
+        if name.casefold() == "param" and _DOCUMENTED.match(text, element.end()) and _explained(text, element):
+            continue
         if attributes.endswith("/") or name.casefold() == "input" or not any(map(sensitive, record.names)):
             continue
         if data := _CDATA.match(text, element.end()):
@@ -155,6 +173,8 @@ def _markup(text, sensitive):
         if not content:
             continue
         closed = text.startswith("</" + tag, content.end())
+        if not closed and _CODE_AFTER.match(text, element.end()):
+            continue
         if not closed and element.start():
             # Named regex groups, generic types and user:<password>@host are not markup.
             previous = text[element.start() - 1]
@@ -206,7 +226,21 @@ def contains_setting(item: dict, sensitive) -> bool:
     )
 
 
-def values(text, sensitive):
+# In a program, `value: Any` and `value=event.to_dict()` name a type and call a function. A comment can still paste a setting.
+_EXPRESSION = re.compile(r"(?:>\s*+)?(?:(?:await|new|yield)\s++)*+(?:\(|_*+[^\W\d]++(?:\??\.\w++)*+(?:(?=\s*(?:[,;)\]}|=#]|$))|[\[(]))", re.M)
+_COMMENT_LINE = re.compile(r"\s*(?:#|//|/?\*|--|<!--)")
+
+
+def _named_by_the_program(text, position):
+    start = max(text.rfind("\n", 0, position), text.rfind("\r", 0, position)) + 1
+    return _EXPRESSION.match(text, position) is not None and not _COMMENT_LINE.match(text, start)
+
+
+def _supplied_by(found, text, code):
+    return (item for item in found if not (code and _named_by_the_program(text, item[1])))
+
+
+def values(text, sensitive, *, code=False):
     if "<" in text and ">" in text:
         yield from _markup(text, sensitive)
     if ":" not in text and "=" not in text:
@@ -214,6 +248,6 @@ def values(text, sensitive):
     if not _possible(text, sensitive):
         return
     if "{" in text or "," in text:
-        yield from _objects(text, sensitive)
+        yield from _supplied_by(_objects(text, sensitive), text, code)
     if "\n" in text or "\r" in text:
-        yield from _rows(text, sensitive)
+        yield from _supplied_by(_rows(text, sensitive), text, code)

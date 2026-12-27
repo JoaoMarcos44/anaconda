@@ -22,6 +22,8 @@ Operator prompts and selected Git sources are checked separately so that code re
 
 - Allowed in code/examples: `os.getenv("API_KEY")`, `os.environ["API_KEY"]`, `${DB_PASS}`, `$DB_PASSWORD`, `<redacted>`, `<senha>`, empty templates, and ellipsis examples.
 - Blocked in Git sources: literal text wrapped in `[private]…[/private]` or `[privado]…[/privado]` (`private_span`), recognized tokens/private keys, embedded URL/DSN credentials (`postgres://user:pass@host`), `;Password=…` connection strings, and literal credential assignments across languages (`.env`, `.properties`, `.ini`, `.cfg`, `.conf`, Dockerfile `ENV`, Batch `set`, Makefile, Zsh, Fish).
+- Allowed in comments: a sentence about a credential (`# If the token is not valid, ask again`) and the description of a parameter (`/// - password: The password of the account`). The words that can follow `the password is` form a closed list in `credential_text.py`. Any other word counts as the password.
+- Allowed in code: a name or a type without quotes (`value=event.token`, `code_verifier: str`) and a header that the program completes (`Bearer ${token}`). The same text with a literal stays blocked, and so does an unquoted word in a file of settings.
 - Files on disk are left unchanged when flagged.
 
 ### 2. Structured formats and CLI snippets

@@ -208,7 +208,7 @@ def _placeholder(value: str) -> bool:
         value = fallback["value"].strip()
     return (
         not value
-        or value.lower() in {"none", "null", "true", "false", "example", "test", "dummy", "exemplo", "teste"}
+        or value.lower() in {"none", "null", "true", "false", "example", "test", "dummy", "exemplo", "teste", "?"}
         or _REFERENCE.fullmatch(value) is not None
         or value.startswith("$") and _JOINED_REFERENCE.fullmatch(value) is not None
         or "{{" in value and commands.masked_template_end(value, 0) == len(value)
@@ -312,6 +312,11 @@ def _renamed(name: str, value: str) -> bool:
     return name != value and value.isidentifier() and _normalize_name(name) == _normalize_name(value)
 
 
+def _same_name(name: str, value: str) -> bool:
+    """`API_TOKEN=parser.get("default", "api_token")` reads the setting that has the name of the variable."""
+    return value.isidentifier() and "_" in value and _normalize_name(name) == _normalize_name(value)
+
+
 def _label(name: str, value: str) -> bool:
     """Portuguese interface text such as senha: "Digite sua senha" describes a field instead of filling it."""
     normalized = _normalize_name(name)
@@ -343,7 +348,7 @@ _COMMAND_NAMES = frozenset({"awsaccesskeyid", "accesskeyid", "authorization", "s
 _OPERAND = re.compile(
     r""""(?:[^"\\\r\n]++|\\.)*+"|'(?:[^'\\\r\n]++|\\.)*+'|[^\s'";&|\x60]+""")
 _QUOTED_END = re.compile(r"""(?:\\{0,3}["'])+(?=\s|$|[,}\])])""")
-_EXPANSION = re.compile(r"(?:%[0-9]|\$\d+|\$\([^\r\n]+\))")
+_EXPANSION = re.compile(r"(?:%[0-9]|\$\d+|\$\([^\r\n]+\)|\\\([^()\r\n]+\))")  # the last is of Swift
 
 
 def _supplied(text: str, start: int, end: int | None = None) -> bool:
@@ -368,10 +373,19 @@ def _supplied(text: str, start: int, end: int | None = None) -> bool:
     return not (_placeholder(value) or _EXPANSION.fullmatch(value))
 
 
+_MINUS = re.compile(r"(?:\(\?|[)\]])-u[^\s:]*:\Z")
+_SLICE = re.compile(r"\[-u\w+:\]")
+
+
+def _minus(text: str, match) -> bool:
+    """`(?-u:\\b)` in a regular expression, `f(a)-used(b):0` in JavaScript and `rows[-unread:]` in Python are not `-u user:password`."""
+    return _MINUS.search(text[max(0, match.start() - 2):match.end()]) is not None or _SLICE.search(text, match.start(), match.end() + 1) is not None
+
+
 def _command_arguments(text: str):
     if "-u" in text and ":" in text and _LOGIN_OPTION.search(text):
         for match in commands.USER_LOGIN.finditer(text):
-            if _supplied(text, match.end()):
+            if _supplied(text, match.end()) and not _minus(text, match):
                 yield match.end()
     if "\\\\" in text and "net" in text.lower():
         for match in commands.NET_USE.finditer(text):
@@ -382,13 +396,22 @@ def _command_arguments(text: str):
             yield start
 
 
+_NEXT_OPTION = re.compile(r"""--[a-z]|[-/]\s|\[[a-z][\w-]{0,31}\](?=["'\s]|$)""")
+
+
+def _about_the_option(line: str, start: int) -> bool:
+    """`the --password and --user options` `--token - Token of the server` and `--secret [key]` give no value."""
+    return _NEXT_OPTION.match(line, start) is not None or credential_text.links(line, start)
+
+
 def _command_field(line: str) -> bool:
     for match in _COMMAND_FLAG.finditer(line):
         name = match["flag"] or match["equal"]
         sensitive = credential_name(name, extra=_COMMAND_NAMES) or match["equal"] and name.lower() == "auth"
-        if sensitive and _supplied(line, match.end()):
+        if sensitive and _supplied(line, match.end()) and not (match["flag"] and _about_the_option(line, match.end())):
             return True
-    if any(_supplied(line, match.end()) for match in commands.COMMAND.finditer(line)):
+    if any(_supplied(line, match.end()) and not (match[0][0] in "aA" and credential_text.links(line, match.end()))
+           for match in commands.COMMAND.finditer(line)):
         return True
     if "." not in line:
         return False
@@ -405,6 +428,7 @@ def setting_name(name: str) -> bool:
     return credential_name("".join(unaccented(name).split()), extra=_SETTING_NAMES)
 
 
+_FILLED_LATER = re.compile(r"\{(?:[^\W\d]\w{0,63})?\}|%s|%\([^\W\d]\w{0,63}\)s|\.{3}|…")  # `<password>{password}</password>` in a program
 _TEMPLATE_VARIABLE = re.compile(r"\$\{\{\s*+(?:secrets|vars|env)\.[A-Za-z_]\w*+\s*+\}\}")
 
 
@@ -414,19 +438,22 @@ def _record_reference(value: str) -> bool:
         value = fallback["value"].strip()
         if not value or commands.HIDDEN.fullmatch(value):
             return True
-    return bool(commands.VARIABLE.fullmatch(value) or _TEMPLATE_VARIABLE.fullmatch(value))
+    return bool(commands.VARIABLE.fullmatch(value) or _TEMPLATE_VARIABLE.fullmatch(value) or _FILLED_LATER.fullmatch(value))
 
 
-def configured_positions(text: str, *, operator: bool = False, json_file: bool = False):
+def configured_positions(text: str, *, operator: bool = False, path: str = ""):
     """Identify literal settings by position. Never put the value in a finding."""
     for names, value, position in commands.configuration_values(text):
-        if not value or commands.HIDDEN.fullmatch(value):
+        if not value or commands.HIDDEN.fullmatch(value) or credential_text.in_a_test(path, value):
+            continue
+        if not operator and (credential_text.built_by_the_program(value) or any(credential_text.fetch_mode(name, value) for name in names)):
             continue
         if not operator and (_placeholder(value) or value in {"dev", "development", "testing", "local"}):
             continue
-        if any(map(setting_name, names)):
+        if any(map(setting_name, names)) and (operator or not any(_same_name(name, value) for name in names)):
             yield position
-    for value, position in credential_records.values(text, setting_name):
+    json_file = path.endswith(".json")
+    for value, position in credential_records.values(text, setting_name, code=path.endswith(credential_fields.PROGRAMS)):
         # Only bare JSON booleans are switches. In a quoted string, position points at the opening quote.
         if json_file and value in {"false", "true"} and text.startswith(value, position):
             continue
@@ -435,15 +462,19 @@ def configured_positions(text: str, *, operator: bool = False, json_file: bool =
             yield position
 
 
-def _value_lines(source: str, *, json_file: bool = False) -> set[int]:
+def _value_lines(source: str, path: str) -> set[int]:
     """Report the line with the value, including multiline calls and shell continuations."""
     positions = set(_command_arguments(source))
-    positions.update(configured_positions(source, json_file=json_file))
+    positions.update(configured_positions(source, path=path))
     if "[" in source and "," in source:
         for start, command in commands.argument_lines(source):
             if any(_command_arguments(command)) or _command_field(command):
                 positions.add(start)
     return _line_numbers(source, sorted(positions))
+
+
+_MEMBER = re.compile(r"\[PRIVATE\.[A-Z][A-Z\d_]*\]")  # `this[PRIVATE.CONNECT]()`
+_JSDOC = re.compile(r"\*\s*@(?:param|prop(?:erty)?)\s+\{[^{}\r\n]*\}\s+\Z")  # `* @property {boolean} [private] Make the file private.`
 
 
 def exact_private_marker(tag) -> bool:
@@ -453,9 +484,13 @@ def exact_private_marker(tag) -> bool:
 def _unpaired_marker(tag) -> bool:
     """Keep an index expression or a closing tag shown alone in documentation."""
     source = tag.string
+    if _MEMBER.match(source, tag.start()):
+        return False
     if not exact_private_marker(tag):
         return True
     before = source[max(0, tag.start() - 64):tag.start()]
+    if not tag[1] and _JSDOC.search(before):
+        return False
     if tag[1]:
         return not (before.rstrip(" \t").endswith(":") and _END_OF_LINE.match(source, tag.end()))
     if before and (before[-1].isalnum() or before[-1] in "_])"):
@@ -528,6 +563,12 @@ def _unquoted_assignment(line: str, language: str | None) -> bool:
     return False
 
 
+# A .NET assembly publishes the hash of its key, and `samples_per_token` is a number.
+_DECLARATION = re.compile(r"0x[0-9a-f]{1,8}\b(?!\w)", re.I)  # `POLICY_CREATE_SECRET = 0x00000020`
+_TYPE = re.compile(r"\s*(?:export\s+)?(?:declare\s+)?type\s+\w+(?:<[^<>]*>)?\s*=")  # of TypeScript
+_PUBLIC_TOKEN = re.compile(r"(?:PublicKey|_per_)Token\Z", re.I)
+
+
 def _attribute(value: str) -> bool:
     return "." in value and all(part.isidentifier() for part in value.split("."))
 
@@ -542,7 +583,7 @@ def _embedded_environment(line: str, path: str, language: str | None) -> bool:
     path = path.lower()
     script = language in _SHELL_LANGUAGES or path.endswith((".yml", ".yaml", ".md", ".log", ".rst"))
     for field in _EMBEDDED_ENV.finditer(line):
-        if not credential_name(field["name"]):
+        if not credential_name(field["name"]) or _PUBLIC_TOKEN.search(field["name"]) or _DECLARATION.match(line, field.end()) or _TYPE.match(line):
             continue
         # Read operands separately so that cmd=DB_PASSWORD=... still visits the inner assignment.
         start = field.end()
@@ -554,7 +595,7 @@ def _embedded_environment(line: str, path: str, language: str | None) -> bool:
         if not operand or line.startswith(("(", "["), operand.end()):
             continue
         value = operand[0]
-        if not _supplied(line, start, operand.end()):
+        if not _supplied(line, start, operand.end()) or _same_name(field["name"], value) or credential_text.name_of_a_token(field["name"], value):
             continue
         in_text = path.endswith((".txt", ".diff")) and (not field.start() or line[field.start() - 1].isspace())
         if field["command"] or ((script or in_text) and field["equals"] == "="):
@@ -705,7 +746,7 @@ def _content_flags(path: str, source: str) -> list[dict]:
     # Look for the literals that each rule needs in the whole text, then only in the lines that have them.
     keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
     names, urls = _name_lines(source), "@" in source
-    value_lines = _value_lines(source, json_file=path.lower().endswith(".json"))
+    value_lines = _value_lines(source, path.lower())
     if path.lower().endswith((".md", ".mdx", ".csv", ".tsv", ".yml", ".yaml", ".properties")):
         from .structured_privacy import value_lines as structured_lines
         value_lines.update(structured_lines(path.lower(), source))
