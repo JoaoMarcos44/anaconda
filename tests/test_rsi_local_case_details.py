@@ -151,6 +151,33 @@ def test_details_pair_by_identity_prioritize_changes_and_apply_limit(local_detai
     _assert_private(trial, out + err)
 
 
+@pytest.fixture
+def improved_details(local_details):
+    trial = local_details
+    original = {row["id"]: row for row in trial.baseline["casos"]}
+    for row in trial.candidate["casos"]:
+        if row["id"] in {"private-case-three", "private-case-five", "private-case-six"}:
+            row.update(deepcopy(original[row["id"]]))
+    _aggregate(trial.candidate)
+    return trial
+
+
+@pytest.mark.parametrize("action,flag,limit", [
+    ("evaluate-diff", "--show-cases", 100),
+    ("avaliar-diff", "--mostrar-casos", 3),
+])
+def test_accepted_gain_reports_only_changed_cases_in_line_order(improved_details, capsys, action, flag, limit):
+    trial = improved_details
+    code = cli.main(_command(trial.repo, trial.dataset, trial.profile, trial.diff, action, flag, str(limit)))
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert code == 0 and report["status"] == "validated"
+    assert report["provider_calls"] == report["tokens"] == report["cost_usd"] == 0
+    assert report["case_details"] == [EXPECTED[line] for line in (2, 3, 6, 12)][:limit]
+    assert trial.evaluate.call_count == 2
+    _assert_private(trial, out + err)
+
+
 @pytest.mark.parametrize("option", ["--preserve-complete", "--no-new-failures"])
 def test_measured_rejection_still_shows_changes(local_details, capsys, option):
     trial = local_details

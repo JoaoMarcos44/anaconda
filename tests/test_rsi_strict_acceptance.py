@@ -72,6 +72,44 @@ def test_precision_loss_cannot_be_offset_by_fewer_bytes(trial, precision):
 
 
 @pytest.mark.parametrize("options", OPTIONS)
+@pytest.mark.parametrize("down,up", [
+    (0.49999999999999994, 0.5),
+    (0.25, 0.75),
+    (0.25, 1.0),
+], ids=["one-ulp-hidden-in-mean", "precision-swap", "mean-increases"])
+def test_one_precision_loss_prevents_approval_even_when_the_mean_does_not_drop(trial, options, down, up):
+    before = measurement([(1, 0.5, 100, False), (0.5, 0.5, 100, False)])
+    after = measurement([(1, down, 95, False), (0.75, up, 95, False)])
+    after["casos"].reverse()
+
+    report = run_measurements(trial, before, after, **options)
+    result, = report.cycles
+    assert result.candidate.precision >= report.base.precision
+    assert result.candidate.essential_recall > report.base.essential_recall
+    assert result.candidate.bytes < report.base.bytes
+    assert result.state == "REJEITADO" and result.reasons == (rsi.CASE_PRECISION_LOST,)
+
+
+@pytest.mark.parametrize("anonymous", [False, True])
+def test_small_precision_gain_alone_does_not_lower_the_required_margin(trial, anonymous):
+    before = measurement([(0.5, 0.5, 100, False)])
+    after = measurement([(0.5, 0.5000000001, 100, False)])
+    if anonymous:
+        for data in (before, after):
+            del data["casos"][0]["id"]
+    result, = run_measurements(trial, before, after).cycles
+    assert result.state == "REJEITADO" and result.reasons == (rsi.NO_IMPROVEMENT,)
+
+
+def test_reordered_cases_with_different_precision_and_no_loss_can_improve(trial):
+    before = measurement([(1, 1.0, 100, False), (0.5, 0.25, 100, False)])
+    after = measurement([(1, 1.0, 100, False), (0.5, 0.5, 100, False)])
+    after["casos"].reverse()
+    result, = run_measurements(trial, before, after).cycles
+    assert result.state == "VALIDADO" and result.reasons == ()
+
+
+@pytest.mark.parametrize("options", OPTIONS)
 def test_new_failure_cannot_be_hidden_by_recovery_of_another_empty_selection(trial, options):
     before = measurement([(0.0, 0.0, 0, True), (0.0, 0.0, 0, False), (0.5, 0.5, 100, False)])
     after = measurement([(0.0, 0.0, 0, False), (0.0, 0.0, 0, True), (0.5, 1.0, 90, False)])
