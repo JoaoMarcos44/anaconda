@@ -56,7 +56,7 @@ def test_a_file_instead_of_the_clipboard(session, tmp_path, copied, capsys):
     session.execute("/copiar 1 a.go")
     session.execute('/copiar "minha resposta.md"')
     assert (tmp_path / "a.go").read_bytes() == b"func A() {\n\treturn 1\n}\n" and (tmp_path / "minha resposta.md").read_text(encoding="utf-8") == clipboard.clean(ANSWER)
-    assert not copied and "Saved: a.go" in capsys.readouterr().out.replace(str(tmp_path) + "/", "").replace("./", "")
+    assert not copied and f"Saved: {tmp_path / 'a.go'}" in capsys.readouterr().out
     with pytest.raises(ValueError, match="escreva: aplique o código 2 em a.go|type: apply code 2 to a.go"):
         session.execute("/copiar 2 a.go")
     assert "func A" in (tmp_path / "a.go").read_text(encoding="utf-8")
@@ -115,16 +115,17 @@ def test_controls_never_reach_the_clipboard():
 # ------------------------------------------------------------------------------------------------------------------ the system
 
 @pytest.mark.parametrize("environment, program, encoding", [({"WAYLAND_DISPLAY": "w"}, "wl-copy", "utf-8"), ({"DISPLAY": ":0"}, "xclip", "utf-8"), ({"WSL_DISTRO_NAME": "Ubuntu"}, "clip.exe", "utf-16-le")])
-def test_the_program_of_the_desktop(monkeypatch, environment, program, encoding):
+def test_the_program_of_the_desktop(tmp_path, monkeypatch, environment, program, encoding):
     for name in ("WAYLAND_DISPLAY", "DISPLAY", "WSL_DISTRO_NAME", "TERM_PROGRAM"):
         monkeypatch.delenv(name, raising=False)
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(sys, "platform", "linux")
     calls = []
-    monkeypatch.setattr(clipboard.shutil, "which", lambda name: f"/usr/bin/{name}" if name == program else None)
+    executable = str(tmp_path / program)
+    monkeypatch.setattr(clipboard.shutil, "which", lambda name: executable if name == program else None)
     monkeypatch.setattr(clipboard.subprocess, "run", lambda command, **options: calls.append((command[0], options["input"])) or type("Done", (), {"returncode": 0})())
-    assert clipboard.copy("é\n") and calls == [(f"/usr/bin/{program}", ("é\r\n" if program == "clip.exe" else "é\n").encode(encoding))]
+    assert clipboard.copy("é\n") and calls == [(executable, ("é\r\n" if program == "clip.exe" else "é\n").encode(encoding))]
 
 
 def test_a_terminal_that_accepts_the_text(monkeypatch):
@@ -189,3 +190,36 @@ def test_a_clipboard_that_stays_busy(monkeypatch):
 
 def test_a_text_that_is_too_large():
     assert not clipboard.copy("a" * (clipboard.MAX_TEXT + 1))
+
+
+@pytest.mark.parametrize("action", ["copy", "save", "show", "apply"])
+@pytest.mark.parametrize("side", ["+", "-"])
+def test_a_preexisting_diff_is_checked_again_before_reuse(session, tmp_path, capsys, copied, action, side):
+    from hashlib import sha256
+    from uuid import uuid4
+    from anaconda_harness import implementation, ledger, ledger_patches, patch_prompt
+
+    marker = uuid4().hex
+    lines = [prefix + ('senha = "' + marker + '"' if prefix == side else 'senha = os.getenv("PIN")') for prefix in "-+"]
+    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n" + "\n".join(lines) + "\n"
+    pid = ledger.record_patch(session.data_dir, commit_base="a" * 40, request_sha256="b" * 64,
+                              diff_sha256=sha256(diff.encode()).hexdigest(), files=["a.py"])
+    # The public writer now refuses this diff. Build a sealed receipt in the historical
+    # on-disk format so this test still starts with the raw value in the profile.
+    legacy = ledger.transition_patch(session.data_dir, pid, "VALIDADO")
+    store = ledger_patches._store(session.data_dir)
+    with store.connect() as conn, store.transaction(conn):
+        ledger_patches._save_patch(conn, {**legacy, "desfechos": {"diff": diff}}, new=False)
+    stored = ledger.patch_record(session.data_dir, pid)
+    assert ledger.verify_patch(stored)["status"] == "verified"
+    assert stored["desfechos"]["diff"] == diff and marker in stored["desfechos"]["diff"]
+    with pytest.raises(patch_prompt.SensitivePatch) as error:
+        if action == "apply":
+            implementation.validated_diff(session.data_dir, pid)
+        else:
+            session.execute({"copy": "/copy patch", "save": "/copiar patch secret.diff", "show": "/patches " + pid}[action])
+    captured = capsys.readouterr()
+    assert marker not in str(error.value) + captured.out + captured.err
+    assert not copied
+    assert not (tmp_path / "secret.diff").exists()
+    assert ledger.patch_record(session.data_dir, pid)["estado"] == "VALIDADO"

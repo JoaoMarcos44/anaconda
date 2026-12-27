@@ -15,6 +15,19 @@ def flag(path: str, line: int, rule: str) -> dict:
 
 
 class PrivacyTests(unittest.TestCase):
+    def test_normalizing_the_last_line_cannot_remove_a_row_or_join_cr_and_lf(self):
+        self.assertEqual(privacy_flags({"a.py": "# contact @example\n_"}), [])
+        marker = 'password = "synthetic-example-value"'
+        for source, line in ((marker + "\r\n---", 1), ("# before\r_\n" + marker, 3)):
+            with self.subTest(line=line):
+                self.assertEqual(privacy_flags({"a.py": source}), [flag("a.py", line, "sensitive_assignment")])
+
+    def test_warnings_count_git_lines_without_losing_segments_after_unicode_separators(self):
+        for separator in ("\v", "\f", "\x1c", "\x85", "\u2028", "\u2029"):
+            with self.subTest(separator=separator):
+                source = '# heading' + separator + 'part\r\n# info' + separator + 'password = "synthetic-example-value"\n'
+                self.assertEqual(privacy_flags({"a.py": source}), [flag("a.py", 2, "sensitive_assignment")])
+
     def test_private_key_header_variants_are_detected_without_key_material(self):
         kinds = ("", "RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED ", "PGP ")
         source = "\n".join(
@@ -290,6 +303,15 @@ class PrivacyTests(unittest.TestCase):
                      "user:${DB_PASS}@tcp(h)/d", "user:<senha>@udp(h)/d", "user:changeme@tcp(h)/d"):
             with self.subTest(line=line):
                 self.assertEqual(privacy_flags({"db.go": f'dsn := "{line}"'}), [])
+
+    def test_transport_and_scheme_are_checked_on_each_field(self):
+        for value in ("123.abc+git://demo:insideValue@host", "mysql://db:pass:extra@host",
+                      "aa:x:y@other,z:insideValue@tcp(h)", "u:password@udp(x) user:insideValue@unix(/x)",
+                      "user:password@tcp(u:insideValue@tcp(h))"):
+            with self.subTest(value=value):
+                self.assertEqual(privacy_flags({"source.go": value}), [flag("source.go", 1, "credential_url")])
+        for value in ("123.45://demo:insideValue@host", "u:whatever@device(h)", "user:nothing@x user@tcp(h)"):
+            self.assertEqual(privacy_flags({"source.go": value}), [])
 
     def test_connection_string_passwords_are_detected(self):
         for source in ('conn = "Server=x;User Id=sa;Password=hunter2"',

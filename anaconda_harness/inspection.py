@@ -6,13 +6,15 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import moved_profile
-from .bounded_io import discard, publish_new
+from . import encrypted_fields, moved_profile, policy
+from .bounded_io import discard, private_file_errors, publish_new, write_complete
 from .claims import claim_graph
 from .integrity import BROKEN_EVIDENCE
 from .ledger import _store, _verified_report, load
 from .ledger_store import _audit_metadata
-from .reporting import markdown
+from .path_spelling import directory_scope
+from .privacy import display_path
+from .reporting import markdown, visit_report_paths
 from .provenance import evidence_reference
 from .snapshot import _scope
 from .workflow import _has_table, _missing, audit_decisions
@@ -27,21 +29,22 @@ def _repository_key(repository) -> str:
         value = os.fspath(repository)
         if not isinstance(value, str) or not value.strip():
             raise ValueError("repository must be a local path")
-        return os.path.normcase(str(Path(value).resolve()))
+        return policy.repository_key(str(Path(value).resolve()))
     except TypeError as exc:
         raise ValueError("repository must be a local path") from exc
 
 
 def _current_key(data_dir: Path, repository) -> str:
     """The folder of a saved report, or the one where that project is now."""
-    key = _repository_key(repository)
+    # Stored roots were resolved at creation. Their former names can now point elsewhere.
+    key = policy.repository_key(repository)
     return moved_profile.moves_of(data_dir).get(key, key)
 
 
 def _directory(repo, directory) -> str:
     root, location = Path(repo).resolve(), Path(directory).resolve()
     try:
-        return location.relative_to(root).as_posix()
+        return directory_scope(root, location)
     except ValueError as exc:
         raise ValueError("O diretório está fora do repositório da auditoria.") from exc
 
@@ -56,50 +59,7 @@ def check_report_paths(report, boundary: str) -> None:
         if path != boundary and not path.startswith(boundary + "/"):
             raise OutsideAuthorizedDirectory("A auditoria ultrapassa o diretório autorizado.")
 
-    def paths(value):
-        if not isinstance(value, list):
-            raise ValueError("Caminhos da auditoria inválidos.")
-        for path in value:
-            check(path)
-
-    check(report.get("scope"))
-    coverage = report.get("coverage") or {}
-    context = report.get("context_selection") or {}
-    if not isinstance(coverage, dict) or not isinstance(context, dict):
-        raise ValueError("Contexto da auditoria inválido.")
-    for key in ("submitted", "scanned"):
-        if key in coverage:
-            paths(coverage[key])
-    for key in ("digests", "git_blobs", "scanned_git_blobs"):
-        if key in coverage:
-            if not isinstance(coverage[key], dict):
-                raise ValueError("Caminhos da auditoria inválidos.")
-            paths(list(coverage[key]))
-    if "forensics" in report:
-        evidence = report["forensics"]
-        if not isinstance(evidence, dict) or not isinstance(evidence.get("files"), list):
-            raise ValueError("Inventário de fontes inválido.")
-        for row in evidence["files"]:
-            if not isinstance(row, dict) or not isinstance(row.get("path"), str):
-                raise ValueError("Referência de fonte inválida.")
-            check(row["path"])
-    for key in ("targets", "configs", "selected"):
-        if key in context:
-            paths(context[key])
-    for key in ("origins", "dependencies", "omissions"):
-        if key in context:
-            if not isinstance(context[key], list):
-                raise ValueError("Contexto da auditoria inválido.")
-            for item in context[key]:
-                if not isinstance(item, dict):
-                    raise ValueError("Contexto da auditoria inválido.")
-                for field in ("path", "source", "target"):
-                    if field in item:
-                        check(item[field])
-    for finding in report["findings"]:
-        check(finding["path"])
-        for reference in finding.get("references", []):
-            check(reference["path"])
+    visit_report_paths(report, check)
 
 
 def _report_in_directory(data_dir, repo, report, directory) -> None:
@@ -118,7 +78,7 @@ def _related_reports_in_directory(data_dir, repo, finding_ids, directory) -> Non
     if _missing(store):
         raise ValueError("Achado não encontrado no diretório autorizado.")
     ids = set()
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -159,7 +119,7 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
     store = _store(data_dir)
     if _missing(store):
         return []
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -172,8 +132,9 @@ def history(data_dir: Path, repo, limit: int = 20, *, directory=None, include_se
                     raise ValueError(BROKEN_EVIDENCE)
                 if not row["audit_id"].startswith(audit_prefix):
                     continue
-                metadata = _audit_metadata(row["report_json"])
-                key = _repository_key(metadata["repository"])
+                raw = encrypted_fields.unseal(conn, "anaconda_audits.report_json", (row["audit_id"],), row["report_json"])
+                metadata = _audit_metadata(raw)
+                key = policy.repository_key(metadata["repository"])
                 if moved.get(key, key) != repository:
                     continue
                 report = _verified_report(conn, row["audit_id"], metadata)
@@ -304,7 +265,7 @@ def inspect_report(data_dir: Path, repo, audit_id: str, kind: str, *, directory=
 
 
 def audit_markdown(data_dir: Path, report: dict, *, investigation: dict | None = None,
-                   include_investigation: bool = True) -> str:
+                   include_investigation: bool = True, screen: bool = False) -> str:
     """Render the saved audit and a single Ledger graph snapshot as inert Markdown."""
     if not isinstance(report, dict) or not isinstance(report.get("audit_id"), str):
         raise ValueError("O dossiê exige uma auditoria salva.")
@@ -323,13 +284,14 @@ def audit_markdown(data_dir: Path, report: dict, *, investigation: dict | None =
             event = nodes[edge["from"]]
             if event["kind"] == "human_decision":
                 decisions[edge["to"]]["history"].append({key: event[key] for key in ("from", "to", "note", "timestamp")})
-    return markdown(report, decisions=decisions, graph=graph, investigation=investigation)
+    return markdown(report, decisions=decisions, graph=graph, investigation=investigation, screen=screen)
 
 
 # Windows sends what is written to `nul.md` or `con` to a device, and no file appears.
 _DEVICE = re.compile(r"(?i)(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])[ ]*(?:[.:].*)?$")
 
 
+@private_file_errors()
 def write_markdown(content: str, out_path) -> str:
     """Atomically publish UTF-8 Markdown without replacing an existing path."""
     if not isinstance(content, str):
@@ -337,20 +299,23 @@ def write_markdown(content: str, out_path) -> str:
     encoded = content.encode("utf-8")
     target = Path(out_path).absolute()
     if os.name == "nt" and _DEVICE.match(target.name):
-        raise ValueError(f"{target.name} é um nome reservado do Windows. Escolha outro nome para o arquivo.")
+        raise ValueError(f"{display_path(target.name)} é um nome reservado do Windows. Escolha outro nome para o arquivo.")
     if target.is_dir():
-        raise ValueError(f"{target} é uma pasta. Informe também o nome do arquivo.")
+        raise ValueError(f"{display_path(str(target))} é uma pasta. Informe também o nome do arquivo.")
     if not target.parent.is_dir():
-        raise ValueError(f"A pasta {target.parent} não existe. Crie a pasta ou escolha outro caminho para o arquivo.")
+        raise ValueError(f"A pasta {display_path(str(target.parent))} não existe. Crie a pasta ou escolha outro caminho para o arquivo.")
     try:
         fd, temporary = tempfile.mkstemp(prefix=".anaconda-export-", dir=target.parent)
     except (PermissionError, FileNotFoundError):  # the protected folders of Windows answer that nothing is there
-        raise ValueError(f"Sem permissão para gravar em {target.parent}. Escolha outra pasta.") from None
+        raise ValueError(f"Sem permissão para gravar em {display_path(str(target.parent))}. Escolha outra pasta.") from None
     try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                write_complete(stream, encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+        finally:
+            os.close(fd)
         publish_new(Path(temporary), target)
     finally:
         discard(temporary)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from . import lazy_re as re
+from .commands import command_name
 
 _MAX = 60  # a longer line is a question of its own
 _SHOWN = 80
@@ -20,6 +21,15 @@ def asked(line: str) -> bool:
         return False
     text = _COURTESY.sub("", " ".join(line.casefold().split()).strip(" .!?…"))
     return _AGAIN.fullmatch(text) is not None
+
+
+def after_success(line: str, pending: str, command: str | None) -> str:
+    """Keep a failed question across commands, including a separate private turn."""
+    if not pending or line == pending or command in (None, "/perguntar"):
+        return ""
+    if command == "/privado" and command_name(pending) == command:
+        return ""
+    return pending
 
 
 def shown(line: str) -> str:

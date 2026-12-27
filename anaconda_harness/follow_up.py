@@ -10,7 +10,7 @@ from typing import NamedTuple
 from . import lazy_re as re
 from . import dependency_context, document_context, error_places, name_history, question_focus
 from .question_target import _Frame
-from .question_usage import _folded, asked_again, asked_usage
+from .question_usage import _folded, asked_again, asked_usage, packaged_name
 from .type_context import asked_bare, asked_types
 
 _LONGEST = 160
@@ -52,6 +52,8 @@ def subject(question: str, target, context, previous: Subject | None, rebuilt: b
     if any(isinstance(path, _Frame) for path in paths) or len(paths) > 1 or document_context.asked(question):
         return None
     names = dict.fromkeys((*symbols, *question_focus.named_words(question)))
+    if qualified := packaged_name(question):
+        names[qualified] = None
     if not names:
         history = name_history.asked(question)
         usage = asked_usage(question) if rebuilt else asked_again(question, context.text)

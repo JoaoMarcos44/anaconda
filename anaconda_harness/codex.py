@@ -15,8 +15,10 @@ from .circuit_breaker import CircuitBreaker
 from .executables import select as select_executable, verified
 from .i18n import say
 from .processes import capture, interactive_process, temporary_workdir
+from .prompt_privacy import in_private_turn
 from .provenance import Reply, begin, finish, session
-from .review import MAX_REPLY_BYTES, TIMEOUT_SECONDS, ProviderError, input_bytes, submission_prompt, unique_object, validate_settings
+from .review import (MAX_REPLY_BYTES, TIMEOUT_SECONDS, ProviderError, input_bytes, request_limits,
+                     submission_prompt, unique_object, validate_settings)
 from .review import INSTRUCTIONS as INSTRUCTIONS, SCHEMA as SCHEMA
 
 
@@ -153,8 +155,9 @@ def login_chatgpt(*, device: bool = False) -> None:
         raise ProviderError("authentication_rejected", "Sign-in did not finish. Try again with /login sign-in, or use /login device to sign in with a code.")
 
 
-def _read_events(stream, reply):
+def _read_events(stream, reply, *, stream_reply=False):
     completed = False
+    final_text = ""
     total = 0
     failure: str | None = None
     while line := stream.readline(MAX_EVENTS_BYTES - total + 1):
@@ -170,8 +173,18 @@ def _read_events(stream, reply):
         kind = event.get("type")
         if not isinstance(kind, str):
             raise ProviderError("invalid_response", "Evento sem tipo textual do Codex.")
+        if kind in ("turn.completed", "turn.failed"):
+            # A terminal failure can still report usage. Preserve aggregates as lower bounds for RSI.
+            counters = event.get("usage")
+            if isinstance(counters, dict):
+                reply.usage = {key: counters[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens",
+                                                              "cache_write_input_tokens", "reasoning_output_tokens",
+                                                              "total_input_tokens", "total_tokens")
+                               if type(counters.get(key)) is int and counters[key] >= 0} or None
         if failure is not None and kind.startswith("item."):
             motion.reconnecting("Codex")
+        if stream_reply and kind in ("turn.started", "error"):
+            final_text = ""
         if kind == "thread.started":
             session(reply.execution, event.get("thread_id"))
         elif kind in {"turn.failed", "error"}:
@@ -190,17 +203,19 @@ def _read_events(stream, reply):
                                                    or item.get("type") == "tool_call" and item.get("tool") == "update_plan")
             if not harmless:
                 raise ProviderError("unexpected_output", "O Codex registrou uma ação fora da revisão textual.")
+            if stream_reply and item["type"] == "agent_message":
+                # A later draft or partial update invalidates any earlier message.
+                final = (kind == "item.completed" and item.get("phase") in (None, "final_answer")
+                         and item.get("status") in (None, "completed") and isinstance(item.get("text"), str))
+                final_text = item["text"] if final else ""
         elif kind == "turn.completed":
             completed = True
-            counters = event.get("usage")
-            if isinstance(counters, dict):
-                reply.usage = {key: counters[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens",
-                                                              "cache_write_input_tokens", "reasoning_output_tokens")
-                               if type(counters.get(key)) is int and counters[key] >= 0} or None
         elif kind != "turn.started":
             raise ProviderError("invalid_response", "Evento fora do protocolo documentado de codex exec.")
     if failure is not None and not completed:
         raise codex_failures.of_message(failure, _FAILED)
+    if stream_reply and completed:
+        reply.text = final_text
     return completed
 
 
@@ -208,10 +223,14 @@ def check_events(events, *, returncode: int = 0, diagnostics: str = "") -> dict 
     """Validate stored synthetic/legacy JSONL without starting a client."""
     events.seek(0)
     reply = Reply()
-    if not _read_events(events, reply) and not returncode:
-        raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
-    if returncode:
-        raise codex_failures.of_exit(returncode, diagnostics, _NEWEST_WINDOWS_RELEASE)
+    try:
+        if not _read_events(events, reply) and not returncode:
+            raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
+        if returncode:
+            raise codex_failures.of_exit(returncode, diagnostics, _NEWEST_WINDOWS_RELEASE)
+    except (ProviderError, KeyboardInterrupt) as exc:
+        exc.usage = reply.usage
+        raise
     return reply.usage
 
 
@@ -222,15 +241,9 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
     if effort is not None:
         from .codex_models import _catalog, validate_effort
         validate_effort("codex", model, effort)
-    if deadline is not None and (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
-                                 or not -float("inf") < deadline < float("inf")):
-        raise ValueError("O prazo deve ser um instante monotônico finito.")
-    data = input_bytes(prompt)
     timeout: float = 24 * 60 * 60 if effort == "persistent" else TIMEOUT_SECONDS
-    if deadline is None or deadline >= started + timeout:
-        deadline = started + timeout
-    else:
-        timeout = max(0, deadline - started)
+    deadline, timeout = request_limits(started, timeout, deadline)
+    data = input_bytes(prompt)
     options = ["--ask-for-approval", "never", "exec", *_CHATGPT_CONFIG,
                "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
                "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent_v2",
@@ -244,6 +257,10 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
     if blue:
         options.extend(["--cyber-access-program", "daybreak_blue"])
     settings = {"protocol": "codex-exec-json-v1", "requested_options": options, "timeout": timeout}
+    # Read the context here. The JSONL reader runs in a separate thread.
+    stream_reply = in_private_turn()
+    if stream_reply:
+        settings["output"] = "agent_message"
     if schema is not None:
         settings["schema_sha256"] = hashlib.sha256(schema.read_bytes()).hexdigest()
     reply = Reply(execution=begin("codex-exec", model, settings))
@@ -277,18 +294,24 @@ def native(prompt: str, model: str, blue: bool, *, schema: Path | None = None,
             workspace = scratch / "empty"
             workspace.mkdir()
             result = scratch / "response.txt"
-            args = [*argv, *options, "-o", str(result)]
+            args = [*argv, *options]
+            if not stream_reply:
+                args.extend(["-o", str(result)])
             if schema is not None:
                 args.extend(["--output-schema", str(schema)])
             if time.monotonic() >= deadline:
                 raise ProviderError("timeout", "Codex excedeu o limite de execução.")
             with _BREAKER.call():
                 reply.execution["provider_calls"] = 1
-                done = capture([*args, "-"], workspace, data, lambda stream: _read_events(stream, reply),
+                done = capture([*args, "-"], workspace, data, lambda stream: _read_events(stream, reply, stream_reply=stream_reply),
                                deadline, label="Codex", env=env,
                                diagnose=lambda code, output: codex_failures.of_exit(code, output, _NEWEST_WINDOWS_RELEASE))
                 if not done:
                     raise ProviderError("incomplete_response", "O Codex não confirmou o fim da revisão no fluxo JSONL.")
+                if stream_reply:
+                    if not reply.text:
+                        raise ProviderError("incomplete_response", "Resposta final do Codex ausente, inválida ou grande demais.")
+                    return finish(reply, model)
                 try:
                     raw = read_limited(result, MAX_REPLY_BYTES, follow_symlinks=False)
                 except (FileNotFoundError, ValueError):

@@ -8,10 +8,10 @@ import re
 from difflib import get_close_matches
 from pathlib import Path
 
+from ._version import package_version
 from .cli_help import Parser
 from .commands import (COMMANDS, ENGLISH_TOPICS, SOURCE_PATH_COMMANDS, SUGGESTION_NAMES, command_name, meant_command,
                        english_alias, parse_command)
-from .local_tools import package_version
 from .review import DEFAULT_MODELS, SKILLS
 from .static_rules import BY_ID
 
@@ -32,6 +32,8 @@ def _build_parser() -> Parser:
 
     mode = parser.section("Modes (choose one)").add_mutually_exclusive_group()
     mode.add_argument("--console", action="store_true", help="open a session and apply an optional initial command")
+    mode.add_argument("--encrypt-profile", action="store_true",
+                      help="encrypt the profile database with an interactive password. Lost passwords cannot be recovered")
     mode.add_argument("--doctor", action="store_true", help="check the local installation")
     mode.add_argument("--models", action="store_true", help="list Codex models as JSON for ChatGPT login")
     mode.add_argument("--skills", action="store_true", help="list the available review focuses")
@@ -60,7 +62,7 @@ def _build_parser() -> Parser:
     action.add_argument("--compare", metavar="AUDIT_ID", help="check local source citations and hashes against HEAD")
     action.add_argument("--policy", action="store_true", help="view the profile's scope policy")
     action.add_argument("--set-policy", action="store_true", help="replace the repository scope policy")
-    action.add_argument("--prompt", metavar="TEXT", help="send a question and print the answer")
+    action.add_argument("--prompt", metavar="TEXT", help="send a question and print the answer. For hidden input, use anaconda private")
 
     repo = parser.section("Repository and selection")
     repo.add_argument("--repo", type=Path, metavar="PATH", help="Git repository for the operation or console")
@@ -101,6 +103,8 @@ def _build_parser() -> Parser:
                                "The provider confirms enablement")
     provider.add_argument("--expect-selection", metavar="SHA256",
                           help="send only the batch and destination identified by the --privacy preview")
+    provider.add_argument("--from-line", "--da-linha", type=int, metavar="N",
+                          help="start the review excerpt at line N of a single source file")
 
     lens = parser.section("Lenses")
     lens.add_argument("--lente", "--lens", action="append", metavar="ID",
@@ -149,7 +153,7 @@ _HELP_FLAGS = ("-h", "--help")
 # Never offered as the fix of a typo: they send, write or change state ("explicar" is not "aplicar").
 _NOT_SUGGESTED = {"perguntar", "aplicar", "descartar", "decidir", "classificar", "implementar", "update", "limpar",
                   "exportar", "vincular", "checkpoint", "retomar", "sair", "login", "caso-criar", "caso-evento",
-                  "caso-retomar", "caso-vincular", "caso-exportar"}
+                  "caso-retomar", "caso-vincular", "caso-exportar", "cofre"}
 _ID = re.compile(r"(?:audit|finding|investigation|patch|attempt)_[0-9a-f]+|[0-9]+|[0-9a-f]*[0-9][0-9a-f]*",
                  re.IGNORECASE)
 
@@ -264,14 +268,16 @@ def _undo_msys_words(words: list[str]) -> list[str]:
 def _cli_alias(words: list[str] | None) -> list[str] | None:
     """Recognize an explicit shell verb. Leave quoted sentences and option values intact."""
     # Joining positional words for the console parser would strip significant path whitespace.
-    if (words and len(words) == 2 and words[1] != words[1].strip()
-            and command_name(words[0]) in SOURCE_PATH_COMMANDS):
-        words = [words[0], f'"{words[1]}"']
+    if words and len(words) == 2 and command_name(words[0]) in SOURCE_PATH_COMMANDS:
+        value = words[1]
+        if value != value.strip() or value.startswith("'") and not value.endswith("'") and "':" not in value:
+            words = [words[0], f'"{value}"']
     if words and len(words) > 1 and not words[0].startswith(("/", "-")):
         # Let the console parser distinguish "skills off" from "skills available for testing?".
         if english_alias(words[0]) == "/skills" and not _argument_like(words[1]):
             return words
         if (english_alias(words[0]) or command_name(words[0]) in {"/criar", "/implementar", "/buscar"}
+                or (command_name(words[0]) == "/analisar" and len(words) == 2)
                 or (command_name(words[0]) in COMMANDS and all(_argument_like(word) for word in words[1:]))):
             return ["/" + words[0], *words[1:]]
     return words

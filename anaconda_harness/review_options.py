@@ -5,6 +5,7 @@ import re
 
 from . import providers
 from .display import safe_text as _safe
+from .i18n import tr
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
 from .terminal_reports import _show_program
 from .terminal_views import _DAYBREAK_NOTE, _rich, restart_chat
@@ -29,10 +30,11 @@ def configure(session, command: str, arg: str) -> None:
                 restart_chat(session.chat, english=True, preserve_last_response=True)
                 session.identity_warned = False
         validate_settings(session.provider, session.model, session.blue, session.skill)
+        destination, model = DESTINATIONS[session.provider], _safe(session.model)
         if _rich():
-            blocks = [Field("Destination", DESTINATIONS[session.provider]), Field("Model", _safe(session.model))]
+            blocks = [Field("Destination", destination), Field("Model", model, data=True)]
         else:
-            blocks = [Field("Destination", f"{DESTINATIONS[session.provider]} · Model: {_safe(session.model)}")]
+            blocks = [Field("Destination", f"{tr(destination)} · {tr('Model')}: {model}", data=True)]
         capabilities = providers.get(session.provider).capabilities()
         for key, label in (("conversation", "Chat"), ("formal_audit", "Formal review")):
             capability = capabilities[key]

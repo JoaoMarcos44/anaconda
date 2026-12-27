@@ -14,9 +14,9 @@ import shutil
 import sys
 import textwrap
 
-from . import theme
+from . import prompt_privacy, theme
 from .display import safe_text
-from .i18n import tr, usage as tr_usage, word
+from .i18n import language, tr, usage as tr_usage, word
 
 HELP_POSITION_MAX = 32  # wide help: the description column of argparse
 HELP_POSITION_MIN = 18  # narrow help: never squeeze the description column below this
@@ -68,6 +68,22 @@ def hint_parts(suggestion: str) -> tuple[tuple[str, str], ...]:
     return ("", "Use "), ("accent", HELP_COMMAND), ("", " to see the options.")
 
 
+_QUOTED_VALUE = re.compile(r"""argument [^"']*+("(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+')""")
+
+
+def _argument_error(source: str) -> str:
+    """Translate the argparse message without treating a quoted value as part of its template."""
+    if language() != "pt":
+        return source
+    prefix = "unrecognized arguments: "
+    if source.startswith(prefix):
+        return tr(prefix) + source[len(prefix):]
+    if match := _QUOTED_VALUE.match(source):
+        # safe_text has escaped any actual NUL before this point.
+        return tr(source.replace(match[1], "\0", 1)).replace("\0", match[1])
+    return tr(source)
+
+
 class _Formatter(argparse.HelpFormatter):
     """Plain text always; ANACONDA adds its own styles (3.14 argparse would add ANSI)."""
 
@@ -80,15 +96,60 @@ class _Formatter(argparse.HelpFormatter):
         return tr(super()._expand_help(action))
 
 
+class PlainParser(argparse.ArgumentParser):
+    """Keep argparse's formatting, but propagate failed writes of help to the launcher."""
+
+    def print_help(self, file=None):
+        # ArgumentParser._print_message silently ignores OSError, including ENOSPC.
+        (sys.stdout if file is None else file).write(self.format_help())
+
+
 class Parser(argparse.ArgumentParser):
     """ArgumentParser with the ANACONDA help layout and error format."""
 
+    def _print_message(self, message, file=None):
+        # The version action uses this path and argparse swallows failed writes.
+        if file is sys.stdout and message:
+            file.write(message)
+        else:
+            super()._print_message(message, file)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, add_help=False, **kwargs)
+        self.hide_arguments = False
+        self._check_option = None
+        self._blocked_option = False
         self._sections: list[argparse._ArgumentGroup] = []  # display order
         self._positionals.title = TITLE_ARGUMENTS
         self._optionals.title = TITLE_OPTIONS
         self.add_argument("-h", "--help", action="help", help="show this help and exit")
+
+    def parse_checked(self, argv, *, hide_arguments, check_option):
+        """Make one decision for this invocation, including overwritten options."""
+        self.hide_arguments = hide_arguments
+        self._check_option = check_option
+        try:
+            args = self.parse_intermixed_args(argv)
+            return args, self._blocked_option
+        except SystemExit as exc:
+            # argparse may chain an ArgumentError and conversion error containing the raw value.
+            code = exc.code
+        finally:
+            # SystemExit during help or an invalid choice must not affect later calls.
+            self.hide_arguments = self._blocked_option = False
+            self._check_option = None
+        raise SystemExit(code)
+
+    def _get_value(self, action, arg_string):
+        # The namespace would keep only the final occurrence of a store action.
+        # Inspect the original spelling before Path or another converter changes it.
+        # A decimal byte count or line number is a limit, even at the length of a personal ID.
+        # Keep checking malformed limits and every text option, including repeated prompts.
+        if (self._check_option is not None and action.option_strings and not self._blocked_option
+                and not (action.type is int and re.fullmatch(r"[+-]?\d+(?:_\d+)*", arg_string.strip()))
+                and self._check_option(action.dest, arg_string)):
+            self.hide_arguments = self._blocked_option = True
+        return super()._get_value(action, arg_string)
 
     def section(self, title: str) -> argparse._ArgumentGroup:
         group = self.add_argument_group(title)
@@ -131,8 +192,11 @@ class Parser(argparse.ArgumentParser):
 
     # ------------------------------------------------------------ errors
     def error(self, message):
+        # argparse may quote the original value even when it never reaches the command.
         source = safe_text(message)
-        message = tr(source)
+        # Hints come only from the parser's own option names, never from the supplied value.
+        blocked = self.hide_arguments or message == prompt_privacy.BLOCKED or prompt_privacy.sensitive(message)
+        message = tr(prompt_privacy.BLOCKED) if blocked else _argument_error(source)
         options = [s for action in self._actions for s in action.option_strings]
         if source.startswith("argument --skill:"):
             hint = (("", "Use "), ("accent", "anaconda skill"), ("", " to see the available review focuses."))
@@ -140,11 +204,13 @@ class Parser(argparse.ArgumentParser):
             hint = hint_parts(_suggestion(source, options))
         hint = tuple((style, tr(text)) for style, text in hint)
         if theme.mode(sys.stderr).rich:
-            theme.emit(theme.Note(message, kind="error"), theme.Spans((("", "  "), *hint), hang=2),
+            theme.emit(theme.Note(message, kind="error", data=True), theme.Spans((("", "  "), *hint), hang=2),
                        stream=sys.stderr)
         else:
             print(f"{self.prog}: {word('error')}: {message}", file=sys.stderr)
             print("".join(text for _, text in hint), file=sys.stderr)
+        if blocked:
+            theme.emit(theme.Line("For hidden input, run anaconda private without arguments. /clear is a console command."), stream=sys.stderr)
         self.exit(2)
 
 

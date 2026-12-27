@@ -66,14 +66,14 @@ def _cycles(names, edges) -> dict:
             "deferred": sum(not closed.intersection(group) for group in everything["cycles"])}
 
 
-def _other_languages(index, entries, skipped, permits) -> dict:
+def _other_languages(index, entries, skipped, permits, *, on_script=None) -> dict:
     """The links among the files of the other languages. See `import_links` for what each one can show."""
     chosen = {path: entry for path, entry in entries.items() if PurePosixPath(path).suffix.casefold() in import_links.SUFFIXES}
     files = _read(index, chosen, skipped, _MOST_OTHER_BYTES)
     if not files:
         return {**NO_LINKS, "not_read": len(chosen)}
     paths, manifests = snapshot.project_files(index, import_links.MANIFESTS, permits)
-    links = import_links.link(files, import_links.module_names(manifests), paths)
+    links = import_links.link(files, import_links.module_names(manifests), paths, on_script=on_script)
     edges = [{"source": source, "target": target, **({"deferred": True} if deferred else {})}
              for (source, target), deferred in sorted(links.edges.items())]
     ordered = [edge for edge in edges if PurePosixPath(edge["source"]).suffix.casefold() in import_links.ORDERED]
@@ -90,13 +90,13 @@ def _other_languages(index, entries, skipped, permits) -> dict:
     }
 
 
-def cycles(index, permits) -> tuple[list[dict], int, dict, int]:
+def cycles(index, permits, *, on_script=None) -> tuple[list[dict], int, dict, int]:
     """(cycles of the imports that run while loading, how many are only deferred, mutual references, files read)."""
     entries, skipped = readable(index), Counter()
     python = {path: entry for path, entry in entries.items() if _python(path)}
     files = _read(index, python, skipped, _MOST_BYTES)
     graph = _cycles(python, analyze_imports(sorted(python), files, index.scope, deferred=True)["edges"])
-    others = _other_languages(index, entries, skipped, permits)
+    others = _other_languages(index, entries, skipped, permits, on_script=on_script)
     return (graph["loading"] + others["cycles"]["loading"], graph["deferred"] + others["cycles"]["deferred"], others["groups"],
             len(files) + sum(others["files"].values()))
 

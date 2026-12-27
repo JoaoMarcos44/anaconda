@@ -12,8 +12,9 @@ LONGEST = 64 * 1024
 _MOST_LINES, _LONGEST_LINE = 400, 1_000
 _FILE = r"(?<![^\s:*?\"'<>|()\[\]`,;])(?P<path>(?:file:/{0,3})?(?:/?[A-Za-z]:(?=[\\/]))?[^\s:*?\"'<>|()\[\]`,;]{0,260}[\w@+\-\])]\.[A-Za-z]\w{0,9})"
 # After the path: `:12`, `:12:5`, `(12,5)`, `:[12,5]`, `:line 12`, ` on line 12`, `", line 12`.
+# A question about path:12-35 needs the full range, even when the file is too large to capture.
 _LINE = (r"(?:\((?P<paren>\d{1,7})(?:[,:]\d+){0,3}\)|:\[(?P<bracket>\d{1,7})(?:,\d+)?\]|:(?:line|linha|linea|ligne|zeile)\s(?P<word>\d{1,7})|"
-         r"\s(?:on|na|en)\s(?:line|linha|linea)\s(?P<on>\d{1,7})|\"?,\sline\s(?P<python>\d{1,7})|:(?P<plain>\d{1,7}))(?!\d)")
+         r"\s(?:on|na|en)\s(?:line|linha|linea)\s(?P<on>\d{1,7})|\"?,\sline\s(?P<python>\d{1,7})|:(?P<plain>\d{1,7}))(?!\d|-\d)")
 _PLACE = re.compile(_FILE + _LINE, re.IGNORECASE)
 _ALONE = re.compile(r"\s*(?P<path>(?:/?[A-Za-z]:[\\/])?[^:*?\"<>|()`,;]{1,300}\.[A-Za-z]\w{0,9})\s*")  # ESLint writes the file, and then a line for each problem
 _BELOW = re.compile(r"\s+(\d{1,7}):\d+\s+(?:error|warning|erro|aviso)\b", re.IGNORECASE)
@@ -88,10 +89,10 @@ def _shown_code(lines, at: int, number: int) -> str:
     return ""
 
 
-def _named(lines, at: int, position: int) -> str:
+def _named(lines, at: int, position: int, names) -> str:
     """The function that the error names beside a place, or in the line above as Go does."""
     found = ""
-    for match in _FUNCTION.finditer(lines[at]):
+    for match in names:
         if match["python"] or match["ruby"] or match.start() < position:
             found = match["python"] or match["ruby"] or match["script"]
     if not found and at and lines[at][:1] == "\t" and (call := _GO_CALL.match(lines[at - 1])):
@@ -135,14 +136,17 @@ def written(text: str):
             yield Written(above, int(below[1]), True)
             continue
         above = above if not line.strip() else ""
+        # One diagnostic can name many places on the same line. Scan its function names only once.
+        names = tuple(_FUNCTION.finditer(line))
         for match in _JAVA.finditer(line):
             package = [part for part in match[1].split(".") if part]
-            yield Written("/".join([*(package if package and package[0][:1].islower() else []), match[2]]), int(match[3]), False, "", _named(lines, at, match.end()))
+            yield Written("/".join([*(package if package and package[0][:1].islower() else []), match[2]]), int(match[3]), False, "", _named(lines, at, match.end(), names))
+        could_be_absolute = "/" in line or "\\" in line or "file:" in line.casefold()
         for match in _PLACE.finditer(_JAVA.sub(lambda java: " " * len(java[0]), line)):
             number = int(next(value for value in match.group("paren", "bracket", "word", "on", "python", "plain") if value))
-            absolute = _ABSOLUTE.search(line, 0, match.end("path")) is not None
+            absolute = could_be_absolute and _ABSOLUTE.search(line, 0, match.end("path")) is not None
             special = absolute or match["plain"] is None and match["python"] is None or bool(_REPORT.match(line, match.end()))
-            yield Written(match["path"], number, special, _shown_code(lines, at, number), _named(lines, at, match.start()))
+            yield Written(match["path"], number, special, _shown_code(lines, at, number), _named(lines, at, match.start(), names))
 
 
 def _kind(line: str) -> str:
@@ -167,9 +171,10 @@ def shortened(text: str, limit: int, omitted=lambda count: f"[… {count} …]")
     for share in (0.9, 0.7, 0.5, 0.3, 0.1):  # the marks of what stays out also take room
         chosen = _chosen(lines, typed, kinds, int(limit * share))
         shorter = _joined(lines, chosen, omitted)
-        if len(shorter.encode("utf-8")) <= limit:
-            break
-    return shorter, len(lines) - len(chosen)
+        if len(shorter.encode("utf-8")) <= limit and any(lines[n].strip() for n in chosen):
+            return shorter, len(lines) - len(chosen)
+    # A marker on its own loses the question. Let the normal prompt budget check the original.
+    return text, 0
 
 
 def _chosen(lines, typed, kinds, left) -> set[int]:
@@ -196,11 +201,13 @@ def _joined(lines, chosen, omitted) -> str:
     """The chosen lines with a mark in each gap. A gap that is shorter than its mark is filled."""
     shown, last = [], -1
     for number in [*sorted(chosen), len(lines)]:
-        if 0 < number - last - 1 <= 2 and sum(map(len, lines[last + 1:number])) < 60:
-            shown += lines[last + 1:number]
-            chosen.update(range(last + 1, number))
-        elif number > last + 1:
-            shown.append(omitted(number - last - 1))
+        if gap := number - last - 1:
+            mark = omitted(gap)
+            if gap <= 2 and len("\n".join(lines[last + 1:number]).encode("utf-8")) <= len(mark.encode("utf-8")):
+                shown += lines[last + 1:number]
+                chosen.update(range(last + 1, number))
+            else:
+                shown.append(mark)
         if number < len(lines):
             shown.append(lines[number])
         last = number

@@ -1,7 +1,7 @@
 """Presentation of the CLI: sectioned help, short errors and human views on a rich terminal.
 
 Plain output (pipes, capsys) and ``--format json`` keep the legacy bytes; the parse
-semantics extend origin/main 715b809 with aliases, compact search, model discovery and patch options.
+semantics extend origin/main 715b809 with aliases, compact search, model discovery, review excerpts and patch options.
 Rich mode needs a real TTY (D1): tests
 force it with the ``rich_tty`` fixture of ``conftest.py``; FORCE_COLOR changes nothing.
 """
@@ -50,10 +50,12 @@ FROZEN_ACTIONS = (
     (('--deny-path',), 'deny_path', None, None, None, None, None, '_AppendAction', 'PATH'),
     (('--doctor',), 'doctor', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--effort', '--esforco'), 'effort', None, None, None, None, None, '_StoreAction', 'LEVEL'),
+    (('--encrypt-profile',), 'encrypt_profile', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--evidence-file',), 'evidence_file', None, None, None, None, 'Path', '_StoreAction', 'JSON_FILE'),
     (('--expect-selection',), 'expect_selection', None, None, None, None, None, '_StoreAction', 'SHA256'),
     (('--expected-root',), 'expected_root', None, None, None, None, None, '_StoreAction', 'ROOT'),
     (('--format',), 'format', None, ('json', 'markdown', 'text', 'sarif', 'compact'), None, None, None, '_StoreAction', 'FORMAT'),
+    (('--from-line', '--da-linha'), 'from_line', None, None, None, None, 'int', '_StoreAction', 'N'),
     (('--include-config',), 'include_config', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--index',), 'index', False, None, 0, True, None, '_StoreTrueAction', None),
     (('--language', '--linguagem'), 'language', None, None, None, None, None, '_AppendAction', 'NAME'),
@@ -96,7 +98,7 @@ FROZEN_ACTIONS = (
 FROZEN_EXCLUSIVE = [
     ('--analyze', '--compare', '--index', '--plan', '--policy', '--privacy', '--prompt', '--search',
      '--set-policy'),
-    ('--attempts', '--benchmark', '--benchmark-cases', '--claims', '--console', '--doctor',
+    ('--attempts', '--benchmark', '--benchmark-cases', '--claims', '--console', '--doctor', '--encrypt-profile',
      '--minimize', '--models', '--ochiai', '--report', '--rules', '--skills', '--status', '--transition', '--verify-evidence'),
 ]
 SECTIONS = ("Modes (choose one)", "Repository actions (choose one)", "Repository and selection", "Local analysis",

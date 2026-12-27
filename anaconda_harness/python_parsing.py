@@ -5,11 +5,17 @@ import ast
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
+from unicodedata import normalize
 
 from .snapshot import MAX_FILE_BYTES
 
 
 _PARSER = ContextVar("anaconda_preview_parser", default=None)
+
+
+def identifier_form(text):
+    """Compare identifiers as Python does. Always parse and render the original source."""
+    return text if text.isascii() else normalize("NFKC", text)
 
 
 def parse_text(source, mode="exec"):

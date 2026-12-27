@@ -216,3 +216,43 @@ def test_wrong_profile_is_rejected_by_read_and_transition(tmp_path, report):
         with pytest.raises(LedgerError) as error:
             operation()
         assert error.value.code == "profile_mismatch"
+
+
+@pytest.mark.parametrize("step, origin, target, follow", [
+    (0, "REJECTED", "UNDER_REVIEW", "HUMAN_VERIFIED"),
+    (1, "HYPOTHESIS", "UNDER_REVIEW", "SUPPORTED"),
+    (1, "UNDER_REVIEW", "UNDER_REVIEW", "REJECTED"),
+    (1, "UNDER_REVIEW", "REPORTED", "PATCHED"),
+    (1, "UNDER_REVIEW", "HYPOTHESIS", "UNDER_REVIEW"),
+])
+@pytest.mark.parametrize("action", ["read", "extend", "export"])
+def test_known_states_must_form_one_permitted_history(tmp_path, report, step, origin, target, follow, action):
+    from anaconda_harness import inspection, ledger
+
+    profile = tmp_path / "profile"
+    recorded = save(profile, report)
+    fid = recorded["findings"][0]["finding_id"]
+    transition(profile, fid, "UNDER_REVIEW", "Examining evidence")
+    confirmed = transition(profile, fid, "SUPPORTED", "Evidence confirmed")
+    assert status(profile, fid) == confirmed
+    output = tmp_path / "decision.md"
+    store = native_store(profile)
+    with store.connect() as conn, store.transaction(conn):
+        rows = conn.execute("SELECT sequence FROM anaconda_finding_events WHERE finding_id=? ORDER BY sequence", (fid,))
+        seq = list(rows)[step][0]
+        changed = conn.execute("UPDATE anaconda_finding_events SET from_state=?, to_state=? WHERE sequence=?",
+                               (origin, target, seq))
+        assert changed.rowcount == 1
+
+    before = store.path.read_bytes()
+    with pytest.raises(ValueError, match="integridade"):
+        if action == "read":
+            status(profile, fid)
+        elif action == "extend":
+            transition(profile, fid, follow, "Next decision")
+        else:
+            inspection.export_report(profile, recorded["repository"], recorded["audit_id"], output)
+
+    assert store.path.read_bytes() == before
+    assert not output.exists() and not list(tmp_path.glob(".anaconda-export-*"))
+    assert ledger.load(profile, recorded["audit_id"]) == recorded

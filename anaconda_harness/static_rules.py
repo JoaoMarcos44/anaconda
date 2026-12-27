@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from itertools import chain
 from typing import Callable
 
-from .slicing import physical_lines
-
 
 @dataclass(frozen=True)
 class Rule:
@@ -306,6 +304,8 @@ def _add_support(finding, lines, node, match):
 
 
 def inspect_tree(path, source, tree, by_node, limit, *, candidates=None):
+    from .python_bindings import physical_lines
+
     lines = physical_lines(source)
     findings, omitted = [], 0
     nodes = review_nodes(tree) if candidates is None else candidates

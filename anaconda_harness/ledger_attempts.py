@@ -9,20 +9,71 @@ from uuid import uuid4
 
 from review_ledger.models import LedgerError
 
+from . import encrypted_fields, lazy_re as re, prompt_privacy
 from .integrity import merkle
+from .ledger_privacy import check_receipt
 from .ledger_store import _create_tables, _has_table, _json, _missing, _object, _store, patiently
 from .privacy import display_path
-from .provenance import failure_category, identity
+from .provenance import adapter_metrics, failure_category, identity, measured_usage
 from .review import ProviderError
 
 
 _BROKEN_RECEIPT = "Falha de integridade no recibo da execução do provedor."
 
 
+def _checked_execution(execution):
+    """Inspect the JSON value that would be saved, including tuple fields, before any traversal."""
+    try:
+        normalized = _object(_json(execution), _BROKEN_RECEIPT)
+    except (ValueError, TypeError, RecursionError):
+        raise ValueError(_BROKEN_RECEIPT) from None
+    check_receipt({"provider_execution": normalized})
+    return normalized
+
+
+def _valid_label(value):
+    return (type(value) is str and re.fullmatch("[a-z][a-z0-9_-]{0,79}", value)
+            and not prompt_privacy.sensitive(value))
+
+
+def _receipt_metrics(execution):
+    """Keep only adapter measurements and known fields assigned by the journal itself."""
+    clean = adapter_metrics(execution)
+    if execution.get("elapsed_ms", 0) is None:
+        clean["elapsed_ms"] = None
+    size = execution.get("prompt_bytes")
+    if type(size) is int and size >= 0:
+        clean["prompt_bytes"] = size
+    config = execution.get("request_configuration_sha256")
+    if isinstance(config, str) and re.fullmatch("[0-9a-f]{64}", config):
+        clean["request_configuration_sha256"] = config
+    for key in ("category", "outcome"):
+        label = execution.get(key)
+        if _valid_label(label):
+            clean[key] = label
+    return clean
+
+
+def _check_binding(provider, model, commit, selection_id, started):
+    values = (provider, model, commit, selection_id, started)
+    if any(value is not None and type(value) is not str for value in values):
+        raise prompt_privacy.SensitivePrompt()
+    for value in values:
+        if value is not None and (display_path(value) != value or prompt_privacy.sensitive(value)):
+            raise prompt_privacy.SensitivePrompt()
+
+
+def _provider_outcome(exc):
+    # An adapter can still change a ProviderError after constructing it.
+    kind = getattr(exc, "kind", None)
+    return kind if _valid_label(kind) else "provider_error"
+
+
 def _failure_state(exc):
-    if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)) or (isinstance(exc, ProviderError) and exc.kind == "interrupted"):
+    outcome = _provider_outcome(exc) if isinstance(exc, ProviderError) else None
+    if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)) or outcome == "interrupted":
         return "interrupted"
-    if isinstance(exc, ProviderError) and exc.kind in {
+    if outcome in {
         "authentication_rejected", "access_rejected", "provider_refusal", "permission_denied",
     }:
         return "refused"
@@ -32,13 +83,13 @@ def _failure_state(exc):
 def _failure_metrics(execution, exc, started, state):
     # Only typed adapter measurements may enter the journal. Do not persist raw diagnostics.
     if isinstance(exc, (ProviderError, KeyboardInterrupt)):
-        execution.update(getattr(exc, "execution", {}))
+        execution.update(adapter_metrics(getattr(exc, "execution", {})))
         if (usage := getattr(exc, "usage", None)) is not None:
-            execution["usage"] = usage
+            execution["usage"] = measured_usage(usage)
     execution.setdefault("elapsed_ms", round((time.monotonic() - started) * 1000))
     execution.setdefault("reported_model", None)
     execution.setdefault("usage", None)
-    execution["outcome"] = exc.kind if isinstance(exc, ProviderError) else state
+    execution["outcome"] = _provider_outcome(exc) if isinstance(exc, ProviderError) else state
     execution["category"] = failure_category(execution["outcome"])
     execution["evaluation_status"] = "inconclusive"
     execution["identity_status"] = ("mismatch" if execution["outcome"] == "model_mismatch"
@@ -64,29 +115,34 @@ def _save_audit_metrics(conn, attempt_id, started_at, execution):
         raise ValueError("A tentativa não corresponde ao recibo da execução do provedor.")
     data = {"receipt_version": 2}
     if execution is not None:
-        data["provider_execution"] = execution
+        data["provider_execution"] = _receipt_metrics(execution)
     data["receipt_seal"] = _receipt_seal(attempt_id, data, dict(binding))
+    payload = encrypted_fields.seal(conn, "anaconda_provider_receipts.data_json", (attempt_id,), _json(data))
     conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, ?, ?, ?)",
-                 (attempt_id, attempt_id, binding["started_at"], _json(data)))
+                 (attempt_id, attempt_id, binding["started_at"], payload))
 
 
 def _finish_open_attempt(store, attempt_id, started_at, execution, started, state, exc, *, unknown_elapsed=False):
-    with store.connect() as conn, store.transaction(conn):
-        store._checked_version(conn)
+    with store.connect() as conn:
+        # A saved report already closed its attempt. Another client can now own the writer lock.
         row = conn.execute("SELECT state FROM anaconda_attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
         if row is None:
             raise LedgerError("missing_attempt", "Audit attempt is missing")
         if row["state"] != "started":
             return False
-        if execution is not None:
-            if unknown_elapsed:
-                execution.setdefault("elapsed_ms", None)
-            _failure_metrics(execution, exc, started, state)
-        conn.execute("""UPDATE anaconda_attempts SET state=?, finished_at=?
-            WHERE attempt_id=? AND state='started'""",
-            (state, datetime.now(timezone.utc).isoformat(), attempt_id))
-        _save_audit_metrics(conn, attempt_id, started_at, execution)
-        return True
+        with store.transaction(conn):
+            store._checked_version(conn)
+            updated = conn.execute("""UPDATE anaconda_attempts SET state=?, finished_at=?
+                WHERE attempt_id=? AND state='started'""",
+                (state, datetime.now(timezone.utc).isoformat(), attempt_id))
+            if not updated.rowcount:  # A concurrent save won while we waited.
+                return False
+            if execution is not None:
+                if unknown_elapsed:
+                    execution.setdefault("elapsed_ms", None)
+                _failure_metrics(execution, exc, started, state)
+            _save_audit_metrics(conn, attempt_id, started_at, execution)
+            return True
 
 
 @contextmanager
@@ -95,33 +151,39 @@ def conversation_receipt(data_dir, *, provider, model, commit, selection_id):
     store = _store(data_dir)
     receipt_id = "chat_" + uuid4().hex
     started_at = datetime.now(timezone.utc).isoformat()
-    record = {"attempt_id": receipt_id, "kind": "conversation", "model": display_path(model), "provider": provider,
+    _check_binding(provider, model, commit, selection_id, started_at)
+    record = {"attempt_id": receipt_id, "kind": "conversation", "model": model, "provider": provider,
               "commit": commit, "selection_id": selection_id, "audit_id": None,
               "started_at": started_at, "finished_at": None, "state": "started"}
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
         _create_tables(conn)
-        conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, NULL, ?, ?)", (receipt_id, started_at, _json(record)))
+        payload = encrypted_fields.seal(conn, "anaconda_provider_receipts.data_json", (receipt_id,), _json(record))
+        conn.execute("INSERT INTO anaconda_provider_receipts VALUES (?, NULL, ?, ?)", (receipt_id, started_at, payload))
     execution = {"requested_model": model}
     started = time.monotonic()
     try:
         yield receipt_id, execution
+        snapshot = _checked_execution(execution)
         record["state"] = "completed"
-        execution["outcome"] = "completed"
-    except (Exception, KeyboardInterrupt) as exc:
+        execution["outcome"] = snapshot["outcome"] = "completed"
+    except BaseException as exc:
+        snapshot = execution
         record["state"] = _failure_state(exc)
         _failure_metrics(execution, exc, started, record["state"])
         raise
     finally:
         if record["state"] != "started":
-            record.update(provider_execution=execution, finished_at=datetime.now(timezone.utc).isoformat())
+            record.update(provider_execution=_receipt_metrics(snapshot), finished_at=datetime.now(timezone.utc).isoformat())
             record["receipt_seal"] = _receipt_seal(receipt_id, record, record)
             contents = _json(record)
 
             def save_receipt():
                 with store.connect() as conn, store.transaction(conn):
                     store._checked_version(conn)
-                    conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?", (contents, receipt_id))
+                    payload = encrypted_fields.seal(conn, "anaconda_provider_receipts.data_json", (receipt_id,), contents)
+                    conn.execute("UPDATE anaconda_provider_receipts SET data_json=? WHERE receipt_id=?",
+                                 (payload, receipt_id))
             try:
                 patiently(save_receipt)
             except (LedgerError, OSError, KeyboardInterrupt) as failure:
@@ -134,6 +196,9 @@ def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: s
                  started_at: str, execution: dict | None = None):
     """Commit intent before provider access; abrupt termination leaves an open attempt."""
     store = _store(data_dir)
+    _check_binding(provider, model, commit, selection_id, started_at)
+    if execution is not None:
+        _checked_execution(execution)
     attempt_id = "attempt_" + uuid4().hex
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
@@ -141,7 +206,7 @@ def audit_attempt(data_dir: Path, *, selection_id: str, commit: str, provider: s
         conn.execute("""INSERT INTO anaconda_attempts
             (attempt_id, selection_id, commit_oid, provider, model, started_at, state)
             VALUES (?, ?, ?, ?, ?, ?, 'started')""",
-            (attempt_id, selection_id, commit, provider, display_path(model), started_at))
+            (attempt_id, selection_id, commit, provider, model, started_at))
     started = time.monotonic()
     try:
         yield attempt_id
@@ -179,7 +244,7 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
     store = _store(data_dir)
     if _missing(store):
         return []
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -211,8 +276,9 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
                                                      (*audits, *audits)).fetchall())
                 seen = set()
                 for receipt in receipts:
-                    row = _receipt(receipt["data_json"])
                     key = receipt["receipt_id"]
+                    raw = encrypted_fields.unseal(conn, "anaconda_provider_receipts.data_json", (key,), receipt["data_json"])
+                    row = _receipt(raw)
                     if key in seen:
                         continue
                     seen.add(key)
@@ -246,6 +312,10 @@ def recent_attempts(data_dir: Path, attempt_id: str = "") -> list[dict]:
                             }
                 attempts.sort(key=lambda row: str(row["started_at"]), reverse=True)
                 del attempts[100:]
+            # Reuse checks that passed in this read. Validate every later read afresh.
+            checked = set()
+            for attempt in attempts:
+                check_receipt(attempt, checked=checked)
             return attempts
         finally:
             conn.rollback()

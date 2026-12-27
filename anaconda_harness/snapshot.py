@@ -7,7 +7,7 @@ from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from functools import lru_cache, partial
+from functools import partial
 import ntpath
 import os
 from os.path import abspath
@@ -19,7 +19,7 @@ from threading import Event, Thread
 import time
 import unicodedata
 
-from . import git_cache
+from . import git_batch, git_cache
 from .executables import select as select_executable
 from .languages import SOURCE_EXTENSIONS as SOURCE_EXTENSIONS, language_for, language_rounds
 
@@ -31,7 +31,7 @@ MAX_FILE_BYTES = 48 * 1024
 MAX_EXACT_PYTHON_BYTES = 64 * 1024
 MAX_EXACT_JAVA_BYTES = 96 * 1024
 MAX_TOTAL_BYTES = 96 * 1024
-# A larger file never goes whole. Up to this size its definitions are parsed, and one of them can be used alone.
+# A larger file never goes whole to a model. Local processing and bounded excerpts can read up to this size.
 MAX_EXCERPT_FILE_BYTES = 768 * 1024
 MAX_FILES = 32
 DEFAULT_REVIEW_BYTES = 32_000
@@ -57,8 +57,9 @@ _SECRET_LABELS = frozenset({
     "auth", "credential", "credentials", "key", "keys", "passwd", "password", "passwords", "secret", "secrets",
     "token", "tokens", "senha", "senhas", "segredo", "segredos", "credencial", "credenciais", "chave", "chaves",
 })
+_SECRET_PREFIXES = tuple(name + "." for name in _SECRET_NAMES)
 _SECRET_SUFFIXES = (".age", ".asc", ".gpg", ".jks", ".kdbx", ".key", ".keystore", ".p12", ".pfx", ".pem")
-_OBJECT_ID = re.compile(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+_OBJECT_ID = git_batch.OBJECT_ID
 
 
 @dataclass(frozen=True)
@@ -199,11 +200,16 @@ def _scope(value: str) -> str:
 def _environment() -> dict[str, str]:
     # Git reads local objects. Only the platform environment it needs is forwarded.
     names = ("PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "COMSPEC", "TEMP", "TMP", "TMPDIR",
-             "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramFiles",
+             "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramFiles",
              "ProgramFiles(x86)", "ProgramW6432", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
     env = {name: value for name in names if (value := os.environ.get(name)) is not None}
     env.update({
         "GIT_ALLOW_PROTOCOL": "",
+        # Older Git ignores GIT_CONFIG_GLOBAL and the numbered command options.
+        # Keep the legacy option string static. No paths from the repository or user go into it.
+        "HOME": os.devnull,
+        "XDG_CONFIG_HOME": os.devnull,
+        "GIT_CONFIG_PARAMETERS": f"'core.fsmonitor=false' 'core.hooksPath={os.devnull}' 'maintenance.auto=false'",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_COUNT": "3",
@@ -252,6 +258,11 @@ def _refused_owner(location: Path, env: dict[str, str], deadline: float) -> bool
         if b"dubious ownership" not in answer.stderr:
             return False
         own = {name: value for name, value in env.items() if name not in {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}}
+        for name in ("HOME", "XDG_CONFIG_HOME"):
+            if own.get(name) == os.devnull:
+                del own[name]
+                if name in os.environ:
+                    own[name] = os.environ[name]
         listed = b""
         for level in ("--system", "--global"):
             listed += output(["config", level, "--includes", "-z", "--get-all", "safe.directory"], own, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
@@ -296,8 +307,11 @@ def _remaining(deadline: float) -> float:
 
 def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data: bytes | None = None) -> bytes:
     try:
+        command = [_git_executable(repo), "--no-pager", "-C", str(repo)]
+        if data is not None and (result := git_batch.read(command, args, data, env, deadline)) is not None:
+            return result
         result = subprocess.run(
-            [_git_executable(repo), "--no-pager", "-C", str(repo), *args],
+            [*command, *args],
             input=data,
             stdin=subprocess.DEVNULL if data is None else None,
             stdout=subprocess.PIPE,
@@ -308,7 +322,9 @@ def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data
         )
     except subprocess.TimeoutExpired:
         raise ValueError("Git operation timed out") from None
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
+        raise git_batch.ReadInterrupted("Git command failed") from None
+    except subprocess.SubprocessError:
         raise ValueError("Git command failed") from None
     return result.stdout
 
@@ -430,13 +446,10 @@ def _secret(parts: list[str]) -> bool:
     return any(map(_secret_part, parts))
 
 
-@lru_cache(maxsize=65_536)
 def _secret_part(part: str) -> bool:
-    """Whether a file or folder is named after a credential, alone or before any of its extensions."""
+    """Match a protected name before any extension without caching private path components."""
     name = part.casefold()
-    if name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES):
-        return True
-    return any(name[:position] in _SECRET_NAMES for position, char in enumerate(name) if char == ".")
+    return name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES) or name.startswith(_SECRET_PREFIXES)
 
 
 def secret_name(path: str) -> bool:
@@ -592,11 +605,14 @@ def _sizes(repo: Path, oids: list[bytes], env: dict[str, str], deadline: float) 
     found = []
     if missing:
         request = b"".join(oid + b"\n" for oid in missing)
-        response = _run(repo, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], env, deadline, request)
-        lines = response.splitlines()
-        if len(lines) != len(missing):
+        response = _run(repo, ["cat-file", git_batch.CHECK], env, deadline, request)
+        lines = response.split(b"\n")
+        if lines.pop() or len(lines) != len(missing):
             raise ValueError("Git objects could not be inspected")
         for oid, line in zip(missing, lines):
+            # cat-file returns success even when a partial clone lacks a requested object.
+            if line == oid + b" missing":
+                raise ValueError("Git command failed")
             fields = line.split(b" ")
             if len(fields) != 3 or fields[0] != oid or fields[1] != b"blob" or not fields[2].isdigit() or len(fields[2]) > 20:
                 raise ValueError("invalid Git blob metadata")
@@ -632,9 +648,13 @@ def _read_blobs(repo: Path, rows: list[tuple[str, bytes, int]], env: dict[str, s
                 deadline: float) -> Generator[tuple[str, bytes], None, None]:
     request = b"".join(oid + b"\n" for _, oid, _ in rows)
     response = _run(repo, ["cat-file", "--batch"], env, deadline, request)
+    # A caller may stop after the first match. Validate the entire bounded batch before releasing any bytes.
+    checked = []
     offset = 0
     for path, oid, size in rows:
         end = response.find(b"\n", offset)
+        if end >= 0 and response[offset:end] == oid + b" missing":
+            raise ValueError("Git command failed")
         if end < 0 or response[offset:end] != oid + b" blob " + str(size).encode("ascii"):
             raise ValueError("invalid Git blob response")
         offset = end + 1
@@ -642,10 +662,13 @@ def _read_blobs(repo: Path, rows: list[tuple[str, bytes, int]], env: dict[str, s
         offset += size
         if len(contents) != size or response[offset:offset + 1] != b"\n":
             raise ValueError("invalid Git blob response")
+        if git_batch.blob_id(contents, oid).encode("ascii") != oid:
+            raise ValueError("invalid Git blob response")
         offset += 1
-        yield path, contents
+        checked.append((path, contents))
     if offset != len(response):
         raise ValueError("invalid Git blob response")
+    yield from checked
 
 
 def text_of(contents: bytes) -> tuple[str | None, str]:
@@ -661,8 +684,7 @@ def text_of(contents: bytes) -> tuple[str | None, str]:
 def scan(index: Inventory, entries: dict[str, Entry], deadline: float) -> Generator[tuple[str, bytes], None, None]:
     """Yield inventoried blobs in memory-bounded chunks, for a local lookup.
 
-    The capture limits decide which whole files a prompt may carry. A file found here still goes through
-    `read_inventory`, and one above the limit can only supply the lines of a definition.
+    The capture limits decide which whole files a prompt may carry. A file above them can supply only an excerpt.
     """
     yield from blobs(index.repo, entries, deadline)
 
@@ -709,6 +731,38 @@ def project_files(index: Inventory, names: frozenset[str], permits: Callable[[st
 def large_files(index: Inventory) -> dict[str, Entry]:
     """The files above the capture limit from which a part can go."""
     return {path: entry for path, entry in index.oversized.items() if path in index.size_limits and entry.size <= MAX_EXCERPT_FILE_BYTES}
+
+
+def explicit_source(index: Inventory) -> Entry | None:
+    """A single named, authorized source. Batches retain their own metadata and capture limits."""
+    path = index.scope
+    if index.source_batch is not None or not language_for(path):
+        return None
+    if path in index.entries:
+        return index.entries[path]
+    if path in index.size_limits and (entry := index.oversized.get(path)) and entry.size <= MAX_EXCERPT_FILE_BYTES:
+        return entry
+    return None
+
+
+def read_explicit(index: Inventory, *, budget: int | None = None) -> Snapshot:
+    """Read one named file locally, never as a whole-file submission. The callers apply privacy before use."""
+    path = index.scope
+    entry = explicit_source(index)
+    if entry is None:
+        return read_inventory(index, [])
+    skipped = Counter(index.skipped)
+    if path not in index.entries:
+        skipped.subtract({"file_size": 1})
+    if budget is not None and entry.size > budget:
+        skipped["review_budget"] += 1
+        return Snapshot(index.repo, index.commit, path, {}, dict(+skipped))
+    if path in index.entries:
+        return read_inventory(index, [path])
+    text, reason = oversized_text(index, path, MAX_EXCERPT_FILE_BYTES)
+    if text is None:
+        skipped[reason] += 1
+    return Snapshot(index.repo, index.commit, path, {path: text} if text is not None else {}, dict(+skipped))
 
 
 def oversized_text(index: Inventory, path: str, limit: int) -> tuple[str | None, str]:
@@ -896,11 +950,14 @@ def head_kind(root: Path, scope: str) -> str | None:
     if scope == ".":
         return "tree"
     cache = git_cache.current()
-    if cache is not None and (records := cache.tree((str(root), commit, ".", False))) is not None:
-        end = b"\t" + scope.encode("utf-8", "surrogateescape")
-        return next((record.split(b" ", 2)[1].decode("ascii") for record in records if record.endswith(end)), None)
+    records = cache.tree((str(root), commit, ".", False)) if cache is not None else None
     try:
-        return _run(root, ["cat-file", "-t", f"HEAD:{scope}"], env, deadline).strip().decode("ascii")
+        # The tree records the type even when a submodule's commit is absent from this checkout.
+        if records is None:
+            records = tuple(_tree_records(root, commit, scope, env, deadline, exact=True))
+        name = scope.encode("utf-8", "surrogateescape")
+        return next((record.split(b" ", 2)[1].decode("ascii") for record in records
+                     if record.partition(b"\t")[2] == name), None)
     except (ValueError, UnicodeDecodeError):
         return None
 
@@ -909,6 +966,8 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
                env: dict[str, str], deadline: float, include_config: bool = False,
                exact_python: bool = False, exact_java: bool = False, cited_data: bool = False,
                explicit_document: bool = False) -> Inventory:
+    from .path_spelling import directory_scope, within_directory
+
     normalized = _scope(scope)
     if permits is not None and not callable(permits):
         raise TypeError("permits must be callable")
@@ -918,7 +977,7 @@ def _inventory(repo: Path, scope: str, missing_ok: bool, permits: Callable[[str]
         root = _repository_at_location(location, env, deadline)
     else:
         root, commit = direct
-    if not (root / normalized).is_relative_to(location):
+    if not within_directory(normalized, directory_scope(root, location)):
         raise ValueError("O escopo ultrapassa o diretório indicado em --repo. Informe a raiz Git e o escopo autorizado.")
     if direct is None:
         commit = _head(root, env, deadline)
@@ -968,12 +1027,15 @@ def _read_inventory(index: Inventory, paths: list[str], env: dict[str, str], dea
 
 
 def read_inventory(index: Inventory, paths: list[str], *, exact_python: bool = False,
-                   exact_java: bool = False, cache: BlobCache | None = None) -> Snapshot:
-    """Read requested inventoried blobs in order within the capture limits."""
+                   exact_java: bool = False, cache: BlobCache | None = None, deadline: float | None = None) -> Snapshot:
+    """Read requested blobs within the capture limits and the caller's remaining time, if bounded."""
     current = _QUESTION_BLOBS.get()
     transient = current() if current and cache is None else None
-    result = _read_inventory(index, paths, _environment(), time.monotonic() + TIMEOUT_SECONDS, exact_python, exact_java,
-                             cache=transient or cache)
+    limit = time.monotonic() + TIMEOUT_SECONDS
+    if deadline is not None:
+        limit = min(deadline, limit)
+        _remaining(limit)
+    result = _read_inventory(index, paths, _environment(), limit, exact_python, exact_java, cache=transient or cache)
     # A session cache retains only texts that passed the caller's privacy check.
     if transient is not None:
         for path, text in result.files.items():

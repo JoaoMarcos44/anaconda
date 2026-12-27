@@ -7,19 +7,23 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import claude_code, cli_views, codex, motion, retry_line, terminal_history, theme
+from review_ledger.models import LedgerError
+
+from . import claude_code, cli_views, codex, git_cache, motion, prompt_privacy, retry_line, shell_hints, terminal_history, theme
 from .project_graph import module_graph
 from .claims import claim_graph
-from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_param
+from .commands import COMMANDS, ENGLISH_HELP, SOURCE_PATH_COMMANDS, command_name, shown_english_help, shown_param
 from .conversation import Conversation, MAX_PAIRS
-from .display import repository_hint, safe_text as _safe
-from .i18n import ENVIRONMENT, choose, language, say, usage, word
+from .display import Cancelled, repository_hint, safe_text as _safe
+from .i18n import ENVIRONMENT, choose, language, say, tr, usage, word
 from .inspection import repository_report
+from .integrity import LOCAL_METHODS
 from .languages import filter_argument
 from .ledger import recent_attempts
 from .ledger_patches import patches
 from .local_tools import _read_json, benchmark, benchmark_cases
 from .locking import audit_lock
+from .path_spelling import from_root
 from .review import DESTINATIONS, validate_settings
 from .session_state import checkpoint, resume
 from .snapshot import repository_context, repository_revision, repository_root
@@ -35,12 +39,64 @@ from .terminal_reports import (
     _unresolved_label,
 )
 from .terminal_views import (
-    _CONFIG_NOTE, _EMPTY, _argument, _count, _fields, _help, _path_label, _rich,
+    _CANCELLED, _CONFIG_NOTE, _EMPTY, _argument, _count, _error_blocks, _fields, _help, _path_label, _rich, _scope_field,
     _working, restart_chat,
 )
 
 if TYPE_CHECKING:
     from .terminal import Session
+
+
+def initial_command(state: Session, command: tuple[str, str], console, *, authorized: bool) -> bool:
+    """Use the same consent reader as the next turn, keeping script exit codes intact."""
+    reader = nullcontext()
+    interactive = False
+    if not state.one_shot:
+        from . import console_ui
+        # TERM=dumb disables the visual editor, but the operator still has a prompt.
+        interactive = console is not None or console_ui.interactive_terminal()
+        reader = console_ui.active(console)
+    try:
+        with reader:
+            with shell_hints.active(state.one_shot and command[0] not in {"/ajuda", "/skill"}):  # these two teach the console
+                if command[0] in {"_development", "_action"}:
+                    return state.execute(command[1], interactive=interactive) is False
+                with git_cache.during(state.git_cache):
+                    return state.execute_command(*command, authorized=authorized) is False
+    except EOFError:
+        if command[0] == "/cofre":
+            raise ValueError("Vault input closed.") from None
+        raise ValueError("Input closed before confirmation. Nothing was sent.") from None
+    except (LedgerError, ValueError, OSError, RuntimeError, KeyboardInterrupt) as exc:
+        if not interactive:
+            raise
+        _initial_failure(state, command, console, exc)
+    finally:
+        state.reviewed = None  # --yes-i-reviewed applies only to the initial /testar or /aplicar.
+        if authorized:
+            state.chat.approved = False
+    return False
+
+
+def _initial_failure(session: Session, command: tuple[str, str], console, exc: BaseException) -> None:
+    """Let the live console retry a cancelled first request through the same consent gates."""
+    name, value = command
+    if isinstance(exc, KeyboardInterrupt):
+        emit(Note(_CANCELLED.get(name, "Command cancelled."), "warn"))
+    else:
+        emit(*_error_blocks(exc, session.repo))
+        if console is not None:
+            console.mark_error(not isinstance(exc, Cancelled))
+    if isinstance(exc, prompt_privacy.SensitivePrompt):
+        return
+    # The shell dispatches these directly, bypassing Session.execute's retry buffer.
+    # Keep the explicit verb, never --authorized or --yes-i-reviewed.
+    if name in {"/perguntar", "/auditar", "/implementar", "/testar", "/aplicar"} or command == ("/privado", ""):
+        line = f"{usage(name)} {value}".rstrip()
+        if not prompt_privacy.sensitive_entry(line):
+            session.failed_line = line
+    if console is not None and session.failed_line:
+        console.bring_back(session.failed_line)
 
 
 def _codex_login_ready(session: Session) -> None:
@@ -52,8 +108,8 @@ def _codex_login_ready(session: Session) -> None:
         command = "/provider codex and then /models"
     emit(Note("Codex confirmed the local ChatGPT login.", "ok"),
          Line(f"To choose an OpenAI model, use {command}.", "muted"))
-    if session.failed_line and not session.failed_line.startswith("/login"):
-        emit(Line(f"Type try again to repeat: {_safe(retry_line.shown(session.failed_line))}", "muted"))
+    if session.failed_line and not session.failed_line.startswith("/login") and not prompt_privacy.sensitive_entry(session.failed_line):
+        emit(Line(tr("Type try again to repeat: ") + retry_line.shown(session.failed_line), "muted", data=True))
 
 
 def _login(session: Session, arg):
@@ -122,15 +178,18 @@ def _configure_language(arg, *, one_shot: bool = False):
 def _show_place(session: Session, command: str) -> None:
     """Where the session is, for /repo and /escopo without a path."""
     root, state = repository_context(session.repo)
+    hint = "Use /repo PATH." if command == "/repo" else "Use /scope PATH."
     if state != "repo":
         emit(Note(repository_hint(session.repo, console=True) or "This folder is not a Git repository.", "warn"),
-             Line("Use /repo PATH, or type “List local repositories”.", "muted"))
+             Line("Use /repo PATH, or type “List local repositories”." if _rich() else hint, "muted"))
         return
+    if _rich():
+        hint = ("Use /repo PATH to change it, or type “List local repositories”." if command == "/repo" else
+                "Use /scope PATH to choose a folder or a file, or /scope . for the whole repository.")
     emit(Field("Repository", _path_label(root)), Field("Commit", repository_revision(root)[1][:12]),
-         Field("Scope", "root" if session.scope == "." else _path_label(session.scope)),
+         _scope_field(session.scope),
          Field("Git sources in chat", "on" if session.use_sources else "off", tone="ok" if session.use_sources else "muted"),
-         Line("Use /repo PATH to change it, or type “List local repositories”." if command == "/repo" else
-              "Use /scope PATH to choose a folder or a file, or /scope . for the whole repository.", "muted"))
+         Line(hint, "muted"))
 
 
 def _configure_sources(session: Session, arg):
@@ -155,7 +214,7 @@ def _search(session: Session, arg, page=1, commit=None):
     with _working("Searching the local commit"):
         found = session.repository_action("search", repo=location, scope=session.lookup_scope(location), query=arg,
                                           page=page, **filters)
-    session.search_page = None
+    session.page = session.search_page = None
     if commit not in {None, found["commit"]}:
         emit(Note("The commit changed. Repeat /search to see its results.", "warn"))
         return
@@ -270,8 +329,10 @@ def _checkpoint(session: Session, command, arg):
     stored = checkpoint(session.data_dir, session.repo, session.scope, session.model, session.budget,
                         audit_id=session.audit_id, blue=session.blue, provider=session.provider, skill=session.skill,
                         slice_line=session.slice_line, use_sources=session.use_sources, include_config=session.include_config,
-                        investigation_id=session.investigation_id, page=session.page, objective=objective)
-    emit(Note(f"Checkpoint salvo · {_path_label(stored['scope'])} · {_safe(stored['commit'][:12])}", "ok"))
+                        investigation_id=session.investigation_id, page=session.page, objective=objective,
+                        sources_declined=session.sources_declined)
+    label = tr("Checkpoint salvo · {0} · {1}")
+    emit(Note(label.format(_path_label(stored["scope"]), _safe(stored["commit"][:12])), "ok", data=True))
     if objective is not None:
         emit(Note("Objetivo salvo apenas neste perfil local." if objective else "Objetivo local removido.", "ok"))
 
@@ -290,13 +351,14 @@ def _resume(session: Session):
     session.page = saved.get("page")
     session.slice_line = saved.get("slice_line")
     session.use_sources = saved["use_sources"]
+    session.sources_declined = saved.get("sources_declined", False)
     session.include_config = saved.get("include_config", False)
     restart_chat(session.chat)
     session.identity_warned = False
-    emit(Note(f"Sessão retomada · {_path_label(session.scope)} · {_safe(session.model)} · limite de tamanho {session.budget} "
-              "bytes UTF-8", "ok"))
+    resumed = tr("Sessão retomada · {0} · {1} · limite de tamanho {2} bytes UTF-8")
+    emit(Note(resumed.format(_path_label(session.scope), _safe(session.model), session.budget), "ok", data=True))
     if saved.get("objective"):
-        emit(Field("Objetivo local", _safe(saved["objective"])))
+        emit(Field("Objetivo local", _safe(saved["objective"]), data=True))
     if session.page:
         emit(Line(f"Use /mais para continuar na linha {session.page['next_line']}.", "muted"))
     if session.investigation_id:
@@ -309,16 +371,30 @@ def _resume(session: Session):
             emit(Note(f"Divergência de {' e '.join(changed)}. Confira /caso antes de usar a ação anterior.",
                       "warn"))
         elif saved["investigation_status"] == "completed":
-            say(f"Motivo da conclusão: {_safe(saved['investigation_completion_reason'] or 'Não registrado.')}")
+            reason = saved["investigation_completion_reason"] or tr("Não registrado.")
+            print(tr("Motivo da conclusão: {0}").format(_safe(reason)))
         elif saved["investigation_status"] in {"active", "paused"}:
-            say(f"Hipótese: {_safe(saved['investigation_hypothesis'] or 'não registrada')}")
-            say(f"Próxima ação: {_safe(saved['investigation_next_action'] or 'não registrada')}")
+            hypothesis = saved["investigation_hypothesis"] or tr("não registrada")
+            action = saved["investigation_next_action"] or tr("não registrada")
+            print(tr("Hipótese: {0}").format(_safe(hypothesis)))
+            print(tr("Próxima ação: {0}").format(_safe(action)))
     if session.slice_line is not None:
         say(f"Fatia de contexto na linha {session.slice_line}.")
     say(f"Destino: {DESTINATIONS[session.provider]} · Foco: {session.skill or word('geral')}")
     _show_program(session.blue)
     if saved["stale"]:
         emit(Note("O HEAD mudou desde o checkpoint. A próxima leitura usará o commit atual.", "warn"))
+
+
+def show_report(session: Session, report: dict) -> None:
+    """A report may be reopened under a new scope or arrive after a switch of commits."""
+    can_continue = True
+    if _rich() and (part := report.get("source_excerpt")) and part["last_line"] < part["total_lines"]:
+        try:
+            can_continue = session.scope == report["scope"] and repository_revision(session.repo)[1] == report["commit"]
+        except (OSError, ValueError):
+            can_continue = False  # The saved evidence is still readable without a current commit.
+    _show_report(report, session.data_dir, session.one_shot, can_continue=can_continue)
 
 
 def _english_name(command: str) -> str:
@@ -330,15 +406,28 @@ def _usage_error(command: str, *, one_shot: bool, extra: bool) -> ValueError:
     alias = _english_name(command)
     prefix = "anaconda " if one_shot else "/"
     name = prefix + alias[1:]
-    if extra and alias == "/audit":
-        return ValueError("The review has no arguments: it covers the whole scope. To review one commit, ask: review the last commit.")
+    if extra and alias in {"/plan", "/privacy", "/audit"}:
+        syntax = usage(f"{name} {shown_english_help(alias)[0]}")
+        hint = tr("To review one commit, ask “review the last commit”.") if alias == "/audit" else ""
+        return ValueError(f"Use {syntax}. {hint}".rstrip())
     if extra:
         return ValueError(f"{name} takes no arguments. See {prefix}help {alias[1:]}.")
     extra_hint = f" See {prefix}findings." if alias == "/status" else ""
     return ValueError(f"Use {name} {ENGLISH_HELP[alias][0]}.{extra_hint}")
 
 
+# Their paths are places of the computer, and not files of the commit.
+_OWN_PATHS = frozenset({"/repo", "/copiar", "/exportar", "/caso-exportar", "/caso-criar", "/benchmark", "/criar", "/update"})
+
+
 def execute_command(session: Session, command: str, value: str, *, authorized: bool = False):
+    if command == "/cofre":
+        if value:
+            raise prompt_privacy.SensitivePrompt()
+        from . import local_vault
+        return local_vault.run(session)
+    if command not in _OWN_PATHS and command not in SOURCE_PATH_COMMANDS:
+        value = from_root(value, session.repo)
     param, _ = COMMANDS[command]
     if command == "/compact":
         from .terminal_chat import compact_chat
@@ -364,24 +453,41 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
             raise ValueError(f"Use /clear keep N with N from 0 to {MAX_PAIRS}.")
         history = session.chat.history
         before = len(history)
-        del history[:max(0, before - int(match[1]))]
-        del session.transcript[:max(0, len(session.transcript) - int(match[1]))]
+        keep = int(match[1])
+        del history[:max(0, before - keep)]
+        session.chat.forget_old_questions()
+        session.failed_line = ""
+        del session.transcript[:max(0, len(session.transcript) - keep)]
+        if keep == 0:
+            session.clear_answer()
         session.chat.excerpts = ()
         emit(Note(f"Kept {len(history)} of {before} full turn{'s' if before != 1 else ''}. Git context preserved.", "ok"))
         return
     if command in {"/checkpoint", "/indexar", "/arquitetura"}:
         param = shown_param(command)
+    if command in {"/plano", "/privacidade", "/auditar"} and value.startswith(("--from-line", "--da-linha")):
+        match = re.fullmatch(r"--(?:from-line|da-linha)(?:=|\s+)([0-9]{1,9})", value)
+        if not match or not int(match[1]):
+            raise ValueError("A primeira linha deve ser um número positivo.")
+        param, value = shown_param(command), match[1]
     if value and not param and command != "/update":
         if command == "/context-window":
             raise ValueError("/context-window takes no arguments. Use /budget tokens TEXT to preview a question.")
         raise _usage_error(command, one_shot=session.one_shot, extra=True)
+    if command == "/privado":
+        from . import private_prompt
+        return private_prompt.ask(session, authorized=authorized)
     if command == "/perguntar" and value:
         session.ask(value, authorized=authorized)
         return
     # A patch request is free text. Its opening quote may be part of a code example.
     arg = value if command in {"/implementar", "/criar"} else _argument(
         value, with_line=command in {"/ler", "/fatiar"}, preserve_spaces=command in SOURCE_PATH_COMMANDS)
-    if command in {"/repo", "/escopo"} and not value and not session.one_shot and _rich():
+    # Parse quotes before removing an absolute root. The Git name can itself start with a space or apostrophe.
+    if arg and command in {"/ler", "/escopo", "/fatiar", "/arquitetura"}:
+        location = session.local_checkout if command in {"/ler", "/escopo"} else None
+        arg = from_root(arg, location or session.repo, path_only=True)
+    if command in {"/repo", "/escopo"} and not value and not session.one_shot:
         _show_place(session, command)
         return
     # Without any patch, the usual line that shows how to write the command.
@@ -456,7 +562,8 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         show_window(session)
     elif command == "/limpar":
         session.chat = Conversation()
-        session.last_answer = ""
+        session.failed_line = ""
+        session.clear_answer()
         session.transcript.clear()
         session.sources_declined = False
         if session.local_checkout is not None:
@@ -511,7 +618,10 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
             raise ValueError("Use /index without a path. Filter with --language=NAME or --batch=N.")
         session.view(command, filters)
     elif command in {"/privacidade", "/politica", "/cobertura"}:
-        session.view(command)
+        if command == "/privacidade" and arg:
+            session.view(command, {"from_line": int(arg)})
+        else:
+            session.view(command)
     elif command == "/buscar":
         _search(session, arg)
     elif command in {"/plano", "/auditar", "/comparar"}:
@@ -532,10 +642,15 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         if not audit_id:
             raise ValueError("Selecione primeiro a análise com /vinculos ID_DA_ANÁLISE.")
         root = repository_root(session.repo)
-        repository_report(session.data_dir, root, audit_id, directory=session.repo)
+        report = repository_report(session.data_dir, root, audit_id, directory=session.repo)
         graph = claim_graph(session.data_dir, audit_id, Path(arg) if command == "/vincular" else None,
-                            repository=root)
+                            repository=root, _expected_report=report)
         session.audit_id = audit_id
+        if command != "/integridade" and report.get("method") in LOCAL_METHODS:
+            # Only local rule hypotheses are ours. Quotes and notes can have exactly the same words.
+            rules = {item["finding_id"] for item in report["findings"] if item.get("rule_id")}
+            graph = {**graph, "nodes": [{**node, "text": tr(node["text"])} if node["id"] in rules else node
+                                         for node in graph["nodes"]]}
         if command != "/integridade" and _rich():
             from .evidence_views import links
             emit(*links(graph))
@@ -553,7 +668,7 @@ def execute_command(session: Session, command: str, value: str, *, authorized: b
         _show_benchmark(benchmark(Path(arg)) if arg else benchmark_cases())
     elif command == "/relatorio":
         report = repository_report(session.data_dir, repository_root(session.repo), arg, directory=session.repo)
-        _show_report(report, session.data_dir, session.one_shot)
+        show_report(session, report)
         session.audit_id = arg
     else:
         session.inspect_saved(command, arg)

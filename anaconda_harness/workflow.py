@@ -3,13 +3,12 @@ from __future__ import annotations
 
 from itertools import islice
 import json
-import os
 from pathlib import Path
 import re
 
 from review_ledger.storage import now
 
-from . import ledger_schema, moved_profile
+from . import encrypted_fields, ledger_schema, moved_profile, policy, prompt_privacy
 from .ledger import _has_table, _missing, _store
 
 
@@ -28,7 +27,7 @@ def prior_coverage(data_dir: Path, repository: str, paths=None) -> dict[str, str
     """Return the most recently recorded digest for each requested Git path."""
     if not isinstance(repository, str) or not repository.strip():
         raise ValueError("repository must be a local path")
-    repository = os.path.normcase(str(Path(repository).resolve()))
+    repository = policy.repository_key(str(Path(repository).resolve()))
     if isinstance(paths, (str, bytes)):
         raise ValueError("paths must be a collection of strings")
     if paths is not None:
@@ -40,7 +39,7 @@ def prior_coverage(data_dir: Path, repository: str, paths=None) -> dict[str, str
     store = _store(data_dir)
     if _missing(store):
         return {}
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -70,7 +69,7 @@ def prior_git_blobs(data_dir: Path, repository: str, paths) -> dict[str, str | N
     """Return submitted paths and their Git OIDs when the coverage still matches."""
     if not isinstance(repository, str) or not repository.strip():
         raise ValueError("repository must be a local path")
-    repository = os.path.normcase(str(Path(repository).resolve()))
+    repository = policy.repository_key(str(Path(repository).resolve()))
     if isinstance(paths, (str, bytes)):
         raise ValueError("paths must be a collection of strings")
     try:
@@ -81,7 +80,7 @@ def prior_git_blobs(data_dir: Path, repository: str, paths) -> dict[str, str | N
     store = _store(data_dir)
     if _missing(store):
         return {}
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -118,32 +117,33 @@ def _require_finding(conn, finding_id: str, repository: Path | None = None) -> N
         row = conn.execute("SELECT identity_json FROM anaconda_findings WHERE finding_id = ?", (finding_id,)).fetchone()
     if row is None:
         raise ValueError(f"ID do achado não encontrado: {finding_id}.")
+    raw = encrypted_fields.unseal(conn, "anaconda_findings.identity_json", (finding_id,), row[0])
     if repository is not None:
         try:
-            identity = json.loads(row[0])
+            identity = json.loads(raw)
         except (ValueError, TypeError, RecursionError):
             identity = None
         if not isinstance(identity, list) or not identity:
             raise ValueError("Identidade de achado inválida no Ledger.")
-        if moved_profile.moves(conn).get(identity[0], identity[0]) != os.path.normcase(str(repository.resolve())):
+        if moved_profile.moves(conn).get(identity[0], identity[0]) != policy.repository_key(str(repository.resolve())):
             raise ValueError("O achado pertence a outro repositório.")
 
 
-def _status(conn, finding_id: str, through: int | None = None, *, repository: Path | None = None) -> dict:
+def _status(conn, finding_id: str, *, repository: Path | None = None) -> dict:
     _require_finding(conn, finding_id, repository)
     history = []
+    current = "HYPOTHESIS"
     if _has_table(conn, "anaconda_finding_events"):
         query = "SELECT from_state, to_state, note, timestamp FROM anaconda_finding_events WHERE finding_id = ?"
-        params = (finding_id,)
-        if through is not None:
-            query += " AND sequence <= ?"
-            params += (through,)
-        for row in conn.execute(query + " ORDER BY sequence", params):
-            if row[0] not in _NEXT or row[1] not in _NEXT:
+        for row in conn.execute(query + " ORDER BY sequence", (finding_id,)):
+            if row[0] != current or row[1] not in _NEXT[current]:
                 raise ValueError("Falha de integridade no histórico do achado.")
-            history.append({"from": row[0], "to": row[1], "note": row[2], "timestamp": row[3]})
-    return {"finding_id": finding_id, "state": history[-1]["to"] if history else "HYPOTHESIS",
-            "history": history}
+            note = encrypted_fields.unseal(conn, "anaconda_finding_events.note", (finding_id,), row[2])
+            prompt_privacy.check(note)
+            prompt_privacy.check(row[3])
+            history.append({"from": row[0], "to": row[1], "note": note, "timestamp": row[3]})
+            current = row[1]
+    return {"finding_id": finding_id, "state": current, "history": history}
 
 
 _SHORT_FINDING = re.compile(r"(?:finding_)?([0-9a-f]{8,64})", re.IGNORECASE)
@@ -154,27 +154,28 @@ def _finding_candidates(data_dir: Path, prefix: str, repository: Path | None) ->
     store = _store(data_dir)
     if _missing(store):
         return []
-    key = os.path.normcase(str(repository.resolve())) if repository is not None else None
-    with store.connect() as conn:
+    key = policy.repository_key(str(repository.resolve())) if repository is not None else None
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
             if not _has_table(conn, "anaconda_findings"):
                 return []
             rows = conn.execute("SELECT finding_id, identity_json FROM anaconda_findings WHERE finding_id LIKE ? "
-                                "ORDER BY finding_id", (f"finding_{prefix}%",)).fetchall()
+                                "ORDER BY finding_id", (f"finding_{prefix}%",))
             moved = moved_profile.moves(conn)
+            found = []
+            for finding_id, raw in rows:
+                identity = encrypted_fields.unseal(conn, "anaconda_findings.identity_json", (finding_id,), raw)
+                try:
+                    owner = json.loads(identity)[0]
+                except (ValueError, TypeError, IndexError, KeyError, RecursionError):
+                    continue
+                if key is None or isinstance(owner, str) and moved.get(owner, owner) == key:
+                    found.append(finding_id)
+            return found
         finally:
             conn.rollback()
-    found = []
-    for finding_id, identity in rows:
-        try:
-            owner = json.loads(identity)[0]
-        except (ValueError, TypeError, IndexError, KeyError, RecursionError):
-            continue
-        if key is None or isinstance(owner, str) and moved.get(owner, owner) == key:
-            found.append(finding_id)
-    return found
 
 
 def resolve_finding_id(data_dir: Path, text: str, *, repository: Path | None = None) -> str:
@@ -201,18 +202,21 @@ def finding_detail(data_dir: Path, finding_id: str) -> dict | None:
     store = _store(data_dir)
     if _missing(store):
         return None
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
             if not _has_table(conn, "anaconda_audit_findings"):
                 return None
-            row = conn.execute("SELECT finding_json FROM anaconda_audit_findings WHERE finding_id = ? "
+            row = conn.execute("SELECT audit_id, finding_json FROM anaconda_audit_findings WHERE finding_id = ? "
                                "ORDER BY rowid DESC LIMIT 1", (finding_id,)).fetchone()
+            if row is None:
+                return None
+            raw = encrypted_fields.unseal(conn, "anaconda_audit_findings.finding_json", (row[0], finding_id), row[1])
         finally:
             conn.rollback()
     try:
-        detail = json.loads(row[0]) if row else None
+        detail = json.loads(raw)
     except (ValueError, TypeError, RecursionError):
         return None
     return detail if isinstance(detail, dict) else None
@@ -229,7 +233,7 @@ def audit_decisions(data_dir: Path, report: dict) -> dict[str, dict]:
     store = _store(data_dir)
     if _missing(store):
         raise ValueError("O perfil que contém as decisões está indisponível.")
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -244,7 +248,7 @@ def status(data_dir: Path, finding_id: str, *, repository: Path | None = None) -
     store = _store(data_dir)
     if _missing(store):
         raise ValueError(f"ID do achado não encontrado: {finding_id}.")
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -260,25 +264,22 @@ def transition(data_dir: Path, finding_id: str, target: str, note: str, *, repos
         raise ValueError("invalid target state")
     if not isinstance(note, str) or not note.strip():
         raise ValueError("transition note is required")
+    prompt_privacy.check(note)
     store = _store(data_dir)
     if _missing(store):
         raise ValueError(f"ID do achado não encontrado: {finding_id}.")
     with store.connect() as conn:
         with store.transaction(conn):
             store._checked_version(conn)
-            _require_finding(conn, finding_id, repository)
-            ledger_schema.migrate(conn, "finding_events")
-            previous = conn.execute("""SELECT to_state FROM anaconda_finding_events
-                WHERE finding_id = ? ORDER BY sequence DESC LIMIT 1""", (finding_id,)).fetchone()
-            current = previous[0] if previous else "HYPOTHESIS"
-            if target not in _NEXT.get(current, set()):
+            previous = _status(conn, finding_id, repository=repository)
+            current = previous["state"]
+            if target not in _NEXT[current]:
                 raise ValueError(f"transition from {current} to {target} is not allowed")
-            sequence = conn.execute("""INSERT INTO anaconda_finding_events
+            ledger_schema.migrate(conn, "finding_events")
+            timestamp = now()
+            stored_note = encrypted_fields.seal(conn, "anaconda_finding_events.note", (finding_id,), note)
+            conn.execute("""INSERT INTO anaconda_finding_events
                 (finding_id, from_state, to_state, note, timestamp) VALUES (?, ?, ?, ?, ?)""",
-                (finding_id, current, target, note, now())).lastrowid
-        conn.execute("BEGIN")
-        try:
-            store._checked_version(conn)
-            return _status(conn, finding_id, through=sequence)
-        finally:
-            conn.rollback()
+                (finding_id, current, target, stored_note, timestamp))
+            previous["history"].append({"from": current, "to": target, "note": note, "timestamp": timestamp})
+            return {**previous, "state": target}

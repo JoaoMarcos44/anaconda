@@ -80,6 +80,43 @@ def test_the_journey_shows_the_diff_writes_and_goes_back(tmp_path, monkeypatch, 
     assert target.read_bytes() == before and "De volta ao que era antes: web/preco.ts" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("endings", [("\r\n", "\n"), ("\r",), ("\n", "\r\n", "\r")])
+def test_mixed_newlines_and_missing_final_newline_survive_apply_and_undo(tmp_path, monkeypatch, endings):
+    made = console(tmp_path, monkeypatch)
+    target = tmp_path / "repo/web/preco.ts"
+    rows = TS.rstrip("\n").split("\n")
+    content = "".join(row + endings[i % len(endings)] for i, row in enumerate(rows[:-1])) + rows[-1]
+    before = content.encode("utf-8-sig")
+    target.write_bytes(before)
+    made.session.execute("aplique isso")
+    assert target.read_bytes() == before.replace(b"return v - v * p / 100;", b"return Math.max(0, v - v * p / 100);")
+    made.session.execute("desfaça")
+    assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize("eof", ["", "\r\n"])
+def test_growing_a_function_and_inserting_another_keep_surrounding_lines(eof):
+    prefix = "// licença\n// domínio\r\n"
+    suffix = "// registro\nconst chave = 4;" + eof
+    before = prefix + "function a() { return 1; }\r\n" + suffix
+    change = "function a() {\n  return 2;\n}\nfunction b() { return 3; }"
+    changed, _ = apply_answer.replaced("a.js", before, change, allow_insert=True)
+    assert changed == prefix + "function a() {\r\n  return 2;\r\n}\r\n\r\nfunction b() { return 3; }\r\n" + suffix
+
+
+def test_appending_without_a_final_newline_keeps_the_same_convention():
+    before = "// nome\r\nconst a = 0;"
+    changed, _ = apply_answer.replaced("a.js", before, "function b() { return 1; }", allow_insert=True)
+    assert changed == before + "\r\n\r\nfunction b() { return 1; }"
+
+
+def test_a_new_blank_line_does_not_merge_a_cr_and_an_lf():
+    before = "function a() {\r  return 1;\n}\n"
+    change = "function a() {\n\n  return 2;\n}"
+    changed, _ = apply_answer.replaced("a.js", before, change)
+    assert changed.splitlines() == change.splitlines()
+
+
 def test_without_the_word_yes_nothing_is_written(tmp_path, monkeypatch):
     made = console(tmp_path, monkeypatch, question="o que faz abater() em web/preco.ts?")
     monkeypatch.setattr(apply_answer.console_ui, "agreed", lambda *_: False)
@@ -97,6 +134,55 @@ def test_a_function_that_changed_after_the_commit_is_not_overwritten(tmp_path, m
     target.write_text(TS.replace("return 3;", "return 4;"), encoding="utf-8")  # another function is no obstacle, and keeps its edit
     made.session.execute("aplique isso")
     assert "return 4;" in target.read_text(encoding="utf-8") and "Math.max" in target.read_text(encoding="utf-8")
+
+
+def test_spaces_inside_a_multiline_string_are_a_local_edit(tmp_path, monkeypatch):
+    before = "export function label() {\n  return `uma\nlinha`;\n}\n"
+    answer = "Em `label.ts`:\n```ts\nexport function label() { return 'texto'; }\n```"
+    made = console(tmp_path, monkeypatch, answer=answer, files={"label.ts": before}, question="corrija label.ts")
+    target = tmp_path / "repo/label.ts"
+    mine = before.replace("uma\n", "uma  \n").encode()
+    target.write_bytes(mine)
+    made.session.execute("aplique isso")
+    assert target.read_bytes() == mine and made.session.applied_code is None
+
+
+@pytest.mark.parametrize("path, first, second", [
+    ("a.ts", "class A {\n  total() { return 1; }\n}\n", "class B {\n  total() { return 2; }\n}\n"),
+    ("a.go", "func (a A) total() int { return 1 }\n", "func (b B) total() int { return 2 }\n"),
+    ("A.java", "class A {\n  int total() { return 1; }\n}\n", "class B {\n  int total() { return 2; }\n}\n"),
+], ids=["typescript", "go", "java"])
+def test_a_local_edit_to_another_owners_method_is_preserved(tmp_path, monkeypatch, path, first, second):
+    prefix = "package loja\n" if path.endswith(".go") else ""
+    new, mine = first.replace("1", "3"), second.replace("2", "4")
+    answer = f"Em `{path}`:\n```{path.split('.')[-1]}\n{new}```"
+    made = console(tmp_path, monkeypatch, answer=answer, files={path: prefix + first + second},
+                   question=f"corrija o desconto em {path}")
+    target = tmp_path / "repo" / path
+    target.write_bytes((prefix + first + mine).encode())
+    made.session.execute("aplique isso")
+    assert target.read_bytes() == (prefix + new + mine).encode()
+    made.session.execute("desfaça")
+    assert target.read_bytes() == (prefix + first + mine).encode()
+    target.write_bytes((prefix + first.replace("1", "6") + mine).encode())
+    planned = apply_answer.plan(made.session)
+    assert not planned.files and "total mudou" in planned.refused[0][1]
+
+
+@pytest.mark.parametrize("removed", [
+    "class B {\n  int total() { return 4; }\n}\n",
+    "  int total(int n) { return n; }\n",
+], ids=["other-class", "overload"])
+def test_removing_a_possible_target_does_not_make_an_ambiguous_answer_safe(tmp_path, monkeypatch, removed):
+    remaining = "class A {\n  int total() { return 1; }\n}\n"
+    original = removed + remaining if removed.startswith("class") else remaining.replace("{\n", "{\n" + removed)
+    answer = "Em `A.java`:\n```java\nint total() { return 3; }\n```"
+    made = console(tmp_path, monkeypatch, answer=answer, files={"A.java": original}, question="corrija A.java")
+    target = tmp_path / "repo/A.java"
+    target.write_bytes(remaining.encode())
+    planned = apply_answer.plan(made.session)
+    assert not planned.files and "total mudou" in planned.refused[0][1]
+    assert target.read_bytes() == remaining.encode()
 
 
 def test_undo_never_deletes_a_later_edit(tmp_path, monkeypatch):
@@ -137,12 +223,27 @@ def test_python_stays_a_patch_with_tests(tmp_path, monkeypatch):
     assert len(made.sent) == 1 and "def total(itens):\n    return sum(itens)\n" == (tmp_path / "repo/loja/preco.py").read_text(encoding="utf-8")
 
 
+def create_link(path, target, kind="symlink"):
+    try:
+        if kind == "hardlink":
+            path.hardlink_to(target)
+        else:
+            path.symlink_to(target, target_is_directory=kind == "parent")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) in (1, 50, 1314):
+            pytest.skip(f"Windows cannot create this link: {exc}")
+        raise
+    if sys.platform == "win32" and kind != "hardlink" and not path.is_symlink():
+        pytest.skip("Windows did not create a symbolic link")
+    assert path.samefile(target)
+
+
 @pytest.mark.parametrize("path", ["../fora.ts", ".git/config", "/etc/hosts", "web/nada.ts", "web/ligado.ts"])
 def test_only_files_of_the_project_change(tmp_path, monkeypatch, capsys, path):
     made = console(tmp_path, monkeypatch)
     (tmp_path / "fora.ts").write_text(TS, encoding="utf-8")
-    if sys.platform != "win32":
-        (tmp_path / "repo/web/ligado.ts").symlink_to(tmp_path / "fora.ts")
+    if path == "web/ligado.ts":
+        create_link(tmp_path / "repo" / path, tmp_path / "fora.ts")
     made.session.execute(f"aplique o código 1 em {path}")
     assert (tmp_path / "fora.ts").read_text(encoding="utf-8") == TS and made.session.applied_code is None and len(made.sent) <= 2
 
@@ -184,6 +285,7 @@ def test_hostile_code_is_fast():
         with pytest.raises(ValueError):
             apply_answer.replaced("web/preco.ts", TS, code + "\n")
         apply_answer._blocks((piece + "\n```ts\n") * 300)
+    assert apply_answer._blocks("@user+" * 20_000 + " web/preco.ts:\n```ts\nx\n```") == [(".ts", "x\n", "web/preco.ts")]
     assert time.perf_counter() - started < 8
 
 

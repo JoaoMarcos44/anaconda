@@ -18,7 +18,9 @@ VARS = ["v0", "v1", "v2", "v3"]
 ATOMS = VARS + ["a", "b", "0", "1", "2"]
 INPUTS = [(0, 0, []), (1, 0, [1, 2]), (2, 3, [0, 5, 2]), (-1, 2, [3]), (3, 1, [1, 0, 4, 2]), (0, 2, [2, 2])]
 MAX_STEPS = 20_000
-EXTRA: set[str] = set()
+SIMPLE = ["assign"] * 4 + ["aug"] * 2 + ["pair", "pass"]
+COMPOUND = ["if"] * 3 + ["walrus", "for", "while", "try", "try", "match"]
+OPTIONAL = {"curto", "with", "del"}
 
 
 class CM:
@@ -69,14 +71,13 @@ def block(r, depth, loop, off, calm=False):
 
 
 def statement(r, depth, loop, off, calm):
-    kinds = ["assign"] * 4 + ["aug"] * 2 + ["pair", "pass"]
+    kinds = SIMPLE.copy()
     if not calm:
         kinds += ["raise"] + (["break", "continue"] if loop else [])
     if depth < 3:
-        kinds += ["if"] * 3 + ["walrus", "for", "while", "try", "try", "match"] + ([] if calm else ["return"])
-    if depth < 3:
-        kinds += [k for k in ("curto", "curto", "with", "with") if k in EXTRA]
-    kinds += [k for k in ("del",) if k in EXTRA]
+        kinds += COMPOUND + ([] if calm else ["return"])
+        kinds += ["curto", "curto", "with", "with"]
+    kinds.append("del")
     kind = r.choice([k for k in kinds if k not in off])
     v = r.choice(VARS)
     w = r.choice([name for name in VARS if name != v])
@@ -150,7 +151,8 @@ def statement(r, depth, loop, off, calm):
     return lines
 
 
-def program(r, off):
+def program(r, off, extras=()):
+    off = off | OPTIONAL.difference(extras)
     body = ["v0 = a", "v1 = b", "v2 = 0", "v3 = 1", *block(r, 1, False, off), *block(r, 1, False, off),
             "return v0 + v1 + v2 + v3"]
     return "\n".join(["def f(a, b, xs):", *indent(body)]) + "\n"
@@ -212,6 +214,7 @@ def trace(func, args, case_parent, dyn, unknown):
             unknown.add(name)
         return tracer
 
+    previous = sys.gettrace()
     sys.settrace(tracer)
     try:
         func(*args)
@@ -221,7 +224,7 @@ def trace(func, args, case_parent, dyn, unknown):
     except Exception as error:
         outcome = type(error).__name__
     finally:
-        sys.settrace(None)
+        sys.settrace(previous)
     close()
     return outcome
 
@@ -264,10 +267,24 @@ def main():
     parser.add_argument("--sem", default="")
     parser.add_argument("--extras", default="")
     args = parser.parse_args()
-    off = set(filter(None, args.sem.split(",")))
-    EXTRA.update(filter(None, args.extras.split(",")))
+    off = set(filter(None, map(str.strip, args.sem.split(","))))
+    extras = set(filter(None, map(str.strip, args.extras.split(","))))
+    choices = set(SIMPLE + COMPOUND) | OPTIONAL | {"break", "continue", "raise", "return"}
+    if unknown := (off - choices) | (extras - OPTIONAL):
+        parser.error("unknown statement choices: " + ", ".join(sorted(unknown)))
+    # A finally block needs a leaf that does not transfer control.
+    leaves = set(SIMPLE) | ({"del"} & extras)
+    if "try" in off:
+        leaves.add("raise")
+    if not leaves - off:
+        parser.error("--sem leaves no statements for the innermost blocks")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        measure(args, off, extras)
+
+
+def measure(args, off, extras):
     r = random.Random(args.seed)
-    warnings.simplefilter("ignore")
     counts = Counter()
     unknown: set[str] = set()
     signatures: dict[str, dict] = {}
@@ -275,7 +292,7 @@ def main():
     rejected: dict[int, list] = {}
     sizes: dict[int, dict] = {}
     for index in range(args.n):
-        source = program(r, off)
+        source = program(r, off, extras)
         try:
             scope: dict = {"CM": CM}
             exec(compile(source, "<fuzz>", "exec", dont_inherit=True), scope)
@@ -312,7 +329,7 @@ def main():
                 if entry["example"] is None or len(source) < len(entry["example"]["source"]):
                     entry["example"] = {"index": index, "criterion": line, "missing": missing, "source": source}
     ranked = sorted(signatures.values(), key=lambda entry: -entry["count"])
-    summary = {"module": anaconda_harness.__file__, "seed": args.seed, "n": args.n, "sem": sorted(off), "extras": sorted(EXTRA),
+    summary = {"module": anaconda_harness.__file__, "seed": args.seed, "n": args.n, "sem": sorted(off), "extras": sorted(extras),
                **dict(sorted(counts.items())), "signatures": len(ranked), "unknown_opcodes": sorted(unknown)}
     with open(args.output, "w", encoding="utf-8") as handle:
         json.dump({"summary": summary, "signatures": ranked, "fn": failing, "rejected": rejected, "sizes": sizes},

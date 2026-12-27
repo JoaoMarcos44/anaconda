@@ -792,6 +792,26 @@ def test_reject_blind_dataset(tmp_path, name):
         abv.main([str(tmp_path / "ok"), str(tmp_path / "s.json"), "--provedor", "sempre", "--cache", str(blind)])
 
 
+@pytest.mark.parametrize("lens", sorted(vl.CHECKLISTS))
+def test_checked_lens_prompt_keeps_code_references_but_blocks_supplied_values(lens):
+    from anaconda_harness import review
+    sent = []
+
+    class Recorder:
+        name, model = "fixture", "fixture"
+
+        def respond(self, request):
+            sent.append(review.input_bytes(request.prompt))
+            return vl.Response(_safe(["app.py:2"]))
+
+    reference = 'api_key = os.getenv("KEY")'
+    _verification(Recorder(), {"app.py": reference + "\nprint(api_key)\n"}, lens=lens, sink=2)
+    assert len(sent) == 1 and b"api_key = os.getenv" in sent[0]
+    flagged = 'api_key = "' + SENTINEL + '"\nprint(api_key)\n'
+    result = _verification(Recorder(), {"app.py": flagged}, lens=lens, sink=2)
+    assert len(sent) == 1 and result.decisions[0].reason == "privacidade"
+
+
 def test_live_provider_requires_call_limit(tmp_path, monkeypatch):
     monkeypatch.delenv(vl.LIVE_PROVIDER_ENV, raising=False)
     with pytest.raises(SystemExit):
@@ -877,3 +897,40 @@ def test_always_keep_reproduces_lens_benchmark_on_dataset_a():
 
 GOLDEN_PROMPT_SHA256 = "a09aeadda90d4ace99bd0246b873c66c1ac238f190217ba9f43e9061487cebe2"
 GOLDEN_PROMPT_INJECTION_SHA256 = "baf6984716b9656e586a5026317398873fbc38329ba00cef85626765edff65d3"
+
+
+@pytest.mark.parametrize("lens", sorted(vl.CHECKLISTS))
+@pytest.mark.parametrize("change", ["original", "header", "checklist", "extra", "snippet", "literal", "example"])
+def test_verification_checks_the_complete_dynamic_text_and_the_versioned_instructions(lens, change, monkeypatch):
+    from dataclasses import replace
+    from anaconda_harness import review
+
+    text = 'api_key = os.getenv("KEY")\nprint(api_key)\n'
+    files = {"app.py": text}
+    selected = _sel(lens, "app.py", 2)
+    snippet = vl.build_snippet(files, selected.signals_by_lens[lens], lens=lens)
+    expected = vl.build_prompt(lens, snippet)
+    build = vl.build_prompt
+    if change == "header":
+        monkeypatch.setattr(vl, "INSTRUCTIONS", "Other instructions.\n" + vl.INSTRUCTIONS)
+    elif change == "checklist":
+        title, condition, proof = vl.CHECKLISTS[lens]
+        monkeypatch.setitem(vl.CHECKLISTS, lens, (title, condition + " extra.", proof))
+    elif change == "extra":
+        monkeypatch.setattr(vl, "build_prompt", lambda *args: build(*args) + "\nextra")
+    elif change in ("snippet", "example"):
+        # The source file is still clean. A value introduced only when rendering must block the request.
+        line = "my password is logged" if change == "example" else "my password is " + SENTINEL
+        monkeypatch.setattr(vl, "build_snippet", lambda *a, **kw: replace(snippet, text=snippet.text + "\n" + line))
+    elif change == "literal":
+        files["app.py"] = text + "\n# my password is " + SENTINEL + "\n"
+    provider = vl.FakeProvider({lens: _safe(["app.py:1"])})
+    (decision,) = vl.verify_lenses(files, selected, provider).decisions
+    if change == "original":
+        assert len(provider.requests) == 1
+        assert review.input_bytes(provider.requests[0].prompt) == expected.encode("utf-8")
+        assert decision.prompt_bytes == len(expected.encode("utf-8"))
+    else:
+        assert not provider.requests
+        assert decision.kept and decision.reason == "privacidade" and decision.prompt_bytes == 0
+        assert SENTINEL not in repr(decision)

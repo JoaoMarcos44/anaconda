@@ -1,0 +1,115 @@
+"""Read A/B evaluation results for an RSI cycle and check them against individual cases."""
+from dataclasses import dataclass
+import math
+import statistics
+
+from . import prompt_privacy
+
+
+ARM = "anaconda"
+
+
+class InconsistentMetrics(ValueError):
+    """Aggregates disagree with individual cases or exceed their valid ranges."""
+
+
+def _integer(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _fraction(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
+
+
+def _valid_case(line) -> bool:
+    return (isinstance(line, dict) and _fraction(line.get("recall_essenciais"))
+            and _fraction(line.get("precisao_relevantes")) and _integer(line.get("bytes"))
+            and line.get("completo") is (line["recall_essenciais"] == 1))
+
+
+def _score(value: float) -> float:
+    return round(value, 9)
+
+
+def _consistent_mean(reported, measured: float) -> bool:
+    # A difference within the tolerance must not change the guard's decision.
+    return (_fraction(reported) and math.isclose(reported, measured, abs_tol=1e-9)
+            and _score(reported) == _score(measured))
+
+
+def _consistent(overall: dict, lines: list) -> bool:
+    """Recompute arm aggregates from individual cases and check counts and ranges."""
+    if not lines or not all(_valid_case(line) for line in lines):
+        return False
+    integers = {"casos": len(lines), "completos": sum(line["completo"] for line in lines),
+                "falhas": sum("erro" in line for line in lines),
+                "bytes_total": sum(line["bytes"] for line in lines)}
+    averages = {"recall_essenciais_medio": "recall_essenciais", "precisao_relevantes_media": "precisao_relevantes"}
+    return (all(_integer(overall.get(k)) and overall[k] == v for k, v in integers.items())
+            and all(_consistent_mean(overall.get(k), statistics.fmean(line[c] for line in lines))
+                    for k, c in averages.items()))
+
+
+@dataclass(frozen=True)
+class Metrics:
+    complete: int
+    essential_recall: float
+    precision: float
+    bytes: int
+    failures: int = 0
+    cases: int = 0
+
+    def to_record(self) -> dict:
+        return {"completos": self.complete, "recall_essencial": self.essential_recall,
+                "precisao": self.precision, "bytes": self.bytes, "falhas": self.failures, "casos": self.cases}
+
+    @classmethod
+    def from_ab(cls, data: dict, arm: str = ARM) -> "Metrics":
+        try:
+            overall = data["agregados"]["geral"][arm]
+            lines = [case["bracos"][arm] for case in data["casos"]]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"JSON do avaliador sem as métricas agregadas do braço {arm}.") from exc
+        # Check ranges before converting. A valid JSON number can be too large for a float.
+        if not isinstance(overall, dict) or not _consistent(overall, lines):
+            raise InconsistentMetrics("JSON do avaliador incoerente: agregados não batem com os casos.")
+        return cls(overall["completos"], float(overall["recall_essenciais_medio"]),
+                   float(overall["precisao_relevantes_media"]), overall["bytes_total"],
+                   overall["falhas"], overall["casos"])
+
+    def key(self) -> tuple:
+        return self.complete, _score(self.essential_recall), _score(self.precision), -self.bytes
+
+
+def check_breakdown(data: dict) -> None:
+    """Keep a reduced, single-case evaluator usable. Validate all supplied identities and language groups."""
+    cases = data["casos"]
+    groups = data["agregados"].get("por_linguagem")
+    error = "JSON do avaliador incoerente: agregados não batem com os casos."
+    if not isinstance(cases, list) or "por_linguagem" in data["agregados"] and not isinstance(groups, dict):
+        raise InconsistentMetrics(error)
+    seen = set()
+    measured = {}
+    for case in cases:
+        if len(cases) > 1 or "id" in case:
+            name = case.get("id")
+            if not isinstance(name, str) or not name.strip() or name in seen:
+                raise InconsistentMetrics(error)
+            seen.add(name)
+        if groups is not None:
+            language = case.get("linguagem")
+            if not isinstance(language, str):
+                raise InconsistentMetrics(error)
+            measured.setdefault(language, []).append(case["bracos"][ARM])
+
+    if groups is None:
+        return
+    if measured.keys() != groups.keys():
+        raise InconsistentMetrics(error)
+    for language, lines in measured.items():
+        # The label and scores are included verbatim in the next prompt.
+        arms = groups[language]
+        aggregate = arms.get(ARM) if isinstance(arms, dict) else None
+        if (not language.strip() or not language.isprintable() or prompt_privacy.sensitive(language)
+                or not isinstance(aggregate, dict) or not _consistent(aggregate, lines)):
+            raise InconsistentMetrics(error)

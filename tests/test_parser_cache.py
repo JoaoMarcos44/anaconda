@@ -108,9 +108,11 @@ def test_java_methods_and_closure_come_from_one_jvm(tmp_path, started):
         return dict(kept), kept.compact_imports, kept.compact_proven, java_context.find_closures([(source, name)], tmp_path)
 
     def machines():
-        return [argv for argv in started if not Path(argv[0]).stem == "javac"]
+        # A modular runtime may launch javac through java instead of a separate executable.
+        return [argv for argv in started if Path(argv[0]).stem != "javac" and "jdk.compiler/com.sun.tools.javac.Main" not in argv]
     alone, absent = ask(), ask(name="absent")
     assert alone[0]["total"] and alone[3][0].rows and alone[3][0].unresolved and len(machines()) == 4
+    assert len(started) - len(machines()) <= 1
     started.clear()
     with git_cache.during(git_cache.GitCache()):
         assert ask() == alone and len(machines()) == 1
@@ -119,7 +121,11 @@ def test_java_methods_and_closure_come_from_one_jvm(tmp_path, started):
         assert ask() == alone and len(machines()) == 1
         assert ask(name="absent") == absent and len(machines()) == 2
         assert java_context.find_closures([(JAVA, "extra"), (JAVA, "total")], tmp_path)[1:] == alone[3] and len(machines()) == 3
-        assert java_context.find_methods({"Order.java": "class {"}, ["total"], tmp_path) == {"Order.java": None} and len(machines()) == 4
+        assert java_context.find_methods({"Order.java": "class {"}, ["total"], tmp_path) == {"Order.java": None}
+        assert len(machines()) == 3  # No closing brace is possible, even before javac runs.
+        broken = "class Order { int tax = ; }"
+        assert java_context.find_methods({"Order.java": broken}, ["total"], tmp_path) == {"Order.java": None}
+        assert len(machines()) == 4  # Balanced delimiters still require the parser.
 
 
 def test_outlines_are_kept_for_the_session(tmp_path, started):
@@ -199,10 +205,11 @@ def test_a_failed_parser_leaves_the_exit_code(tmp_path):
     assert done.returncode == 1 and done.stdout == b""
 
 
-def test_a_virtual_environment_of_windows_adds_no_program(monkeypatch):
+def test_a_virtual_environment_of_windows_adds_no_program(tmp_path, monkeypatch):
     monkeypatch.setattr(typescript_context, "os", type("nt", (), {"name": "nt"}))
-    monkeypatch.setattr(typescript_context.sys, "_base_executable", "/base/python")
-    assert typescript_context._interpreter() == "/base/python"
+    base = str(tmp_path / "Python base" / "python.exe")
+    monkeypatch.setattr(typescript_context.sys, "_base_executable", base)
+    assert typescript_context._interpreter() == base
     monkeypatch.setattr(typescript_context.sys, "_base_executable", "python")
     with pytest.raises(OSError):
         typescript_context._interpreter()

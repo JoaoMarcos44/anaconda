@@ -6,7 +6,7 @@ import unicodedata
 from . import lazy_re as re
 from ._syntax import module_refs
 from .i18n import language
-from .languages import language_for
+from .languages import language_for, starts_with_filter
 from .review import SKILLS
 
 
@@ -14,6 +14,8 @@ COMMANDS = {
     "/ajuda": ("[COMANDO|GRUPO]", "mostrar os comandos disponíveis ou a ajuda de um comando ou grupo"),
     "/update": ("", "atualizar a instalação do ANACONDA neste ambiente Python"),
     "/perguntar": ("TEXTO", "enviar uma pergunta ao modelo, inclusive texto que começa com um comando"),
+    "/privado": ("", "digitar sem eco e enviar uma pergunta sem histórico nem fontes Git. Oculte trechos com [privado]...[/privado]"),
+    "/cofre": ("", "abrir o cofre local. Use /cofre sem argumentos"),
     "/contexto": ("[on|off]", "consultar ou escolher se a conversa inclui fontes Git"),
     "/config": ("[on|off]", "incluir configurações Git indicadas explicitamente"),
     "/idioma": ("[pt|en|auto]", "consultar ou escolher o idioma da interface; o modelo responde no idioma da pergunta"),
@@ -121,6 +123,9 @@ def search_selector(query: str) -> tuple[str | None, str, bool, str | None]:
 
 # What people read as the syntax. COMMANDS enters the model's prompt (conversation._GUIDE): it stays as it is.
 _SHOWN_PARAMS = {
+    "/plano": "[--da-linha=N]",
+    "/privacidade": "[--da-linha=N]",
+    "/auditar": "[--da-linha=N]",
     "/update": "[main]",  # The conversation guide lists the bare command, so this costs no prompt bytes.
     "/indexar": "[--linguagem=NOME] [--lote=N]",
     "/ler": "CAMINHO[:LINHA]",
@@ -202,7 +207,7 @@ COMMAND_EXAMPLES = {
 
 # The command specifications above also drive completion, validation and the model's help.
 COMMAND_GROUPS = {
-    "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/contexto", "/context-window",
+    "Começar e conversar": ("/ajuda", "/doctor", "/update", "/perguntar", "/privado", "/cofre", "/contexto", "/context-window",
                             "/copiar", "/cache", "/compact", "/limpar", "/idioma", "/sair"),
     "Repositório e análise local": ("/repo", "/escopo", "/config", "/analisar", "/regras", "/indexar", "/buscar", "/ler", "/mais",
                                     "/fatiar", "/arquitetura", "/ochiai", "/minimizar", "/benchmark"),
@@ -288,6 +293,8 @@ ENGLISH_COMMANDS = {
     "/forensics": ("/analisar", "[--language=NAME] [PATH]", "Inspect committed source files locally by language."),
     **{alias: ("/skill", "", SKILL_HINTS[name]) for alias, name in FOCUS_COMMANDS.items()},
     "/ask": ("/perguntar", "TEXT", "Send an explicit question, even if it starts with a command."),
+    "/private": ("/privado", "", "Type a hidden question without chat history or Git sources. Hide details with [private]...[/private]."),
+    "/vault": ("/cofre", "", "Open the local vault. Use /vault without arguments."),
     "/context": ("/contexto", "[on|off]", "Show or change whether chat uses Git sources."),
     "/budget": ("/orcamento", "[BYTES]", "Show or set the UTF-8 byte limit. Use /budget preview TEXT for a local preview or /budget tokens TEXT to include a token count."),
     "/language": ("/idioma", "[pt|en|auto]", "Show or set the interface language. The model answers in the language of your question."),
@@ -368,6 +375,15 @@ ENGLISH_HELP = {
 
 ENGLISH_TOPICS = ENGLISH_HELP.keys() | FOCUS_COMMANDS.keys()
 SUGGESTION_NAMES = COMMANDS.keys() | PORTUGUESE_NAMES.values() | ENGLISH_TOPICS
+
+
+def shown_english_help(name: str) -> tuple[str, str]:
+    """Show local review options without spending chat context on every message."""
+    param, description = ENGLISH_COMMANDS[name][1:] if name in ENGLISH_COMMANDS else ENGLISH_HELP[name]
+    if name in {"/plan", "/privacy", "/audit"}:
+        param = "[--from-line=N]"
+    return param, description
+
 
 _ENGLISH_ARGUMENTS = {
     "/budget": {"preview": "prever", "tokens": "tokens"},
@@ -510,11 +526,15 @@ def unknown_command(name: str, *, legacy_help: bool = False) -> ValueError:
     return ValueError(f"Comando desconhecido.{hint} Digite /ajuda.")
 
 
+def _shell_program(name: str) -> bool:
+    return name.removesuffix(".exe") in {"/anaconda", "/anaconda-audit"}
+
+
 def rsi_shell_action(name: str, value: str) -> str | None:
-    if name not in {"/rsi", "/anaconda"}:
+    if name != "/rsi" and not _shell_program(name):
         return None
     words = value.casefold().split(maxsplit=2)
-    if name == "/anaconda":
+    if name != "/rsi":
         if not words or words[0] != "rsi":
             return None
         words = words[1:]
@@ -532,6 +552,29 @@ def numbered_choice[T](items: tuple[T, ...], number: str) -> T | None:
     return items[index] if index < len(items) else None
 
 
+def _review_range(name: str, value: str) -> bool:
+    """A line option distinguishes a local review command from a sentence such as “plan a trip”."""
+    return (name in {"/plano", "/privacidade", "/auditar"} and value.startswith("--")
+            and bool(re.search(r"(?<!\S)--(?:from-line|da-linha)(?=[=\s]|$)", value)))
+
+
+def _budget_preview(name: str, value: str) -> bool:
+    return bool(name == "/orcamento" and value and value.split(maxsplit=1)[0].casefold() in {"prever", "preview", "tokens"})
+
+
+def _check_shell_command(value: str) -> None:
+    """A pasted invocation may specify another repository. Keep it out of chat and the active scope."""
+    verb, *args = value.split(maxsplit=1)
+    name = command_name(verb.removeprefix("--"))
+    if args and _review_range(name, args[0]):
+        raise ValueError("Run this review command in your shell. Nothing was sent.")
+    # Options can precede the action. A question mark can belong to a search or a budget preview.
+    question = (value.endswith("?") and not re.search(r"(?<!\S)--\w", value)
+                and not (args and _budget_preview(name, args[0])))
+    if verb.startswith("--") or (name in COMMANDS and not question):
+        raise ValueError("Use your shell for this local command. Nothing was sent.")
+
+
 def parse_command(line: str) -> tuple[str, str] | None:
     """Reserve command syntax locally. Free text can still be sent with /perguntar."""
     parts = line.strip().split(maxsplit=1)
@@ -539,7 +582,21 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return None
     name = command_name(parts[0])
     value = parts[1] if len(parts) == 2 else ""
+    if name == "/cofre" and value:
+        # A bare English verb with text would otherwise become an ordinary question.
+        from .prompt_privacy import SensitivePrompt
+        raise SensitivePrompt()
     key = "/" + parts[0].removeprefix("/").casefold()
+    if name in {"/analisar", "/indexar", "/buscar"} and starts_with_filter(value):
+        return name, value
+    if name == "/analisar" and value and _ONE_ARGUMENT.fullmatch(value) and language_for(value.strip("\"'")):
+        return name, value
+    if _budget_preview(name, value):
+        return name, _english_arguments("/budget", value)
+    if value and _shell_program(name):
+        if name == "/anaconda" and value.casefold().split() in (["update"], ["update", "main"]):
+            return "/update", " ".join(value.casefold().split()[1:])
+        _check_shell_command(value)
     if key == "/help":
         if language() == "pt":  # /ajuda english still opens the English list
             return "/ajuda", value
@@ -562,12 +619,12 @@ def parse_command(line: str) -> tuple[str, str] | None:
         return None
     if name == "/criar" and value and not parts[0].startswith("/"):
         return None  # A sentence such as "criar uma calculadora" must never create a directory.
-    if value and not parts[0].startswith(("/", "-")) and name in COMMANDS and (
-            not parts[0].isascii() or _reads_as_sentence(parts[0], value)):
-        return None  # "histórico de vendas" and "testar a função soma" are questions.
-    if name == "/anaconda" and value.casefold().split() in (["update"], ["update", "main"]):
-        # A pasted shell command is local. Questions about the command stay questions.
-        return "/update", " ".join(value.casefold().split()[1:])
+    if value and not parts[0].startswith(("/", "-")) and name in COMMANDS:
+        verb = "esforco" if _bare(parts[0]) == "/esforço" else parts[0]
+        if not verb.isascii() or _reads_as_sentence(verb, value):
+            return None  # "histórico de vendas" and "testar a função soma" are questions.
+    if _review_range(name, value):
+        return name, value
     if _bare(parts[0]) == "/modelos" and value and value.split(maxsplit=1)[0].isalpha():
         return None  # "modelos disponíveis" stays a question. An explicit /modelos stays local.
     if value and not parts[0].startswith(("/", "-")) and _bare(parts[0]) in _PORTUGUESE_ALIASES:

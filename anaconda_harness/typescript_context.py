@@ -1,4 +1,4 @@
-"""Select TypeScript, Go and Rust excerpts with optional parsers in an isolated process."""
+"""Select TypeScript, Go and Rust excerpts in an isolated parser process."""
 from __future__ import annotations
 
 import json
@@ -46,7 +46,7 @@ def _local_language_pack(package):
 
 def _parser_path(repo, grammar="tree_sitter_typescript"):
     """Use wheel locations in the running interpreter, with no CWD or .pth lookup."""
-    repo = repo.resolve()
+    repo = Path(repo).resolve()
     roots = {Path(sysconfig.get_path(kind)).resolve() for kind in ("purelib", "platlib")}
     for root in sorted(roots):
         if root.is_relative_to(repo):
@@ -105,6 +105,41 @@ def _interpreter():
 
 
 _NATIVE_PARSERS = {".go": ("Go", "tree_sitter_go"), ".rs": ("Rust", "tree_sitter_rust")}
+_INSERTION_PARSERS = {**_NATIVE_PARSERS, ".java": ("Java", "tree_sitter_java")}
+
+
+def insertion_status(repo, suffix, source, names):
+    """Parse the proposed file as data in the bounded worker. Cache only the verdict."""
+    from hashlib import sha256
+    from .git_cache import current
+    from .processes import ProcessLimits, capture, temporary_workdir
+    from .review import ProviderError
+
+    # JSX also occurs in plain .js files. Keep TypeScript angle-bracket assertions in non-TSX files.
+    label, module = _INSERTION_PARSERS.get(suffix, ("TypeScript", None))
+    grammar = suffix if module else ".ts" if suffix in {".ts", ".mts", ".cts"} else ".tsx"
+    data = json.dumps((grammar, source, names), ensure_ascii=False, separators=(",", ":")).encode()
+    cache = current()
+    try:
+        root = _parser_path(repo, module) if module else _parser_path(repo)
+        if not root:
+            return None
+        key = ("insertions", root, sha256(data).digest())
+        if cache is not None and (kept := cache.answer(key)):
+            return kept[0]
+        argv = [_interpreter(), "-I", "-S", "-B", str(Path(__file__).resolve()), "--check-insertions", root]
+        env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR"}}
+        with temporary_workdir(prefix="anaconda-insert-") as work:
+            status = capture(argv, work, data, lambda stream: stream.read(32).strip(), time.monotonic() + 5,
+                             env=env, label=label, resource_limits=ProcessLimits(256 * 1024 * 1024, 2))
+        if status not in {b"ok", b"syntax", b"conflict"}:
+            return None
+        answer = status.decode()
+        if cache is not None:
+            cache.keep_answer(key, (answer,), 1)
+        return answer
+    except (OSError, ProviderError, ValueError):
+        return None
 
 
 def _excerpt_key(suffix, data, symbol, parser_path, relevant):
@@ -234,9 +269,10 @@ def _dependency_entry(entry):
     return _dependency_suffix(path), source, name, tuple(rest[0] or ()) if rest else ()
 
 
-def resolve_batch(entries, *, repo=None, deadline=float("inf")):
+def resolve_batch(entries, *, repo=None, deadline=float("inf"), prefetch=()):
     """Resolve `(path, source, name[, members])` targets in one parser process; an unproven one is `({}, ())`.
 
+    Extra imports may fill the current cache but never start a process or extend its timeout on their own.
     Raises when the process itself fails, so the caller can tell that from targets the parser could not prove.
     """
     from .git_cache import current
@@ -246,21 +282,27 @@ def resolve_batch(entries, *, repo=None, deadline=float("inf")):
 
     cache, keys = current(), {}
     entries = [_dependency_entry(entry) for entry in entries]
-    results = [({}, ())] * len(entries)
+    requested = len(entries)
+    if cache is not None:
+        entries.extend(_dependency_entry(entry) for entry in prefetch)
+    results = [({}, ())] * requested
     repo = Path(__file__).resolve().parents[1] if repo is None else Path(repo)
     paths = {grammar: _parser_path(repo, grammar) for grammar in {_GRAMMARS[entry[0]] for entry in entries}}
     accepted = [index for index, (suffix, source, _, _) in enumerate(entries)
                 if paths[_GRAMMARS[suffix]] and len(source.encode("utf-8")) <= MAX_FILE_BYTES]
-    lines = {entries[index][:2]: physical_lines(entries[index][1]) for index in accepted}
+    sources = dict.fromkeys(entries[index][:2] for index in accepted)
+    lines = {key: physical_lines(key[1]) for key in sources}
     if cache is not None:
         for index in accepted:
             suffix, source, name, members = entries[index]
             keys[index] = _dependency_key(suffix, source.encode("utf-8"), name, members, paths[_GRAMMARS[suffix]])
             if (kept := cache.answer(keys[index])) is not None:
-                results[index] = {line: lines[suffix, source][line - 1] for line in kept[0]}, kept[1]
+                if index < requested:
+                    results[index] = {line: lines[suffix, source][line - 1] for line in kept[0]}, kept[1]
                 del keys[index]
         accepted = list(keys)
-    if not accepted:
+    pending = sum(index < requested for index in accepted)
+    if not pending:
         return results
     groups = {}
     for index in accepted:
@@ -284,20 +326,20 @@ def resolve_batch(entries, *, repo=None, deadline=float("inf")):
     argv = [_interpreter(), "-I", "-S", "-B", str(Path(__file__).resolve()), "--deps-batch",
             *sorted({path for path in paths.values() if path})]
     with temporary_workdir(prefix="anaconda-dependencias-") as work:
-        found = capture(argv, work, payload, read, min(deadline, time.monotonic() + 5 + len(accepted)),
+        found = capture(argv, work, payload, read, min(deadline, time.monotonic() + 5 + pending),
                         label="Dependências", env=env)
     for index, key in keys.items():
         _keep_dependencies(cache, key, found[index])
     return [found.get(index, result) for index, result in enumerate(results)]
 
 
-def dependency_batch(entries, *, repo=None):
+def dependency_batch(entries, *, repo=None, deadline=float("inf")):
     """`resolve_batch` for optional context: a failure leaves every target as `({}, ())`."""
     from .review import ProviderError
 
     entries = list(entries)
     try:
-        return resolve_batch(entries, repo=repo)
+        return resolve_batch(entries, repo=repo, deadline=deadline)
     except (OSError, ProviderError, ValueError, RecursionError):
         return [({}, ())] * len(entries)
 

@@ -68,7 +68,7 @@ def test_console_reads_commands_and_questions_through_codex_subprocess(tmp_path,
     monkeypatch.chdir(tmp_path)
     assert cli.main([]) == 0
     printed = capsys.readouterr().out
-    assert "Unknown command" in printed and "Goodbye." in printed and "/plan takes no arguments" in printed
+    assert "Unknown command" in printed and "Goodbye." in printed and "Use /plan [--from-line=N]." in printed
     assert "Tokens read from cache: 7" in printed
     assert "/sair\nresposta\\u001b[2J" in printed and "\x1b" not in printed
     prompts = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]

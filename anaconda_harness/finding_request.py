@@ -14,7 +14,7 @@ from . import engineering_context, patch_kind, report_ui, scope_lookup, snapshot
 from .inspection import repository_report, require_finding_directory
 from .patch_follow_up import _ORDER, Continued
 from .patching import Limits, _protected
-from .policy import policy_for
+from .policy import permitted_inventory
 from .question_changes import asked_changes
 from .question_usage import _folded
 from .slicing import physical_lines
@@ -91,7 +91,7 @@ def _described(finding: dict, line: int) -> str:
 
 
 def _index(session):
-    return snapshot.inventory(session.repo, session.scope, permits=policy_for(session.data_dir, session.repo).includes, include_config=session.include_config)
+    return permitted_inventory(session.data_dir, session.repo, session.scope, include_config=session.include_config)
 
 
 def question(session, text: str) -> str:

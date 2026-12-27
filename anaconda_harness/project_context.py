@@ -111,14 +111,14 @@ def _signals(index, known, permits):
     own = review_order._own_names(list(known))
     group = {path: review_order._group(path, own) for path in known}
     for path in sorted(known, key=lambda path: (group[path], path)):
+        if group[path] >= 3:
+            break  # test files come last and do not contribute to the project overview
         if (used := used + known[path].size) > _MOST_BYTES:
             break
         entries[path] = known[path]
     words, texts, trivial = {}, {}, {}
     for path, contents in snapshot.scan(index, entries, deadline):
-        trivial[path] = review_order._score(path, contents)[0]
-        if group[path] >= 3:
-            continue  # what the tests import says little about the project
+        trivial[path] = review_order.trivial(contents)
         if PurePosixPath(path).suffix.casefold() in import_links.SUFFIXES:
             texts[path] = snapshot.text_of(contents)[0] or ""
         else:
@@ -159,8 +159,7 @@ def key_files(index, known, permits):
 
     found = {}
     for path in sorted(signals, key=value):
-        if signals[path][0] < 3:
-            found.setdefault(_module_name(path), path)  # one of `Assertions.java` and `Assertions.kt`
+        found.setdefault(_module_name(path), path)  # one of `Assertions.java` and `Assertions.kt`
     return list(found.values())
 
 

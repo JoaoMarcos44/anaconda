@@ -6,20 +6,15 @@ the repository. The bytes are read and hashed here, and nothing but the paths is
 """
 from __future__ import annotations
 
-import hashlib
 import time
 from pathlib import Path
 
 from . import git_cache, snapshot
 from .bounded_io import read_limited
+from .git_batch import blob_id
 
 _MAX_BYTES = 2 * 1024 * 1024
 _SECONDS = 2.0
-
-
-def _blob_id(data: bytes, committed: str) -> str:
-    digest = hashlib.sha256 if len(committed) == 64 else hashlib.sha1
-    return digest(b"blob %d\0" % len(data) + data).hexdigest()
 
 
 def _committed(root: Path, commit: str, paths, deadline: float) -> dict[str, str]:
@@ -61,7 +56,7 @@ def uncommitted(root: Path, commit: str, paths) -> list[str]:
         except (OSError, ValueError):
             continue
         # A checkout can store CRLF for the same committed text.
-        same = {_blob_id(data, committed[path]), _blob_id(data.replace(b"\r\n", b"\n"), committed[path])}
+        same = {blob_id(data, committed[path]), blob_id(data.replace(b"\r\n", b"\n"), committed[path])}
         if committed[path] not in same:
             changed.append(path)
     return changed

@@ -110,10 +110,12 @@ def test_worktree_reuses_target_selected_git(tmp_path, monkeypatch):
         applied = sandbox_git.apply_patch(worktree, patch)
         assert (worktree / "value.py").read_text() == "VALUE = 2\n"
 
-    operations = [command[5:] for command in launches]
+    operations = [command[command.index("-C") + 2:] for command in launches]
     assert applied.code == 0
     assert selections == [target]
     assert all(command[0] == str(trusted) for command in launches)
+    if os.name == "nt":
+        assert all("core.longpaths=true" in command for command in launches)
     assert ["apply", "--check", "-"] in operations
     assert ["apply", "-"] in operations
     assert ["worktree", "remove", "--force", str(worktree)] in operations

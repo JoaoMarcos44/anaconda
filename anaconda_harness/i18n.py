@@ -39,7 +39,7 @@ _NAMES = {
 _MAX_TEXT = 2000  # longer texts are answers, code or test output, never a message of ours
 _MAX_DEPTH = 3
 _GROUPED = re.compile(r"\d{1,3}(?:,\d{3})+")
-_DECIMAL = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2}")  # in a numeric hole only: elsewhere it can be a version
+_DECIMAL = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)\.\d+")  # in a numeric hole only: elsewhere it can be a version
 _SWAPPED = str.maketrans(",.", ".,")
 _NUMBER = re.compile(r"\d[\d.,]*")
 _HOLE = re.compile(r"\{#?\}")
@@ -209,6 +209,8 @@ _WORDS = {
     "proteção": {"en": "guard"}, "origem de dados": {"en": "data source"}, "suportada": {"en": "supported"}, "não suportada": {"en": "not supported"}, "conversa": {"en": "chat"},
     "auditoria": {"en": "review"}, "humano": {"en": "set by a person"}, "lente": {"en": "from a lens"},
     "complete": {"pt": "completar"}, "completar": {"en": "complete"},
+    "Pergunta para": {"en": "Question for"}, "Escolha": {"en": "Choose"},
+    "Git on": {"pt": "com Git"}, "Git off": {"pt": "sem Git"},
     "selects": {"pt": "seleciona"}, "Preview": {"pt": "Prévia"}, "Files": {"pt": "Arquivos"},
     "Read": {"pt": "Ler"}, "RSI help": {"pt": "Ajuda RSI"}, "Patch": {}, "Repos": {},
     "indisponível": {"en": "not available"}, "sim": {"en": "yes"}, "não": {"en": "no"}, "nenhum": {"en": "none"},
@@ -237,7 +239,7 @@ def tr_field(label: object, value: object) -> tuple[str, str]:
 
 _ARGUMENTS = {
     "--preview": "--previa", "--target": "--alvo", "--new-file": "--novo", "--tests": "--testes", "--repair": "--corrigir",
-    "--language": "--linguagem", "--batch": "--lote",
+    "--language": "--linguagem", "--batch": "--lote", "--from-line": "--da-linha",
     "TEXT": "TEXTO", "PATH": "CAMINHO", "REQUEST": "PEDIDO", "NAME": "NOME", "LINE": "LINHA", "LEVEL": "NÍVEL", "STATE": "ESTADO",
     "NOTE": "NOTA", "CLASS": "CLASSE", "FILE": "ARQUIVO", "JSON_FILE": "ARQUIVO_JSON", "COMMAND": "COMANDO", "ARGS": "ARGUMENTOS", "QUERY": "CONSULTA",
     "OPTIONS": "OPÇÕES", "AUDIT_ID": "ID_DA_ANÁLISE", "FINDING_ID": "ID_DO_ACHADO", "keys": "teclas",

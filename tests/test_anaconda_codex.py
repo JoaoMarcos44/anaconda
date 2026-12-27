@@ -80,11 +80,22 @@ class CodexTests(unittest.TestCase):
         schema = json.loads(Path(codex.SCHEMA).read_text(encoding="utf-8"))
         self.assertEqual(set(schema["required"]), set(schema["properties"]))
         self.assertFalse(schema["additionalProperties"])
-        command = "print('{\"type\":\"turn.completed\"}')"
+        # The subprocess must finish reading before it reports completion, even on a busy runner.
+        command = "import sys\nassert sys.stdin.buffer.read() == b'# teste'\nprint('{\"type\":\"turn.completed\"}')"
         with (patch.object(codex, "verified_binary", return_value=([sys.executable, "-c", command], "a" * 64)),
               patch.object(codex, "_login_status", return_value=True),
               self.assertRaisesRegex(ValueError, "ausente")):
             codex.native("# teste", "fixture", False, schema=codex.SCHEMA)
+
+    def test_a_completed_event_cannot_hide_a_closed_input_pipe(self):
+        command = "import os\nos.close(0)\nprint('{\"type\":\"turn.completed\"}')"
+        with (patch.object(codex, "verified_binary", return_value=([sys.executable, "-c", command], "a" * 64)),
+              patch.object(codex, "_login_status", return_value=True),
+              self.assertRaises(codex.ProviderError) as caught):
+            # The unread question must be larger than a pipe buffer regardless of thread scheduling.
+            codex.native("private marker " + "x" * (2 * 2**20), "fixture", False)
+        self.assertEqual(caught.exception.kind, "provider_error")
+        self.assertNotIn("private marker", str(caught.exception))
 
     def test_text_runner_uses_explicit_settings_for_text_review(self):
         with (patch.object(codex, "verified_binary", return_value=([sys.executable], "a" * 64)),

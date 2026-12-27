@@ -41,7 +41,7 @@ Use **`/compact [preview] [keep N]`** to shorten older turns locally. A turn is 
 
 Older turns become short excerpts. Long questions and answers keep their beginning and end, with a gap marked by `...`. Excerpts preserve indentation and spaces inside code. Details can be lost and the full turns cannot be recovered from the compacted history. ANACONDA keeps up to eight excerpts within a 4,096-byte serialized limit. It drops the oldest excerpts first. Compaction leaves Git sources unchanged. If there is nothing eligible or the result would not save space, the chat stays unchanged.
 
-The local privacy check can block compaction when it detects potentially sensitive text in older turns or the resulting excerpts. If compaction is blocked, **`/clear`** discards the chat and cached context. In an interactive session, **`/clear keep 0`** removes all full turns and excerpts while retaining the Git context. **`/clear keep 2`** retains up to two recent full turns and the context while removing excerpts.
+The local privacy check can block compaction when it detects potentially sensitive text in older turns or the resulting excerpts. If compaction is blocked, **`/clear`** discards the chat and cached context. In an interactive session, **`/clear keep 0`** removes all full turns and excerpts while retaining the Git context. This also removes the last answer available to **`/copy`**. **`/clear keep 2`** retains up to two recent full turns and the context while removing excerpts.
 
 The next request prioritizes your question, authorized sources and recent full turns. It includes older excerpts only when they fit. Compaction does not contact a provider or change which files you have approved. The savings refer to serialized chat history in UTF-8 bytes. They do not guarantee a particular reduction in billable tokens.
 
@@ -51,7 +51,7 @@ The next request prioritizes your question, authorized sources and recent full t
 
 Use **`/context-window`** or **`/window`** to inspect the current in-memory snapshot before your next question. The local budget shows UTF-8 bytes used and remaining, with a breakdown for instructions, Git context, and chat history. The history count distinguishes full turns from excerpts. The next request can use fewer turns or different sources.
 
-The history size in **`/cache`** counts the text of full turns and excerpts in memory. **`/context-window`** also counts the JSON formatting and separators used to send that history.
+The history size in **`/cache`** counts the text of full turns and excerpts in memory. They share a limit of 1 MiB in UTF-8. **`/context-window`** also counts the JSON formatting and separators used to send that history.
 
 The local token estimate is separate from the byte budget. The status bar estimates one token per four UTF-8 bytes. The detailed panel uses a cached tokenizer when available and labels its counting method. Provider tokenization can differ. The estimated space excludes provider overhead and the next response. Last reported input comes from the previous response when available.
 
@@ -166,7 +166,7 @@ Start in an existing directory where `shop` does not exist. Each line below is a
 6. **`/test PATCH_ID`** --- Run reviewed tests in a disposable copy. Testing executes project code with your local permissions. Use a trusted test environment.
 7. **`/apply PATCH_ID`** --- Repeat verification and apply the change to your working tree if it passes. This step leaves the changes uncommitted.
 
-When prompted to test or apply a patch in the console, type `yes` and then the exact short patch ID. Press Enter at either prompt to cancel. Use **`/discard PATCH_ID`** to discard a validated proposal. Use **`/help implement`** for examples, including how to preview a repair after a failed test.
+You can also type **`show the last patch`**, **`test the patch PATCH_ID`** or **`apply the patch PATCH_ID`**. When prompted to test or apply a patch in the console, type `yes` and then the exact short patch ID. If the first eight digits match more than one proposal, the console asks for the full ID including `patch_`. Press Enter at either prompt to cancel. Use **`/discard PATCH_ID`** to discard a validated proposal. Use **`/help implement`** for examples, including how to preview a repair after a failed test.
 
 ### Preview a change to ANACONDA
 

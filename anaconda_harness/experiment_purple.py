@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from . import purple_costs, purple_reference
 from .conversation import ChatSettings, Conversation, GitScope, source_budget
@@ -10,6 +9,7 @@ from .experiment_calls import call_destinations
 from .experiment_data import fixture_repository
 from .integrity import digest
 from .paired_controls import score_controls
+from .processes import temporary_workdir
 from .purple_evidence import Control, fingerprint, observations
 from .purple_reference import PROTOCOL as PROTOCOL, QUERIES as _QUERIES
 from .purple_report import format_text as format_text
@@ -258,7 +258,7 @@ def run(scenario=None, budgets=None, count_tokens=False, baseline: Path | None =
     if report is None:
         if repeat is not None:
             counter = _repeat_counter(method)
-        with TemporaryDirectory(prefix="anaconda-purple-") as tmp:
+        with temporary_workdir(prefix="anaconda-purple-") as tmp:
             measured = _measure(Path(tmp), scenarios, settings, counter)
         report = _summarize(measured, suite, scenarios, budgets, method, breakdown, keep_evidence=keep_evidence)
         # Older aggregate reports lack the individual commits needed for a subset fingerprint.

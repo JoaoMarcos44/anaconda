@@ -78,6 +78,30 @@ def test_a_dot_is_the_selected_subdirectory(selected_subdirectory_case):
     assert session.scope == "src" and scope_state(session) == before
 
 
+def test_directory_alias_keeps_the_same_case_and_console_scope(project, tmp_path):
+    from anaconda_harness import investigations
+
+    actual, alias = project / "src", project / "SRC"
+    if not alias.is_dir():
+        try:
+            alias.symlink_to(actual, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) in (1, 50, 1314):
+                pytest.skip(f"Windows cannot create this directory link: {exc}")
+            raise
+    assert alias.samefile(actual)
+    profile = tmp_path / "profile"
+    case = investigations.create(profile, alias, "src", authorized=True, hypothesis="Test", contract="Test")
+    assert investigations.resume(profile, actual, case["id"])["authorized_directory"] == "src"
+    session = Session(repo=project, data_dir=profile)
+    session.execute_command("/repo", str(alias))
+    session.execute_command("/caso", case["id"])
+    session.execute_command("/escopo", ".")
+    assert session.scope == "src" and session.investigation_id == case["id"]
+    with pytest.raises(investigations.OutsideAuthorizedDirectory):
+        investigations.resume(profile, project / "other", case["id"])
+
+
 @pytest.mark.parametrize("scope", ["other"])
 def test_scope_outside_subdirectory_preserves_case_and_navigation(selected_subdirectory_case, capsys, scope):
     from anaconda_harness import investigations

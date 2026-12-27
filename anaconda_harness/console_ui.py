@@ -10,12 +10,11 @@ from contextlib import contextmanager
 from collections.abc import Iterable, Iterator
 from itertools import islice
 
-from prompt_toolkit import PromptSession
 from prompt_toolkit.application.current import get_app_session
-from prompt_toolkit.completion import CompleteEvent, Completer, Completion
-from prompt_toolkit.enums import DEFAULT_BUFFER
-from prompt_toolkit.filters import has_focus, is_done, to_filter
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion, ConditionalCompleter
+from prompt_toolkit.filters import Condition, is_done, to_filter
 from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
@@ -23,7 +22,7 @@ from prompt_toolkit.utils import get_cwidth
 
 import time
 
-from . import motion, path_completion, theme
+from . import motion, path_completion, prompt_privacy, theme
 from ._version import package_version
 from .development_intent import request_intent
 from .display import safe_text as _safe
@@ -31,13 +30,13 @@ from .engineering_context import is_test_path, valid_test_target
 from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS, HELP_GROUPS, MAX_QUERY_CHARS,
                        PORTUGUESE_NAMES, SKILL_HINTS,
                        SOURCE_PATH_COMMANDS, command_name, english_alias, explicit_command, parse_command, portuguese_name,
-                       english_name, rsi_shell_action, search_selector, shown_description, shown_param)
+                       english_name, rsi_shell_action, search_selector, shown_description, shown_english_help, shown_param)
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
-                            idle_toolbar, welcome_actions, welcome_path)
+                            idle_toolbar, question_toolbar, welcome_actions, welcome_path)
 from .i18n import CHOICES, language, tr, tr_field, usage as shown_usage, word
 from .languages import LANGUAGES, language_for
 from .model_ui import model_by_number
-from .console_history import CommandHistory
+from .console_history import CommandHistory, MenuGuard, ProtectedSession
 from .privacy import display_path
 from .review import DEFAULT_MODELS, SKILLS
 
@@ -60,6 +59,8 @@ class _ConsoleCompleter(Completer):
                          for name, description in commands.items()}
         self.paths: tuple[str, ...] = ()
         self.load_paths = None  # reads the committed paths when a Tab needs them
+        self.menu: path_completion.Menu | None = None
+        self._listed_state: path_completion.Listing | None = None
         self.load_names = None  # and the functions of one of them
         self.model_ids: tuple[str, ...] = ()
         self.model_efforts: dict[str, tuple[str, ...]] = {}
@@ -77,6 +78,9 @@ class _ConsoleCompleter(Completer):
         return matches
 
     def get_completions(self, document, complete_event):
+        self._listed_state = None
+        if prompt_privacy.sensitive_entry(document.text):
+            return
         text = document.text_before_cursor
         if re.fullmatch(r"\s*/?[^\s/]*", text):
             token = text.lstrip()
@@ -115,7 +119,7 @@ class _ConsoleCompleter(Completer):
                 prefix = named.group(1).rsplit(",", 1)[-1]
                 labels = LANGUAGES
                 if self.paths and command != "indexar":
-                    labels = {language_for(path) for path in self.paths} - {None}
+                    labels = {language_for(path) for path in self.known_paths()} - {None}
                 for label in sorted(labels):
                     value = label.replace(" ", "_")
                     if value.casefold().startswith(prefix.casefold()):
@@ -228,8 +232,9 @@ class _ConsoleCompleter(Completer):
             return
         if "/" + command not in _PATH_COMMANDS:
             return
+        paths = self.known_paths()
         if ":" in argument and (command == "ler" or command == "fatiar" and ".py" not in argument):
-            for name, start in path_completion.of_a_file(self.known_paths(), argument, self.load_names):
+            for name, start in path_completion.of_a_file(paths, argument, self.load_names):
                 yield Completion(name, start_position=start, display=_safe(name))
         quote = argument[0] if argument.startswith(('"', "'")) else ""
         argument_path, suffix = argument, ":" if command == "fatiar" else ""
@@ -241,7 +246,7 @@ class _ConsoleCompleter(Completer):
         if quote and prefix.endswith(quote):
             prefix = prefix[:-1]
         prefix = prefix.replace("\\", "/").removeprefix("./").casefold()
-        for count, (path, kind) in enumerate(self._path_candidates(command, prefix), 1):
+        for count, (path, kind) in enumerate(path_completion.candidates(paths, command, prefix, self.scope_root), 1):
             delimiter = quote
             if not delimiter and (path.startswith(("'", '"')) or path != path.strip()):
                 delimiter = "'" if path.startswith('"') else '"'
@@ -351,9 +356,19 @@ class _ConsoleCompleter(Completer):
 
     def known_paths(self) -> tuple[str, ...]:
         """The paths of the last index. The first Tab reads them when no index was made."""
-        if not self.paths and self.load_paths is not None:
+        if self.menu is not None:
+            self.paths = self.menu.paths()
+            self._listed_state = self.menu.listing
+        elif self.load_paths is not None and not self.paths:
             self.paths = self.load_paths()
         return self.paths
+
+    def stale_paths(self) -> bool:
+        """An open list is traversed without asking the completer for new suggestions."""
+        if self.menu is None or self._listed_state is None:
+            return False
+        self.menu.paths()
+        return self.menu.listing != self._listed_state
 
 
 CTRL_C_WINDOW = 2.0  # seconds between two Ctrl+C on an empty prompt that end the session
@@ -382,14 +397,30 @@ class _CtrlC:
         self.armed_at = None
 
 
-def _console_bindings(ctrl_c: _CtrlC) -> KeyBindings:
+def _field_separator(event) -> bool:
+    # A console can deliver a pasted Tab before its value. Keep a separator after a
+    # sensitive label so the privacy check still sees two fields on the next edit.
+    buffer = event.current_buffer
+    if prompt_privacy.ends_in_field(buffer.document.text_before_cursor):
+        buffer.insert_text("\t")
+        return True
+    return False
+
+
+def _console_bindings(ctrl_c: _CtrlC, menu: MenuGuard | None = None) -> KeyBindings:
     bindings = KeyBindings()
 
-    @bindings.add("tab", filter=has_focus(DEFAULT_BUFFER))
+    @bindings.add("tab")
     def _(event):
+        # A path like token_parser.py must never turn "token<Tab>value" into a single word.
+        if _field_separator(event) or menu is not None and menu.cancelled:
+            return
         buffer = event.current_buffer
         if buffer.complete_state:
-            buffer.complete_next()
+            if menu is not None and menu.stale_paths():
+                buffer.cancel_completion()
+            else:
+                buffer.complete_next()
             return
         # These candidates are local. Resolve an unambiguous Tab before a queued Enter
         # or argument can turn the unfinished command into a provider question.
@@ -405,6 +436,7 @@ def _console_bindings(ctrl_c: _CtrlC) -> KeyBindings:
         buffer = event.app.current_buffer
         action = ctrl_c.press(has_text=bool(buffer.text))
         if action == "clear":
+            buffer.text = ""  # notify the privacy guard, including when another paste is already queued
             buffer.reset()
         elif action == "exit":
             event.app.exit(exception=KeyboardInterrupt())
@@ -432,21 +464,26 @@ class _ConsoleUI:
         self._animation: asyncio.Task[None] | None = None
         self._frame = 0
         self._ctrl_c = _CtrlC(clock)
-        self._session = PromptSession(
+        self._start_editor(input, CommandHistory())
+
+    def _start_editor(self, source, history) -> None:
+        menu = MenuGuard(self._completer.stale_paths)
+        self._session = ProtectedSession(
             message=self._message,
-            completer=self._completer,
+            completer=ConditionalCompleter(self._completer, Condition(lambda: not self._session.masked)),
             complete_while_typing=False,
-            history=CommandHistory(),
+            history=history,
             style=self._style,
             color_depth=self._color_depth,
             show_frame=~is_done,
             placeholder=self._placeholder,
             bottom_toolbar=self._toolbar,
             reserve_space_for_menu=4,
-            key_bindings=_console_bindings(self._ctrl_c),
-            input=input,
+            key_bindings=_console_bindings(self._ctrl_c, menu),
+            input=source,
             output=self._output,
         )
+        menu.watch(self._session)
         # Grow only for wrapped input or a completion menu, even in a tall Windows console.
         self._session.app.layout.current_window.dont_extend_height = to_filter(True)
         self._session.default_buffer.on_text_changed += self._ctrl_c.disarm
@@ -550,8 +587,9 @@ class _ConsoleUI:
 
     def _toolbar(self):
         width = self._width()
+        if self._session.masked:
+            return bar([(1, [("class:warn", tr("Possible sensitive data. Press Ctrl+C to clear this line."))])], width)
         sep = ("class:bottom-toolbar.muted", " · ")
-        state = "ativas" if self._sources else "desativadas"
         text = self._session.default_buffer.text.lstrip()
         if (self._repository_choices or self._choosing_model) and (number := text.rstrip()).isdecimal():
             if self._repository_choices or number.isascii():
@@ -559,8 +597,8 @@ class _ConsoleUI:
         choose_provider = None
         if self._destination == "claude":
             # A retired checkpoint has no usable destination until the operator picks one.
-            choose_provider = bar([(2, [("", "Escolha "), ("class:bottom-toolbar.key", "/provedor")]),
-                                    (1, [("", "codex ou claude-code")])], width)
+            choose_provider = bar([(2, [("", word("Escolha") + " "), ("class:bottom-toolbar.key", shown_usage("/provedor"))]),
+                                    (1, [("", tr("codex ou claude-code"))])], width)
         if not text:
             return choose_provider or idle_toolbar(width, self._destination, self._sources, self._context_indicator)
         words = text.split(maxsplit=2)
@@ -594,14 +632,12 @@ class _ConsoleUI:
         if alias or name in COMMANDS:
             typed = "/" + words[0].removeprefix("/").casefold()
             key = alias or (typed if typed in ENGLISH_HELP else PORTUGUESE_NAMES.get(name, name))
-            if alias:
-                _, param, description = ENGLISH_COMMANDS[alias]
-            elif key in ENGLISH_HELP:
-                param, description = ENGLISH_HELP[key]
+            if alias or key in ENGLISH_HELP:
+                param, description = shown_english_help(key)
             else:
                 param, description = shown_param(name), shown_description(name)
                 if language() == "en":
-                    param, description = ENGLISH_HELP[english_name(name)]
+                    param, description = shown_english_help(english_name(name))
             parts = [("", " "), ("class:bottom-toolbar.key", _safe(key))]
             if param:
                 parts.append(("", " " + _safe(param)))
@@ -634,7 +670,7 @@ class _ConsoleUI:
         elif codex_action == "login":
             parts = [("", " "), ("class:bottom-toolbar.key", "codex login"), ("", " [status]"), sep,
                      ("", tr("sign in or check login status") + " ")]
-        elif name in {"/rsi", "/anaconda"} and (action := rsi_shell_action(name, text[len(words[0]):])):
+        elif name and (action := rsi_shell_action(name, text[len(words[0]):])):
             parts = [("", " "), ("class:bottom-toolbar.key", f"anaconda rsi {action}"), sep,
                      ("", tr("execute no terminal") + " ")]
         elif name and text.startswith(("/", "-")):
@@ -648,27 +684,8 @@ class _ConsoleUI:
                          ("class:bottom-toolbar.key", shown_usage("/help")), ("", " ")]
         elif choose_provider:
             return choose_provider
-        elif self._context_indicator:
-            provider = ("class:bottom-toolbar.value", self._destination)
-            git = ("", tr("Git on" if self._sources else "Git off"))
-            meter = ("class:bottom-toolbar.value", self._context_indicator)
-            parts = bar([(1, [provider]), (1, [git]), (2, [meter])], width)
         else:
-            parts = [("", " Pergunta para "), ("class:bottom-toolbar.value", self._destination), sep,
-                     ("", "fontes Git " + state + " ")]
-            if get_cwidth("".join(text for _, text in parts)) > width:
-                destination = self._destination
-                sources = "com fontes Git" if self._sources else "sem fontes Git"
-                if get_cwidth(destination + sep[1] + sources) > width:
-                    sources = tr("Git on" if self._sources else "Git off")
-                if get_cwidth(destination + sep[1] + sources) > width:
-                    destination = destination.replace(" · Daybreak Blue", " · Blue")
-                parts = [("class:bottom-toolbar.value", destination), sep, ("", sources)]
-                spare = width - get_cwidth("".join(text for _, text in parts))
-                if spare >= 1:
-                    parts.insert(0, ("", " "))
-                if spare >= 2:
-                    parts.append(("", " "))
+            return question_toolbar(width, self._destination, self._sources, self._context_indicator)
         return fit_fragments(parts, width)
 
     def _print(self, text, end="\n"):
@@ -775,13 +792,16 @@ class _ConsoleUI:
              sources: bool = False, blue: bool = False, scope_root: str = ".", model_ids: Iterable[str] = (),
              model_efforts: dict[str, tuple[str, ...]] | None = None, effort: str | None = None,
              context_indicator: str = "", skill: str | None = None, choosing_model: bool = False,
-             repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None) -> str:
+             repository_choices: tuple[Path, ...] = (), load_paths=None, load_names=None, menu=None) -> str:
         label = f"{model} · {effort}" if effort else model
         self._context = (display_path(str(repo)), display_path(str(scope)), label)
         self._destination = _safe(provider) + (" · Daybreak Blue" if blue else "")
         self._sources = sources
         self._context_indicator = tr(context_indicator)
         self._skill = skill if skill in SKILLS else None
+        self._completer.menu = menu
+        if menu is not None:
+            load_paths, load_names = menu.paths, menu.names
         self._completer.paths, self._completer.load_paths, self._completer.load_names = tuple(paths), load_paths, load_names
         self._completer.model_ids = tuple(model_ids)
         self._choosing_model = choosing_model and bool(self._completer.model_ids)
@@ -790,9 +810,23 @@ class _ConsoleUI:
         self._completer.current_model = model
         self._completer.scope_root = scope_root
         self._ctrl_c.disarm()
-        line = self._session.prompt()
-        self._session.history.again = ""
-        return line
+        accepted = False
+        try:
+            # On Windows the first Up key may arrive before the initial render loads history.
+            line = self._session.prompt(pre_run=self._session.default_buffer.load_history_if_not_yet_loaded)
+            if self._session.rejects(line):
+                del line
+                raise prompt_privacy.SensitivePrompt()
+            accepted = True
+            return line
+        finally:
+            self._session.history.again = ""
+            if self._session.forget_sensitive_input():
+                # Typeahead belongs to the terminal. Drop a rejected or interrupted
+                # paste, but keep commands queued after a successful correction.
+                if not accepted:
+                    _drop_typed_ahead(self._session.input)
+                self._start_editor(self._session.input, self._session.history)
 
     def bring_back(self, line: str) -> bool:
         """Offer a line that did not run to the up arrow of the next prompt, and say whether it needed that."""
@@ -806,36 +840,42 @@ class _ConsoleUI:
         """
         bindings = KeyBindings()
 
+        @bindings.add("tab")
+        def _(event):
+            _field_separator(event)
+
         @bindings.add("c-c")
         def _(event):
             event.app.exit(exception=KeyboardInterrupt())
 
-        session = PromptSession(key_bindings=bindings, input=self._session.input, output=self._output,
-                                style=self._style, color_depth=self._color_depth)
+        session = ProtectedSession(key_bindings=bindings, history=DummyHistory(), input=self._session.input,
+                                   output=self._output, style=self._style, color_depth=self._color_depth)
         _drop_typed_ahead(self._session.input)
         try:
             lines = theme.wrap(_safe(prompt), max(theme.MIN_WIDTH, self._width() - 5))
-            return session.prompt("\n".join(lines))
+            answer = session.prompt("\n".join(lines))
+            return "" if session.discard or session.rejects(answer) else answer
         except KeyboardInterrupt:
             self._print(FormattedText([("class:muted", "^C")]))
             return ""
+        finally:
+            if session.forget_sensitive_input():
+                _drop_typed_ahead(session.input)
 
     def clear_history(self) -> None:
-        self._session.history = CommandHistory()
-        self._session.default_buffer.history = self._session.history
-        self._session.default_buffer.reset()
+        self._start_editor(self._session.input, CommandHistory())
 
     def write(self, text: object) -> None:
         self._print(_safe(text, keep_newlines=True))
 
 
 def _drop_typed_ahead(source) -> None:
-    """A consent is given after its question is on screen: discard keys typed before it (real terminals only)."""
+    """Discard keys pending in either the editor or the terminal before changing input modes."""
+    if source is not None:
+        from prompt_toolkit.input.typeahead import clear_typeahead
+        clear_typeahead(source)
     if not interactive_terminal():
         return
-    from prompt_toolkit.input.typeahead import clear_typeahead
-
-    clear_typeahead(source)
     try:
         if os.name == "nt":
             import msvcrt
@@ -876,12 +916,17 @@ def active(console: _ConsoleUI | None):
         _ACTIVE = previous
 
 
+def discard_pending_input() -> None:
+    """Keep queued lines out of a private question and the next ordinary prompt."""
+    _drop_typed_ahead(_ACTIVE._session.input if _ACTIVE is not None else None)
+
+
 def ask(prompt: str) -> str:
     """Read a confirmation: through the running console, else ``input()`` (scripts, pipes, tests)."""
     prompt = tr(prompt)
     if _ACTIVE is not None:
         return _ACTIVE.confirm(prompt)
-    return input(prompt)
+    return prompt_privacy.read_line(prompt)
 
 
 _SHORT_YES = frozenset({"s", "y", "ok", "si", "sí", "ss", "sin", "oui", "ja"})

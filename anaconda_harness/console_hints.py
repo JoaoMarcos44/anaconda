@@ -168,14 +168,42 @@ def development_toolbar(width: int, action: str, indicator: str) -> list[tuple[s
     return bar(segments, width)
 
 
+def _git_status(sources: bool) -> str:
+    return tr("fontes Git ativas" if sources else "fontes Git desativadas")
+
+
+def question_toolbar(width: int, destination: str, sources: bool, indicator: str) -> list[tuple[str, str]]:
+    """Keep the destination and Git state together when a question replaces the idle hints."""
+    value = "class:bottom-toolbar.value"
+    sep = ("class:bottom-toolbar.muted", " · ")
+    git = word("Git on" if sources else "Git off")
+    if indicator:
+        return bar([(1, [(value, destination)]), (1, [("", git)]), (2, [(value, indicator)])], width)
+    full = [("", f" {word('Pergunta para')} "), (value, destination), sep, ("", f"{_git_status(sources)} ")]
+    if sum(get_cwidth(text) for _, text in full) <= width:
+        return full
+    status = tr("com fontes Git" if sources else "sem fontes Git")
+    if get_cwidth(destination + sep[1] + status) > width:
+        status = git
+    if get_cwidth(destination + sep[1] + status) > width:
+        destination = destination.replace(" · Daybreak Blue", " · Blue")
+    parts = [(value, destination), sep, ("", status)]
+    spare = width - sum(get_cwidth(text) for _, text in parts)
+    if spare >= 1:
+        parts.insert(0, ("", " "))
+    if spare >= 2:
+        parts.append(("", " "))
+    return fit_fragments(parts, width)
+
+
 def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) -> list[tuple[str, str]]:
     """Keep the Git status on the left and complete shortcuts on the right."""
     sep = ("class:bottom-toolbar.muted", " · ")
     key = "class:bottom-toolbar.key"
-    shortcuts = [(key, "Tab"), sep, (key, "/ajuda")]
-    expanded = [shortcuts[0], ("", " completar"), *shortcuts[1:]]
+    shortcuts = [(key, "Tab"), sep, (key, shown_usage("/ajuda"))]
+    expanded = [shortcuts[0], ("", " " + word("completar")), *shortcuts[1:]]
     provider = [("class:bottom-toolbar.value", destination), sep]
-    git = [("", tr("Git on" if sources else "Git off"))]
+    git = [("", word("Git on" if sources else "Git off"))]
     if indicator:
         status = [("class:bottom-toolbar.value", indicator)]
         small = [("class:bottom-toolbar.value", indicator.partition(" | ")[0])]
@@ -191,9 +219,8 @@ def idle_toolbar(width: int, destination: str, sources: bool, indicator: str) ->
             room = width - sum(get_cwidth(text) for _, text in left + right)
             if room >= 3:
                 return [("", " "), *left, ("", " " * (room - 2)), *right, ("", " ")]
-    state = "ativas" if sources else "desativadas"
     for status, keys in (
-        ([*provider, ("", "fontes Git " + state)], expanded),
+        ([*provider, ("", _git_status(sources))], expanded),
         (provider + git, expanded),
         (provider + git, shortcuts),
         (git, shortcuts),

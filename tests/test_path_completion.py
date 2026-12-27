@@ -2,6 +2,8 @@
 import pytest
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
+from prompt_toolkit.input import DummyInput
+from prompt_toolkit.output import DummyOutput
 
 from anaconda_harness import console_ui, path_completion, terminal
 from anaconda_harness.experiment_data import fixture_repository
@@ -77,7 +79,7 @@ def test_the_session_supplies_the_paths_that_index_shows(tmp_path):
 
 
 def test_the_toolbar_offers_tab_without_an_index():
-    ui = console_ui._ConsoleUI(terminal.completion_commands())
+    ui = console_ui._ConsoleUI(terminal.completion_commands(), input=DummyInput(), output=DummyOutput())
     ui._completer.load_paths = lambda: PATHS
     ui._session.default_buffer.reset(document=Document("/ler "))
     assert "depois de /indexar" not in "".join(value for _, value in ui._toolbar())

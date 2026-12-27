@@ -1,27 +1,33 @@
 """Local operator checkpoints; restoring never starts or promotes a review."""
 from __future__ import annotations
 
-from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 import re
-import sqlite3
 import time
 
 from review_ledger.models import LedgerError
-from review_ledger.storage import MIN_SQLITE_VERSION, now
+from review_ledger.storage import now
 
 from . import ledger_schema, policy, snapshot
+from .encrypted_fields import seal, unseal
 from .languages import language_for
 from .ledger import _store
-from .ledger_store import damaged_database, storage_failure
-from .privacy import privacy_flags
+from .path_spelling import directory_scope, within_directory
+from .prompt_privacy import SensitivePrompt, check, sensitive, sensitive_entry
 from .reader import _safe_path
 from .review import validate_settings
 
 
+# Adopting a moved profile changes the repository key of this single checkpoint.
+_SCOPE = "anaconda_session_state.scope"
+_READ_PATH = "anaconda_session_state.read_path"
+_OBJECTIVE = "anaconda_session_state.objective"
+
+
 def _validate(scope: str, budget_tokens: int, audit_id: str | None, slice_line: int | None) -> str:
     scope = snapshot._scope(scope)
+    check(scope)
     if slice_line is not None and (type(slice_line) is not int or not 1 <= slice_line < 2**63
                                    or not language_for(scope)):
         raise ValueError("invalid checkpoint slice")
@@ -30,6 +36,8 @@ def _validate(scope: str, budget_tokens: int, audit_id: str | None, slice_line: 
     if audit_id is not None and (not isinstance(audit_id, str) or not audit_id.strip()
                                  or len(audit_id) > 128 or "\x00" in audit_id):
         raise ValueError("invalid audit ID")
+    if audit_id is not None and sensitive_entry(audit_id):
+        raise SensitivePrompt()
     return scope
 
 
@@ -41,7 +49,7 @@ def _repository(repo: Path):
 
 
 def _check_scope(data_dir: Path, location: Path, root: Path, scope: str) -> None:
-    if not (root / scope).is_relative_to(location):
+    if not within_directory(scope, directory_scope(root, location)):
         raise ValueError("scope exceeds the requested repository directory")
     if not policy.policy_for(data_dir, root).includes(scope):
         raise ValueError("scope is not permitted by repository policy")
@@ -70,17 +78,18 @@ def _investigation(data_dir: Path, repo: Path, scope: str, investigation_id: str
 
 
 def _valid_page(data_dir: Path, location: Path, root: Path, scope: str, page, commit: str) -> dict | None:
-    if not isinstance(page, dict) or page.get("commit") != commit:
+    # A temporary checkout can share HEAD with this repository. Its cursor belongs there.
+    if not isinstance(page, dict) or "location" in page or page.get("commit") != commit:
         return None
     path, line = page.get("path"), page.get("next_line")
     if not isinstance(path, str) or type(line) is not int or not 1 <= line < 2**63:
         return None
     try:
-        if path == "[caminho oculto]" or _safe_path(path) != path or path == ".":
+        if path == "[caminho oculto]" or _safe_path(path) != path or path == "." or sensitive(path):
             return None
         if scope != "." and path != scope and not path.startswith(scope + "/"):
             return None
-        if not (root / path).is_relative_to(location) or not policy.policy_for(data_dir, root).includes(path):
+        if not within_directory(path, directory_scope(root, location)) or not policy.policy_for(data_dir, root).includes(path):
             return None
     except ValueError:
         return None
@@ -88,15 +97,17 @@ def _valid_page(data_dir: Path, location: Path, root: Path, scope: str, page, co
 
 
 def _valid_objective(text: object) -> bool:
-    return (isinstance(text, str) and 0 < len(text) <= 240 and text == text.strip()
-            and text.isprintable() and not privacy_flags({"objective": text}))
+    if not (isinstance(text, str) and 0 < len(text) <= 240 and text == text.strip() and text.isprintable()):
+        return False
+    # Earlier consoles could keep the quotes around a command pasted as the objective.
+    return not sensitive_entry(text) and (text[0] not in "\"'`" or not sensitive_entry(text[1:]))
 
 
 def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens: int,
                *, audit_id: str | None = None, blue: bool = False, provider: str = "codex",
                skill: str | None = None, slice_line: int | None = None, use_sources: bool = True,
                include_config: bool = False, investigation_id: str | None = None,
-               page: dict | None = None, objective: str | None = None) -> dict:
+               page: dict | None = None, objective: str | None = None, sources_declined: bool = False) -> dict:
     """Save local state and an optional operator objective. An empty objective clears it."""
     if objective not in (None, "") and not _valid_objective(objective):
         raise ValueError("Use um objetivo local de até 240 caracteres em uma linha, sem dados sensíveis.")
@@ -106,7 +117,10 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
         raise ValueError("include_config must be a boolean")
     if type(use_sources) is not bool:
         raise ValueError("use_sources must be a boolean")
+    if type(sources_declined) is not bool:
+        raise ValueError("sources_declined must be a boolean")
     location, root, env, deadline = _repository(repo)
+    check(str(root))
     _check_scope(data_dir, location, root, scope)
     commit = _head(root, scope, env, deadline)
     if investigation_id is not None:
@@ -127,28 +141,36 @@ def checkpoint(data_dir: Path, repo: Path, scope: str, model: str, budget_tokens
                 raise ValueError("investigation scope differs from checkpoint scope")
         page = _valid_page(data_dir, location, root, scope, page, commit)
         ledger_schema.migrate(conn, "session")
+        repository = policy._repository(root)
+        if objective is None:
+            previous = conn.execute("""SELECT scope, objective FROM anaconda_session_state
+                WHERE repository=? AND commit_id=? AND investigation_id IS ?""",
+                (repository, commit, investigation_id)).fetchone()
+            if previous and unseal(conn, _SCOPE, (), previous[0]) == scope:
+                retained = unseal(conn, _OBJECTIVE, (), previous[1])
+                if _valid_objective(retained):
+                    objective = retained
         conn.execute("""INSERT INTO anaconda_session_state
             (repository, commit_id, scope, model, budget_tokens, audit_id, updated_at,
              blue, provider, skill, slice_line, use_sources, include_config, investigation_id, read_path, read_next_line,
-             objective)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             objective, sources_declined)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repository) DO UPDATE SET commit_id=excluded.commit_id,
                 scope=excluded.scope, model=excluded.model, budget_tokens=excluded.budget_tokens,
                 audit_id=excluded.audit_id, updated_at=excluded.updated_at, blue=excluded.blue,
                 provider=excluded.provider, skill=excluded.skill, slice_line=excluded.slice_line,
                 use_sources=excluded.use_sources, include_config=excluded.include_config,
                 investigation_id=excluded.investigation_id, read_path=excluded.read_path,
-                read_next_line=excluded.read_next_line,
-                objective=CASE WHEN ? AND commit_id=excluded.commit_id AND scope=excluded.scope
-                                    AND investigation_id IS excluded.investigation_id
-                               THEN objective ELSE excluded.objective END""",
-            (policy._repository(root), commit, scope, model, budget_tokens, audit_id, updated_at,
+                read_next_line=excluded.read_next_line, objective=excluded.objective,
+                sources_declined=excluded.sources_declined""",
+            (repository, commit, seal(conn, _SCOPE, (), scope), model, budget_tokens, audit_id, updated_at,
              int(blue), provider, skill, slice_line, int(use_sources), int(include_config), investigation_id,
-             page["path"] if page else None, page["next_line"] if page else None,
-             objective or None, objective is None))
+             seal(conn, _READ_PATH, (), page["path"] if page else None), page["next_line"] if page else None,
+             seal(conn, _OBJECTIVE, (), objective or None), int(sources_declined)))
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": blue, "provider": provider, "skill": skill,
             **({"include_config": True} if include_config else {}), "use_sources": use_sources,
+            **({"sources_declined": True} if sources_declined else {}),
             **({"slice_line": slice_line} if slice_line is not None else {}),
             **({"investigation_id": investigation_id} if investigation_id is not None else {})}
 
@@ -160,27 +182,21 @@ def _read(data_dir: Path, root: Path) -> dict:
     if not store.path.exists():
         raise ValueError("no session checkpoint for this repository")
     policy._ensure_untracked(store, policy._repository(root))
-    if sqlite3.sqlite_version_info < MIN_SQLITE_VERSION:
-        raise LedgerError("unsupported_sqlite", "SQLite 3.35 or newer is required")
-    store._preflight_journal()
-    try:
-        with damaged_database(store.path), closing(sqlite3.connect(
-                store.path.as_uri() + "?mode=ro", uri=True, timeout=store.busy_timeout_ms / 1000,
-                isolation_level=None)) as conn:
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA query_only=ON")
-            store._journal_mode(conn)
-            conn.execute("BEGIN")
-            try:
-                store._checked_version(conn)
-                exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                                      "AND name='anaconda_session_state'").fetchone()
-                row = conn.execute("SELECT * FROM anaconda_session_state WHERE repository=?",
-                                   (policy._repository(root),)).fetchone() if exists else None
-            finally:
-                conn.rollback()
-    except sqlite3.OperationalError as exc:
-        raise storage_failure(exc, store.path) from exc
+    with store.read_only() as conn:
+        conn.execute("BEGIN")
+        try:
+            store._checked_version(conn)
+            exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                  "AND name='anaconda_session_state'").fetchone()
+            row = conn.execute("SELECT * FROM anaconda_session_state WHERE repository=?",
+                               (policy.repository_key(str(root.resolve())),)).fetchone() if exists else None
+            if row is not None:
+                row = dict(row)
+                for name, field in (("scope", _SCOPE), ("read_path", _READ_PATH), ("objective", _OBJECTIVE)):
+                    if name in row:
+                        row[name] = unseal(conn, field, (), row[name])
+        finally:
+            conn.rollback()
     if row is None:
         raise ValueError("no session checkpoint for this repository")
     if not {"commit_id", "scope", "model", "budget_tokens", "audit_id", "updated_at"}.issubset(row.keys()):
@@ -202,6 +218,9 @@ def _read(data_dir: Path, root: Path) -> dict:
     use_sources = row["use_sources"] if "use_sources" in row.keys() else 1
     if type(use_sources) is not int or use_sources not in (0, 1):
         raise ValueError("invalid checkpoint use_sources flag")
+    sources_declined = row["sources_declined"] if "sources_declined" in row.keys() else 0
+    if type(sources_declined) is not int or sources_declined not in (0, 1):
+        raise ValueError("invalid checkpoint sources_declined flag")
     if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
         raise ValueError("invalid checkpoint commit")
     if _validate(scope, budget_tokens, audit_id, slice_line) != scope:
@@ -224,6 +243,7 @@ def _read(data_dir: Path, root: Path) -> dict:
     return {"commit": commit, "scope": scope, "model": model, "budget_tokens": budget_tokens,
             "audit_id": audit_id, "updated_at": updated_at, "blue": bool(blue), "provider": provider, "skill": skill,
             **({"include_config": True} if include_config else {}), "use_sources": bool(use_sources),
+            **({"sources_declined": True} if sources_declined else {}),
             **({"slice_line": slice_line} if slice_line is not None else {}),
             **({"investigation_id": investigation_id} if investigation_id is not None else {}),
             **({"_objective": row["objective"]} if "objective" in row.keys() else {}),
@@ -234,6 +254,7 @@ def _read(data_dir: Path, root: Path) -> dict:
 def resume(data_dir: Path, repo: Path) -> dict:
     """Restore metadata locally after rechecking the repository and current policy."""
     location, root, env, deadline = _repository(repo)
+    check(str(root))
     state = _read(data_dir, root)
     _check_scope(data_dir, location, root, state["scope"])
     current = _head(root, state["scope"], env, deadline)

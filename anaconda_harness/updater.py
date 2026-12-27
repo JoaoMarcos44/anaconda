@@ -16,6 +16,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 import tomllib
 from urllib.parse import urlsplit
@@ -74,9 +75,15 @@ def _environment() -> dict[str, str]:
             continue
     env["PATH"] = os.pathsep.join(paths)
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_PARAMETERS="'maintenance.auto=false'",  # Git before 2.31
                GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false",
                GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     return env
+
+
+def _git_environment(env: dict[str, str]) -> dict[str, str]:
+    # Older Git ignores GIT_CONFIG_GLOBAL. Only Git changes home, so pip keeps the user's installation.
+    return env | {"HOME": os.devnull, "XDG_CONFIG_HOME": os.devnull}
 
 
 def _git_executable() -> str:
@@ -133,6 +140,33 @@ def _set_aside() -> set[str]:
     return found
 
 
+@contextlib.contextmanager
+def _defer_ctrl_c():
+    """Only deliver Ctrl+C where the updater can finish or stop the entire child process tree."""
+    pending = False
+
+    def remember(signum, frame):
+        nonlocal pending
+        pending = True
+
+    def check():
+        nonlocal pending
+        if pending:
+            pending = False
+            raise KeyboardInterrupt
+
+    previous = signal.getsignal(signal.SIGINT)
+    if previous is not signal.default_int_handler or threading.current_thread() is not threading.main_thread():
+        yield check
+        return
+    try:
+        # An asynchronous exception inside Popen can lose the handle to an already running installer.
+        signal.signal(signal.SIGINT, remember)
+        yield check
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
 def _apart(command: list[str], *, scratch: Path, env: dict[str, str], description: str, cwd: Path | None = None, whole: bool = False) -> None:
     """Run a program that changes the installation out of the reach of Ctrl+C and of a window that closes.
 
@@ -142,14 +176,18 @@ def _apart(command: list[str], *, scratch: Path, env: dict[str, str], descriptio
     before, told, deadline = _set_aside(), False, time.monotonic() + _PIP_SECONDS
     alone: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
     log = scratch / "pip.log"
-    with log.open("wb") as output:
+    with log.open("wb") as output, _defer_ctrl_c() as check_interrupt:
         try:
             process = subprocess.Popen(command, cwd=cwd or scratch, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, **alone)
         except OSError:
             raise UpdateError(f"Não foi possível {description}.") from None
-        while process.poll() is None:
+        while True:
             try:
+                if process.poll() is not None:
+                    break
+                check_interrupt()
                 time.sleep(0.1)  # Ctrl+C reaches a sleep on Windows, and not a wait for another program
+                check_interrupt()
                 if time.monotonic() < deadline:
                     continue
                 error: BaseException = UpdateError(f"Tempo esgotado ao {description}.")
@@ -171,7 +209,7 @@ def _apart(command: list[str], *, scratch: Path, env: dict[str, str], descriptio
 def _git(git: str, cwd: Path, env: dict[str, str], *args: str,
          allow_failure: bool = False) -> subprocess.CompletedProcess[str]:
     return _run([git, *_GIT_OPTIONS, *args],
-                cwd=cwd, env=env, description="consultar ou atualizar o Git oficial",
+                cwd=cwd, env=_git_environment(env), description="consultar ou atualizar o Git oficial",
                 allow_failure=allow_failure)
 
 
@@ -482,7 +520,8 @@ def _update_editable(dist: metadata.Distribution, checkout: Path, commit: str,
     if ancestor.returncode:
         raise UpdateError("Não foi possível verificar a continuidade da branch main.", ancestor.returncode)
     project = _checkout_project(git, checkout, env, commit)
-    _apart([git, *_GIT_OPTIONS, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", commit], scratch=scratch, env=env, cwd=checkout,
+    _apart([git, *_GIT_OPTIONS, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", commit], scratch=scratch,
+           env=_git_environment(env), cwd=checkout,
            description="consultar ou atualizar o Git oficial", whole=True)
     try:
         _install(str(checkout), scratch, env, editable=True)

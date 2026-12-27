@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import math
 import os
 import subprocess
 import sys
+import time
 
 if __name__ != "__main__":  # Keep the supervisor independent of the checkout and site-packages.
-    from contextlib import contextmanager
+    from contextlib import contextmanager, nullcontext
     from contextvars import ContextVar
-    from dataclasses import dataclass, replace
-    import json
+    from dataclasses import dataclass, field, replace
     import locale
     from pathlib import Path
     import re
@@ -19,7 +20,6 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
     import shutil
     import tempfile
     from threading import Thread
-    import time
     from typing import Iterator, Mapping
     import warnings
 
@@ -73,9 +73,80 @@ def _limit_tasks_and_files() -> None:
     import resource
     for kind, value in ((resource.RLIMIT_NPROC, _user_tasks() + SANDBOX_EXTRA_TASKS),
                         (resource.RLIMIT_FSIZE, SANDBOX_FILE_LIMIT)):
-        hard = resource.getrlimit(kind)[1]
-        cap = value if hard == resource.RLIM_INFINITY else min(value, hard)
+        cap = min(n for n in (value, *resource.getrlimit(kind)) if n != resource.RLIM_INFINITY)
         resource.setrlimit(kind, (cap, cap))
+
+
+def _limit_guest(process, info, deadline: float) -> None:
+    """Lower the limit inside the new user namespace, before Bubblewrap starts the workload."""
+    import resource
+    from select import POLLIN, poll
+
+    ready = poll()
+    ready.register(info, POLLIN)
+    data = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not ready.poll(math.ceil(remaining * 1000)):
+            raise subprocess.TimeoutExpired(process.args, 0)
+        block = info.read(4096)
+        if not block:
+            break
+        data.extend(block)
+        if len(data) > 8192:
+            raise ValueError("invalid Bubblewrap setup status")
+        if data.rstrip().endswith(b"}"):
+            break
+    pid = json.loads(data)["child-pid"]
+    if type(pid) is not int or pid <= 1:
+        raise ValueError("invalid Bubblewrap child")
+    with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as details:
+        parent = next((row.split()[1] for row in details if row.startswith("PPid:")), None)
+    if parent != str(process.pid):
+        raise ValueError("unconfirmed Bubblewrap child")
+    # PID 1 reaps children. Its own slot does not belong to the reviewed command.
+    limits = resource.prlimit(pid, resource.RLIMIT_NPROC)
+    cap = min(n for n in (*limits, SANDBOX_EXTRA_TASKS + 1) if n != resource.RLIM_INFINITY)
+    resource.prlimit(pid, resource.RLIMIT_NPROC, (cap, cap))
+
+
+def _run_bubblewrap(timeout_s: float, argv: list[str]) -> int:
+    from contextlib import ExitStack, suppress
+    import signal
+
+    def pipe(stack):
+        read, write = os.pipe()
+        return (stack.enter_context(os.fdopen(read, "rb", buffering=0)),
+                stack.enter_context(os.fdopen(write, "wb", buffering=0)))
+
+    with open("status.jsonl", "xb") as status, ExitStack() as stack:
+        info, report = pipe(stack)
+        gate, release = pipe(stack)
+        keep = status.fileno(), report.fileno(), gate.fileno()
+        command = [argv[0], "--json-status-fd", str(keep[0]), "--info-fd", str(keep[1]),
+                   "--block-fd", str(keep[2]), *argv[1:]]
+        with subprocess.Popen(command, pass_fds=keep, process_group=0) as process:
+            deadline = time.monotonic() + timeout_s
+            try:
+                report.close()
+                gate.close()
+                _limit_guest(process, info, deadline)
+                if time.monotonic() >= deadline:
+                    return 124
+                if release.write(b"1") != 1:
+                    return 1
+                _wait(process, max(0, deadline - time.monotonic()))
+                return 0
+            except subprocess.TimeoutExpired:
+                return 124
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                return 1
+            finally:
+                # EOF also opens --block-fd. Stop the entire group while the gate is
+                # still held. The namespace child may not have set --die-with-parent yet.
+                if process.returncode is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
 
 
 def _supervise_linux(timeout_s: float, argv: list[str]) -> int:
@@ -89,21 +160,13 @@ def _supervise_linux(timeout_s: float, argv: list[str]) -> int:
     resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     _limit_tasks_and_files()
-    with open("status.jsonl", "xb") as status:
-        fd = status.fileno()
-        with subprocess.Popen([argv[0], "--json-status-fd", str(fd), *argv[1:]], pass_fds=(fd,)) as process:
-            try:
-                _wait(process, timeout_s)
-                timed_out = False
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                process.kill()
+    result = _run_bubblewrap(timeout_s, argv)
     # Bubblewrap may leave its namespace reaper to us after the payload exits.
     while True:
         try:
             os.waitpid(-1, 0)
         except ChildProcessError:
-            return 124 if timed_out else 0
+            return result
 
 
 if __name__ == "__main__":
@@ -139,6 +202,7 @@ class Outcome:
     output: str
     elapsed: float
     timed_out: bool
+    cases: tuple[bytes | None, ...] = field(default=(), repr=False)
 
 
 def _forbidden(name: str) -> bool:
@@ -161,15 +225,26 @@ def minimal_environment(origin: Mapping[str, str], temporary: str) -> dict[str, 
     return environment
 
 
+class GitWrite(list[str]):
+    """Arguments for one write. Only a failure before calling the launcher rules out a partial write."""
+    preparation_failed = False
+
+
 def _git(repo: Path, args: list[str], stdin: bytes | None = None) -> Outcome:
-    start = time.monotonic()
-    executable = _PINNED_GIT.get() or _git_executable(repo)
-    # The copy adds about 80 characters to each path, and Windows stops at 260 without this.
-    long_paths = ["-c", "core.longpaths=true"] if os.name == "nt" else []
+    try:
+        start = time.monotonic()
+        executable = _PINNED_GIT.get() or _git_executable(repo)
+        # The copy adds about 80 characters to each path, and Windows stops at 260 without this.
+        long_paths = ["-c", "core.longpaths=true"] if os.name == "nt" else []
+        command = [executable, "-c", "core.hooksPath=", *long_paths, "-C", str(repo), *args]
+        environment = _environment()
+    except BaseException:
+        if isinstance(args, GitWrite):
+            args.preparation_failed = True
+        raise
     try:
         result = subprocess.run(
-            [executable, "-c", "core.hooksPath=", *long_paths, "-C", str(repo), *args],
-            input=stdin, env=_environment(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            command, input=stdin, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             timeout=GIT_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:
@@ -378,6 +453,12 @@ def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path
     for source in sorted(runtime):
         if Path(source).exists():
             args.extend(("--ro-bind", source, source))
+    # Some virtual environments point through an alias of the base installation (e.g. uv's minor version).
+    # Recreate only that link inside the new root. Its parent and other installations stay outside.
+    alias = Path(getattr(sys, "_base_executable", None) or sys.executable).parent.parent
+    base = Path(sys.base_prefix)
+    if alias.is_absolute() and alias != base and alias.is_symlink() and alias.resolve() == base:
+        args.extend(("--symlink", sys.base_prefix, str(alias)))
     args.extend(("--bind", str(cwd.resolve(strict=True)), "/work", "--chdir", "/work"))
     if evaluation is not None:
         evaluator, dataset, output = evaluation
@@ -387,65 +468,331 @@ def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path
     return [*args, "--remount-ro", "/", "--", *cmd]
 
 
-# pytest reports codes 0 to 5. An offset drawn for each run separates a finished session from a process
+# An offset drawn for each run separates a finished pytest session from a process
 # that the reviewed code ended early, such as os._exit(0) in a module under test. The sandbox and signals
 # (128 to 192) stay outside this range. Candidate code shares the process, so this complements patch review.
 UNFINISHED_CODE = -2
-UNPROVEN_CODE = 6  # pytest succeeded, but a required test file has no passing test or skipped one
+UNPROVEN_CODE = 6  # A required selection lacks evidence for the reported outcome.
 _PYTEST_OFFSETS = range(200, 250)
+_CASE_BYTES = 32
+_CASE_LIMIT = 1024  # 32 new test files, above the normal patch limit.
+_NO_COLLECTION = bytes([1]) * _CASE_BYTES
+_UNKNOWN_INPUT = bytes([2]) * _CASE_BYTES
 _PYTEST = """
-import json, os, sys
+import sys
 if sys.path[:1] == [""]:
     del sys.path[0]
-import pytest
+import dataclasses, enum, hashlib, inspect, json, os, pathlib, pytest, struct, types
 sys.path.insert(0, os.getcwd())
-offset, required = json.loads(sys.argv.pop(1))
-required = {os.path.realpath(path) for path in required}
+offset, required, case_files, receipt = json.loads(sys.argv.pop(1))
+if not required:
+    raise SystemExit(offset + int(pytest.main(sys.argv[1:])))
+
+def canonical(path):
+    return os.path.normcase(os.path.realpath(path))
+
+required = [(canonical(path), name) for path, _, name in (spec.partition("::") for spec in required)]
+case_files = list(map(canonical, case_files))
+if receipt:
+    receipt = os.path.abspath(receipt)
+
+def covers(path, target):
+    return path == target or path.startswith(target + os.sep)
+
+def matches(node, selector):
+    name = node.partition("::")[2]
+    return not selector or name == selector or ("[" not in selector and name.startswith((selector + "::", selector + "[")))
+
+def parameter_digest(params):
+    # Only encode bounded data with a known representation. No user formatters or lookups.
+    remaining = 65536
+    references = {}
+
+    def track(value, digest):
+        # For mutable inputs, observing the same object twice differs from two equal
+        # copies. Keep the object alive and compare positions, never process-local IDs.
+        key = id(value)
+        if key not in references:
+            references[key] = (len(references), value)
+            return digest
+        return hashlib.sha256(b"shared" + references[key][0].to_bytes(4, "big") + digest).digest()
+
+    def encode(value, depth=0):
+        nonlocal remaining
+        remaining -= 8
+        if depth > 16 or remaining < 0:
+            raise ValueError
+        kind = type(value)
+        if value is None or kind is bool:
+            data = bytes([value is True])
+        elif kind is int and value.bit_length() <= remaining * 8:
+            data = value.to_bytes((value.bit_length() + 8) // 8, "big", signed=True)
+        elif kind is float:
+            data = struct.pack("!d", value)
+        elif kind is complex:
+            data = struct.pack("!dd", value.real, value.imag)
+        elif kind is str and len(value) <= remaining:
+            data = value.encode("utf8", "surrogatepass")
+        elif kind is bytes:
+            data = value
+        elif kind is dict:
+            # Unlike sets, a dict exposes insertion order to the test.
+            pairs = [encode(k, depth + 1) + encode(v, depth + 1) for k, v in value.items()]
+            return track(value, hashlib.sha256(b"dict" + b"".join(pairs)).digest())
+        elif kind is tuple or kind is list or kind is set or kind is frozenset:
+            children = [encode(v, depth + 1) for v in value]
+            if kind is set or kind is frozenset:
+                children.sort()
+            digest = hashlib.sha256(kind.__name__.encode() + b"".join(children)).digest()
+            return track(value, digest) if kind is list or kind is set else digest
+        elif kind is range:
+            return hashlib.sha256(b"range" + encode((value.start, value.stop, value.step), depth + 1)).digest()
+        elif any(kind is cls for cls in (pathlib.PosixPath, pathlib.WindowsPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)):
+            return hashlib.sha256(kind.__name__.encode() + encode(value.parts, depth + 1)).digest()
+        elif type(kind) is enum.EnumType:
+            descriptor = inspect.getattr_static(value, "__dict__", None)
+            if type(descriptor) is not types.GetSetDescriptorType:
+                raise ValueError
+            attrs = descriptor.__get__(value, kind)
+            if (type(attrs) is not dict or len(attrs) > 4
+                    or any(type(k) is not str or k not in ("_value_", "_name_", "__objclass__", "_sort_order_") for k in attrs)
+                    or any(type(attr) is types.MemberDescriptorType for base in kind.__mro__ for attr in vars(base).values())):
+                raise ValueError
+            member = (kind.__module__, kind.__qualname__, inspect.getattr_static(value, "_name_"),
+                      inspect.getattr_static(value, "_value_"))
+            return hashlib.sha256(b"enum" + encode(member, depth + 1)).digest()
+        elif type(kind) is type:
+            fields = inspect.getattr_static(kind, "__dataclass_fields__", None)
+            if (type(fields) is not dict or len(fields) > remaining // 16
+                    or inspect.getattr_static(kind, "__getattribute__") is not object.__getattribute__
+                    or inspect.getattr_static(kind, "__getattr__", None) is not None):
+                raise ValueError
+            state = {}
+            for name, field in fields.items():
+                if type(name) is not str or type(field) is not dataclasses.Field:
+                    raise ValueError
+                raw = inspect.getattr_static(value, name)
+                state[name] = raw.__get__(value, kind) if type(raw) is types.MemberDescriptorType else raw
+            # Dataclasses can carry extra state outside the declared fields. Do not
+            # claim equivalence if any such attribute could affect the result.
+            descriptor = inspect.getattr_static(value, "__dict__", None)
+            if descriptor is not None:
+                if type(descriptor) is not types.GetSetDescriptorType:
+                    raise ValueError
+                attributes = descriptor.__get__(value, kind)
+                if (type(attributes) is not dict or len(attributes) > len(fields)
+                        or any(type(name) is not str or name not in fields for name in attributes)):
+                    raise ValueError
+            for base in kind.__mro__:
+                if any(type(attr) is types.MemberDescriptorType and name not in fields
+                       for name, attr in vars(base).items()):
+                    raise ValueError
+            record = (kind.__module__, kind.__qualname__, state)
+            return track(value, hashlib.sha256(b"record" + encode(record, depth + 1)).digest())
+        else:
+            raise ValueError
+        remaining -= len(data)
+        if remaining < 0:
+            raise ValueError
+        return hashlib.sha256(kind.__name__.encode() + b":" + data).digest()
+
+    try:
+        return encode(params)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+
 
 class Results:
     def __init__(self):
-        self.files, self.passed, self.skipped = {}, set(), set()
+        self.files, self.parameters = {}, {}
+        self.selected = None
+        self.started = False
+        self.errors, self.skips = set(), set()
+        self.invalid, self.failed, self.subfailures = set(), set(), set()
+        self.phases = {when: set() for when in ("setup", "call", "teardown")}
+        self.calls = {}
+        self.interrupted = False
+        self.finished = None
+
+    def pytest_configure(self, config):
+        # A project's tryfirst wrapper can run outside our own wrappers. Observe the whole chain.
+        undo = config.pluginmanager.add_hookcall_monitoring(self.before, self.after)
+        config.add_cleanup(undo)
+
+    def before(self, name, methods, args):
+        if name == "pytest_runtest_protocol":
+            self.started = True
+        elif name == "pytest_runtest_makereport":
+            item, call = args["item"], args["call"]
+            self.calls[item.nodeid, call.when] = call.excinfo is not None
+
+    def after(self, outcome, name, methods, args):
+        if outcome.exception is not None:
+            return
+        if name == "pytest_collection":
+            # After filters, before fixtures or tests can mutate the parameter values.
+            self.selected = set()
+            for item in args["session"].items:
+                node = item.nodeid
+                if node in self.selected:
+                    self.invalid.add(node)
+                self.selected.add(node)
+                if self.files.get(node) in case_files and isinstance(item, pytest.Function):
+                    callspec = getattr(item, "callspec", None)
+                    if callspec is not None:
+                        self.parameters[node] = parameter_digest(callspec.params)
+        elif name == "pytest_sessionfinish":
+            self.finished = args["exitstatus"]
+        elif name == "pytest_runtest_makereport":
+            self.check_report(args["item"], args["call"], outcome.get_result())
+        elif name == "pytest_runtest_logreport":
+            self.record(args["report"])
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_make_collect_report(self, collector):
+        report = yield
+        if report.skipped:
+            self.skips.add(canonical(collector.path))
+        return report
+
+    def pytest_exception_interact(self, node, call):
+        # During collection even pytest.exit can become a failed report instead of an interrupt.
+        if isinstance(call.excinfo.value, (KeyboardInterrupt, SystemExit, pytest.exit.Exception, pytest.xfail.Exception)):
+            self.interrupted = True
+        elif call.when == "collect":
+            self.errors.add(canonical(node.path))
+
+    def pytest_keyboard_interrupt(self, excinfo):
+        # pytest also uses Interrupted when collection fails before the first test.
+        if not (self.errors and self.selected is not None and not self.started
+                and isinstance(excinfo.value, pytest.Session.Interrupted)):
+            self.interrupted = True
 
     def pytest_itemcollected(self, item):
-        self.files[item.nodeid] = os.path.realpath(item.path)
+        if item.nodeid in self.files:
+            self.invalid.add(item.nodeid)
+        self.files[item.nodeid] = canonical(item.path)
 
-    def pytest_runtest_logreport(self, report):
-        if report.skipped or hasattr(report, "wasxfail"):
-            self.skipped.add(report.nodeid)
-        elif report.passed and report.when == "call":
-            self.passed.add(report.nodeid)
+    def pytest_deselected(self, items):
+        self.invalid.update(item.nodeid for item in items)
 
-    def proven(self):
-        pending = [node for node, path in self.files.items() if path in required
-                   and (node in self.skipped or node not in self.passed)]
-        return not pending and required <= {self.files.get(node) for node in self.passed}
+    def check_report(self, item, call, report):
+        key = item.nodeid, call.when
+        if not self.calls[key] and call.excinfo is not None:
+            # The unittest adapter attaches exceptions here, including unexpected successes.
+            self.calls[key] = True
+            subjects = (getattr(item, "obj", None), getattr(item, "cls", None))
+            if any(getattr(obj, "__unittest_expecting_failure__", False) for obj in subjects):
+                self.invalid.add(item.nodeid)
+        # A hook can hide an exception. Conversely a strict XPASS reports failure without one.
+        if report.failed != self.calls[key] or hasattr(report, "wasxfail"):
+            self.invalid.add(item.nodeid)
+
+    def record(self, report):
+        node = report.nodeid
+        subtest = isinstance(report, getattr(pytest, "SubtestReport", ()))
+        if not subtest:
+            self.phases[report.when].add(node)
+        raised = self.calls.pop((node, report.when), None)
+        if hasattr(report, "wasxfail"):
+            self.invalid.add(node)
+        elif report.failed and report.when == "call":
+            # pytest 9 can mark a passing parent as failed when it reports a failed subtest.
+            if raised:
+                self.failed.add(node)
+                if subtest:
+                    self.subfailures.add(node)
+            elif raised is None or subtest or node not in self.subfailures:
+                self.invalid.add(node)
+        elif not report.passed or raised is not False:
+            self.invalid.add(node)
+
+    def proven(self, code):
+        if self.interrupted or self.finished != code or self.selected is None or (code == 2 and not self.errors):
+            return False
+        self.invalid.update(node for node, phase in self.calls)
+        completed = set.intersection(*self.phases.values())
+        red = False
+        for target, selector in required:
+            nodes = {node for node, path in self.files.items() if covers(path, target) and matches(node, selector)}
+            error = any(covers(path, target) for path in self.errors)
+            if (not nodes and not error) or nodes & self.invalid or any(covers(path, target) for path in self.skips):
+                return False
+            if not nodes <= self.selected or code != 2 and not nodes <= completed:
+                return False
+            if error or nodes & self.failed:
+                red = True
+        return red == (code != 0)
+
+    def signature(self, path):
+        # A new module may not yet exist on the base. Only that file can lack a case list.
+        nodes = [node for node, file in self.files.items() if file == path]
+        if not nodes and path in self.errors:
+            return %r
+        digest = hashlib.sha256()
+        for node in sorted(nodes):
+            params = self.parameters.get(node, bytes(32))
+            if params is None:
+                return %r
+            digest.update(hashlib.sha256(node.partition("::")[2].encode("utf8", "surrogatepass")).digest())
+            digest.update(params)
+        return digest.digest()
 
 results = Results()
 code = int(pytest.main(sys.argv[1:], plugins=[results]))
-raise SystemExit(offset + (code if code or results.proven() else %d))
-""" % UNPROVEN_CODE
+if code in (0, 1, 2):
+    if not results.proven(code):
+        code = %d
+    elif receipt:
+        with open(receipt, "r+b") as stream:
+            for path in case_files:
+                stream.write(results.signature(path))
+raise SystemExit(offset + code)
+""" % (_NO_COLLECTION, _UNKNOWN_INPUT, UNPROVEN_CODE)
 
 
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                      evaluation: tuple[Path, Path, Path] | None = None,
-                     must_pass: tuple[str, ...] = ()) -> Outcome:
-    """Run approved patch tests or the frozen evaluator. Require pytest to reach its own exit status.
+                     must_pass: tuple[str, ...] = (), case_files: tuple[str, ...] = ()) -> Outcome:
+    """Require complete pytest results for each named file, directory or node selector.
 
-    Every test collected from the ``must_pass`` files has to pass. pytest alone also succeeds when they are skipped.
+    Only reviewed patches compare case identities. The child writes one binary digest per new
+    file to a private, already open file in the disposable checkout, independent of stdout.
     """
     if cmd[1:3] != ["-m", "pytest"]:
-        if must_pass:
+        if must_pass or case_files:
             raise ValueError("must_pass requires a python -m pytest command.")
         return _execute_isolated(cmd, cwd, timeout_s, evaluation)
+    size = _CASE_BYTES * len(case_files)
+    if size > _CASE_LIMIT or not set(case_files) <= set(must_pass):
+        raise ValueError("case_files must be a bounded subset of must_pass.")
     offset = secrets.choice(_PYTEST_OFFSETS)
-    runner = [cmd[0], "-c", _PYTEST, json.dumps([offset, list(must_pass)])]
-    result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
-    if result.timed_out:
-        return result
-    if 0 <= result.code - offset <= UNPROVEN_CODE:
-        return replace(result, code=result.code - offset)
-    note = f"\n[o processo terminou com código {result.code} antes de o pytest concluir]"
-    return replace(result, code=UNFINISHED_CODE, output=result.output + note)
+    receipt = (tempfile.NamedTemporaryFile(dir=cwd, prefix=".anaconda-cases-", delete_on_close=False)
+               if size else nullcontext())
+    with receipt as stream:
+        name = Path(stream.name).name if stream else None
+        runner = [cmd[0], "-c", _PYTEST, json.dumps([offset, must_pass, case_files, name])]
+        result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation)
+        if result.timed_out:
+            return result
+        code = result.code - offset
+        if not 0 <= code <= UNPROVEN_CODE:
+            note = f"\n[o processo terminou com código {result.code} antes de o pytest concluir]"
+            return replace(result, code=UNFINISHED_CODE, output=result.output + note)
+        if stream and code in (0, 1, 2):
+            data = stream.read(size + 1)
+            if len(data) != size:
+                return replace(result, code=UNPROVEN_CODE)
+            chunks = [data[i:i + _CASE_BYTES] for i in range(0, size, _CASE_BYTES)]
+            if bytes(_CASE_BYTES) in chunks:
+                return replace(result, code=UNPROVEN_CODE)
+            # None means collection failed. An empty digest means comparison is unavailable.
+            cases = tuple(None if digest == _NO_COLLECTION else b"" if digest == _UNKNOWN_INPUT else digest
+                          for digest in chunks)
+            if code == 0 and None in cases:
+                return replace(result, code=UNPROVEN_CODE)
+            return replace(result, code=code, cases=cases)
+        return replace(result, code=code)
 
 
 def _execute_isolated(cmd: list[str], cwd: Path, timeout_s: float,

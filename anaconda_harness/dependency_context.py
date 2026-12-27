@@ -107,14 +107,14 @@ def select(index, revision, budget, question, cited=""):
         return None
     edges = _edges(index, known, texts, names, paths)
     if found.kind == "importers":
-        chosen = _importers(edges, target)
-        note = f"arquivos do escopo que importam ou usam {_shown(target)}: {len(chosen)}"
-        rows = [(path, _evidence(path, texts[path], target, texts.get(target, ""), _words(target, names))) for path in chosen]
-        return _compose(revision, budget, rows, texts, note if chosen else f"nenhum arquivo do escopo importa {_shown(target)}", ROLES[0])
+        rows = _importers(edges, target, texts, names)
+        note = f"arquivos do escopo que importam ou usam {_shown(target)}: {len(rows)}"
+        return _compose(revision, budget, rows, texts, note if rows else f"nenhum arquivo do escopo importa {_shown(target)}", ROLES[0])
     chosen = sorted({to for source, to in edges if source == target})
     lines = {number for number, _ in _references(target, texts[target])}
     for path in chosen:
-        lines.update(_evidence(target, texts[target], path, texts.get(path, ""), _words(path, names))[:1])
+        if not edges[target, path]:
+            lines.update(_evidence(target, texts[target], path, texts.get(path, ""), _words(path, names))[:1])
     more = f" e mais {len(chosen) - _NAMED}" if len(chosen) > _NAMED else ""
     note = f"arquivos do escopo que {_shown(target)} importa ou usa: {', '.join(map(_shown, chosen[:_NAMED]))}{more}" if chosen else (
         f"{_shown(target)} não importa outro arquivo do escopo")
@@ -148,20 +148,37 @@ def both(repo, scope, data_dir, name) -> dict:
             raise ValueError("A leitura do escopo passou do tempo limite. Escolha uma pasta menor com /escopo.")
         edges = _edges(index, known, texts, names, paths)
         if kind == "importers":
-            result[kind] = [(path, _evidence(path, texts[path], target, texts.get(target, ""), _words(target, names))) for path in _importers(edges, target)]
+            result[kind] = _importers(edges, target, texts, names)
         else:
             result[kind] = sorted({to for source, to in edges if source == target and to != target})
     return result
 
 
-def _importers(edges, target):
+def _importers(edges, target, texts, names):
     folder = f"{PurePosixPath(target).parent}/" if target.endswith(".go") and not target.endswith("_test.go") else target
-    return sorted({source for source, to in edges if to in {target, folder} and source != target}, key=lambda path: (review_order.is_test(path), path))
+    sources = {source for source, to in edges if to in {target, folder} and source != target}
+    rows = []
+    for path in sorted(sources, key=lambda path: (review_order.is_test(path), path)):
+        lines = edges.get((path, target)) or _evidence(path, texts[path], target, texts.get(target, ""), _words(target, names))
+        rows.append((path, lines))
+    return rows
+
+
+def _script_lines(edges, *, loading=False):
+    """Keep the lines of each resolved import. The basename alone can refer to several different modules."""
+    def record(source, target, number, deferred):
+        if loading and deferred:
+            return
+        lines = edges.setdefault((source, target), [])
+        if len(lines) < _MOST_LINES and number not in lines:
+            lines.append(number)
+    return record
 
 
 def _circular(index, revision, budget, known, target):
     """The imports that close each cycle. A scope without cycles gets only the note that says so."""
-    found, deferred, groups, read = project_graph.cycles(index, revision.policy.includes)
+    scripts = {}
+    found, deferred, groups, read = project_graph.cycles(index, revision.policy.includes, on_script=_script_lines(scripts, loading=True))
     if target:
         found = [item for item in found if target in item["path"]]
     chosen = found[:_CYCLES]
@@ -174,7 +191,8 @@ def _circular(index, revision, budget, known, target):
     lines = {path: set() for path in paths}
     for item in chosen:
         for source, to in zip(item["path"], [*item["path"][1:], item["path"][0]]):
-            lines[source].update(_evidence(source, texts[source], to, texts[to], {_title(to)})[:2])
+            evidence = scripts.get((source, to)) or _evidence(source, texts[source], to, texts[to], {_title(to)})
+            lines[source].update(evidence[:2])
     where = f" que passam por {_shown(target)}" if target else ""
     notes = [f"ciclos de imports{where} nos {read} arquivos lidos do escopo: {len(found) or 'nenhum'}"]
     notes += [f"ciclo: {' -> '.join(map(_shown, (*item['path'], item['path'][0])))}" for item in chosen]
@@ -240,6 +258,8 @@ def _words(target, names):
     if target.endswith(".rs") and file.stem in {"lib", "main"}:
         folder = file.parent.parent if file.parent.name == "src" else file.parent
         return {"crate", folder.name.replace("-", "_")} - {""}
+    if target.endswith((".d.ts", ".d.mts", ".d.cts")):
+        return {file.stem.removesuffix(".d")}  # A reference to ./price.js can resolve to price.d.ts.
     return {_title(target)}
 
 
@@ -256,7 +276,7 @@ def _texts(index, known, target, names, *, incoming):
             if path != target and _family(path) == family and (used := used + entry.size) <= _MOST_BYTES:
                 entries[path] = entry
         # `./`, `super` and the like name these files by their place, so any file can link to them.
-        anywhere = file.stem in {"index", "mod", "lib", "main", "__init__"} or target in {"./"} or target.endswith(".go") and str(file.parent) == "."
+        anywhere = file.stem in {"index", "index.d", "mod", "lib", "main", "__init__"} or target in {"./"} or target.endswith(".go") and str(file.parent) == "."
         words = [name.encode("utf-8") for name in _words(target, names) | _types(target, own.get(target, ""))]
         said = set() if incoming else {word.casefold().encode("utf-8") for word in re.findall(r"[^\W_]+", own[target])}
         found = {}
@@ -294,13 +314,15 @@ def _types(path, source):
 
 
 def _edges(index, known, texts, names, paths):
-    """{(file, file or Go folder)} among these texts. The other files only lend their paths."""
+    """Map each link to its script lines, or None for languages whose evidence comes from names."""
     python = [path for path in known if path.casefold().endswith(".py")]
-    edges = {(edge["source"], edge["target"]) for edge in architecture.analyze_imports(python, {
-        path: text for path, text in texts.items() if path.casefold().endswith(".py")}, index.scope)["edges"]} if python else set()
+    edges = {(edge["source"], edge["target"]): None for edge in architecture.analyze_imports(python, {
+        path: text for path, text in texts.items() if path.casefold().endswith(".py")}, index.scope)["edges"]} if python else {}
     others = {path: texts.get(path, "") for path in known if PurePosixPath(path).suffix.casefold() in import_links.SUFFIXES}
     if any(path in texts for path in others):
-        edges |= import_links.link(others, names, paths).edges.keys()
+        links = import_links.link(others, names, paths, on_script=_script_lines(edges))
+        for edge in links.edges:
+            edges.setdefault(edge, None)
     return edges
 
 
@@ -323,30 +345,93 @@ def _evidence(path, source, target, declared, words):
     return list(dict.fromkeys(found))[:_MOST_LINES]
 
 
+class _Link(NamedTuple):
+    path: str
+    numbers: tuple[int, ...]
+    block: str
+
+
 def _compose(revision, budget, rows, texts, note, role):
-    """The blocks that fit, with the count of every link in the note."""
-    note = "\n".join(filter(None, (note, chat_context.partial_scope(revision.scope))))
-    blocks, by_path, withheld, left = [], [], 0, []
-    room = budget - len(note.encode("utf-8")) - 200
+    """Inspect each file before selecting any of its lines, even for a small window."""
+    notes = note.splitlines()
+    if scope := chat_context.partial_scope(revision.scope):
+        notes.append(scope)
+    links, withheld = [], 0
     for path, numbers in rows:
-        lines = physical_lines(texts[path])
         if privacy_flags({path: texts[path]}):
             withheld += 1
             continue
+        lines = physical_lines(texts[path])
         block = chat_context._numbered_source(role, {"path": path, "lines": [(n, lines[n - 1]) for n in numbers]}) if numbers else ""
-        if not block or (price := len(block.encode("utf-8")) + 1) > room - 400:
-            left.append(_shown(path))
-            continue
-        room -= price
-        blocks.append(block)
-        by_path.append((path, tuple(numbers)))
-    notes = note.splitlines()
-    if left and rows[0][0] != left[0]:
-        named = [name for position, name in enumerate(left) if sum(len(item.encode("utf-8")) + 2 for item in left[:position + 1]) < min(room - 100, 2_000)]
-        more = f" e mais {len(left) - len(named)}" if len(named) < len(left) else ""
-        notes.append(f"ligações sem a linha nas fontes: {', '.join(named)}{more}")
+        if block or role != ROLES[1]:
+            links.append(_Link(path, tuple(numbers), block))
     if withheld:
         notes.append(f"arquivos com possível segredo fora das fontes: {withheld}")
-    return SourceContext(revision, tuple(path for path, _ in by_path), "\n".join((*notes, *blocks)), by_path[0][1] if len(by_path) == 1 else (),
-                         lines_by_path=tuple(by_path), notes=tuple(notes),
-                         fit_factory=lambda limit: _compose(revision, limit, rows, texts, note, role) if limit > 400 else None)
+    return _fit_links(revision, budget, tuple(notes), links)
+
+
+def _select_links(links, room):
+    """Pay for whole blocks and a single legend, including any escape explanation."""
+    selected, omitted, legend = [], [], 0
+    for link in links:
+        cost = 1 + len(link.block.encode("utf-8"))
+        if link.block and cost <= room:
+            # A dependency summary always precedes the first block.
+            header = 1 + len(envelope.legend("\n" + link.block).encode("utf-8"))
+            price = cost + max(0, header - legend)
+            if price <= room:
+                room -= price
+                legend = max(legend, header)
+                selected.append(link)
+                continue
+        omitted.append(_shown(link.path))
+    return selected, omitted, room
+
+
+_MISSING = "ligações sem a linha nas fontes: "
+
+
+def _omissions(names, count, room):
+    """Show only names that fit together with the count of all remaining links."""
+    used = len(_MISSING.encode("utf-8"))
+    visible = 0
+    for number, name in enumerate(names, 1):
+        used += len(name.encode("utf-8")) + (2 if number > 1 else 0)
+        if used > min(room, 2_000):
+            break
+        more = f" e mais {count - number}" if number < count else ""
+        if used + len(more) <= room:
+            visible = number
+    if visible:
+        more = f" e mais {count - visible}" if visible < count else ""
+        return _MISSING + ", ".join(names[:visible]) + more, names[:visible]
+    notice = _MISSING + str(count)
+    return (notice if len(notice.encode("utf-8")) <= room else ""), ()
+
+
+def _fit_links(revision, budget, notes, links, named=(), anonymous=0):
+    room = budget - len("\n".join(notes).encode("utf-8"))
+    selected, omitted, remaining = _select_links(links, room)
+    total = len(links) + len(named) + anonymous
+    missing = total - len(selected)
+    labels = notes
+    if missing:
+        # Only reserve room for a count if we actually have omissions.
+        if selected and remaining < 1 + len((_MISSING + str(missing)).encode("utf-8")):
+            reserve = 1 + len((_MISSING + str(total)).encode("utf-8"))
+            selected, omitted, remaining = _select_links(links, room - reserve)
+            remaining += reserve
+            missing = total - len(selected)
+        notice, named = _omissions((*omitted, *named), missing, remaining - 1)
+        if notice:
+            labels = (*notes, notice)
+
+    def fit(limit):
+        # Retain just the confirmed blocks and visible names. Unnamed paths stay anonymous.
+        candidate = _fit_links(revision, limit, notes, selected, named, missing - len(named))
+        return candidate if candidate.size_bytes <= limit else None
+
+    by_path = tuple((link.path, link.numbers) for link in selected)
+    body = "\n".join((*labels, *(link.block for link in selected)))
+    return SourceContext(revision, tuple(link.path for link in selected), body, by_path[0][1] if len(by_path) == 1 else (),
+                         lines_by_path=by_path, notes=labels, fit_factory=fit)

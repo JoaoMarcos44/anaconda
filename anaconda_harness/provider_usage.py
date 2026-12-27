@@ -25,8 +25,17 @@ def token_counts(usage, provider):
             TOTAL: total_input + output if total_input is not None and output is not None else None}
 
 
-def measurement_totals(values, expected, *, count_key, partial=False):
+def cost_sum(values):
+    """Use the decimal values in the receipts until the final JSON number is needed."""
+    from fractions import Fraction
+
+    return sum(Fraction(str(value)) for value in values)
+
+
+def measurement_totals(values, expected, *, count_key, partial=False, decimal_cost=False):
     observed = [value for value in values if value is not None]
-    total = sum(observed) if observed else None
+    total = None
+    if observed:
+        total = float(cost_sum(observed)) if decimal_cost else sum(observed)
     return {count_key: len(observed), "observed_sum": total,
             "total": total if len(observed) == expected and not partial else None}

@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from . import purple_costs
+from .bounded_io import private_file_errors
 from .integrity import digest
 from .local_tools import _read_json
 from .paired_controls import classification
@@ -13,6 +14,7 @@ PROTOCOL = "anaconda-python-purple-v1"
 QUERIES = {"search": "checkout", "calls": "calls:checkout", "callers": "callers:total"}
 
 
+@private_file_errors()
 def read(path, expected=None, *, source="--baseline"):
     flag = "--baseline-sha256" if source == "--baseline" else "--report-sha256"
     if expected is not None and (path is None or not isinstance(expected, str)

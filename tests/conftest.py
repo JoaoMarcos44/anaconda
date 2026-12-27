@@ -32,6 +32,7 @@ def isolate_git_environment():
         patch.setenv("GIT_CONFIG_NOSYSTEM", "1")
         patch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
         patch.setenv("GIT_TERMINAL_PROMPT", "0")
+        patch.setenv("GIT_CONFIG_PARAMETERS", "'maintenance.auto=false'")  # also for Git before 2.31
         patch.setenv("GIT_CONFIG_COUNT", "1")
         patch.setenv("GIT_CONFIG_KEY_0", "maintenance.auto")
         patch.setenv("GIT_CONFIG_VALUE_0", "false")
@@ -79,7 +80,7 @@ def skip_when_bubblewrap_is_missing(monkeypatch):
 def rich_tty(monkeypatch, request):
     """Make every stream look like a real terminal to ``theme.mode`` (rich mode, D1).
 
-    Active as soon as it is requested: rich, no colour, 80 columns, Unicode glyphs.
+    Active as soon as it is requested: rich, no colour, 80 usable columns, Unicode glyphs.
     Call it to reconfigure (``rich_tty(color=True, width=40, unicode=False)``); the
     call returns the matching ``theme.Mode``. Indirect parametrization works too:
     ``@pytest.mark.parametrize("rich_tty", [{"width": 40}], indirect=True)``.
@@ -92,7 +93,8 @@ def rich_tty(monkeypatch, request):
     def activate(*, color: bool = False, width: int = 80, unicode: bool = True):
         monkeypatch.setattr(theme, "_is_tty", lambda stream: True)
         monkeypatch.setenv("TERM", "xterm")
-        monkeypatch.setenv("COLUMNS", str(width))
+        # The renderer leaves the last physical column unused on Windows.
+        monkeypatch.setenv("COLUMNS", str(width + (sys.platform == "win32")))
         if color:
             monkeypatch.delenv("NO_COLOR", raising=False)
         else:

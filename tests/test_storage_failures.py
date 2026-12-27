@@ -57,14 +57,16 @@ def test_an_answer_survives_a_receipt_that_cannot_be_saved(tmp_path, monkeypatch
     provider = SimpleNamespace(client="codex", needs_consent=False, label="Codex", destination="Codex CLI",
                                complete=lambda *_, **__: Reply("a resposta", execution={"identity_status": "not_reported"}))
     monkeypatch.setattr(chat_prompt.providers, "get", lambda name: provider)
-    prompt = SimpleNamespace(sources=None, text="pergunta")
+    question = "Verifique o recibo simulado."
+    prompt = chat_prompt.Prompt("Responda.", None, [{"role": "user", "content": question}])
     settings = SimpleNamespace(provider="codex", model="gpt-x", effort=None, blue=False)
-    answer, _, metadata = chat_prompt.Prompt.submit(prompt, settings, data_dir=tmp_path / "perfil")
+    answer, _, metadata = prompt.submit(settings, data_dir=tmp_path / "perfil")
     assert answer == "a resposta" and metadata["provider_execution"]["receipt_error"] == reason
     assert len(calls) == (2 + ledger_store._PATIENCE if text == LOCKED else 2)
     monkeypatch.undo()
     row, = ledger.recent_attempts(tmp_path / "perfil")
     assert row["state"] == "started" and "receipt_error" not in json.dumps(row)  # the history does not claim an end that it did not see
+    assert question not in json.dumps(row) and answer not in json.dumps(row)
 
 
 def test_a_busy_history_that_frees_itself_keeps_the_receipt(tmp_path, monkeypatch):

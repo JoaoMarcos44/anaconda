@@ -6,7 +6,7 @@ import time
 import unicodedata
 
 from . import snapshot
-from .path_spelling import spelled
+from .path_spelling import directory_scope, spelled, within_directory
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
 from .slicing import physical_lines
@@ -124,7 +124,7 @@ def read_source(repo: Path, scope: str, path: str, data_dir: Path, *,
 
     root = snapshot.repository_root(repo)
     location = Path(repo).resolve(strict=True)
-    if not (root / normalized_scope).is_relative_to(location):
+    if not within_directory(normalized_scope, directory_scope(root, location)):
         raise _unavailable()
     policy = policy_for(data_dir, root)
     if not policy.includes(normalized_scope) or not policy.includes(normalized_path):

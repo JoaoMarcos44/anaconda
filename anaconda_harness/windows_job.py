@@ -1,11 +1,28 @@
 """Own a Windows provider process tree until the last job handle closes."""
+import os
+import sys
+
+_WORKER_NAME = "typescript_context.py"
+
+# The isolated syntax worker needs no job API or subprocess helpers. The parent still owns
+# the job, and no worker code or parser input is read before the assignment handshake.
+if __name__ == "__main__" and sys.argv[1:2] != ["--ready-handle"]:
+    if os.read(0, 1) != b"\0":
+        sys.exit(1)
+    if sys.argv[1:2] == ["--own-worker"]:
+        sys.dont_write_bytecode = True
+        del sys.argv[1]
+        import runpy
+        worker = os.path.join(os.path.dirname(os.path.realpath(__file__)), _WORKER_NAME)
+        runpy.run_path(worker, run_name="__main__")
+        sys.exit(0)
+
+
 from contextlib import ExitStack, contextmanager
 import ctypes
 from ctypes import wintypes
-import os
 from pathlib import Path
 import subprocess
-import sys
 import time
 
 
@@ -46,24 +63,34 @@ def _process_ids(kernel, job):
         capacity = max(capacity * 2, listing.assigned)
 
 
+def _member_handle(kernel, job, pid, stack):
+    # Prefer PROCESS_QUERY_LIMITED_INFORMATION. Some implementations of IsProcessInJob
+    # require PROCESS_QUERY_INFORMATION. Keep the first handle alive while checking the same PID.
+    for query in (0x1000, 0x0400):
+        try:
+            handle = kernel.OpenProcess(0x00100000 | query, False, pid)  # SYNCHRONIZE
+        except OSError as exc:
+            if exc.winerror == 87:  # Already exited before OpenProcess.
+                return None
+            raise
+        stack.callback(kernel.CloseHandle, handle)
+        member = wintypes.BOOL()
+        try:
+            kernel.IsProcessInJob(handle, job, ctypes.byref(member))
+        except PermissionError as exc:
+            if query == 0x1000 and exc.winerror == 5:
+                continue
+            raise
+        return handle if member.value else None
+
+
 def _terminate_and_wait(kernel, job):
     # Job accounting can reach zero before the kernel signals individual process handles.
     with ExitStack() as stack:
         handles = {}
         def remember_members():
             for pid in _process_ids(kernel, job):
-                if pid in handles:
-                    continue
-                try:
-                    handle = kernel.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
-                except OSError as exc:
-                    if exc.winerror == 87:  # Already exited before OpenProcess.
-                        continue
-                    raise
-                stack.callback(kernel.CloseHandle, handle)
-                member = wintypes.BOOL()
-                kernel.IsProcessInJob(handle, job, ctypes.byref(member))
-                if member.value:
+                if pid not in handles and (handle := _member_handle(kernel, job, pid, stack)) is not None:
                     handles[pid] = handle
 
         remember_members()
@@ -86,7 +113,7 @@ def _checked(result, function, arguments):
 
 
 @contextmanager
-def _job_for(pid, resource_limits=None):
+def _configured_job(resource_limits):
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     handle, dword, boolean = wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL
     signatures = (
@@ -121,6 +148,37 @@ def _job_for(pid, resource_limits=None):
             # | DISPLAYSETTINGS | GLOBALATOMS | DESKTOP | EXITWINDOWS. The login path keeps its UI.
             restrictions = wintypes.DWORD(0xFF)
             kernel.SetInformationJobObject(job, 4, ctypes.byref(restrictions), ctypes.sizeof(restrictions))
+        yield kernel, job
+    finally:
+        kernel.CloseHandle(job)
+
+
+def read_job_limits(resource_limits):
+    """Check the settings of an empty job. The values cannot prove enforcement on a running process."""
+    with _configured_job(resource_limits) as (kernel, job):
+        data = _ExtendedLimits()
+        ui = wintypes.DWORD()
+        lengths = []
+        for kind, target in ((9, data), (4, ui)):
+            written = wintypes.DWORD()
+            size = ctypes.sizeof(target)
+            kernel.QueryInformationJobObject(job, kind, ctypes.byref(target), size, ctypes.byref(written))
+            lengths.append(written.value == size)
+        if not all(lengths):
+            raise OSError("Incomplete job information")
+        basic = data.BasicLimitInformation
+        flags = basic.LimitFlags
+        return {
+            "job_memory": bool(flags & 0x200) and data.JobMemoryLimit == resource_limits.memory_bytes,
+            "active_processes": bool(flags & 0x8) and basic.ActiveProcessLimit == resource_limits.max_processes,
+            "kill_on_close": bool(flags & 0x2000),
+            "ui_restrictions": ui.value & 0xFF == 0xFF,
+        }
+
+
+@contextmanager
+def _job_for(pid, resource_limits=None):
+    with _configured_job(resource_limits) as (kernel, job):
         process = kernel.OpenProcess(0x0100 | 0x0001, False, pid)  # SET_QUOTA | TERMINATE
         try:
             kernel.AssignProcessToJobObject(job, process)
@@ -130,12 +188,10 @@ def _job_for(pid, resource_limits=None):
             yield
         finally:
             _terminate_and_wait(kernel, job)
-    finally:
-        kernel.CloseHandle(job)
 
 
 # The only program that the launcher runs itself instead of starting another Python for it.
-_OWN_WORKER = Path(__file__).resolve().with_name("typescript_context.py")
+_OWN_WORKER = Path(__file__).resolve().with_name(_WORKER_NAME)
 
 
 def _own_worker(argv) -> bool:
@@ -198,6 +254,13 @@ def job_process(argv, *, interactive=False, **options):
                 process.kill()
 
 
+def _client_status(argv, *, creationflags=0):
+    code = subprocess.call(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, creationflags=creationflags)
+    # GetExitCodeProcess returns a DWORD. Older Python versions use -1 for a sys.exit argument
+    # outside the range of a signed C int. Preserve the bits, including Windows exception codes.
+    return ctypes.c_int32(code).value
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--ready-handle"]:
         import msvcrt
@@ -207,14 +270,5 @@ if __name__ == "__main__":
                 sys.exit(1)
         finally:
             os.close(ready)
-        sys.exit(subprocess.call(sys.argv[3:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr))
-    if os.read(0, 1) != b"\0":
-        sys.exit(1)
-    if sys.argv[1:2] == ["--own-worker"]:
-        import runpy
-        sys.dont_write_bytecode = True
-        del sys.argv[1]
-        runpy.run_path(str(_OWN_WORKER), run_name="__main__")
-        sys.exit(0)
-    sys.exit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
-                             creationflags=subprocess.CREATE_NO_WINDOW))
+        sys.exit(_client_status(sys.argv[3:]))
+    sys.exit(_client_status(sys.argv[1:], creationflags=subprocess.CREATE_NO_WINDOW))

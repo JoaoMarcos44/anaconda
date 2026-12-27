@@ -551,6 +551,18 @@ def test_wcwidth_is_a_declared_dependency():
     assert re.search(r'"wcwidth>=0\.1\.4', text)
 
 
+def test_the_installer_rejects_prompt_toolkit_without_show_frame():
+    from pathlib import Path
+    import tomllib
+
+    from packaging.requirements import Requirement
+
+    path = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    dependencies = tomllib.loads(path.read_text(encoding="utf-8"))["project"]["dependencies"]
+    requirement = next(r for r in map(Requirement, dependencies) if r.name == "prompt-toolkit")
+    assert "3.0.51" not in requirement.specifier
+
+
 # Round 6 end-to-end checks
 
 

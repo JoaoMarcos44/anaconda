@@ -1,6 +1,7 @@
 """`total()` in a question: every language and every size of project sends the function, its overloads and its helpers."""
 import pytest
 
+from anaconda_harness import java_context
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope
 from anaconda_harness.experiment_data import fixture_repository
 
@@ -63,6 +64,52 @@ def test_an_ambiguous_java_method_still_asks_for_the_file(tmp_path):
     files = {f"p{n}/Loja.java": CLASS.format(n="") for n in range(2)}
     with pytest.raises(ValueError, match="ambíguo"):
         asked(tmp_path, {**files, "x/o.go": SOURCES[".go"].format(n=9)}, "confira total()")
+
+
+@pytest.mark.parametrize("suffix", [".go", ".py", ".ts", ".java"])
+def test_mixed_project_needs_no_java_launcher_for_a_simple_name(tmp_path, monkeypatch, suffix):
+    monkeypatch.setattr(java_context, "select", lambda *args, **kwargs: None)
+    target = "src/m3" + suffix
+    files = {target: SOURCES[suffix].format(n=3) + filler(suffix), **OTHERS}
+    for question in ("o que faz total3()?", "explique `total3`"):
+        found = asked(tmp_path, files, question)
+        assert found.paths == (target,)
+        assert "total3" in found.text and "* 2" in found.text and "filler" not in found.text
+
+
+def test_java_without_launcher_still_checks_every_possible_declaration(tmp_path, monkeypatch):
+    monkeypatch.setattr(java_context, "select", lambda *args, **kwargs: None)
+    files = {"src/First.java": CLASS.format(n=3), "other/Second.java": CLASS.format(n=3)}
+    with pytest.raises(ValueError, match="ambíguo"):
+        asked(tmp_path, files, "confira total3()")
+
+
+def test_java_syntax_fallback_is_not_a_verified_bundle_or_a_dependency_proof(tmp_path, monkeypatch):
+    monkeypatch.setattr(java_context, "select", lambda *args, **kwargs: None)
+    src = CLASS.format(n=3)
+    files = {"src/C3.java": src}
+    assert java_context.find_methods(files, ["total3"], tmp_path) == {"src/C3.java": {"total3": [(2, 4)]}}
+    assert java_context.find_methods(files, ["total3"], tmp_path, require_bundle=True) is None
+    assert java_context.find_methods(files, ["C3.total3"], tmp_path) == {"src/C3.java": {"C3.total3": [(2, 4)]}}
+    assert java_context.find_methods(files, [], tmp_path, all_methods=True) is None
+    assert not java_context.find_closures([(src, "total3")], tmp_path)[0].rows
+
+
+def test_java_syntax_fallback_never_guesses_a_nested_or_repeated_owner(tmp_path, monkeypatch):
+    monkeypatch.setattr(java_context, "select", lambda *args, **kwargs: None)
+    src = CLASS.format(n=3)
+    assert java_context.find_methods({"M.java": src * 2}, ["C3.total3"], tmp_path) == {"M.java": {"C3.total3": [(0, 0)]}}
+    nested = {"M.java": "class Outer {\n" + src + "}\n"}
+    assert java_context.find_methods(nested, ["C3.total3"], tmp_path) is None
+    assert java_context.find_methods(nested, ["Outer.C3.total3"], tmp_path) is None
+
+
+@pytest.mark.parametrize("spelling", [r"to\u0074al3", "tot\u200bal3"])
+def test_java_syntax_fallback_does_not_guess_an_escaped_name(tmp_path, monkeypatch, spelling):
+    monkeypatch.setattr(java_context, "select", lambda *args, **kwargs: None)
+    files = {"src/C3.java": CLASS.format(n=3).replace("total3", spelling), "other/C3.java": CLASS.format(n=3)}
+    with pytest.raises(ValueError, match="JDK"):
+        asked(tmp_path, files, "confira total3()")
 
 
 def overloaded(count):

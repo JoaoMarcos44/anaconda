@@ -233,7 +233,8 @@ def test_generic_git_failure_names_the_cause_when_known(plain_dir, empty_repo):
     ("Git tree exceeds entry limit", False, "O repositório tem arquivos demais para ler de uma vez (limite de 50000). "
                                             "Use --scope PASTA para focar uma parte."),
     ("Git executable not found in absolute PATH entries", True,
-     "O Git não foi encontrado. Instale o Git e confira com git --version."),
+     "O Git não foi encontrado. Rode winget install --id Git.Git em um terminal, abra outro terminal e tente de novo."
+     if os.name == "nt" else "O Git não foi encontrado. Instale o Git e confira com git --version."),
     ("Git tree command failed", True, "O Git não conseguiu listar os arquivos do commit."),
     ("Git tree could not be read", False, "O Git não conseguiu listar os arquivos do commit."),
 ])

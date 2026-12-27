@@ -9,9 +9,9 @@ from pathlib import Path
 
 from review_ledger.models import LedgerError
 
-from . import asked_actions, cli_views, providers, repository_actions, sarif, source_offer, theme
+from . import asked_actions, cli_views, profile_cli, prompt_privacy, providers, repository_actions, sarif, source_offer, theme
 from .claims import claim_graph
-from .commands import parse_command
+from .commands import command_name, parse_command
 from .conversation import ChatSettings, Conversation, GitScope
 from .development_intent import request_intent
 from .display import ErrorContext, human_error, kilobytes, print_answer, safe_text
@@ -21,7 +21,7 @@ from .integrity import verify_seal
 from .ledger import load, recent_attempts
 from .local_tools import _read_json, benchmark, benchmark_cases, doctor
 from .locking import patient
-from .privacy import display_path
+from .privacy import display_path, path_token, public_preview, unaccented
 from .repository_actions import RepositoryRequest, verify as verify
 from .review import DEFAULT_MODELS, DESTINATIONS, SKILLS, validate_settings
 from .slicing import committed_slice
@@ -34,7 +34,7 @@ from .workflow import status, transition
 
 from .cli_arguments import (
     DEFAULT_MODEL as DEFAULT_MODEL, TYPO_CUTOFF as TYPO_CUTOFF, TYPO_MAX_WORDS as TYPO_MAX_WORDS,
-    _CommandTypo, _build_parser, _cli_alias, _command_help, _msys_name as _msys_name,
+    _CommandTypo, _build_parser, _cli_alias, _command_help, _msys_name,
     _reject_typo, _undo_msys_words,
 )
 
@@ -47,26 +47,19 @@ def _fail(text: str) -> None:
         print(text, file=sys.stderr)
 
 
-def _public_preview(value):
-    """Mask recognized tokens in display values throughout unsealed plan, index and policy JSON."""
-    if isinstance(value, str):
-        return display_path(value)
-    if isinstance(value, list):
-        return [_public_preview(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _public_preview(item) for key, item in value.items()}
-    return value
-
-
 def _commit_paths(args) -> None:
     """The paths of the options as the commit has them. Tab in PowerShell writes `.\\src\\a.py`, and an editor copies `C:\\loja\\src\\a.py`."""
-    from .path_spelling import typed_scope
+    from .path_spelling import literal_scope, typed_scope
     where = args.repo if args.repo is not None else Path.cwd()
     if args.scope:
         args.scope = typed_scope(where, args.scope)
-    for name in ("target", "config_path", "allow_path", "deny_path"):
+    for name in ("target", "config_path"):
         if paths := getattr(args, name, None):
             setattr(args, name, [typed_scope(where, path) for path in paths])
+    # A policy outlives HEAD. An existing file with a similar name is a different permission.
+    for name in ("allow_path", "deny_path"):
+        if paths := getattr(args, name, None):
+            setattr(args, name, [literal_scope(where, path) for path in paths])
 
 
 def _request(args) -> RepositoryRequest:
@@ -80,7 +73,7 @@ def _request(args) -> RepositoryRequest:
         include_config=args.include_config, languages=tuple(args.language or ()), batch=args.batch,
         provider=args.provider, model=args.model, blue=args.blue, skill=args.skill, budget=args.budget_tokens,
         lenses=tuple(args.lente or ()), auto_lenses=args.lentes_auto, targets=tuple(args.target or ()),
-        configs=tuple(args.config_path or ()), case_id=args.case_id, expected_selection=args.expect_selection,
+        configs=tuple(args.config_path or ()), case_id=args.case_id, expected_selection=args.expect_selection, from_line=args.from_line,
         query=args.search, locations_only=args.format == "compact", review_bytes=args.review_bytes,
         rules=tuple(args.rule or ()), test_results=args.test_results, audit_id=args.compare,
         allow_paths=tuple(args.allow_path or ()), deny_paths=tuple(args.deny_path or ()), send_mode=args.send_mode)
@@ -151,6 +144,81 @@ def _attended() -> bool:
         return False
 
 
+_PRIVATE_ALIAS = re.compile(r"(?:^|[=\\/]\s*)(?:private|privado|cofre|vault)(?=[:=\s]|$)", re.I)
+_GIT_PATHS = {"repo", "scope", "config_path", "target", "allow_path", "deny_path"}
+
+
+def _private_argument(word: str) -> bool:
+    # A shell can quote the command and its argument as one word, including an MSYS path.
+    return bool(_PRIVATE_ALIAS.search(unaccented(word.strip().removeprefix("--"))))
+
+
+def _explicit_private(text: str) -> bool:
+    # In a question, bare "private" can be code. Preserve that distinction for both ask and --prompt.
+    text = unaccented(text.strip())
+    match = _PRIVATE_ALIAS.search(text)
+    if not match:
+        return False
+    tail = text[match.end():].lstrip()
+    if not match.start() and command_name(match[0]) == "/cofre":
+        return bool(tail)
+    return bool(tail and ((not match.start() and (text.startswith("/") or tail.startswith((":", "="))))
+                          or _msys_name(text[:match.end()])))
+
+
+def _argument_value(word: str) -> str:
+    # Keep a leading field name such as "password=" on standalone arguments.
+    if word.startswith("--") and "=" in word:
+        return word.partition("=")[2]
+    return word
+
+
+def _sensitive_rsi(argv: list[str]) -> bool:
+    # RSI uses an independent parser whose errors can include any of the original words.
+    if prompt_privacy.sensitive_entry(" ".join(argv)):
+        return True
+    for index, word in enumerate(argv):
+        if word.startswith("--") and _private_argument(word.partition("=")[0]):
+            return True
+        value = _argument_value(word)
+        if _explicit_private(value) or prompt_privacy.sensitive_entry(value):
+            return True
+        # Do not confuse --ledger-dir private or --target private with a private command.
+        if (0 < index < len(argv) - 1 and not argv[index - 1].startswith("--")
+                and command_name(_msys_name(word) or word) in {"/privado", "/cofre"}):
+            return True
+    return False
+
+
+def _sensitive_option(dest: str, value: str) -> bool:
+    if _explicit_private(value):
+        return True
+    # Git paths containing known provider tokens already have a redacted local preview.
+    if dest in _GIT_PATHS and path_token(value):
+        return False
+    # "private" can start a code sample in prose, but a report ID cannot be a private command.
+    return prompt_privacy.sensitive(value, entry=dest not in {"prompt", "note", "search"})
+
+
+def _invalid_vault_options(argv: list[str], words: list[str]) -> bool:
+    """Only the profile location may carry a value into a vault session."""
+    if not words or command_name(_msys_name(words[0]) or words[0].strip()) != "/cofre":
+        return False
+    if len(words) != 1:
+        return True
+    options = [word for word in argv if word not in {"--console", "--authorized"}]
+    options.remove(words[0])
+    match options:
+        case []:
+            return False
+        case [word]:
+            return not word.startswith("--ledger-dir=") or word == "--ledger-dir="
+        case ["--ledger-dir", path]:
+            return not path
+        case _:
+            return True
+
+
 def _run(argv, *, ast_cache, on_json) -> int:
     if argv is None:  # Configure Windows and MSYS pipes only at a real CLI entry point.
         from .launcher import replace_what_the_encoding_lacks, utf8_for_msys
@@ -158,18 +226,37 @@ def _run(argv, *, ast_cache, on_json) -> int:
         replace_what_the_encoding_lacks(sys.stdout)
         argv = sys.argv[1:]
     if not argv:
-        from .terminal import session
-        return session()
+        argv = ["--console"]
+    if profile_cli.invalid_options(argv):
+        _fail("ANACONDA: " + tr(profile_cli.USAGE))
+        return 2
 
     if argv[0] == "rsi":
+        if _sensitive_rsi(argv[1:]):
+            _fail("ANACONDA: " + human_error(prompt_privacy.BLOCKED, console=False))
+            return 1
         from .rsi import main_cli
         return main_cli(argv[1:])
 
     argv = _command_help(list(argv))
     parser = _build_parser()
-    args = parser.parse_intermixed_args(argv)
+    # Argparse can quote a value without the label or the private command next to it.
+    # Keep only the decision. A Git path flagged here still gets its normal local preview.
+    hide = (prompt_privacy.sensitive(" ".join(argv))
+            or any(_private_argument(word) or prompt_privacy.sensitive_entry(_argument_value(word))
+                   for word in argv))
+    args, blocked = parser.parse_checked(argv, hide_arguments=hide, check_option=_sensitive_option)
+    # argparse treats an unknown --option with embedded spaces as a positional word.
+    if any(word.startswith("--") and _private_argument(word) for word in args.words or ()):
+        parser.error(prompt_privacy.BLOCKED)
     command = question = None
     try:
+        # A Git scope has its own redacted local preview. It isn't operator prose.
+        if (blocked or _invalid_vault_options(argv, args.words) or (args.words and _explicit_private(args.words[0]))
+                or prompt_privacy.sensitive_entry(" ".join(args.words or ()))):
+            raise prompt_privacy.SensitivePrompt()
+        if args.encrypt_profile:
+            return profile_cli.protect(args.ledger_dir)
         args.words = _cli_alias(_undo_msys_words(args.words))
         if args.format == "compact" and args.search is None:
             raise ValueError("O formato compact exige --search.")
@@ -201,8 +288,16 @@ def _run(argv, *, ast_cache, on_json) -> int:
         if args.prompt is not None and positional is not None:
             raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
         command = parse_command(positional) if positional is not None and not (" " in positional and asked_actions.in_shell(positional)) else None
+        if command and _explicit_private(command[1]):
+            raise prompt_privacy.SensitivePrompt()
         if positional is not None and request_intent(positional, command):
             command = ("_development", positional)
+        if args.from_line is not None:
+            if command and command[0] in {"/plano", "/privacidade", "/auditar"} and not command[1]:
+                command = (command[0], f"--from-line={args.from_line}")
+            elif (command or args.console or other_mode or args.prompt is not None or positional or args.slice is not None
+                  or not (args.plan or args.privacy) and (repo_action or args.repo is None)):
+                raise ValueError("A linha inicial só se aplica a um plano, uma prévia ou uma auditoria.")
         if args.batch is not None:
             if args.batch < 1:
                 raise ValueError("The first batch number is 1.")
@@ -256,7 +351,7 @@ def _run(argv, *, ast_cache, on_json) -> int:
         command = _patch_command(args, command)
         if args.effort is not None:
             if not (args.console or question is not None
-                    or command and command[0] in {"/implementar", "/criar", "_development"}):
+                    or command and command[0] in {"/implementar", "/criar", "_development", "/privado"}):
                 raise ValueError("Use --effort with a question, --console, create or implement.")
             from .codex_models import validate_effort
             validate_effort(args.provider, args.model or DEFAULT_MODELS[args.provider], args.effort)
@@ -287,11 +382,16 @@ def _run(argv, *, ast_cache, on_json) -> int:
                 from .console_ui import interactive_terminal
                 keep_open = keep_open or interactive_terminal()
             from .terminal import session
-            return session(data_dir=args.ledger_dir, provider=args.provider, model=model, blue=args.blue,
-                           skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
-                           command=command, keep_open=keep_open, authorized=args.authorized,
-                           include_config=args.include_config, case_id=args.case_id,
-                           reviewed=args.yes_i_reviewed, effort=args.effort)
+            standalone = not keep_open and command and command[0] in {
+                "/ajuda", "/login", "/doctor", "/sair", "/benchmark", "/minimizar", "/ochiai", "/modelos",
+                "/modelo", "/skill", "/compact", "/context-window", "/regras", "/update", "/idioma",
+            }
+            with nullcontext() if standalone else profile_cli.unlocked(args.ledger_dir):
+                return session(data_dir=args.ledger_dir, provider=args.provider, model=model, blue=args.blue,
+                               skill=args.skill, budget=args.budget_tokens, repo=args.repo, scope=args.scope,
+                               command=command, keep_open=keep_open, authorized=args.authorized,
+                               include_config=args.include_config, case_id=args.case_id,
+                               reviewed=args.yes_i_reviewed, effort=args.effort)
         if question is not None:
             if other_mode or repo_action:
                 raise ValueError("Use uma única pergunta e escolha uma operação por vez.")
@@ -330,6 +430,29 @@ def _run(argv, *, ast_cache, on_json) -> int:
         validate_settings(args.provider, args.model, args.blue, args.skill)
         if question is not None:
             _reject_typo(args, question)
+        return _execute(args, question, human_view=human_view, ast_cache=ast_cache, on_json=on_json)
+    except _CommandTypo as exc:
+        _fail(f"ANACONDA: {tr(safe_text(exc))}")
+        return 2  # a usage error, like argparse's
+    except (LedgerError, ValueError, OSError, RuntimeError) as exc:
+        from .launcher import PIPE_CLOSED, reader_left
+        if isinstance(exc, BrokenPipeError) and reader_left():
+            return PIPE_CLOSED
+        text = safe_text(exc)
+        _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False, repo=args.repo or Path.cwd(), context=ErrorContext.of(exc))}")
+        return 1
+    except KeyboardInterrupt:
+        from .terminal_views import _CANCELLED
+        stopped = _CANCELLED.get("/perguntar" if question is not None else command[0] if command else "")
+        _fail(f"ANACONDA: {tr(stopped)}" if stopped else tr("ANACONDA: comando interrompido."))
+        return 130
+
+
+def _execute(args, question, *, human_view, ast_cache, on_json) -> int:
+    standalone = (args.rules or args.minimize is not None or args.ochiai is not None or args.doctor or args.models
+                  or args.skills or args.benchmark_cases or args.benchmark is not None)
+    with nullcontext() if standalone else profile_cli.unlocked(args.ledger_dir):
+        if question is not None:
             settings = ChatSettings(args.provider, args.model, args.blue, args.skill, args.budget_tokens, args.effort)
             source = GitScope(args.repo, args.scope, args.ledger_dir, args.slice, args.include_config) if args.repo is not None else None
             result = Conversation().ask(question, settings, source, confirm=lambda _: args.authorized, data_dir=args.ledger_dir)
@@ -393,7 +516,7 @@ def _run(argv, *, ast_cache, on_json) -> int:
             print(json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False))
         else:
             if args.index or args.plan or args.policy or args.set_policy:
-                result = _public_preview(result)
+                result = public_preview(result)
             if not human_view:
                 print(json.dumps(result, ensure_ascii=True, indent=2))
             elif args.doctor:
@@ -405,18 +528,3 @@ def _run(argv, *, ast_cache, on_json) -> int:
             else:
                 cli_views.print_json(result)
         return 0
-    except _CommandTypo as exc:
-        _fail(f"ANACONDA: {tr(safe_text(exc))}")
-        return 2  # a usage error, like argparse's
-    except (LedgerError, ValueError, OSError, RuntimeError) as exc:
-        from .launcher import PIPE_CLOSED, reader_left
-        if isinstance(exc, BrokenPipeError) and reader_left():
-            return PIPE_CLOSED
-        text = safe_text(exc)
-        _fail(f"ANACONDA: {text if on_json is not None else human_error(text, console=False, repo=args.repo or Path.cwd(), context=ErrorContext.of(exc))}")
-        return 1
-    except KeyboardInterrupt:
-        from .terminal_views import _CANCELLED
-        stopped = _CANCELLED.get("/perguntar" if question is not None else command[0] if command else "")
-        _fail(f"ANACONDA: {tr(stopped)}" if stopped else tr("ANACONDA: comando interrompido."))
-        return 130

@@ -341,7 +341,7 @@ def _without_secrets(files):
         return files, ""
     named = ", ".join(map(_shown, flagged[:3])) + (f" e mais {len(flagged) - 3}" if len(flagged) > 3 else "")
     return ({path: text for path, text in files.items() if path not in flagged},
-            f"arquivos fora das fontes por possível segredo: {named}")
+            f"{chat_context.WITHHELD_FILES}: {named}")
 
 
 def _definition_rows(source, definition, limit=_COMPANION_LINES):
@@ -411,6 +411,26 @@ def _within_inference(index, paths):
             and sum(index.entries[p].size for p in paths) <= _INFERENCE_MAX_BYTES)
 
 
+def _python_targets(index, files, found, deadline):
+    """A text filter cannot rule out a competing module or a package that supplies its own attribute."""
+    modules = [path for path in files if path.casefold().endswith(".py")]
+    if not modules:
+        return question_focus.PythonTargets(files, found, index.scope)
+    parents = {path.removesuffix("/__init__.py").rpartition("/")[0] + "/__init__.py" for path in modules}
+    pending = sorted((parents & index.entries.keys()) - files.keys())
+    if pending and len(files) + len(pending) <= _INFERENCE_MAX_FILES:
+        size = sum((index.entries.get(path) or index.oversized[path]).size for path in chain(files, pending))
+        if size <= _INFERENCE_MAX_BYTES:
+            # Only the import proof sees these extra files. A missing package body leaves the call unproven.
+            files = files.copy()
+            for batch in _batches(index, pending):
+                try:
+                    files.update(snapshots.read_inventory(index, batch, deadline=deadline).files)
+                except (OSError, ValueError):
+                    break
+    return question_focus.PythonTargets(files, found, index.scope, module_paths=index.resolution_paths)
+
+
 def _named_in_scope(index, question, deadline, *, callee=None, target_path=None):
     """Unique definitions in mention order, files read and Python import targets, or None."""
     if not question_focus.mentions_code(question, _SOURCE_SUFFIXES, callee=callee):
@@ -432,7 +452,7 @@ def _named_in_scope(index, question, deadline, *, callee=None, target_path=None)
         found.extend(question_focus.definitions(path, source))
     _check_deadline(deadline)
     named = question_focus.named_definitions(question, found, _SOURCE_SUFFIXES, callee=callee)
-    return (named, files, question_focus.PythonTargets(files, found, index.scope)) if named else None
+    return (named, files, _python_targets(index, files, found, deadline)) if named else None
 
 
 def _named_target(index, question, deadline):

@@ -92,7 +92,17 @@ def test_one_command_waits_only_when_somebody_watches_it(tmp_path, other, monkey
     fixture_repository(tmp_path / "repo", {"a.py": "x = 1\n"}, "Base")
     monkeypatch.chdir(tmp_path / "repo")
     monkeypatch.setattr(cli, "_attended", lambda: attended)
-    threading.Timer(0.6, other).start()
+    # Git startup may take longer than a fixed timer. Keep the lock through the first real conflict.
+    wait = locking._taken_later
+    waited = []
+
+    def release_then_wait(handle):
+        waited.append(True)
+        other()
+        return wait(handle)
+
+    monkeypatch.setattr(locking, "_taken_later", release_then_wait)
     assert cli.main(["--ledger-dir", str(tmp_path), "analisar"]) == (0 if attended else 1)
     shown = capsys.readouterr()
+    assert bool(waited) is attended
     assert ("Outro ANACONDA está usando este projeto" in shown.err) is not attended and not locking._PATIENT.get()

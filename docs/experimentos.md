@@ -67,6 +67,8 @@ A taxa de citações literais confere caminho, linha e texto integral visíveis 
 
 Tokens vêm dos contadores devolvidos pelo provedor. O Codex já inclui leituras de cache na entrada. No Claude Code, a entrada total soma entrada sem cache, leitura e criação de cache. O total de tokens acrescenta a saída à entrada total. Campos ausentes permanecem `null`. O diário conserva a soma observada e a quantidade de chamadas que informaram cada campo. Contadores extraídos apenas da mensagem do assistente entram na soma observada, e o total exige contadores completos em todas as chamadas planejadas. O custo estimado informado pelo provedor, em USD, tem seu próprio agregado. O plano selado identifica a versão dessas métricas para permitir a verificação de diários anteriores. Tempo de preparação e latência da resposta são medidos separadamente. As amostras locais incluem tempo, pico de alocações Python e pico residente cumulativo do processo do harness. A RAM do serviço remoto e do subprocesso Codex fica fora dessa medição.
 
+Com `provider-usage-v3`, as somas e diferenças de custo usam os valores decimais dos recibos até o arredondamento final. Assim, duas chamadas de US$ 0,10 e US$ 0,20 têm o mesmo custo agregado que uma chamada de US$ 0,30. Planos e diários `provider-usage-v2` mantêm o cálculo anterior para preservar os resultados selados.
+
 ## Chamadores Python na busca e na prévia
 
 Use `anaconda-experiment context-check` para medir a seleção de chamadores Python sem consultar provedores. O comando cria 20 commits Git sintéticos temporários, sem importar ou executar as fontes. Cada um dos [dez pares](../anaconda_harness/experiment_calls.py) mantém a pergunta e o alvo. O que muda é o vínculo da chamada, por exemplo um parâmetro que passa a ocupar o lugar do nome importado.
@@ -214,6 +216,8 @@ O avaliador registra sua leitura em JSON. O hash abaixo representa o campo `prov
 ```shell
 anaconda-experiment audit-evaluate --profile perfil-avaliacao --input julgamentos.json
 ```
+
+Use em `--profile` a mesma pasta indicada em `--ledger-dir` na auditoria. Se o perfil estiver criptografado, `audit-evaluate` pede a senha no terminal uma vez para o lote inteiro. Para salvar o JSON em um arquivo, redirecione apenas a saída padrão e mantenha a entrada e a saída de erro no terminal. Proteja separadamente esse arquivo e `julgamentos.json`, que ficam fora do banco criptografado.
 
 `origin` é `human` ou `synthetic`; a origem e o revisor são declarações fornecidas na entrada, não uma autenticação de identidade. `cause` e `impact` aceitam `correct`, `incorrect`, `unknown` ou `not_applicable`; `correction` aceita `adequate`, `inadequate`, `unknown` ou `not_applicable`; `context` aceita `sufficient`, `insufficient` ou `unknown`. `false_positive` e `helped` aceitam booleanos ou `null`. `decision` é opcional e aceita `correct`, `incorrect` ou `unknown`; a ausência equivale a `unknown`. `reviewer` e `notes` também são opcionais. Para uma revisão corretamente vazia, use `not_applicable` nos três campos semânticos, `false_positive: false` e registre a decisão. As contagens de falsos positivos referem-se a auditorias rotuladas, não ao número de achados.
 

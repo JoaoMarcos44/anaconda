@@ -475,6 +475,23 @@ print(json.dumps({
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
+def test_reviewed_runtime_follows_a_version_alias_without_mounting_its_parent(tmp_path, monkeypatch):
+    # uv's venv points at cpython-3.14/bin/python while base_prefix names cpython-3.14.10.
+    work, runtimes = tmp_path / "work", tmp_path / "installed versions"
+    work.mkdir()
+    runtimes.mkdir()
+    alias = runtimes / "current"
+    alias.symlink_to(sys.base_prefix, target_is_directory=True)
+    executable = alias / "bin" / Path(sys._base_executable).name
+    private = runtimes / "other"
+    private.write_text("kept outside")
+    monkeypatch.setattr(sys, "_base_executable", str(executable))
+    script = "import pathlib, sys; print('ready', pathlib.Path(sys.argv[1]).exists())"
+    result = sandbox_git.execute_reviewed([str(executable), "-c", script, str(private)], work, 15)
+    assert result.code == 0 and result.output.strip() == "ready False"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux namespaces")
 @pytest.mark.parametrize("program", ["/usr/bin/false", "/usr/bin/true", "/missing/bwrap"])
 def test_reviewed_setup_failure_cannot_run_or_count_as_red(tmp_path, monkeypatch, program):
     from anaconda_harness import implementation
@@ -648,8 +665,72 @@ def test_reviewed_run_has_task_file_and_shared_memory_limits(tmp_path):
         "print(json.dumps([r.getrlimit(r.RLIMIT_NPROC), r.getrlimit(r.RLIMIT_FSIZE), shm.f_blocks * shm.f_frsize]))\n"))
     tasks, files, shared = json.loads(output)
     assert tasks[0] == tasks[1] and 0 < tasks[0] - sandbox_git.SANDBOX_EXTRA_TASKS < 100_000
+    # The guest has its own PID 1. Work on the host cannot enlarge its quota.
+    assert tasks[1] <= sandbox_git.SANDBOX_EXTRA_TASKS + 1
     assert files == [sandbox_git.SANDBOX_FILE_LIMIT] * 2
     assert shared <= 512 * 2**20
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux resource limits")
+def test_supervisor_cannot_expand_a_preexisting_soft_limit(monkeypatch):
+    import resource
+
+    caps = {}
+    monkeypatch.setattr(sandbox_git, "_user_tasks", lambda: 150)
+    monkeypatch.setattr(resource, "getrlimit", lambda kind: (64, 128))
+    monkeypatch.setattr(resource, "setrlimit", lambda kind, pair: caps.update({kind: pair}))
+    sandbox_git._limit_tasks_and_files()
+    assert caps == {resource.RLIMIT_NPROC: (64, 64), resource.RLIMIT_FSIZE: (64, 64)}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process accounting")
+@pytest.mark.parametrize("limits", [(12, 16), (64, 64), (-1, -1)])
+def test_guest_gate_preserves_stricter_limits(monkeypatch, limits):
+    import resource
+    from types import SimpleNamespace
+
+    applied = []
+
+    def change(pid, name, new=None):
+        assert name == resource.RLIMIT_NPROC and pid == os.getpid()
+        if new is not None:
+            applied.append(new)
+        return limits
+
+    monkeypatch.setattr(resource, "prlimit", change)
+    read, write = os.pipe()
+    with os.fdopen(read, "rb", buffering=0) as info, os.fdopen(write, "wb", buffering=0) as sender:
+        sender.write(json.dumps({"child-pid": os.getpid()}).encode())
+        process = SimpleNamespace(pid=os.getppid())
+        sandbox_git._limit_guest(process, info, time.monotonic() + 3)
+    cap = limits[0] if limits[0] > 0 else 1 + sandbox_git.SANDBOX_EXTRA_TASKS
+    assert applied == [(cap, cap)]
+
+
+@_LINUX
+def test_unconfirmed_guest_cannot_start_the_command(tmp_path, monkeypatch, adopt_timeout_grandchild):
+    work = tmp_path / "candidate"
+    work.mkdir()
+    command = [sys.executable, "-c", "from pathlib import Path; Path('started').touch()"]
+    monkeypatch.chdir(tmp_path)
+
+    from contextlib import suppress
+    import resource
+
+    children = []
+
+    def unavailable(pid, name):
+        children.append(pid)
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(resource, "prlimit", unavailable)
+    assert sandbox_git._run_bubblewrap(15, sandbox_git._linux_command(command, work, None)) == 1
+    pid, = children
+    assert _exits_within(pid, 3), "The blocked guest survived its launcher"
+    if adopt_timeout_grandchild:
+        with suppress(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+    assert not (work / "started").exists()
 
 
 @_LINUX

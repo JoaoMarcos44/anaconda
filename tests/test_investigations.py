@@ -403,3 +403,72 @@ def test_case_rejects_unusable_path_counts_without_losing_previous_context(proje
         repo, snapshot.inventory(repo, context["scope"]), context["targets"], context["configs"],
         profile, 32_000, lambda files: str(files))
     assert set(paths[:-1]) <= selected.keys()
+
+
+def test_case_checks_all_paths_once_against_the_recorded_commit(project, monkeypatch):
+    from anaconda_harness import snapshot
+
+    repo, profile = project
+    extra = "src/ação extra.py"
+    (repo / extra).write_text("sample = 2\n", encoding="utf-8")
+    git(repo, "add", extra)
+    git(repo, "commit", "-qm", "literal path")
+    case = start(project)
+    refs = [{"path": path, "oid": git(repo, "rev-parse", "HEAD:" + path), "start_line": 1, "end_line": 1}
+            for path in ("config.json", extra, "src/a.py", extra)]
+    (repo / extra).unlink()
+    fields = {"sources": refs, "targets": ["src/a.py", extra], "configs": ["config.json"]}
+    original = snapshot._run
+    checks = []
+
+    def counted(root, args, *params, **options):
+        if args[0] == "cat-file" or args[0] == "rev-parse" and args[-1].startswith(case["commit"] + ":"):
+            checks.append(args[0])
+        return original(root, args, *params, **options)
+
+    monkeypatch.setattr(snapshot, "_run", counted)
+    state = investigations.update(profile, repo, case["id"], {"type": "set", "fields": fields}, request_id="many")
+    assert all(state[key] == value for key, value in fields.items())
+    assert len(checks) == 1  # All the paths share one Git deadline on Windows too.
+
+
+@pytest.mark.parametrize("invalid", ["missing", "directory", "wrong_oid", "conflicting_oid", "newline"])
+def test_invalid_investigation_path_in_a_batch_keeps_the_previous_revision(project, invalid):
+    repo, profile = project
+    case = start(project)
+    ref = {"path": "src/a.py", "oid": git(repo, "rev-parse", "HEAD:src/a.py"), "start_line": 1, "end_line": 1}
+    other = git(repo, "rev-parse", "HEAD:config.json")
+    fields = {"targets": ["src/a.py"], "configs": ["config.json"], "sources": [ref], "next_action": "new"}
+    if invalid == "wrong_oid":
+        ref["oid"] = other
+    elif invalid == "conflicting_oid":
+        fields["sources"].append({**ref, "oid": other})
+    else:
+        fields["targets"].append({"missing": "src/absent.py", "directory": "src", "newline": "src/a.py\nHEAD"}[invalid])
+    with pytest.raises(ValueError):
+        investigations.update(profile, repo, case["id"], {"type": "set", "fields": fields}, request_id="invalid")
+    assert investigations.get(profile, case["id"]) == case
+
+
+@pytest.mark.parametrize("problem", ["missing", "truncated", "duplicate", "nonblob", "invalid_id", "timeout"])
+def test_incomplete_git_metadata_never_saves_part_of_a_case(project, monkeypatch, problem):
+    from anaconda_harness import snapshot
+
+    repo, profile = project
+    case = start(project)
+    original = snapshot._run
+
+    def damaged(root, args, *params, **options):
+        if args[0] != "cat-file":
+            return original(root, args, *params, **options)
+        if problem == "timeout":
+            raise ValueError("Git operation timed out")
+        first, last = original(root, args, *params, **options).splitlines(keepends=True)
+        return first + {"missing": b"", "truncated": last.rstrip(), "duplicate": last * 2,
+                        "nonblob": last.replace(b"blob", b"tree"), "invalid_id": b"bad blob\n"}[problem]
+
+    monkeypatch.setattr(snapshot, "_run", damaged)
+    event = {"type": "set", "fields": {"targets": ["src/a.py"], "configs": ["config.json"], "next_action": "new"}}
+    with pytest.raises(ValueError, match="timed out" if problem == "timeout" else "blob"):
+        investigations.update(profile, repo, case["id"], event, request_id="incomplete")
+    assert investigations.get(profile, case["id"]) == case

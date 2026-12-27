@@ -2,15 +2,88 @@
 import ast
 import importlib.resources
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
-from anaconda_harness import claude_code, codex, providers
+from anaconda_harness import claude_code, codex, patch_prompt, prompt_privacy, providers, review
 from anaconda_harness.provenance import Reply
 from anaconda_harness.review import AUDIT_PROVIDERS, DEFAULT_MODELS, DESTINATIONS, ProviderError
 
 FILES = {"src/app.py": "value = 1\n"}
 FOCUS = {"skill": "code-review", "case_focus": {"hypothesis": "h", "contract": "c"}}
+
+
+@pytest.mark.parametrize("name,module", [("codex", codex), ("claude-code", claude_code)])
+@pytest.mark.parametrize("template", [
+    "senha={}", "Meu CPF: {}", "curl -u demo:{}", "[privado]{}[/privado]", "/private {}",
+    "Operator request:\nphone={}", "Who calls total?\nAPI_KEY = {}", "user,password\nana,{}",
+])
+@pytest.mark.parametrize("direct", [True, False])
+def test_raw_prompts_stop_before_the_client_or_any_execution_metadata(monkeypatch, name, module, template, direct):
+    marker = uuid4().hex
+    text = template.format(marker)
+    model = DEFAULT_MODELS[name]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a sensitive prompt reached the client")
+
+    monkeypatch.setattr(module, "begin", unexpected)
+    monkeypatch.setattr(module, "verified_binary", unexpected)
+    if not direct:
+        monkeypatch.setattr(module, "complete", unexpected)
+    with pytest.raises(prompt_privacy.SensitivePrompt) as error:
+        if not direct:
+            providers.get(name).complete(text, model, authorized=True)
+        elif module is codex:
+            codex.native(text, model, False)
+        else:
+            claude_code.complete(text, model, authorized=True)
+    assert marker not in str(error.value)
+
+
+def test_validated_sources_keep_exact_bytes_and_concatenation_rechecks_the_prompt(monkeypatch, tmp_path):
+    from anaconda_harness.chat_context import ChatSettings, SourceContext
+    from anaconda_harness.chat_prompt import Prompt
+
+    reference = 'api_key = os.getenv("KEY")'
+    sources = {"src/app.py": reference}
+    settings = ChatSettings()
+    sent = []
+
+    def record(prompt, model, **options):
+        sent.append(review.input_bytes(prompt))
+        return Reply("ok", {}, {})
+
+    monkeypatch.setattr(claude_code, "complete", record)
+    providers.get("claude-code").audit(sources, "m", authorized=True)
+    assert sent == [claude_code.audit_prompt(sources).encode("utf-8")]
+    patch = patch_prompt.build_request("Improve docs", sources, {}, "", True)
+    providers.get("claude-code").complete(patch, "m", authorized=True)
+    assert sent[-1] == patch.encode("utf-8")
+    monkeypatch.setattr(codex, "complete", lambda prompt, model, blue, **options: (record(prompt, model).text, None))
+    context = SourceContext(None, tuple(sources), reference)
+    request = Prompt(settings.instructions, context, [{"role": "user", "content": "Explain."}])
+    request.submit(settings, data_dir=tmp_path)
+    assert sent[-1] == request.text.encode("utf-8")
+    assert len(sent) == 3 and all(reference.encode() in wire or b"api_key = os.getenv" in wire for wire in sent)
+    for original in (patch, request.text, sent[0].decode("utf-8")):
+        with pytest.raises(prompt_privacy.SensitivePrompt):
+            review.input_bytes(original + "\nsenha=" + uuid4().hex)
+
+
+def test_unchecked_custom_source_stops_before_receipt(monkeypatch, tmp_path):
+    from anaconda_harness.chat_context import ChatSettings, SourceContext
+    from anaconda_harness.chat_prompt import Prompt
+
+    marker = uuid4().hex
+    monkeypatch.setattr(codex, "complete", lambda *a, **kw: pytest.fail("a credential left the harness"))
+    source = SourceContext(None, ("app.py",), f'password = "{marker}"')
+    request = Prompt("Explain", source, [{"role": "user", "content": "Explain."}])
+    with pytest.raises(ValueError) as error:
+        request.submit(ChatSettings(), data_dir=tmp_path)
+    assert marker not in str(error.value)
+    assert not list(tmp_path.iterdir())
 
 
 def test_every_selectable_provider_has_an_adapter():

@@ -11,7 +11,7 @@ def _refused() -> OSError:
 
 
 @contextmanager
-def _posix_descriptor(path: Path, create: bool):
+def _posix_descriptor(path: Path, create: bool, update: bool, exclusive: bool):
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     directory = os.open(path.anchor, flags)
     descriptor = None
@@ -25,7 +25,9 @@ def _posix_descriptor(path: Path, create: bool):
             child = os.open(part, flags, dir_fd=directory)
             os.close(directory)
             directory = child
-        mode = os.O_RDWR | os.O_APPEND | os.O_CREAT if create else os.O_RDONLY
+        mode = os.O_RDWR | os.O_APPEND | os.O_CREAT if create else os.O_RDWR if update else os.O_RDONLY
+        if exclusive:
+            mode |= os.O_EXCL
         descriptor = os.open(path.name, mode | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
         yield descriptor
     finally:
@@ -35,10 +37,11 @@ def _posix_descriptor(path: Path, create: bool):
 
 
 @contextmanager
-def _windows_descriptor(path: Path, create: bool):
+def _windows_descriptor(path: Path, create: bool, update: bool, exclusive: bool):
     import ctypes
     from ctypes import wintypes
     import msvcrt
+    from .bounded_io import when_free
 
     class AttributeTag(ctypes.Structure):
         _fields_ = [("attributes", wintypes.DWORD), ("tag", wintypes.DWORD)]
@@ -56,8 +59,10 @@ def _windows_descriptor(path: Path, create: bool):
     close.restype = wintypes.BOOL
 
     def opened(name: Path, directory: bool):
-        access = 0x80000000 | (0x40000000 if create and not directory else 0)  # GENERIC_READ/WRITE
-        disposition = 4 if create and not directory else 3  # OPEN_ALWAYS / OPEN_EXISTING
+        access = 0x80000000 | (0x40000000 if (create or update) and not directory else 0)  # GENERIC_READ/WRITE
+        disposition = 3  # OPEN_EXISTING
+        if create and not directory:
+            disposition = 1 if exclusive else 4  # CREATE_NEW / OPEN_ALWAYS
         # Without FILE_SHARE_DELETE, held directory handles prevent path-component replacement.
         handle = open_file(str(name), access, 3, None, disposition, 0x02200000, None)
         if handle == ctypes.c_void_p(-1).value:
@@ -86,9 +91,9 @@ def _windows_descriptor(path: Path, create: bool):
                 except FileExistsError:
                     pass
             directories.append(opened(current, True))
-        handle = opened(path, False)
+        handle = when_free(lambda: opened(path, False)) if update else opened(path, False)
         try:
-            mode = os.O_RDWR | os.O_APPEND if create else os.O_RDONLY
+            mode = os.O_RDWR | os.O_APPEND if create else os.O_RDWR if update else os.O_RDONLY
             descriptor = msvcrt.open_osfhandle(handle, mode | os.O_BINARY)
         except BaseException:
             close(handle)
@@ -102,13 +107,18 @@ def _windows_descriptor(path: Path, create: bool):
 
 
 @contextmanager
-def regular_file(path: Path, *, create: bool = False, single_link: bool = False):
-    """Yield binary I/O on one checked descriptor; callers resolve only trusted ancestors."""
+def regular_file(path: Path, *, create: bool = False, single_link: bool = False, update: bool = False,
+                 exclusive: bool = False):
+    """Create in append mode, optionally requiring a new file. Update never creates or truncates."""
+    if exclusive and not create:
+        raise TypeError("exclusive requires create")
+    if create and update:
+        raise TypeError("create and update are mutually exclusive")
     path = Path(os.path.abspath(path))
     opener = _windows_descriptor if os.name == "nt" else _posix_descriptor
-    with opener(path, create) as descriptor:
+    with opener(path, create, update, exclusive) as descriptor:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or (single_link and info.st_nlink != 1):
             raise _refused()
-        with os.fdopen(descriptor, "r+b" if create else "rb", closefd=False) as stream:
+        with os.fdopen(descriptor, "r+b" if create or update else "rb", buffering=0 if update else -1, closefd=False) as stream:
             yield stream

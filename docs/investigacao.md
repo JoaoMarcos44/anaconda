@@ -34,7 +34,7 @@ O filtro inclui extensões compartilhadas e mostra essa ambiguidade no relatóri
 | `/integridade`, `/relatorio`, `/exportar` | Conferem o selo, mostram os resultados e exportam Markdown. Os hashes permitem conferir os bytes observados, sem classificar o comportamento do programa. |
 | `/comparar [AUDIT_ID]` | Compara os hashes das fontes examinadas com o commit atual, mesmo quando a análise não gerou achados. Use o mesmo repositório e escopo do relatório original. |
 
-O relatório separa as linguagens disponíveis em `forensics.eligible_languages` das efetivamente examinadas em `forensics.languages`. Confira `forensics.structure` e cada entrada de `forensics.files`. O modo `python_ast` usa o analisador do Python, `tree_sitter` usa a gramática opcional e `java_methods` indica intervalos do JDK quando a gramática Java está ausente. O modo `text` indica leitura textual. O campo `reason` distingue ausência de suporte (`text_only`), dependência indisponível (`parser_unavailable`) e estrutura não confirmada (`parse_error`).
+O relatório separa as linguagens disponíveis em `forensics.eligible_languages` das efetivamente examinadas em `forensics.languages`. Confira `forensics.structure` e cada entrada de `forensics.files`. O modo `python_ast` usa o analisador do Python, `tree_sitter` usa a gramática local e `java_methods` indica intervalos do JDK quando a gramática Java está ausente. O modo `text` indica leitura textual. O campo `reason` distingue ausência de suporte (`text_only`), dependência indisponível (`parser_unavailable`) e estrutura não confirmada (`parse_error`).
 
 Com todas as gramáticas instaladas, há reconhecimento estrutural para 120 dos 125 padrões de caminho. `.coffee`, `.cr`, `.lhs`, `.vala` e `.vbs` têm leitura e busca textual. Uma extensão pode ser ambígua. Por exemplo, `.m` pode representar Objective-C, MATLAB ou Octave. Sintaxe incompleta, dialetos e código gerado podem produzir lacunas.
 
@@ -124,6 +124,8 @@ No console, use `/repo CAMINHO`, `/escopo src`, `/regras` e `/analisar 32000`. A
 
 A captura geral lê no máximo 32 arquivos, 48 KiB por arquivo e 96 KiB no lote. O filtro de linguagem atua antes da leitura. A análise prioriza os alvos e resultados Ochiai do mesmo commit, depois alterna as linguagens. Consultas `defs:` dão prioridade ao arquivo solicitado antes de alternar as linguagens. Arquivos com sinais de segredo e arquivos `.py` com erro de sintaxe são omitidos da análise local. O relatório contabiliza omissões de captura, orçamento e achados além do limite de 128. Cada citação conserva até 480 caracteres da linha original. As colunas no relatório e no SARIF contam caracteres Unicode a partir de 1.
 
+Para examinar um único arquivo maior, use `/analisar src/total.py` ou `anaconda --repo . --scope src/total.py --authorized --analyze`. A leitura local aceita até 768 KiB e ajusta o orçamento padrão apenas para esse caminho. Um valor de `--review-bytes` e o saldo de uma investigação continuam limitando a análise. A comparação usa o hash do conteúdo completo do arquivo no commit.
+
 ### Conferir o motivo do achado
 
 As regras ignoram o ramo que uma condição literal descarta e os operandos que um `and` ou `or` deixa de avaliar após um literal decisivo. Também ignoram o corpo de um `for` sobre uma lista, tupla, sequência de bytes, string ou dicionário literal vazio. Em compreensões, um filtro literalmente falso interrompe a análise das cláusulas seguintes e do resultado. O iterável e os filtros anteriores ainda podem gerar achados. Quando a decisão depende de um parâmetro ou de uma chamada, os dois caminhos continuam em revisão. O planejador usa os mesmos ramos para contar os tipos de regra possíveis. A análise continua sem executar as fontes.
@@ -170,7 +172,7 @@ Para até 12 objetivos, programação dinâmica por máscara calcula uma seleç�
 
 A sessão conserva até 32 ASTs em LRU, por OID Git. A chave da partição inclui raiz, perfil, escopo e política. Inventário, elegibilidade e privacidade são reavaliados em cada análise. A CLI avulsa começa com cache vazio. `/analisar` informa o orçamento usado, quantas ASTs foram preparadas e quantas foram reutilizadas. `/cache` mostra a ocupação do cache local e os tokens de cache informados pelo provedor e a duração local da última consulta, em milissegundos. `/limpar` esvazia o cache. A saída JSON inclui os contadores em `resource_usage`.
 
-Para recortar um método Go, selecione o arquivo com `/escopo` ou cite-o na pergunta. Por exemplo, use `/perguntar Explique Reader.Read()`. O parser opcional Go localiza um tipo e um método declarados diretamente no mesmo arquivo. Inclui as linhas do tipo e do método e acrescenta imports relevantes quando cabem no orçamento. Se o arquivo tiver um vínculo capaz de sombrear o nome do receptor, a consulta é recusada antes da confirmação.
+Para recortar um método Go, selecione o arquivo com `/escopo` ou cite-o na pergunta. Por exemplo, use `/perguntar Explique Reader.Read()`. O parser de Go incluído na instalação padrão localiza um tipo e um método declarados diretamente no mesmo arquivo. Inclui as linhas do tipo e do método e acrescenta imports relevantes quando cabem no orçamento. Se o arquivo tiver um vínculo capaz de sombrear o nome do receptor, a consulta é recusada antes da confirmação.
 
 ## Fatia que pode alimentar uma pergunta
 
@@ -349,6 +351,8 @@ Após revisar conscientemente uma alteração de commit ou política, este event
 
 O checkpoint guarda o ID do caso selecionado. Na próxima sessão, abra o mesmo repositório e perfil e digite `/retomar`. Para um caso ativo ou pausado, o console mostra a hipótese e a próxima ação registrada. Para um caso concluído, mostra o motivo da conclusão. Se o commit ou a política mudou, consulte a divergência em `/caso` antes de continuar. A restauração preserva o estado do caso.
 
+Se você mover o projeto junto com a pasta `.anaconda` e aceitar o histórico no novo local, use `/casos` ou `/retomar` na nova pasta. O caso conserva o diretório autorizado, os relatórios e o consumo acumulado, inclusive o das auditorias com vínculo pendente.
+
 Para concluir a investigação, registre um evento `{"type":"complete","reason":"Motivo da conclusão"}` em `/caso-evento`. O dossiê permanece disponível para exportação.
 
 Com um caso ativo, `/analisar` e `/forense` vinculam a análise local ao caso. Use `/forense src/lib.rs` para examinar um arquivo ou `anaconda --repo . --case-id ID --analyze --authorized` para analisar o escopo do caso. Os alvos elegíveis têm prioridade. `--rule` restringe a seleção a `.py`. O dossiê identifica os arquivos examinados e a revisão. O limite acumulado `analyzed_bytes` contabiliza a seleção de todas as linguagens. O planejamento pode ler e preparar ASTs de outros candidatos. `read_count`, `ast_parses` e `ast_cache_hits` registram a leitura e o trabalho do cache Python. A auditoria pelo provedor tem limites próprios de envio, tempo e tokens.
@@ -360,3 +364,5 @@ Um caso comporta até 256 vínculos de auditoria, 256 vínculos de tentativa e 1
 O plano informa bytes UTF-8 por prompt. No caso, `budget_status` discrimina o total conhecido, o número de recibos com medição ausente e o saldo de cada limite. Uma tentativa iniciada e o relatório que ela produziu contam uma só vez. Chamadas e bytes de fonte conhecidos entram na verificação antes do próximo envio. Para tempo e tokens do modelo, a verificação usa o que as chamadas anteriores informaram. Uma chamada em andamento pode ultrapassar o saldo observado. Um recibo com medida desconhecida impede outro envio quando há limite para essa medida.
 
 Para o Claude Code, o total inclui entrada, leitura de cache, criação de cache e saída informadas no recibo. No Codex, os tokens lidos do cache já integram o contador de entrada. Os componentes permanecem disponíveis para consulta em separado.
+
+Se `usage_source` indicar `assistant_message`, os valores observados entram em `known`, mas o consumo final ainda é desconhecido. Nesse caso, `remaining` fica em `null` para os contadores de tokens. Um limite de tokens ativo impede outro envio, mesmo quando a mensagem parcial trouxe todos os contadores.

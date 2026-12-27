@@ -1,6 +1,8 @@
 """Cross-process exclusion for operations using a review profile."""
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from functools import cache
 import os
 from pathlib import Path
 import stat
@@ -24,14 +26,15 @@ def _open_lock(path: Path) -> int:
         if os.name == "nt":
             # The Windows CRT can follow a dangling symlink with O_CREAT|O_EXCL.
             # On Windows rename refuses an existing name, including a reparse point.
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".anaconda-lock-", delete=False) as stream:
-                temporary = Path(stream.name)
+            temporary = None
             try:
-                when_free(lambda: temporary.rename(path))
-            except FileExistsError:
-                pass
+                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".anaconda-lock-", delete=False) as stream:
+                    temporary = Path(stream.name)
+                with suppress(FileExistsError):
+                    when_free(lambda: temporary.rename(path))
             finally:
-                discard(temporary)
+                if temporary is not None:
+                    discard(temporary)
         else:
             try:
                 return os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
@@ -54,17 +57,34 @@ def ignore_default_profile(data_dir: Path) -> None:
         pass
 
 
+@cache
+def _windows_lock_file():
+    import ctypes
+    from ctypes import wintypes
+    lock = ctypes.WinDLL("kernel32", use_last_error=True).LockFile
+    lock.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD)
+    lock.restype = wintypes.BOOL
+    return lock
+
+
 def _take(handle) -> None:
     handle.seek(0)
     if os.name == "nt":
+        import ctypes
         import msvcrt
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        # Lock the same byte as older clients. The CRT may discard the
+        # Windows error, making a busy profile indistinguishable from an I/O failure.
+        if not _windows_lock_file()(msvcrt.get_osfhandle(handle.fileno()), 0, 0, 1, 0):
+            code = ctypes.get_last_error()
+            if code == 33:  # ERROR_LOCK_VIOLATION
+                raise BlockingIOError(_BUSY)
+            raise ctypes.WinError(code)
     else:
         import fcntl
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-def _taken_later(handle) -> bool:
+def _taken_later(handle, *, remaining: Callable[[], float] | None = None) -> bool:
     """Wait for the other program, and say so. Ctrl+C gives up."""
     from . import motion
     from .display import activity
@@ -72,9 +92,14 @@ def _taken_later(handle) -> bool:
     if not motion.notice(notice):
         activity(notice)
     try:
-        while time.monotonic() < deadline:
-            time.sleep(0.2)
-            with suppress(OSError):
+        while (left := deadline - time.monotonic()) > 0:
+            delay = 0.2 if remaining is None else min(0.2, left, remaining())
+            if delay <= 0:
+                return False
+            time.sleep(delay)
+            if remaining is not None and (remaining() <= 0 or time.monotonic() >= deadline):
+                return False
+            with suppress(BlockingIOError):
                 _take(handle)
                 return True
         return False
@@ -93,7 +118,7 @@ def patient():
 
 
 @contextmanager
-def audit_lock(data_dir: Path):
+def audit_lock(data_dir: Path, *, remaining: Callable[[], float] | None = None):
     """One live provider invocation per ledger directory; the OS releases on exit."""
     if data_dir.is_symlink() or data_dir.is_junction():
         raise ValueError("O diretório do Ledger não pode ser um link simbólico ou uma junção.")
@@ -104,15 +129,18 @@ def audit_lock(data_dir: Path):
         opened = os.fstat(handle.fileno())
         if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or not os.path.samestat(opened, path.lstat()):
             raise ValueError("O arquivo de bloqueio do Ledger mudou.")
+        # The same profile can be reached through both a relative and an absolute path.
+        key = path.resolve(strict=True)
         try:
             _take(handle)
-        except OSError as exc:
+        except BlockingIOError as exc:
             # The same program would wait for itself for ever.
-            if not _PATIENT.get() or path in _HELD or not _taken_later(handle):
+            options = {"remaining": remaining} if remaining is not None else {}
+            if not _PATIENT.get() or key in _HELD or not _taken_later(handle, **options):
                 raise ValueError(_BUSY) from exc
-        _HELD.add(path)
+        _HELD.add(key)
         try:
             yield
         finally:
-            _HELD.discard(path)
+            _HELD.discard(key)
 

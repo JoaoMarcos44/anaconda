@@ -23,6 +23,7 @@ _PARSER = Path(__file__).resolve().with_name("JavaScope.java")
 _JAVA_BUNDLE_LIMIT = 256 * 1024
 _MOST_OUTPUT = 96 * 1024
 _CLASS_NAME = r"JavaScope(?:\$[A-Za-z0-9_$]+)?\.class"
+_JAVA17_HEADER = b"\xca\xfe\xba\xbe\x00\x00\x00\x3d"
 _JAVA_BUNDLE_MANIFEST = "META-INF/anaconda-java.json"
 _IDENTIFIER_START = {"Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Sc", "Pc"}
 _IDENTIFIER_PART = _IDENTIFIER_START | {"Nd", "Mc", "Mn"}
@@ -44,6 +45,51 @@ class _MethodSpans(dict):
         super().__init__()
         self.compact_imports = []
         self.compact_proven = False
+
+
+class SyntaxMethods(dict):
+    """Methods identified by the local grammar, without JDK dependency information."""
+
+
+def _syntax_methods(sources, names, repo):
+    """Use the isolated outline worker for methods when Java is not installed."""
+    from .forensics import native_outlines
+
+    wanted = set(names)
+    if not wanted or any(name.count(".") > 1 or any(map(_identifier_ignorable, name)) for name in wanted):
+        return None
+    # Java expands these escapes before tokenization and ignores some code points in names.
+    if any("\\u" in source or any(map(_identifier_ignorable, source.removeprefix("\ufeff"))) for source in sources.values()):
+        return None
+    matches = {}
+    for path, outline in native_outlines(sources, repo).items():
+        if outline.get("reason") == "parse_error":
+            matches[path] = None
+            continue
+        if outline["mode"] != "tree_sitter":
+            return None
+        methods = SyntaxMethods()
+        types = [s for s in outline["spans"] if s["kind"] != "method"]
+        for name in wanted:
+            owner, _, leaf = name.rpartition(".")
+            if owner:
+                declared = [s for s in types if s["name"] == owner]
+                if len(declared) > 1:
+                    methods[name] = [(0, 0)]  # The same ambiguity marker as JavaScope.
+                    continue
+                if not declared:
+                    continue
+                # The outline only names the direct owner. Do not guess a nested class's qualified name.
+                if any(s is not declared[0] and s["line"] <= declared[0]["line"] <= s["end_line"] for s in types):
+                    return None
+            for span in outline["spans"]:
+                if span["kind"] != "method" or span["name"] != leaf or owner and span.get("owner") != owner:
+                    continue
+                if not span.get("owner") or span.get("isolated") is False:
+                    return None
+                methods.setdefault(name, []).append((span["line"], span["end_line"]))
+        matches[path] = methods
+    return matches
 
 
 def _verified_bundle():
@@ -69,7 +115,7 @@ def _verified_bundle():
                     if not re.fullmatch(_CLASS_NAME, entry.filename):
                         return None
                     bytecode = archive.read(entry)
-                    if bytecode[:8] != b"\xca\xfe\xba\xbe\x00\x00\x00\x3d":
+                    if not bytecode.startswith(_JAVA17_HEADER):
                         return None
                     classes[entry.filename] = sha256(bytecode).hexdigest()
             expected = {
@@ -139,17 +185,29 @@ def _keep_closure(cache, key, closure):
     cache.keep_answer(key, (tuple(closure.rows), closure.unresolved), len(closure.rows) + 3 * len(closure.unresolved) + 1)
 
 
+def _missing_delimiter(source: str) -> bool:
+    """Prove a syntax error without trying to lex Java comments or literals."""
+    if "\\u" in source:  # The compiler can turn an escape into any delimiter before tokenization.
+        return False
+    mark = re.search(r"""['"]|/[*/]""", source)
+    end = mark.start() if mark else len(source)
+    # Count only definite openings and allow every possible closing, even in comments or strings.
+    return any(source.count(left, 0, end) > source.count(right) for left, right in ("{}", "()", "[]"))
+
+
 def find_methods(sources, names, repo, *, require_bundle=False, all_methods=False):
-    """Return spans by path, or None when the selected Java launcher fails."""
+    """Return spans by path, or None when a requested lookup cannot be performed."""
     windows = os.name == "nt"
     java = select("java.exe" if windows else "java", native_windows=windows, excluded_roots=(repo,))
     if java is None:
-        return None
+        return None if require_bundle or all_methods else _syntax_methods(sources, names, repo)
     paths, names = list(sources), tuple(names)
     cache = git_cache.current()
     key = ("java-methods", java, tuple(_digest(sources[path]) for path in paths), names, all_methods, require_bundle)
     if cache is not None and (kept := cache.answer(key)) is not None:
         return _kept_methods(kept, paths)
+    if not require_bundle and paths and all(_missing_delimiter(sources[path]) for path in paths):
+        return dict.fromkeys(paths)  # Same per-file syntax error as JavaScope.
     payload = b"".join(b64encode(sources[path].removeprefix("\ufeff").encode("utf-8")) + b"\n" for path in paths)
     original_names = {}
     for name in names:
@@ -240,32 +298,49 @@ def _compiled_bundle(java):
     classes stay in memory: nothing is kept on disk that another program could change.
     """
     executable = Path(java)
-    compiler = executable.with_name("javac" + executable.suffix)
-    if not executable.is_absolute() or not compiler.is_file() or not (executable.parent.parent / "lib" / "ct.sym").is_file():
+    if not executable.is_absolute():
         return None
+    compiler = executable.with_name("javac" + executable.suffix)
+    library = executable.parent.parent / "lib"
+    release = (library / "ct.sym").is_file()
+    if release and compiler.is_file():
+        command = [str(compiler), *("-J" + flag for flag in _JVM)]
+    elif (library / "modules").is_file():
+        # Some modular runtimes ship the compiler without its standalone launcher
+        # or historical API archive. These classes only run on this same runtime.
+        command = [str(executable), *_JVM, "--module", "jdk.compiler/com.sun.tools.javac.Main"]
+    else:
+        return None
+    command.extend(["--release", "17"] if release else ["-source", "17", "-target", "17", "-Xlint:-options"])
     source = _PARSER.read_bytes()
     key = java, sha256(source).hexdigest()
     with _COMPILING:
         if key not in _COMPILED:
-            _COMPILED[key] = _compile(compiler, source)
+            _COMPILED[key] = _compile(command, source)
         return _COMPILED[key]
 
 
-def _compile(compiler, source):
+def _compile(command, source):
     try:
         with temporary_workdir(prefix="anaconda-javac-") as work:
             parser, classes = Path(work) / "JavaScope.java", Path(work) / "classes"
             parser.write_bytes(source)
             classes.mkdir()
-            argv = [str(compiler), *("-J" + flag for flag in _JVM), "--release", "17", "-encoding", "UTF-8", "-proc:none",
+            argv = [*command, "-encoding", "UTF-8", "-proc:none",
                     "-implicit:none", "-classpath", str(classes), "-d", str(classes), str(parser)]
             capture(argv, work, b"", lambda stream: stream.read(4096) and None, time.monotonic() + 15, label="Java", env=_java_env())
+            if not (classes / "JavaScope.class").is_file():
+                return None
             data = BytesIO()
             with ZipFile(data, "w", ZIP_STORED) as archive:
                 for path in sorted(classes.iterdir()):
-                    if not re.fullmatch(_CLASS_NAME, path.name):
+                    if not re.fullmatch(_CLASS_NAME, path.name) or path.is_symlink():
                         return None
-                    archive.writestr(path.name, path.read_bytes())
+                    with path.open("rb") as stream:
+                        bytecode = stream.read(_JAVA_BUNDLE_LIMIT + 1)
+                    if not bytecode.startswith(_JAVA17_HEADER) or data.tell() + len(bytecode) > _JAVA_BUNDLE_LIMIT:
+                        return None
+                    archive.writestr(path.name, bytecode)
         return data.getvalue() if len(data.getvalue()) <= _JAVA_BUNDLE_LIMIT else None
     except (OSError, ProviderError, ValueError):
         return None

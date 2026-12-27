@@ -97,3 +97,48 @@ def test_a_patch_inside_markdown_is_read():
     assert patch_prompt.extract_response("```json\n" + json.dumps(fields) + "\n```").patch == fields["patch"]
     with pytest.raises(ValueError, match="JSON válido"):
         patch_prompt.extract_response("Não consigo fazer isso.")
+
+
+@pytest.mark.parametrize("field", ["summary", "limitations", "observation", "recommendation", "cause", "impact", "preconditions"])
+def test_sensitive_review_keeps_only_the_failed_attempt(tmp_path, capsys, monkeypatch, field):
+    from unittest.mock import Mock
+    from uuid import uuid4
+    from anaconda_harness import claude_code, cli, ledger
+    from anaconda_harness.experiment_data import fixture_repository
+    from anaconda_harness.provenance import Reply
+
+    repo, profile = tmp_path / "repo", tmp_path / "profile"
+    fixture_repository(repo, FILES, "review fixture")
+    marker = "synthetic" + uuid4().hex
+    content = "senha=" + marker
+    report = answer(finding())
+    target = report if field in report else report["findings"][0]
+    target[field] = [content] if field in {"limitations", "preconditions"} else content
+    model = "claude-fixture"
+    transport = Mock(return_value=Reply(json.dumps(report), {"output_tokens": 5}, {"reported_model": model}))
+    monkeypatch.setattr(claude_code, "complete", transport)
+    status = cli.main(["auditar", "--authorized", "--repo", str(repo), "--scope", "src/preco.py",
+                       "--ledger-dir", str(profile), "--provider", "claude-code", "--model", model])
+    transport.assert_called_once()
+    output = capsys.readouterr()
+    assert status == 1
+    row, = ledger.recent_attempts(profile)
+    assert row["state"] == "failed" and row["audit_id"] is None
+    assert row["provider_execution"]["usage"]["output_tokens"] == 5
+    assert marker not in output.out + output.err + str(row)
+    assert not any(marker.encode() in path.read_bytes() for path in profile.rglob("*") if path.is_file())
+
+
+@pytest.mark.parametrize("reference", [True, False])
+def test_a_literal_citation_can_also_be_sensitive(reference):
+    quote = 'user = "synthetic@example.invalid"'
+    files = {**FILES, "src/user.py": quote + "\n"}
+    source = {"path": "src/user.py", "line": 1, "quote": quote}
+    item = finding(references=[{"role": "source", **source}]) if reference else finding(**source)
+    with pytest.raises(ValueError, match="privacidade"):
+        repository_actions.verify(answer(item), files)
+
+
+def test_a_citation_that_reads_a_variable_contains_no_value():
+    quote = 'token = os.environ["AUTH_TOKEN"]'
+    repository_actions.verify(answer(finding(line=1, quote=quote)), {"src/preco.py": quote + "\n"})

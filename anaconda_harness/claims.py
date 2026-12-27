@@ -1,14 +1,16 @@
 """Typed local evidence links for the existing audit, finding and decision identities."""
-import json
 import ntpath
 import re
 from pathlib import Path
 
-from . import ledger_schema
+from . import encrypted_fields, ledger_schema
+from .bounded_io import private_file_errors
 from .integrity import merkle, verify_seal
 from .ledger import _json, _store, load
 from .local_tools import _read_json
-from .privacy import privacy_flags
+from .ledger_privacy import check_payload
+from .ledger_store import _object
+from .prompt_privacy import SensitivePrompt, sensitive
 from .provenance import evidence_reference
 from .workflow import _has_table, _status
 
@@ -80,18 +82,6 @@ def _checked_receipt(value):
         _receipt_fields(comparison["after"], side=True)
 
 
-def _text_leaves(value, prefix=""):
-    if isinstance(value, str):
-        return {prefix: value}
-    if isinstance(value, dict):
-        return {name: text for key, item in value.items()
-                for name, text in _text_leaves(item, f"{prefix}/{key}" if prefix else key).items()}
-    if isinstance(value, list):
-        return {name: text for index, item in enumerate(value)
-                for name, text in _text_leaves(item, f"{prefix}/{index}").items()}
-    return {}
-
-
 def _checked(item, findings):
     required = {"id", "finding_id", "kind", "relation", "source", "text"}
     if not isinstance(item, dict) or not required <= item.keys() <= required | {"alternative", "tested_commit", "receipt"}:
@@ -116,11 +106,14 @@ def _checked(item, findings):
     elif (item["kind"] not in {"test_observation", "negative_control", "reviewer_note", "independent_review", "post_fix_test"}
           or item["relation"] not in {"supports", "contradicts", "inconclusive"}):
         raise ValueError("Tipo ou relação de evidência desconhecido.")
-    if privacy_flags(_text_leaves(item)):
-        raise ValueError("Vínculo bloqueado pela verificação de privacidade.")
+    try:
+        check_payload(item)
+    except SensitivePrompt:
+        raise ValueError("Vínculo bloqueado pela verificação de privacidade.") from None
     return item
 
 
+@private_file_errors()
 def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expected_root=None, _expected_report=None):
     if expected_root is not None and evidence_file is not None:
         raise ValueError("Confira a raiz externa em uma consulta separada da inclusão de evidência.")
@@ -132,7 +125,13 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
     findings = {f["finding_id"]: f for f in report["findings"]}
     pending = []
     if evidence_file is not None:
-        data = _read_json(evidence_file)
+        try:
+            data = _read_json(evidence_file)
+        except ValueError as error:
+            # The strict JSON reader may quote an operator-supplied duplicate key.
+            if sensitive(str(error)):
+                raise ValueError("Dados do dossiê precisam ser JSON válido.") from None
+            raise
         if (not isinstance(data, dict) or data.get("audit_id") != audit_id or data.get("commit") != report["commit"]
                 or not isinstance(data.get("records"), list)):
             raise ValueError("O lote de evidências exige o mesmo audit_id e commit e uma lista records.")
@@ -144,9 +143,13 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
             ledger_schema.migrate(conn, "claims")
         records = {}
         if _has_table(conn, "anaconda_claim_records"):
-            for key, raw in conn.execute("SELECT record_key, record_json FROM anaconda_claim_records WHERE audit_id=?",
-                                        (audit_id,)):
-                records[key] = json.loads(raw)
+            rows = conn.execute("SELECT record_key, record_json FROM anaconda_claim_records WHERE audit_id=?", (audit_id,))
+            for key, value in rows:
+                raw = encrypted_fields.unseal(conn, "anaconda_claim_records.record_json", (audit_id, key), value)
+                item = _object(raw, "Campos inválidos no vínculo de evidência.")
+                if item.get("id") != key:
+                    raise ValueError("Campos inválidos no vínculo de evidência.")
+                records[key] = _checked(item, findings)
         for item in pending:
             key = item["id"]
             if key in records and records[key] != item:
@@ -160,8 +163,10 @@ def claim_graph(profile, audit_id, evidence_file=None, *, repository=None, expec
         decisions = {fid: _status(conn, fid) for fid in findings}
         graph = _build_graph(report, audit_id, findings, records, decisions, expected_root)
         for item in pending:
+            key = item["id"]
+            payload = encrypted_fields.seal(conn, "anaconda_claim_records.record_json", (audit_id, key), _json(item))
             conn.execute("INSERT INTO anaconda_claim_records VALUES (?,?,?) ON CONFLICT DO NOTHING",
-                         (audit_id, item["id"], _json(item)))
+                         (audit_id, key, payload))
         return graph
 
 

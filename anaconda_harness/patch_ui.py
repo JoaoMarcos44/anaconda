@@ -13,6 +13,7 @@ from . import console_ui, finding_patches, implementation, motion, patch_kind, p
 from .display import Cancelled, readable, safe_text as _safe
 from .i18n import tr
 from .ledger import patch_record, patches
+from .ledger_patches import matching_patch_ids
 from .model_ui import effort_blocks
 from .patch_prompt import build_request
 from .privacy import display_path
@@ -130,7 +131,7 @@ def _map_items(paths) -> list[theme.Block]:
 
 def _rich_summary(session, preparation) -> None:
     blocks = [Title("Patch request"), Field("Destination", DESTINATIONS[session.provider]),
-              Field("Model", _safe(session.model))]
+              Field("Model", _safe(session.model), data=True)]
     if not providers.get(session.provider).reports_model:
         blocks.append(Note("Codex does not report the effective model: the patch's model identity will be inconclusive.", "warn"))
     blocks += [Field("Repository", _safe(display_path(str(preparation.root)))),
@@ -265,7 +266,7 @@ def _show_output(tests: dict, label: str) -> None:
         emit(*([Line(f"(last {_OUTPUT} characters)", "muted")] if clipped else []), Line(output, "muted"))
 
 
-def _show_result(result, kind: str = patch_kind.CHANGE) -> None:
+def _show_result(result, kind: str = patch_kind.CHANGE, *, data_dir=None) -> None:
     rich = _rich()
     if rich:
         blocks = _patch_title(result.patch_id, result.state)
@@ -285,6 +286,8 @@ def _show_result(result, kind: str = patch_kind.CHANGE) -> None:
         _show_output(result.tests, "Tests")
     if result.state == "VALIDADO":
         short = implementation.short_id(result.patch_id)
+        if data_dir is not None and any(pid != result.patch_id for pid in matching_patch_ids(data_dir, short)):
+            short = result.patch_id
         emit(Note("Nothing was applied or executed. Review the diff above.", "warn"),
              Line(f"Next: /apply {short} or /discard {short}" if kind == patch_kind.DOCUMENTS else f"Next: /test {short}, /apply {short} or /discard {short}", "muted"))
     elif result.state == "REJEITADO":
@@ -323,7 +326,7 @@ def _create(session, arg: str, authorized: bool) -> None:
              *(Item(path) for path in plan.files),
              Line("The project will have its own Git repository with an initial commit."))
         if request:
-            emit(Field("Requested model", _safe(session.model)), Field("File to edit", plan.target),
+            emit(Field("Requested model", _safe(session.model), data=True), Field("File to edit", plan.target),
                  *(Field("New module in proposal", _safe(path)) for path in modules),
                  Field("Request size", f"{len(prompt.encode('utf-8')):,} UTF-8 bytes"))
             if session.effort:
@@ -391,7 +394,7 @@ def offer_patch(session, preparation: implementation.Preparation, *,
         extra = {"effort": session.effort} if session.effort else {}
         result = implementation.implement(preparation, provider=session.provider, model=session.model,
                                            blue=session.blue, data_dir=session.data_dir, **extra)
-    _show_result(result, preparation.kind)
+    _show_result(result, preparation.kind, data_dir=session.data_dir)
     if result.state == "VALIDADO" and preparation.location != session.repo:
         # Follow-up /test and /apply must review this checkout without enabling new chat sources.
         use_sources = session.use_sources
@@ -428,12 +431,22 @@ def _confirm_application(session, patch_id: str, *, test_only: bool = False, doc
                 f"{action}? Type yes to continue (Enter cancels): ")
     if not console_ui.agreed(question):
         raise Cancelled("Cancelled. Nothing was applied.")
-    answer = console_ui.ask("Type the short patch ID to confirm (Enter cancels): ").strip()
+    data_dir = getattr(session, "data_dir", None)
+    full = data_dir is not None and implementation.command_id(data_dir, patch_id) == patch_id
+    answer = console_ui.ask("Type the full patch ID to confirm (Enter cancels): " if full else
+                            "Type the short patch ID to confirm (Enter cancels): ").strip()
     if not answer:
         raise Cancelled("Cancelled. Nothing was applied.")
+    if full:
+        if answer != patch_id:
+            raise ValueError("The full patch ID does not match. Nothing was executed.")
+        return
     if answer != implementation.short_id(patch_id):
         raise ValueError("The short patch ID does not match. Nothing was executed." if test_only else
                          "The short patch ID does not match. Nothing was applied.")
+    # Another session can save a colliding patch while the confirmation prompt is open.
+    if data_dir is not None and implementation.resolve_id(data_dir, answer) != patch_id:
+        raise ValueError("The full patch ID does not match. Nothing was executed.")
 
 
 def _last_check(check: dict) -> Field:
@@ -450,11 +463,12 @@ def _inspect(session, arg: str) -> None:
     """Display the sealed local record without requiring a checkout or starting tests."""
     patch_id = implementation.resolve_id(session.data_dir, arg)
     record = patch_record(session.data_dir, patch_id)
+    diff = implementation.recorded_diff(record)
     outcomes = record["desfechos"] or {}
     receipt = record["recibo_provedor"] or {}
     blocks = [*_patch_title(patch_id, record["estado"]), Field("Base commit", record["commit_base"])]
     if receipt.get("requested_model"):
-        blocks.append(Field("Requested model", _safe(receipt["requested_model"])))
+        blocks.append(Field("Requested model", _safe(receipt["requested_model"]), data=True))
     if receipt.get("requested_reasoning_effort"):
         blocks.append(Field("Requested effort", _safe(receipt["requested_reasoning_effort"])))
     if record["motivo"]:
@@ -464,7 +478,7 @@ def _inspect(session, arg: str) -> None:
     if check := outcomes.get("ultima_verificacao"):
         blocks.append(_last_check(check))
     emit(*blocks)  # together, so that the values share one column
-    if diff := outcomes.get("diff"):
+    if diff:
         emit(Title("Recorded diff", note=_diff_summary(_lines(diff)), level=2))
         _show_diff(diff)
     else:
@@ -496,7 +510,7 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
     documents = outcomes.get("pedido") == patch_kind.DOCUMENTS and not outcomes.get("testes_solicitados") and not outcomes.get("arquivos_novos")
     if test_only and documents:
         emit(*blocks)
-        raise ValueError(f"This patch only changes documents, so there is no test to run. Use /apply {implementation.short_id(patch_id)} to review and apply it.")
+        raise ValueError(f"This patch only changes documents, so there is no test to run. Use /apply {implementation.command_id(session.data_dir, patch_id)} to review and apply it.")
     if check := outcomes.get("ultima_verificacao"):
         blocks += [_last_check(check), Note("Tests will be repeated after confirmation.", "info")]
     elif tests := outcomes.get("testes"):
@@ -528,7 +542,7 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         next_step = "/implement again, adjusting the request or --tests=PATH."
         if implementation.failed_on_base_and_candidate({**outcomes, **verification}):
             command = "anaconda implement" if session.one_shot else "/implement"
-            next_step = f"{command} --preview --repair={implementation.short_id(patch_id)} REQUEST."
+            next_step = f"{command} --preview --repair={implementation.command_id(session.data_dir, patch_id)} REQUEST."
         raise ValueError("Patch REJECTED after reviewed tests: " + "; ".join(map(tr, reasons))
                          + ". Next: " + next_step)
     if tests_reviewed := verification.get("testes"):
@@ -536,12 +550,12 @@ def _apply(session, arg: str, *, test_only: bool = False) -> None:
         emit(Note(f"Tests after review: {note.text}", note.kind))
     if test_only:
         emit(Note("Tests completed in the disposable copy without applying the patch to the project.", "ok"),
-             Line(f"To test again and apply, use /apply {implementation.short_id(patch_id)}.", "muted"))
+             Line(f"To test again and apply, use /apply {implementation.command_id(session.data_dir, patch_id)}.", "muted"))
         return
     applied = implementation.apply(session.data_dir, session.repo, patch_id, verification=verification)
     with suppress(KeyboardInterrupt):  # it is done, so "cancelled" would be false
         emit(Note(f"Patch {patch_id} APPLIED to the working tree. Nothing was committed; review with git diff.", "ok"))
-        emit(*_undo_blocks(*_applied_files(session.repo, applied or record)))
+        emit(*_undo_advice(session.repo, applied or record, patch_id))
         if not getattr(session, "one_shot", False):
             emit(Line("After you commit, ask: review the last commit.", "muted"),
                  *finding_patches.to_record(session.data_dir, patch_id, repository_root(session.repo)))
@@ -552,6 +566,67 @@ def _applied_files(repo, record: dict) -> tuple[list[str], list[str]]:
     files = list(record.get("arquivos") or [])
     existing = set(implementation._existing_in_head(repository_root(repo), files))
     return [c for c in files if c in existing], [c for c in files if c not in existing]
+
+
+def _undo_advice(repo, record: dict, reference: str) -> list:
+    """Offer whole-file commands only when they still refer to the reviewed changes."""
+    files = list(record["arquivos"])
+    conflicts = files
+    try:
+        root = repository_root(repo)
+        if implementation._head(root) != record["commit_base"]:
+            return [Note(f"The current commit differs from the base of patch {reference}. Check the project and review /patches {reference}.", "warn")]
+        changed, new = _applied_files(root, record)
+        conflicts = implementation._changes(root, files, staged=True)
+        if not conflicts:
+            if diff := implementation.recorded_diff(record):
+                parts = implementation._parts(root, files, changed, diff)
+                if "originais" in record["desfechos"] and changed:
+                    conflicts = _restore_conflicts(root, changed, record)
+                if not conflicts:
+                    expected = implementation._postimages(root, record["commit_base"], parts)
+                    conflicts = [name for name in files if not _matches(root / name, expected[root / name])]
+            else:  # A legacy record without a diff cannot identify any local changes as its own.
+                conflicts = implementation._check_tree(root, [], changed) + [name for name in new if (root / name).exists()]
+            # Reconstructing a patch takes time. A later git add changes the source used by git restore.
+            if not conflicts and implementation._head(root) == record["commit_base"]:
+                conflicts = implementation._changes(root, files, staged=True)
+                if not conflicts:
+                    return _undo_blocks(changed, new)
+    except (OSError, ValueError, RuntimeError, KeyError):
+        pass
+    names = _safe(", ".join(conflicts or files))
+    return [Note(f"Possible undo conflict in {names}. Compare /patches {reference} with your files and undo only the patch lines.", "warn")]
+
+
+def _restore_conflicts(root, changed, record) -> list[str]:
+    """Check Git's actual checkout bytes and permissions without touching the project or updating the index."""
+    from pathlib import Path
+    from .kept_files import fingerprint, postimage
+    from .processes import temporary_workdir
+
+    values = record["desfechos"]["originais"]
+    if not isinstance(values, list) or len(values) != len(record["arquivos"]):
+        return changed
+    saved = dict(zip(record["arquivos"], values, strict=True))
+    # Advice must not depend on running custom file filters.
+    attrs = implementation._git(root, ["--literal-pathspecs", "check-attr", "-z", "filter", "--", *changed])
+    if attrs.timed_out or attrs.code or attrs.output != "".join(f"{path}\0filter\0unspecified\0" for path in changed):
+        return changed
+    with temporary_workdir(prefix="anaconda-restore-") as directory:
+        out = Path(directory)
+        result = implementation._git(root, ["--literal-pathspecs", "checkout-index", f"--prefix={out.as_posix()}/", "--", *changed])
+        if result.timed_out or result.code:
+            return changed
+        return [path for path in changed if (image := postimage(out / path)) is None or saved.get(path) != fingerprint(image)]
+
+
+def _matches(path, expected) -> bool:
+    from .kept_files import postimage
+    try:
+        return postimage(path, len(expected.contents) + 1 if expected else 0) == expected
+    except OSError:
+        return False
 
 
 def _cited(path: str) -> str:
@@ -565,6 +640,8 @@ def _undo_blocks(changed: list[str], new: list[str]) -> list:
     if new:
         blocks.append(Field("New files", _safe(", ".join(new))))
     blocks.append(Line("Review: git diff", "muted"))
+    if changed or new:
+        blocks.append(Line("Before undoing, check git status --short. Only restore or remove files that still match the patch.", "muted"))
     if changed:
         if os.name == "posix":
             blocks.append(Line(_safe(f"Undo (sh/Bash): git --literal-pathspecs restore -- "
@@ -616,15 +693,14 @@ _STATE_LABELS = finding_patches.LABELS
 
 def _pending_patch(session, command: str) -> str:
     """The newest patch still waiting for a review on the current commit, for a command without an ID."""
-    head = implementation._head(repository_root(session.repo))
-    waiting = [r["id"] for r in patches(session.data_dir) if r["estado"] == "VALIDADO" and r["commit_base"] == head]
+    waiting = implementation.pending_patch(session.data_dir, session.repo)
     if not waiting:
         raise ValueError("No patch is waiting for a review on this commit. Use /patches to see the others.")
-    short = implementation.short_id(waiting[0])
+    pid = implementation.command_id(session.data_dir, waiting["id"])
     if command == "/descartar":  # It cannot be undone and has no other confirmation.
-        raise ValueError(f"Use /discard {short} to discard the newest patch.")
-    emit(Line(f"Using the newest patch ({short})", "muted"))
-    return waiting[0]
+        raise ValueError(f"Use /discard {pid} to discard the newest patch.")
+    emit(Line(f"Using the newest patch ({pid})", "muted"))
+    return waiting["id"]
 
 
 def handle_patch(session, command: str, arg: str | None, *, authorized: bool = False) -> None:

@@ -17,7 +17,7 @@ from .snapshot import SECRET_NAME_SKIP
 from .static_rules import RULES
 from .theme import Field, Item, Line, Meter, Note, Spans, Title, emit
 
-from .terminal_views import _amount, _cli, _count, _fields, _heading, _none, _path_label, _rich, _yes
+from .terminal_views import _amount, _cli, _count, _excerpt_notes, _fields, _heading, _none, _path_label, _rich, _scope_field, _yes
 
 # Omission reasons recorded by the snapshot and the analysis (keys stay in the JSON; people read these).
 _SKIP_REASONS = {
@@ -104,10 +104,15 @@ def _skipped_notes(result: dict, paths_by_reason: dict, one_shot: bool = False) 
 def _batch_hint(result: dict, one_shot: bool = False) -> list:
     """How to reach the files that one capture leaves out."""
     coverage = result["coverage"]
-    if coverage.get("source_batch") or not any(coverage.get("skipped", {}).get(reason) for reason in ("total_size", "file_limit")):
+    if coverage.get("source_batch"):
         return []
-    return [Line("Use anaconda analyze --batch=1 to go through all the files, one batch at a time." if one_shot
-                 else "Use /analyze --batch=1 to go through all the files, one batch at a time.", "muted")]
+    skipped, hints = coverage.get("skipped", {}), []
+    if any(skipped.get(reason) for reason in ("total_size", "file_limit")):
+        hints.append(Line("Use anaconda analyze --batch=1 to go through all the files, one batch at a time." if one_shot
+                          else "Use /analyze --batch=1 to go through all the files, one batch at a time.", "muted"))
+    if skipped.get("file_size") and result.get("scope"):
+        hints.append(Line(_cli("Use /analyze PATH to inspect one file of up to 768 KiB locally.", one_shot), "muted"))
+    return hints
 
 
 def _skipped_block(result: dict, paths_by_reason: dict, one_shot: bool = False) -> list:
@@ -193,8 +198,9 @@ def _omissions(skipped: dict) -> Field:
     return Field("Omissões", "nenhuma registrada", tone="muted")
 
 
-def _show_plan(result: dict) -> None:
-    header = [Field(label, _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key]))
+def _show_plan(result: dict, one_shot: bool = False) -> None:
+    header = [Field(label, _path_label(result[key]) if key in {"repository", "scope"} else _safe(result[key]),
+                    data=key in {"repository", "model"} or key == "scope" and result[key] != ".")
               for key, label in (("repository", "Repositório"), ("commit", "Commit"),
                                  ("scope", "Escopo"), ("model", "Modelo"))]
     header.append(Field("Serviço do modelo", _MODEL_SERVICES.get(result["provider"], _safe(result["provider"]))))
@@ -208,15 +214,15 @@ def _show_plan(result: dict) -> None:
     if rich:
         eligible = [Field("Arquivos elegíveis", result["eligible_count"]), Field("Arquivos lidos", result["read_count"])]
     selected = result["selected"]
-    files = [Item(_path_label(path)) for path in selected]
+    files = [Item(_path_label(path), data=True) for path in selected]
     if result.get("review_order") == "sensitive_code_first":
         files.append(Line("Ordem: arquivos novos ou alterados, depois código com operações sensíveis. Testes e arquivos quase vazios ficam por último.", "muted"))
     planning = result["planning"]
     reserve, budget = planning["prompt_reserve_bytes"], planning["budget_tokens"]
     reserve_field = Field("Reserva do prompt", f"{reserve} de {budget} bytes UTF-8")
     meter = [Meter(reserve, budget)] if isinstance(reserve, int) and isinstance(budget, int) else []
-    partial = []
-    if result.get("selection_status") == "partial":
+    partial = _excerpt_notes(result, one_shot)
+    if result.get("selection_status") == "partial" and not partial:
         partial.append(Note("Seleção parcial. Consulte as omissões antes de avaliar a hipótese.", "warn"))
     context = result.get("context_selection")
     context_omissions = context["omissions"] if context else ()
@@ -271,10 +277,10 @@ _SCREEN_LINES = {  # exported wording -> what a beginner reads on screen
 
 
 def _screen_report(text: str) -> str:
-    """The report on screen: readable Markdown, omission reasons and statuses in Portuguese."""
+    """Readable Markdown with localized omission reasons and statuses."""
     lines, omissions = [], False
     for line in _screen_markdown(text).split("\n"):
-        if line == "Omissões registradas:":
+        if line in {"Omissões registradas:", "Recorded omissions:"}:
             omissions = True
         elif omissions and (match := _OMISSION.fullmatch(line)):
             line = f"- {_skip_label(match.group(1))}: {match.group(2)}"
@@ -374,7 +380,7 @@ def _forensic_blocks(result: dict, *, brief: bool = False, one_shot: bool = Fals
     return blocks
 
 
-def _report_blocks(result: dict, one_shot: bool = False) -> list:
+def _report_blocks(result: dict, one_shot: bool = False, *, can_continue: bool = True) -> list:
     """Rich /relatorio: a summary on top, then compact findings (the full Markdown is for /exportar)."""
     findings = result.get("findings") or []
     coverage = result.get("coverage")
@@ -389,9 +395,10 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
         rows.append(("Arquivos", (("", tr(f"{len(sent)} enviados de {eligible} do escopo")),)))
     rows += [("Repositório", (("", _path_label(result.get("repository"))),)),
              ("Commit", (("", _safe(str(result.get("commit"))[:12])),)),
-             ("Escopo", (("", tr_field("Escopo", _path_label(result.get("scope")))[1]),)),
+             ("Escopo", (("", tr_field("Escopo", ".")[1] if result.get("scope") == "." else _path_label(result.get("scope"))),)),
              ("Método", (("", tr(_method(result))),))]
     blocks = [Title("Relatório", note=_short_audit(result["audit_id"])), *_summary_rows(rows, fit=("Repositório",))]
+    blocks += _excerpt_notes(result, one_shot, can_continue=can_continue)
     blocks += _batch_lines(coverage)
     if partial:
         blocks.append(Line("A revisão leu só uma parte do escopo. Repita a auditoria para ler o próximo lote: o que já foi enviado fica para o fim.", "muted"))
@@ -409,9 +416,9 @@ def _report_blocks(result: dict, one_shot: bool = False) -> list:
     return blocks
 
 
-def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
+def _show_report(result: dict, data_dir: Path, one_shot: bool = False, *, can_continue: bool = True) -> None:
     if _rich():
-        emit(*_report_blocks(result, one_shot))
+        emit(*_report_blocks(result, one_shot, can_continue=can_continue))
         labels = classes_by_finding(data_dir, [f["finding_id"] for f in result.get("findings", [])])
         if labels:
             emit(Title("Classes de falha", level=2),
@@ -419,10 +426,10 @@ def _show_report(result: dict, data_dir: Path, one_shot: bool = False) -> None:
                    for finding_id, classes in labels.items()))
         return
     emit(Title(f"Relatório da análise {_safe(result['audit_id'])}"))
-    print(_screen_report(audit_markdown(data_dir, result)))
+    print(_screen_report(audit_markdown(data_dir, result, screen=True)))
     labels = classes_by_finding(data_dir, [f["finding_id"] for f in result.get("findings", [])])
     if labels:
-        print(_screen_markdown("\n".join(classes_section(result, labels))))
+        print(_screen_markdown("\n".join(classes_section(result, labels, screen=True))))
 
 
 def _folders(paths: list[str]) -> list[tuple[str, int]]:
@@ -454,7 +461,7 @@ def _show_index(result: dict) -> None:
     mode = theme.mode()
     label = "Eligible" if mode.rich and mode.width < 45 else "Eligible files"
     blocks = [Title("Local index"), Field("Commit", _safe(result["commit"][:12])),
-              Field("Scope", "root" if result["scope"] == "." else _path_label(result["scope"])),
+              _scope_field(result["scope"]),
               Field(label, _safe(result["eligible_count"]))]
     if result.get("languages"):
         blocks.append(Field("Languages by filename", _language_summary(result["languages"])))
@@ -483,6 +490,7 @@ def _show_index(result: dict) -> None:
 
 # Privacy flag rules (keys stay in the JSON; people read these).
 _PRIVACY_REASONS = {
+    privacy.PRIVATE_SPAN_RULE: "trecho marcado como privado",
     privacy.SENSITIVE_PATH_RULE: "caminho com possível segredo", privacy.PRIVATE_KEY_HEADER_RULE: "cabeçalho de chave privada",
     privacy.RECOGNIZED_TOKEN_RULE: "token de acesso reconhecido", privacy.SENSITIVE_ASSIGNMENT_RULE: "atribuição com possível segredo",
     privacy.CREDENTIAL_URL_RULE: "endereço com usuário e senha", privacy.INVALID_CONFIGURATION_RULE: "configuração ilegível (não conferida)",
@@ -490,14 +498,14 @@ _PRIVACY_REASONS = {
 
 
 def _privacy_reason(rule) -> str:
-    return _PRIVACY_REASONS.get(rule, _safe(rule))
+    return tr(_PRIVACY_REASONS[rule]) if rule in _PRIVACY_REASONS else _safe(rule)
 
 
-def _show_privacy(result: dict) -> None:
+def _show_privacy(result: dict, one_shot: bool = False) -> None:
     rich = _rich()
     blocks = [Title("Privacidade local"), Field("Commit", _safe(result["commit"])),
-              Field("Escopo", _path_label(result["scope"])), _heading("Arquivos selecionados")]
-    blocks += [Item(_path_label(path)) for path in result["selected"]]
+              Field("Escopo", _path_label(result["scope"]), data=result["scope"] != "."), _heading("Arquivos selecionados")]
+    blocks += [Item(_path_label(path), data=True) for path in result["selected"]]
     if rich and not result["selected"]:
         blocks.append(_none())
     blocks.append(_heading("Sinais encontrados"))
@@ -507,7 +515,7 @@ def _show_privacy(result: dict) -> None:
         location = _safe(flag["path"])
         if flag["line"] is not None:
             location += ":" + _safe(flag["line"])
-        blocks.append(Item(f"{location} — {_privacy_reason(flag['rule'])}"))
+        blocks.append(Item(f"{location} — {_privacy_reason(flag['rule'])}", data=True))
     if rich and not result["flags"]:
         blocks.append(_none())
     allowed = result["allowed_to_send"]
@@ -517,7 +525,9 @@ def _show_privacy(result: dict) -> None:
     else:
         blocks.append(Note(f"Permitido enviar: {_yes(allowed)} (política, privacidade e limites)",
                            "ok" if allowed else "error"))
-    if result.get("selection_status") == "partial":
+    if notes := _excerpt_notes(result, one_shot):
+        blocks.extend(notes)
+    elif result.get("selection_status") == "partial":
         blocks.append(Note("Seleção parcial. O plano mostra as dependências e os arquivos omitidos.", "warn"))
     blocks += _limits(result)
     if result.get("serving_model_metadata") == "unavailable":
@@ -528,13 +538,14 @@ def _show_privacy(result: dict) -> None:
 
 def _show_policy(result: dict) -> None:
     policy = result["policy"]
-    blocks = [Title("Política local"), Field("Repositório", _path_label(result["repository"])),
+    blocks = [Title("Política local"), Field("Repositório", _path_label(result["repository"]), data=True),
               Field("Configurada", _yes(policy["configured"]), tone="ok" if policy["configured"] else "muted"),
               Field("Envio permitido", _yes(policy["allow_send"]),
                     tone="ok" if policy["allow_send"] else "error")]
     for key, label in (("allow", "Permitir"), ("deny", "Negar")):
         blocks.append(_heading(label))
-        blocks += [Item("whole repository" if pattern == "." and _rich() else _path_label(pattern)) for pattern in policy[key]]
+        blocks += [Item("whole repository" if pattern == "." and _rich() else _path_label(pattern), data=pattern != ".")
+                   for pattern in policy[key]]
         if not policy[key] and _rich():
             blocks.append(_none())
     emit(*blocks)
@@ -550,7 +561,7 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
     planning = result["planning"]
     spent, budget = planning["spent_bytes"], planning["budget_bytes"]
     mixed = result.get("method") == "static_source"
-    blocks = [Title("Local analysis"), Field("Findings", len(result["findings"])),
+    blocks = [Title("Local analysis"), *([Field("Findings", len(result["findings"]))] if result["coverage"]["scanned"] else []),
               Field("Files examined" if mixed else "Python files", len(result["coverage"]["scanned"])),
               Field("Analysis ID", _safe(result["audit_id"])),
               Field("Analyzed size", f"{_amount(spent)} of {_amount(budget)}")]
@@ -569,6 +580,8 @@ def _analysis_blocks(result: dict, paths_by_reason: dict | None = None, one_shot
                                             f"{peak['complexity']} at {_path_label(peak['path'])}:{peak['line']} "
                                             f"({_safe(peak['name'])})"))
     blocks += _skipped_block(result, paths_by_reason or {}, one_shot) + _batch_hint(result, one_shot)
+    if empty is not None:
+        return blocks
     if result.get("omitted_findings"):
         blocks.append(Note(f"Findings omitted due to the report limit: {result['omitted_findings']}.", "warn"))
     if result["findings"]:
@@ -597,7 +610,7 @@ def _by_path(hits) -> list:
 def _search_location(hit: dict) -> str:
     location = f"{_path_label(hit['path'])}:{hit['start_line']}"
     if hit.get("snippet_truncated"):
-        location += f"  (excerpt, col. {hit['snippet_start_column']})"
+        location += tr(f"  (excerpt, col. {hit['snippet_start_column']})")
     return location
 
 

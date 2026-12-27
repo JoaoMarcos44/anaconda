@@ -20,7 +20,7 @@ from .python_bindings import (
 )
 from .python_closure import _BLOCKS, _immediate_values
 from .python_flow import _LAZY
-from .python_parsing import parse_module
+from .python_parsing import identifier_form, parse_module
 from .typescript_context import go_excerpt_variants, rust_excerpt, typescript_excerpt_variants
 
 from .chat_context import (
@@ -65,14 +65,14 @@ class _UnresolvedName(ValueError):
 
 def _resolve_named_targets(files, root, functions, requested):
     """Resolve names and keep the matching Python trees for optional same-file evidence."""
+    if any(not name.isascii() for name in functions) and all(path.casefold().endswith(".py") for path in files):
+        functions = type(functions)(map(identifier_form, functions))
     python_trees = {}
     resolved = {name: set() for name in functions}
     java_sources = {p: s for p, s in files.items() if p.casefold().endswith(".java")}
-    possible = ({p: s for p, s in java_sources.items() if _may_declare_java(s, functions[0])}
-                if not requested and len(functions) == 1 and len(java_sources) > 1 else {})
-    if len(possible) == 1:
-        # Looking only at the one possible file runs the JVM once, already in its closure mode.
-        java_sources = possible
+    if not requested and len(functions) == 1:
+        # An unrelated Java file needs no runtime. A single possible file goes straight to closure mode.
+        java_sources = {p: s for p, s in java_sources.items() if _may_declare_java(s, functions[0])}
     java_methods = java_context.find_methods(java_sources, functions, root) if java_sources else {}
     if java_methods:
         if not requested:

@@ -10,9 +10,10 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 
 from . import (
-    asked_actions, changes_context, chat_context, chat_history, dependency_context, document_context, error_places, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, privacy, project_context,
-    providers, question_focus, scope_lookup, snapshot as snapshots, type_context, value_lines, word_context,
+    asked_actions, changes_context, chat_context, chat_history, dependency_context, document_context, error_places, file_overview, folder_context, follow_up, git_cache, howto_context, java_context, line_context, name_history, nested_functions, plain_names, project_context,
+    git_batch, prompt_privacy, providers, question_focus, scope_lookup, snapshot as snapshots, type_context, value_lines, word_context,
 )
+from .chat_history import MAX_HISTORY_BYTES
 from .chat_prompt import Prompt, PromptPreview, _messages, _within_confirmed as _within_confirmed, source_budget
 from .display import Cancelled
 from .engineering_context import is_test_path
@@ -34,7 +35,7 @@ from .chat_context import (
 )
 from .context_callers import (
     _called, _chosen, _definitions, _files_naming, _homonyms, _inferred_target, _name_note, _named, _oversized_note,
-    _with_companions, _with_named_callers, _without_secrets,
+    _with_called, _with_companions, _with_named_callers, _without_secrets,
 )
 from .context_files import (
     _capture_limit, _cited_data_files, _cited_path, _cited_scope, _data_blocks, _imported_names as _imported_names, _is_data,
@@ -47,11 +48,11 @@ from .partial_sources import (
 from .question_changes import asked_changes
 from .question_target import (
     _AdjacentNames, _Frame, _InvalidTraceLine, _LANGUAGE_QUALIFIED_SUFFIXES, _NEW_JAVA_METHOD_PREFIX,
-    _SOURCE_SUFFIXES, _TraceFrame, _frame_file as _frame_file, _frame_match as _frame_match,
-    _guard_java_signature, _question_frames, _question_target, _reordered_caller, _single_symbol,
+    _SOURCE_SUFFIXES, _frame_file as _frame_file, _frame_match as _frame_match,
+    _guard_java_signature, _question_target, _reordered_caller, _single_symbol,
     quote_paths, separate_scripts,
 )
-from .question_usage import usage_key
+from .question_usage import packaged_name, usage_key
 from .target_context import (
     _UnresolvedName, _WholeFile, _covered_imports as _covered_imports, _cross_file_context,
     _dependency_payload as _dependency_payload, _java_excerpt as _java_excerpt, _java_reference_context,
@@ -60,7 +61,6 @@ from .target_context import (
 )
 
 MAX_PAIRS = 8
-MAX_HISTORY_BYTES = 1024 * 1024
 MAX_QUESTION_BYTES = MAX_REPLY_BYTES
 
 # Experimental C5 switch for slicing targets and dependencies by question focus.
@@ -187,7 +187,15 @@ def _targeted_context(index, revision, budget, target, *, exact_java=False, scop
             (path, source), = files.items()
             if not proven:
                 return context, functions
-            context = _cross_file_context(context, index, revision, path, source, functions[0], budget, question)
+            methods = (java_methods or {}).get(path)
+            if isinstance(methods, java_context.SyntaxMethods):
+                # Only supplement the exact lines the grammar identified, using the existing same-file heuristic.
+                chosen = [d for d in question_focus.definitions(path, source) if functions[0] in (d.leaf, d.name)
+                          and (d.first, d.last) in methods.get(functions[0], ())]
+                if chosen:
+                    context = _with_called(context, chosen, source, budget)
+            else:
+                context = _cross_file_context(context, index, revision, path, source, functions[0], budget, question)
             if (path in python_trees and not oversized and "." not in functions[0]
                     and not question_focus.mentions_code(question, _SOURCE_SUFFIXES, callee=functions[0])):
                 context = _with_python_support(context, path, source, functions[0], budget, python_trees[path])
@@ -268,6 +276,7 @@ def _index(revision):
     return inventory(revision.location, revision.scope, permits=revision.policy.includes, include_config=revision.include_config)
 
 
+@git_batch.for_question()
 def _build_context(revision: Revision, budget: int, target=((), ()), *, scoped_java=False,
                    question: str = "", previous: SourceContext | None = None,
                    plan_limit: int | None = None, cited_paths=(), names=(), other_subject=False) -> SourceContext:
@@ -517,14 +526,19 @@ class Conversation:
     subject: follow_up.Subject | None = field(default=None, repr=False)  # what `quem chama?` asks about
 
     _meant: dict[str, str] = field(default_factory=dict, init=False, repr=False)  # the last questions, with the names that the search used
-    _frames: tuple[_TraceFrame, ...] | None = field(default=None, init=False, repr=False)
+    _frames: line_context.Locations | None = field(default=None, init=False, repr=False)
 
     def compact(self, *, keep: int = 1, preview: bool = False) -> chat_history.Compaction:
-        plan, excerpts = chat_history.compact(self.history, self.excerpts, keep=keep, max_pairs=MAX_PAIRS)
+        plan, excerpts = chat_history.compact(self.history, self.excerpts, keep=keep, max_pairs=MAX_PAIRS,
+                                              max_bytes=MAX_HISTORY_BYTES)
         if not preview and plan.summarized:
             self.excerpts = excerpts
             del self.history[:plan.summarized]
+            self.forget_old_questions()
         return plan
+
+    def forget_old_questions(self) -> None:
+        self._meant = {q: self._meant[q] for q, _ in self.history if q in self._meant}
 
     def clear(self, *, preserve_last_response: bool = False) -> None:
         self._frames = self.subject = None
@@ -539,6 +553,7 @@ class Conversation:
             self.last_elapsed_ms = None
             self.last_history_window = None
         self.history.clear()
+        self._meant = {}
         self.excerpts = ()
         self.approved = False
 
@@ -570,13 +585,13 @@ class Conversation:
             if scoped_target[0]:
                 target, scoped_java = scoped_target, True
         paths, symbols = target
-        # _Frame compares equal to the literal path and drops its line. Keep the
-        # ordered trace separately so a new frame can select a different function.
-        frames = tuple(_question_frames(question)) if any(isinstance(p, _Frame) for p in paths) else None
+        # Equal paths can name different frames or line ranges.
+        frames = line_context.locations(question, paths)
         # A pair of alternatives and two explicitly requested functions can spell the same names.
         last_symbols = self.target[1]
         same_symbols = symbols == last_symbols and _single_symbol(symbols) == _single_symbol(last_symbols)
-        repeats_approved_symbols = self.approved and not paths and bool(symbols) and same_symbols
+        repeats_approved_symbols = (self.approved and not paths and bool(symbols) and same_symbols
+                                     and not (self.target[0] and packaged_name(question)))
         # A pasted trace may spell the same path differently. Resolve the new
         # frames before deciding whether the approved evidence has changed.
         compare_traces = (self.approved and bool(frames) and bool(self._frames) and frames != self._frames
@@ -670,19 +685,23 @@ class Conversation:
             raise ValueError(f"A pergunta excede o orçamento de {limit} bytes UTF-8.")
         if not question.strip():
             raise ValueError("Digite uma pergunta.")
-        revision = source.revision() if source else None
+        prompt_privacy.check(question)
+        bound = False
         try:
-            self._bind(settings, revision, question)
-        except _InvalidTraceLine:
-            self.clear(preserve_last_response=True)
+            with git_batch.for_question() if source is not None else nullcontext():
+                revision = source.revision() if source else None
+                self._bind(settings, revision, question)
+                bound = True
+        except (Exception, KeyboardInterrupt) as exc:
+            if bound or isinstance(exc, _InvalidTraceLine):
+                self.clear(preserve_last_response=True)
             raise
         history = self.history.copy()
         prompt = Prompt(settings.instructions, self.context, _messages(history, question))
         size = prompt.fit_history(history, settings.budget, excerpts=self.excerpts)
         if size > settings.budget:
             raise ValueError("O prompt excede o orçamento. Reduza a pergunta ou ajuste /orcamento.")
-        if privacy.privacy_flags({str(i): msg["content"] for i, msg in enumerate(prompt.messages)}):
-            raise ValueError("Uma mensagem contém um possível segredo. Edite a pergunta ou use /limpar.")
+        prompt_privacy.check_messages(prompt.messages)
         return revision, history, prompt, size
 
     def preview(self, question: str, settings: ChatSettings, source: GitScope | None = None,
@@ -716,19 +735,12 @@ class Conversation:
             raise ValueError("O provedor devolveu uma resposta vazia ou grande demais.")
         self.approved = self.context is not None
         self.last_history_window = (len(history), len(self.history))
-        # Keep the newest whole turns under both bounds, including multibyte text.
-        recent = []
-        remaining = MAX_HISTORY_BYTES
-        if not privacy.privacy_flags({"answer": answer}):
+        reply = prompt_privacy.reply(answer)
+        if not reply.get("answer_withheld"):
             history.append((question, answer))
-        for pair in reversed(history[-MAX_PAIRS:]):
-            cost = len(pair[0].encode("utf-8")) + len(pair[1].encode("utf-8"))
-            if cost > remaining:
-                break
-            recent.append(pair)
-            remaining -= cost
-        self.history = recent[::-1]
-        self.excerpts = chat_history.fit_excerpts(prompt.excerpts, remaining)
+        self.history, self.excerpts = chat_history.fit_storage(
+            history, prompt.excerpts, max_pairs=MAX_PAIRS, max_bytes=MAX_HISTORY_BYTES)
+        self.forget_old_questions()
         self.last_usage = usage
         self.last_prompt_bytes = size
         execution = metadata.get("provider_execution") or {}
@@ -736,7 +748,7 @@ class Conversation:
         self.last_provider = settings.provider
         elapsed = execution.get("elapsed_ms")
         self.last_elapsed_ms = elapsed if type(elapsed) is int and elapsed >= 0 else None
-        return {"answer": answer, "model": settings.model, "provider": settings.provider,
+        return {**reply, "model": settings.model, "provider": settings.provider,
                 "commit": revision.commit if revision else None, "selected": list(prompt.sources.paths) if prompt.sources else [],
                 **({"source_notes": list(prompt.sources.notes)} if prompt.sources and prompt.sources.notes else {}),
                 "prompt_bytes": size, "provider_usage": usage, **metadata}

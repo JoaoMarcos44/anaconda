@@ -2,7 +2,7 @@
 
 ANACONDA is a terminal assistant for software engineering and defensive code review. Run `anaconda` in a Git checkout or start in your home directory and name the repository in your request. Type **`/skill`** for the interactive tutorial or **`/help`** to browse commands in English. The existing Portuguese commands remain available.
 
-To start from a checkout, use Python 3.12–3.14 and Git. In your virtual environment, run `python -m pip install .` or `python -m pip install ".[forensics]"` for optional language parsers. Run **`anaconda skill`** to read the tutorial from the shell, or **`anaconda --console --skill code-review`** to start with code review selected.
+To start from a checkout, use Python 3.12–3.14 and Git. Create a virtual environment outside the project you want to inspect. Run `python -m pip install .` for the console with TypeScript, JavaScript, Go, Rust and Java context selection. Use `python -m pip install ".[forensics]"` for additional language parsers. Run **`anaconda skill`** to read the tutorial from the shell, or **`anaconda --console --skill code-review`** to start with code review selected.
 
 ## Skills and context
 
@@ -13,6 +13,7 @@ To start from a checkout, use Python 3.12–3.14 and Git. In your virtual enviro
 | **`/code-review`** | Activate code review for subsequent questions. Equivalent to `/skill code-review`. |
 | **`/skill off`** | Return to general assistance. Changing the focus starts a new chat. |
 | **`/provider`** | Check chat and formal review support. See `/help audit` for model identity requirements. |
+| **`/private`** | Ask a single hidden question, isolated from the chat and Git. |
 | **`/models`** | List Codex models and reasoning levels. Type a number and press Enter to select a model. |
 | **`/help effort`** | Check the requirements for `persistent` and how to restore the default. |
 | **`/context-window`** | Inspect the local byte budget, token estimate and any window sizes reported by `/models`. |
@@ -25,6 +26,50 @@ Use **`/help keys`** for keyboard shortcuts and accessibility settings. In the s
 
 [Full skill tutorial and context guide](docs/skills.md)
 
+## Encrypt a local profile
+
+Encryption is opt-in. To create an encrypted profile or convert the current project's `.anaconda` folder, close the other windows using it and **back up the whole folder to protected storage**. Run this in the project directory.
+
+```sh
+anaconda --encrypt-profile
+```
+
+Check the displayed folder. Confirm and enter a unique passphrase of at least 15 characters twice. The terminal hides both entries. Store it in a password manager. **There is no password reset or recovery key.** For a different profile, add `--ledger-dir PATH` to this command and to subsequent commands. Use an interactive terminal. Never put the passphrase in a command, prompt, file, environment variable or pipe.
+
+The next command that opens the profile asks for its passphrase. The console asks once per session. Commands such as `anaconda --help` stay available without it. Run `anaconda rsi status` to verify the journal.
+
+SQLCipher 4 protects the Ledger database and RSI journal with AES-256-CBC, HMAC-SHA512 per page and PBKDF2-HMAC-SHA512 with 256,000 iterations and a random database salt. Conversion verifies the encrypted copy before replacing the original. The RSI chain moves from `rsi/diario.jsonl` into the database. Keep `.anaconda-sqlcipher` with the database when backing up or moving a profile.
+
+A second layer encrypts confidential text and selected record fields separately with XChaCha20-Poly1305. A random 256-bit key is wrapped with a key derived by Argon2id from the same passphrase, with an independent salt. If the profile uses the earlier single layer, back it up, run `anaconda --encrypt-profile` again and enter its current passphrase once. Keep the upgraded profile with this version of ANACONDA.
+
+Private input controls remain active. Encryption covers these files at rest. Keep exports, Git, shell history, provider records, older backups and filesystem snapshots secure separately. Replacing a file cannot guarantee physical erasure of its old contents. [Recovery and migration details in Portuguese](docs/anaconda.md#criptografia-do-perfil).
+
+## Keep a confidential text locally
+
+The vault requires both encryption layers. Use **`anaconda vault`** or **`/vault`** with no text after the command. Enter the text only at the hidden prompt. The vault never takes a text as an argument.
+
+- **1** saves a line locally after confirmation. No model is involved.
+- **2** saves just the passages inside `[confidential]…[/confidential]` in a one-line question. A separate confirmation lets you send the remaining question with each passage replaced by `<redacted>`. Enter leaves the entries saved and sends nothing. Even `--authorized` requires both decisions.
+- **3** lists IDs and dates. **4** requires confirmation to display one text locally. Enter hides it, or it closes after 30 seconds. Terminal recording and screen sharing can capture it. **5** asks before deleting an entry from the active profile.
+
+Ordinary questions and `/private` never create vault entries. Mark free-form confidential passages yourself. The four names `private`, `privado`, `confidential` and `confidencial` work in both languages. Use the same name in each opening and closing pair.
+
+## Private questions
+
+Start **`anaconda private`** in your shell or type **`/private`** alone in the console. Wait for the hidden input prompt. The console clears queued input when this prompt opens and closes, including on cancellation. Wrap confidential parts in `[private]…[/private]` on a single line. Press Enter to submit the line or Ctrl+C to cancel. On Linux, keep the entire line within 4,094 UTF-8 bytes, including the markers and their contents. Wait for the confirmation prompt before typing again. For example, `How do I change the account [private]demo[/private]?` becomes `How do I change the account <redacted>?`. Only the remaining question goes to the selected provider. The command requires an interactive terminal and never includes Git sources, prior messages or the private turn in `/copy`. With Codex, the harness reads the private reply from the event stream in memory, without requesting a temporary answer file. A local receipt records execution metadata.
+
+Keep every occurrence of a confidential phrase inside the markers. The filter also looks for repeated phrases in public text, including variants with different capitalization, accents and spacing. A marked single letter can match a separate word such as an article. Rephrase the public question if needed.
+
+If a private request is still pending after cancellation, `try again` reopens hidden input. Enter the question again. The console keeps only the command for that retry. A separate successful private question can leave an earlier public question pending.
+
+All questions are checked locally, including when `--authorized` is set. Direct calls to the Python clients also check the prompt before starting the client. The harness checks operator messages and Git sources separately so that code can refer to an environment variable without exposing its value. ANACONDA rejects recognized credentials and common personal data before sending. Detection is heuristic. Keep real values out of shell arguments such as `--prompt`, which can be recorded before ANACONDA starts. Terminal scrollback, external logs and provider retention are outside this control.
+
+When selected Git sources contain literal text inside a `[private]…[/private]` or `[privado]…[/privado]` pair, ANACONDA flags that source and blocks its submission. It leaves the file on disk unchanged. Empty templates and examples with ellipses remain available for review.
+
+For selected files, the filter checks nested JSON and TOML lists, common YAML lists and records, and labelled columns in CSV, TSV and Markdown. A reference such as `${DB_PASS}` can stay in the example. Remove literal values from the entire example, including other cells and fallback values. In JSON and TOML, the numeric check for ordinary credential keys starts at four digits for bare integers. The filter checks quoted text and personal fields such as PIN separately. Treat even short codes as confidential.
+
+The check also covers common field names in pasted CSV, spreadsheets and Markdown tables, including tables inside JSON logs. It checks common command arguments such as `docker login -p` and `redis-cli -a` without running the command. Replace values with `<redacted>` before pasting. If the visual console masks a line, press Ctrl+C to clear it. Removing just a label such as `password=` leaves the value protected. Use `/private` for one-line questions that should stay out of chat history.
+
 ## Language
 
 The model answers in the language of your question, whatever it is. A formal review has no question, so it follows the interface language.
@@ -34,6 +79,8 @@ The console, the errors and `--help` appear in Portuguese on a Portuguese system
 ## English command shortcuts
 
 Run `anaconda help english` for a local reference or `anaconda help budget` for a single command. Use a slash in the console. Press Tab to complete commands and indexed paths. The shell also accepts `--lens`, `--auto-lenses`, `--coverage` and `--tests` as equivalents of `--lente`, `--lentes-auto`, `--cobertura` and `--testes`.
+
+Run the examples below in your system terminal. If you paste a shell preview into the console, ANACONDA tells you where to run it. To ask about the command itself, start with `/ask` and omit any private values.
 
 ```shell
 anaconda analyze .
@@ -96,6 +143,8 @@ The last request prepares a patch. Check the targets, read-only context, tests, 
 
 For a local preview, type **`Preview a fix for src/cart.py`** in your project. Use **`/ask TEXT`** to ask a question without starting a patch. See [how discovery and review work](docs/skills.md#find-a-project-and-request-a-change).
 
+After an interrupted application, check `git status`, `git diff` and `/patches PATCH_ID`. If ANACONDA cannot confirm the saved decision, it leaves the files in place. Once you can read the record, retry `/apply PATCH_ID` only if the proposal is still validated. ANACONDA checks the existing edits and deletions before completing the remaining changes.
+
 ### Start a new Python project
 
 Choose a new directory name in an existing workspace. The first command previews a Python project. The second creates it with a local Git repository and an initial test. Neither contacts a model.
@@ -155,6 +204,10 @@ anaconda ajuda analisar
 O primeiro comando examina as fontes de `HEAD` localmente, aplica regras aos arquivos Python e imprime o ID da análise. Digite `anaconda` para abrir o [console interativo](docs/anaconda.md#console-interativo). No prompt `◢•▼•◣ ›`, escreva uma pergunta ou um comando. Use a barra inicial para deixar o comando explícito. Por exemplo, `/criar soma` cria um projeto e `criar uma calculadora` é uma mensagem de conversa. Os nomes em português aceitam acento, como `/orçamento` e `/histórico`. No shell, escreva o comando sem a barra.
 
 Uma cobrinha desenha a linha de abertura. Enquanto você digita ou espera uma resposta, ela persegue um ponto dourado no prompt. Para usar o console sem animações, defina `ANACONDA_REDUCED_MOTION=1`.
+
+Para guardar um texto no [cofre local](docs/anaconda.md#cofre-local), proteja o perfil com `anaconda --encrypt-profile`. Abra `anaconda cofre` ou `/cofre` sem argumentos. Escolha **1** para guardar só o texto ou **2** para guardar os trechos marcados de uma pergunta. Aguarde a entrada oculta antes de digitar. Só a pergunta filtrada pode ser enviada, após nova confirmação.
+
+Para fazer uma [pergunta privada](docs/anaconda.md#pergunta-privada), digite **`/privado`** sozinho ou rode **`anaconda privado`** e aguarde a entrada oculta. O terminal não mostra a digitação. Digite uma linha e pressione Enter para concluir ou Ctrl+C para cancelar. No Linux, use até 4.094 bytes em UTF-8, incluindo os marcadores e o texto entre eles. Aguarde o aviso de confirmação antes de responder. O Anaconda substitui cada trecho `[privado]…[/privado]` por `<redacted>` antes do envio. O restante vai ao provedor sem histórico nem fontes Git. Com o Codex, o Anaconda lê a resposta privada em memória, sem solicitar um arquivo temporário. Evite colocar valores reais na linha de comando, que o shell pode gravar. Em fontes Git, o Anaconda bloqueia o envio de trechos com valores literais marcados como privados e mantém o arquivo original no disco.
 
 Em um sistema em português, o console, os erros e o `--help` aparecem em português. Troque com `/idioma pt`, `/idioma en` ou `/idioma auto`, ou defina `ANACONDA_LANG`. O modelo responde no idioma da pergunta. `/ajuda` mostra um índice que cabe na tela, e `/ajuda tudo` traz a descrição de cada comando.
 
@@ -334,8 +387,26 @@ python tools/run_local_tests.py --installed --batch-size 4 --timeout 900 > batch
 
 Sem nomes de arquivos, o executor percorre `tests/test_*.py` em ordem. Use `--installed` com o Python que já contém a wheel para testar fora do checkout. Sem essa opção, ele verifica a origem do pacote na árvore local. A trava impede duas cópias deste executor no mesmo checkout. Uma chamada direta a pytest não participa da trava.
 
+Use `--require-all-passed` quando todos os casos precisarem passar. Por exemplo, para testar as entradas privadas no checkout, rode o comando abaixo.
+
+```sh
+python tools/run_local_tests.py --require-all-passed --batch-size 2 test_private_prompt.py test_prompt_disclosures.py
+```
+
+No JSON, `batches[].pytest` separa aprovações, falhas, erros, pulos, falhas esperadas e resultados de subtestes. Um encerramento sem relatório deixa esse campo nulo. `batches[].accepted` indica se o lote satisfez a política escolhida. O modo estrito recusa até um único módulo, caso ou subteste pulado ou com falha esperada. Os dois modos recusam uma execução incompleta, um módulo sem casos, casos excluídos da seleção e aprovações inesperadas de testes marcados com `xfail`.
+
+O campo `batches[].pytest.collection_warnings` conta os avisos `PytestCollectionWarning` emitidos durante a coleta. Uma classe de testes com `__init__` pode gerar esse aviso e ficar de fora da execução. O executor ativa o registro de avisos do pytest mesmo se o projeto configurar `-p no:warnings`. Durante a coleta, os filtros de omissão, como `-W ignore`, deixam esses avisos visíveis. O modo estrito recusa o lote nesses casos. O modo padrão registra a contagem e mantém o resultado do pytest. As regras que tratam esses avisos como erros, como `-W error`, continuam valendo nos dois modos.
+
 O prazo padrão é de 900 segundos por lote, incluindo os descendentes. Um erro, cancelamento, prazo esgotado, descendente adotado ou novo zumbi observado sob o PID 1 interrompe a sequência e resulta em código 1. No cancelamento ou prazo esgotado, o executor sinaliza somente filhos diretos confirmados pelo sistema, incluindo os que ele próprio adotou. O relatório traz até 16 exemplos por lote com identidade do processo, grupo, sessão e estado de saída, sem os argumentos da linha de comando. Esses dados permitem correlacionar eventos. O pai original de um processo já adotado pode ser desconhecido.
 
 Os picos de memória e tarefas dependem da disponibilidade das métricas do cgroup v2 e incluem outros processos do grupo. A contagem de zumbis sob o PID 1 também pode incluir outros programas. O executor deixa os registros preexistentes e o PID 1 intactos.
+
+Em um Linux compartilhado, você pode limitar a contagem de zumbis aos processos da suíte. Se o sistema permitir, use `unshare` do util-linux para dar à suíte sua própria árvore de processos e sua própria visão de `/proc`. O executor continua recusando descendentes adotados e zumbis nesse ambiente. O comando abaixo verifica o próprio executor.
+
+```sh
+unshare --user --map-current-user --pid --fork --mount-proc -- python tools/run_local_tests.py --require-all-passed --batch-size 2 test_local_test_runner.py test_local_runner_edges.py
+```
+
+Esse comando usa o UID e o GID atuais. Ele não isola os arquivos do checkout nem as métricas do cgroup.
 
 Consulte as [mudanças de nomes na API Python](docs/python-names.md) para atualizar scripts que importam módulos internos.

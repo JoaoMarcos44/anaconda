@@ -10,7 +10,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 from prompt_toolkit.utils import get_cwidth
 
-from anaconda_harness import console_ui, motion, terminal, theme
+from anaconda_harness import console_ui, i18n, motion, terminal, theme
 from anaconda_harness.review import DEFAULT_MODELS
 
 
@@ -76,6 +76,37 @@ def test_small_terminal_keeps_help_and_git_state_readable(provider, blue, source
         assert ("Blue" in status) == blue
         expected = ("com fontes Git", "Git on") if sources else ("sem fontes Git", "Git off")
         assert any(label in status for label in expected)
+
+
+@pytest.mark.parametrize("locale", ["en", "pt"])
+@pytest.mark.parametrize(("provider", "blue"), [("codex", False), ("claude-code", False), ("codex", True)])
+@pytest.mark.parametrize("sources", [False, True])
+def test_toolbar_translates_before_fitting_its_git_state(locale, provider, blue, sources):
+    width = 80
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=24, columns=width))
+    with i18n.using(locale), create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        pipe.send_text("2 + 2?\r")
+        ui.read("loja", ".", "modelo", provider=provider, sources=sources, blue=blue)
+        for width in (23, 24, 40, 80):
+            for text in ("", "2 + 2?"):
+                ui._session.default_buffer.reset(document=Document(text))
+                hint = "".join(value for _, value in ui._toolbar())
+                assert get_cwidth(hint) <= width and "…" not in hint
+                if text:
+                    assert provider in hint and ("Blue" in hint) == blue
+                    if width == 80:
+                        assert ("Question for" if locale == "en" else "Pergunta para") in hint
+                else:
+                    assert "Tab" in hint and ("/help" if locale == "en" else "/ajuda") in hint
+                if locale == "en":
+                    labels = ("Git sources on", "with Git sources", "Git on") if sources else (
+                        "Git sources off", "without Git sources", "Git off")
+                    assert "completar" not in hint and "fontes" not in hint
+                else:
+                    labels = ("fontes Git ativas", "com fontes Git", "com Git") if sources else (
+                        "fontes Git desativadas", "sem fontes Git", "sem Git")
+                assert any(label in hint for label in labels), hint
 
 
 @pytest.mark.parametrize("width", [23, 39, 79])
@@ -205,6 +236,21 @@ def test_retired_destination_shows_how_to_resume_before_typing_a_question(width)
             pipe.send_text(line + "\r")
             assert ui.read("loja", ".", "modelo", provider="claude") == line
             assert verb in "".join(value for _, value in ui._toolbar())
+
+
+@pytest.mark.parametrize("width", [23, 80])
+def test_retired_destination_shows_the_active_language(width):
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=20, columns=width))
+    with i18n.using("en"), create_pipe_input() as pipe:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
+        for line in ("", "How much?", "/ask How much?"):
+            pipe.send_text(line + "\r")
+            assert ui.read("loja", ".", "modelo", provider="claude") == line
+            hint = "".join(value for _, value in ui._toolbar())
+            assert "Choose /provider" in hint
+            assert "…" not in hint and get_cwidth(hint) <= width
+            if width == 80:
+                assert "codex or claude-code" in hint
 
 
 def test_continuing_after_an_initial_command_leaves_the_result_visible():

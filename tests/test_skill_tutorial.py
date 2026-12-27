@@ -434,9 +434,14 @@ def test_incomplete_tutorial_commands_show_english_syntax_in_each_interface(name
     label = "/" + name
     syntax = ENGLISH_HELP[label][0]
     session = terminal.Session()
-    with pytest.raises(ValueError) as error:
+    if name in {"repo", "scope"}:
+        # In the console these commands show the current place and how to change it.
         session.execute(label)
-    assert str(error.value) == f"Use {label} {syntax}."
+        assert f"Use {label} {syntax}." in capsys.readouterr().out
+    else:
+        with pytest.raises(ValueError) as error:
+            session.execute(label)
+        assert str(error.value) == f"Use {label} {syntax}."
     assert cli.main([name]) == 1
     err = capsys.readouterr().err
     if name == "implement":

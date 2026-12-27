@@ -53,7 +53,7 @@ def ratio(a, b):
     return a / b if b else None
 
 
-def summarize(rows, expected, *, legacy=False):
+def summarize(rows, expected, *, legacy=False, decimal_cost=True):
     evaluated = [row["score"] for row in rows if row.get("status") == "scored"]
     metrics = None
     if len(evaluated) == expected and expected:
@@ -105,5 +105,5 @@ def summarize(rows, expected, *, legacy=False):
             for field in TOKEN_FIELDS
         },
         ESTIMATED_COST: measurement_totals([receipt.get(ESTIMATED_COST) for receipt in receipts], expected,
-                                          count_key="observed_trials"),
+                                          count_key="observed_trials", decimal_cost=decimal_cost),
     }

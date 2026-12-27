@@ -9,8 +9,8 @@ from . import report_ui, theme
 from .display import safe_text as _safe
 from .i18n import tr, word
 from .terminal_history import _short_attempt
-from .terminal_reports import _method, _short_audit
-from .terminal_views import _label, _path_label, _shown_value, _when
+from .terminal_reports import _method, _short_audit, _skip_label
+from .terminal_views import _path_label, _shown_value, _when
 from .theme import Field, Item, Line, Note, Spans, Title
 
 _QUOTE = "      "
@@ -95,7 +95,7 @@ def critic(result: dict, report: dict) -> list:
 
 def _skipped(reasons: dict | None) -> list:
     """The files left out, by reason. The label of a reason is the one of the other screens."""
-    return [Field("Arquivos omitidos", ", ".join(f"{_label(reason)}: {count}" for reason, count in reasons.items()), tone="warn")] if reasons else []
+    return [Field("Arquivos omitidos", ", ".join(f"{_skip_label(reason)}: {count}" for reason, count in reasons.items()), tone="warn")] if reasons else []
 
 
 def _record_text(record: dict) -> str:

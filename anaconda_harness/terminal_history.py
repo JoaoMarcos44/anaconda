@@ -139,7 +139,7 @@ def _state_blocks(session: Session, decision: dict) -> list:
     if detail.get("path"):
         blocks.append(Field("Local", report_ui.where(detail)))
     if detail.get("observation"):
-        blocks.append(Field("Observação", _safe(detail["observation"])))
+        blocks.append(Field("Observação", report_ui.finding_text(detail, "observation"), data=True))
     blocks += report_ui.reasons(detail)
     blocks.append(Field("Estado", report_ui.state(current)))
     blocks += finding_patches.fields(session.data_dir, finding_id, _when)

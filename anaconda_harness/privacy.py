@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+from itertools import chain
 import tomllib
+import unicodedata
 
-from . import credential_text, lazy_re as re
+from . import credential_commands as commands, credential_fields, credential_records, credential_text, lazy_re as re
 from .integrity import unique_object
 from .languages import language_for
 
@@ -12,11 +14,19 @@ from .languages import language_for
 # Stable rule IDs shared by serialized reports and display labels.
 SENSITIVE_PATH_RULE = "sensitive_path"
 PRIVATE_KEY_HEADER_RULE = "private_key_header"
+PRIVATE_SPAN_RULE = "private_span"
 RECOGNIZED_TOKEN_RULE = "recognized_token"
 SENSITIVE_ASSIGNMENT_RULE = "sensitive_assignment"
 CREDENTIAL_URL_RULE = "credential_url"
 INVALID_CONFIGURATION_RULE = "invalid_configuration"
 
+# Include incomplete markers so a missing bracket cannot turn hidden prose into public text.
+PRIVATE_MARKER = re.compile(r"\[\s*+(/?)\s*+(private|privado|confidential|confidencial)\b\]?", re.I)
+_BRACKET_TEXT = re.compile(r"[\[［][^\[\]［］\r\n]*+")
+_END_OF_LINE = re.compile(r"[ \t]*+(?:[\r\n]|\Z)")
+_INDEX_END = re.compile(r"[ \t]*+(?:[\r\n\[\]().,;:+*/%=<>!&|?{}#-]|\Z)")
+_FORMAT_SLOT = re.compile(r"\{[A-Za-z_]\w*\}")
+_FORMAT_PREFIX = re.compile(r"""(?<!\w)(?:fr?|rf)["'][^"'\r\n]*+\Z""", re.I)
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP|ED25519) )?"
     r"PRIVATE KEY(?: BLOCK)?-----"
@@ -59,8 +69,18 @@ _TOKEN_FORMS = (
 
 def _any_of(*literals: str) -> re.Pattern:
     """One scan for the literals that a rule needs. Drop those that contain another one."""
-    shortest = [text for text in literals if not any(other != text and other in text for other in literals)]
-    return re.compile("|".join(map(re.escape, dict.fromkeys(shortest))))
+    shortest = dict.fromkeys(text for text in literals if not any(other != text and other in text for other in literals))
+    groups = {}
+    # A presence check needs only one hit per line. Anchor each alternative on an infrequent
+    # letter, then check the skipped prefix with a fixed-width lookbehind. The ranking only
+    # affects speed, including for letters absent from this English frequency list.
+    frequency = " etaoinshrdlucmfwypvbgkjqxz"
+    for word in shortest:
+        anchor = max(word, key=frequency.find)
+        index = word.index(anchor)
+        prefix = "(?<=" + re.escape(word[:index + 1]) + ")" if index else ""
+        groups.setdefault(anchor, []).append(prefix + re.escape(word[index + 1:]))
+    return re.compile("|".join(re.escape(key) + "(?:" + "|".join(rest) + ")" for key, rest in groups.items()))
 
 
 _TOKEN_HINTS = _any_of(*(prefix for prefix, _, _ in _TOKEN_FORMS), ":AA", "uthorization", "UTHORIZATION")
@@ -78,10 +98,6 @@ _ASSIGNMENT = re.compile(
     r"(?::=|=>|<-|:|=(?!=))\s*(?:[rRuUbB]{1,2})?(?P<quote>\"\"\"|\'\'\'|['\"`])"
     r"(?P<value>(?:\\[^\r\n]|(?!(?P=quote))[^\\\r\n])*)(?P=quote)"
 )
-# Default credentials passed to an environment lookup, such as os.getenv("DB_PASSWORD", "...").
-_ENVIRONMENT_DEFAULT = re.compile(
-    r"\b(?:getenv|environ\.get|environ\.setdefault|putenv|setenv|env)\s*\(\s*(?P<quote>['\"])"
-    r"(?P<name>[A-Za-z_][A-Za-z0-9_]{0,127})(?P=quote)\s*,\s*(?P<outer>['\"])(?P<value>[^'\"\r\n]*)(?P=outer)")
 _DEFINE = re.compile(r"^\s*#\s*define\s+(?P<name>[A-Za-z_]\w{0,127})\s+L?\"(?P<value>[^\"\r\n]*)\"")
 _DSL_CALL = re.compile(r"^\s*(?P<name>[A-Za-z_]\w{0,127})\s*\(?\s*(?P<quote>['\"])(?P<value>[^'\"\r\n]*)(?P=quote)")
 _SQL_PASSWORD = re.compile(
@@ -90,7 +106,6 @@ _SQL_PASSWORD = re.compile(
 _HTML_PASSWORD = re.compile(
     r"<input\b(?=[^<>]*\btype\s*=\s*['\"]?password\b)[^<>]*\bvalue\s*=\s*(?P<quote>['\"])(?P<value>[^'\"<>\r\n]*)(?P=quote)",
     re.IGNORECASE)
-_LONG_OPTION = re.compile(r"(?<!\S)--(?P<name>[A-Za-z][A-Za-z0-9-]{0,63})=(?P<value>[^\s'\"`]+)")
 _PAIR = r"(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})"
 _VALUE = r"(?P<value>\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s;'\"#&|]+)"
 _DOCKER = re.compile(r"^\s*(?:ENV|ARG)\s", re.IGNORECASE)
@@ -107,25 +122,35 @@ _UNQUOTED = {
     "SQL": (_SQL_PASSWORD,),
 }
 _SHELL_LANGUAGES = frozenset({"Bash", "Shell", "Zsh"})
-_COMMAND_LANGUAGES = _SHELL_LANGUAGES | {"Dockerfile", "Batch", "Make", "Fish", "PowerShell", "Groovy"}
 _SHELL_ASSIGNMENT = re.compile(
     r"^\s*(?:export\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]{0,127})"
     r"\s*=\s*(?P<value>[^\s;'\"#]+)"
 )
+# Commands can appear inside comments, logs and strings passed to a subprocess.
+_EMBEDDED_ENV = re.compile(
+    r"""(?<![\w.-])(?P<command>(?i:export|env|set|-e|--env)\s++"?|(?i:\$env:)|//\s*+|/\*\s*+|["'\x60])?"""
+    + _PAIR + r"(?P<equals>\s*+=\s*+)(?![=>])")
+_ENV_EXPANSION = r"(?:\$?\{\{" + commands.ENV_BODY + r"\}\}|\$\{" + commands.ENV_BODY + r"\})"
+_ENV_FALLBACK = commands.ENV_FALLBACK
+_MIN_CODE_DIGITS = 4
+_EMBEDDED_VALUE = re.compile(
+    r"""<[^<>\r\n]++>(?=$|[\s,'"\x60;)\]])|(?:""" + _ENV_EXPANSION + r"""|[^\s,'"=$\x60;\\&|()\[\]]++|\$)++""")
 _YAML_ASSIGNMENT = re.compile(
-    r"(?:^\s*(?:-\s+)?|[,{]\s*)(?P<quote>['\"]?)(?P<name>[A-Za-z_][A-Za-z0-9_-]{0,127})"
-    r"(?P=quote)\s*:\s*(?P<value>\$\{\{[^}\r\n]+\}\}|[^,'\"#{}\[\]\r\n]+)"
+    r"(?:^\s*(?:-\s+)?|(?<!\$)[,{]\s*)(?P<quote>['\"]?)(?P<name>[A-Za-z_][A-Za-z0-9_-]{0,127})"
+    r"(?P=quote)\s*:\s*+(?P<value>(?:" + _ENV_EXPANSION + r"""|[^$,'"#{}\[\]\r\n]++|\$)++)"""
 )
 _CONFIG_ASSIGNMENT = re.compile(
     r"^\s*(?:export\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})"
     r"\s*[=:]\s*(?P<value>[^\s;'\"#]+)"
 )
 _CONFIG_SUFFIXES = (".properties", ".env", ".ini", ".cfg", ".conf")
+# Try a scheme once per run of possible scheme characters, even with a numeric prefix before it.
 _CREDENTIAL_URL = re.compile(
-    r"[A-Za-z][A-Za-z0-9+.-]*://(?P<user>[^/\s:@'\"?#]*):(?P<password>[^/\s@'\"?#]+)@"
+    r"(?<![A-Za-z0-9+.-])[0-9+.-]*[A-Za-z][A-Za-z0-9+.-]*://(?P<user>[^/\s:@'\"?#]*):(?P<password>[^/\s@'\"?#]+)@"
 )
+# A failed transport still consumes the field. Retrying after each colon is quadratic on a long paste.
 _SCHEMELESS_DSN = re.compile(
-    r"(?<![A-Za-z0-9_.-])(?P<user>[A-Za-z0-9_.-]+):(?P<password>[^@\s'\"]+)@(?:tcp|udp|unix)\("
+    r"(?<![A-Za-z0-9_.-])(?P<user>[A-Za-z0-9_.-]+):(?P<password>[^@\s'\"]+)(?P<transport>@(?:tcp|udp|unix)\()?"
 )
 _CONNECTION_PASSWORD = re.compile(
     r"[;'\"`]\s*(?:password|pwd)\s*=\s*(?P<value>[^;'\"`\r\n]*)", re.IGNORECASE
@@ -142,8 +167,9 @@ _PLACEHOLDER_PART = re.compile(
 )
 _REPEATED_TOKEN = re.compile(r"(?:^|[-_])([A-Za-z0-9])\1{7,}$", re.IGNORECASE)
 _MASK = re.compile(r"[xX*#_.…-]{3,}\Z")
-_REFERENCE = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^{}]+\}|\$\([^()]+\)|![A-Za-z_][A-Za-z0-9_]*!|"
+_REFERENCE = re.compile(r"(?:\$(?:(?i:env):)?[A-Za-z_][A-Za-z0-9_]*|\$\{[^{}]+\}|\$\([^()]+\)|![A-Za-z_][A-Za-z0-9_]*!|"
                         r"\$?\{\{[^{}]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%|<[^<>]+>)\Z")
+_JOINED_REFERENCE = re.compile(r"\$\{[A-Z_][A-Z0-9_]{0,127}\}(?:[-./:](?:<redacted>|\$\{[A-Z_][A-Z0-9_]{0,127}\})?){1,8}\Z")
 _SENSITIVE_SUFFIXES = (
     "password", "passwd", "token", "apikey", "secret", "secretkey", "privatekey",
     "clientsecret", "accesskey", "authkey", "credential", "credentials",
@@ -153,49 +179,93 @@ _SENSITIVE_SUFFIXES = (
     "chaveprivada", "chaveacesso", "chavedeacesso", "chavemestra",
 )
 # Every rule in _has_assignment needs one of these in the normalized text.
-_NAME_HINTS = _any_of(*_SENSITIVE_SUFFIXES, "pwd", "pass", "identified")
+_NAME_HINTS = _any_of(*_SENSITIVE_SUFFIXES, "pwd", "pass", "identified", "authorization", "securestring",
+                      "phpsessid", "codeverifier", "xgoogsignature", "código ", "codigo ", "chave",
+                      "nome completo", "nome do", "nome da", "endereço", "endereco", "address", "conta ",
+                      "cartão", "cartao", "agência ", "agencia ", "frase ", "data de ", "date of ",
+                      "credit card", "full name", "phone", "my name", "telefone", "api key", "key api", "cpf", "cnpj",
+                      "ssn", "iban", "cnh", "pix", "celular", "fone", "whatsapp", "cvv", "cvc", "matrícula", "matricula",
+                      "code mfa", "code 2fa", "session id", "totp",
+                      "número d", "numero d", "verificação", "verificacao", "private key", "access key", "signing key",
+                      "encryption key", "recovery ", "2fa code", "mfa code", "auth code", "authentication code",
+                      "backup code", "security code", "verification code", "one time ", "onetime ", "login code", "access code",
+                      "sign in code", "signin code", "título de ", "titulo de ", "meu ", "card number", "account number",
+                      "session.id", "session.key", "session.cookie", "connect.sid", "sessionid", "sessionkey", "api.key", "access.key", "npm", "auth=")
+# These abbreviations are words. Looking for 'rg' in 'arg', or 'cep' in 'exception',
+# would send large sections of ordinary source code through every assignment check.
+_SHORT_FIELDS = tuple(re.compile(word + r"(?<=\b" + word + r")\b") for word in ("rg", "cep", "cel", "pin", "otp"))
 # Portuguese puts the noun first: senha_banco and SENHA_SMTP correspond to db_password and SMTP_PASSWORD.
 _PORTUGUESE_PASSWORD = re.compile(
     r"(?:.*[^a-z])?senhas?(?:d[eoa])?(?:banco(?:dedados)?|bd|db|smtp|email|admin|administrador|root|usuario|api|app|"
-    r"mestra|servidor|producao|prod|acesso|rede|wifi|postgres|mysql|redis|sistema|certificado)\Z")
+    r"mestra|atual|anterior|antiga|nova|servidor|producao|prod|acesso|rede|wifi|postgres|mysql|redis|sistema|certificado)\Z")
 _CONCATENATION = re.compile(r"\s*[+.]\s*[\w$.()\[\]]+\s*[+.]\s*")
 _LABEL = re.compile(r"[^\W\d_]+(?:[ '-][^\W\d_]+)*[ .:!?…*]*\Z")
 
 
 def _placeholder(value: str) -> bool:
     value = value.strip()
+    if fallback := _ENV_FALLBACK.fullmatch(value):
+        value = fallback["value"].strip()
     return (
         not value
         or value.lower() in {"none", "null", "true", "false", "example", "test", "dummy", "exemplo", "teste"}
         or _REFERENCE.fullmatch(value) is not None
+        or value.startswith("$") and _JOINED_REFERENCE.fullmatch(value) is not None
+        or "{{" in value and commands.masked_template_end(value, 0) == len(value)
         or _MASK.fullmatch(value) is not None
         or _PLACEHOLDER_PART.search(value) is not None
         or _REPEATED_TOKEN.search(value) is not None
     )
 
 
+def masked_default_end(text: str, start: int) -> int | None:
+    """A complete variable expansion with an empty, masked or indirect fallback value."""
+    match = _ENV_FALLBACK.match(text, start)
+    if match and match["name"].isupper() and _placeholder(match["value"]):
+        return match.end()
+    return None
+
+
+def unaccented(name: str) -> str:
+    if name.isascii():
+        return name
+    return "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c))
+
+
 def _normalize_name(text: str) -> str:
     return text.lower().replace("_", "").replace("-", "")
 
 
-def _sensitive(name: str) -> bool:
+def credential_name(name: str, *, extra: frozenset[str] = frozenset()) -> bool:
+    """Also accept caller-specific labels in normalized form."""
     normalized = _normalize_name(name)
-    if normalized.endswith(_SENSITIVE_SUFFIXES) or _PORTUGUESE_PASSWORD.fullmatch(normalized):
+    if normalized in extra or normalized.endswith(_SENSITIVE_SUFFIXES) or _PORTUGUESE_PASSWORD.fullmatch(normalized):
         return True
     segments = _NAME_SEGMENT.findall(name)  # by segment, so bypass and compass stay apart from db_pass
     return bool(segments) and segments[-1].lower() in _PASSWORD_SEGMENTS
 
 
+def _dsns(text: str):
+    if "(" in text and "@" in text:
+        for match in _SCHEMELESS_DSN.finditer(text):
+            if match["transport"]:
+                yield match
+
+
+def credential_format(text: str) -> bool:
+    """Check even example values and credentials adjacent to other characters in operator input."""
+    return bool(_PRIVATE_KEY.search(text) or _PATH_TOKEN.search(text) or _TELEGRAM_TOKEN.search(text)
+                or any(_dsns(text)))
+
+
 def _has_credential_url(line: str) -> bool:
     if "@" not in line:
         return False
-    patterns = (_CREDENTIAL_URL,) if "://" in line else ()
-    patterns += (_SCHEMELESS_DSN,) if "(" in line else ()
-    for pattern in patterns:
-        for match in pattern.finditer(line):
-            user, password = match.group("user"), match.group("password")
-            if not (_placeholder(password) or password.lower() in _URL_PASSWORD_WORDS or password == user):
-                return True
+    urls = _CREDENTIAL_URL.finditer(line) if "://" in line else ()
+    for match in chain(urls, _dsns(line)):
+        user, password = match.group("user"), match.group("password")
+        if not (_placeholder(password) or password.lower() in _URL_PASSWORD_WORDS or password == user):
+            return True
     return False
 
 
@@ -233,7 +303,8 @@ def _assignments(line: str):
     position = 0
     while match := _ASSIGNMENT.search(line, position):
         yield match
-        position = match.end() if _sensitive(match.group("name")) else match.start("value")
+        # A YAML command such as run: TOKEN="..." also fits the optional type annotation.
+        position = match.end() if credential_name(match.group("name")) else match.end("name")
 
 
 def _renamed(name: str, value: str) -> bool:
@@ -249,6 +320,202 @@ def _label(name: str, value: str) -> bool:
     ) and _LABEL.fullmatch(value.strip()) is not None
 
 
+# Unlike an operator prompt, a program can legitimately reference variables and fields.
+_COMMAND_FLAG = re.compile(commands.FLAG + r"|--(?P<equal>[a-z][\w-]{1,127})=\s*", re.I)
+_LOGIN_OPTION = re.compile(r"-(?<![A-Za-z0-9-]-)u|--(?:proxy-)?user(?=\s|=)")
+FIELD_NAMES = frozenset({
+    "auth", "authorization", "proxyauthorization", "bearer", "cookie", "setcookie", "sessionid",
+    "jsessionid", "phpsessid", "asp.netsessionid", "connect.sid", "xsessionid", "xsessionkey", "xgoogsignature",
+    "passwordconfirm", "pincode", "codeverifier", "logincode", "accesscode", "palavrapasse",
+    "sessionkey", "sessioncookie", "xauth", "xkey", "signature", "xsignature", "xamzsignature", "sig",
+    "accesskeyid", "awsaccesskeyid", "passwordadmin", "passcode", "pin", "otp", "totp", "2fa", "cvv", "cvc",
+    "cpf", "cnpj", "rg", "ssn", "passport", "passaporte", "telefone", "phone", "celular", "cartao", "cardnumber",
+    "creditcard", "endereco", "address", "pix", "iban", "birthdate", "dob", "nascimento", "mfa", "cep",
+    "recoverycode", "backupcode", "onetimecode", "securitycode", "verificationcode", "chavepix", "accountnumber",
+    "authcode", "authheader", "authenticationcode", "mfacode", "2facode", "secretcode", "codigodeautenticacao",
+    "cnh", "fone", "cel", "whatsapp", "datadenascimento", "nomecompleto", "nomedamae", "titulodeeleitor",
+    "tokenpessoal", "chavepessoal", "credencialdeacesso", "pindeacesso", "telefoneresidencial",
+    "fullname", "phonenumber", "dateofbirth", "numerodocartao", "numerodaconta",
+    "datanascimento", "matricula", "enderecoresidencial", "senhatemporaria", "senhaprovisoria", "chavedeseguranca", "tokendesessao",
+})
+_SETTING_NAMES = FIELD_NAMES | {"email", "emailaddress"}
+_COMMAND_NAMES = frozenset({"awsaccesskeyid", "accesskeyid", "authorization", "sessionid", "sessionkey"})
+_OPERAND = re.compile(
+    r""""(?:[^"\\\r\n]++|\\.)*+"|'(?:[^'\\\r\n]++|\\.)*+'|[^\s'";&|\x60]+""")
+_QUOTED_END = re.compile(r"""(?:\\{0,3}["'])+(?=\s|$|[,}\])])""")
+_EXPANSION = re.compile(r"(?:%[0-9]|\$\d+|\$\([^\r\n]+\))")
+
+
+def _supplied(text: str, start: int, end: int | None = None) -> bool:
+    if end is not None:
+        if commands.HIDDEN.fullmatch(text, start, end):
+            return False
+        value = text[start:end]
+    else:
+        if commands.HIDDEN.match(text, start):
+            return False
+        # In a JSON string, the quotes around a shell variable may themselves be escaped.
+        if reference := commands.VARIABLE.match(text, start):
+            stop = reference.end()
+            if stop == len(text) or text[stop].isspace() or _QUOTED_END.match(text, stop):
+                return False
+        match = _OPERAND.match(text, start)
+        if not match:
+            return False
+        value = match[0]
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
+        value = value[1:-1]
+    return not (_placeholder(value) or _EXPANSION.fullmatch(value))
+
+
+def _command_arguments(text: str):
+    if "-u" in text and ":" in text and _LOGIN_OPTION.search(text):
+        for match in commands.USER_LOGIN.finditer(text):
+            if _supplied(text, match.end()):
+                yield match.end()
+    if "\\\\" in text and "net" in text.lower():
+        for match in commands.NET_USE.finditer(text):
+            if _supplied(text, match.end()):
+                yield match.end()
+    for inspection, start, end in commands.password_fields(text):
+        if _supplied(inspection, start, end):
+            yield start
+
+
+def _command_field(line: str) -> bool:
+    for match in _COMMAND_FLAG.finditer(line):
+        name = match["flag"] or match["equal"]
+        sensitive = credential_name(name, extra=_COMMAND_NAMES) or match["equal"] and name.lower() == "auth"
+        if sensitive and _supplied(line, match.end()):
+            return True
+    if any(_supplied(line, match.end()) for match in commands.COMMAND.finditer(line)):
+        return True
+    if "." not in line:
+        return False
+    for match in commands.DOTTED.finditer(line):
+        start = match.end()
+        if start < len(line) and (match["item"] or line[start] in "'\"" or line[start].isdigit()
+                                  or commands.MIXED_VALUE.match(line, start)):
+            if _supplied(line, start):
+                return True
+    return False
+
+
+def setting_name(name: str) -> bool:
+    return credential_name("".join(unaccented(name).split()), extra=_SETTING_NAMES)
+
+
+_TEMPLATE_VARIABLE = re.compile(r"\$\{\{\s*+(?:secrets|vars|env)\.[A-Za-z_]\w*+\s*+\}\}")
+
+
+def _record_reference(value: str) -> bool:
+    """Only a complete variable or an indirect fallback can stand in for a supplied record."""
+    if fallback := _ENV_FALLBACK.fullmatch(value):
+        value = fallback["value"].strip()
+        if not value or commands.HIDDEN.fullmatch(value):
+            return True
+    return bool(commands.VARIABLE.fullmatch(value) or _TEMPLATE_VARIABLE.fullmatch(value))
+
+
+def configured_positions(text: str, *, operator: bool = False, json_file: bool = False):
+    """Identify literal settings by position. Never put the value in a finding."""
+    for names, value, position in commands.configuration_values(text):
+        if not value or commands.HIDDEN.fullmatch(value):
+            continue
+        if not operator and (_placeholder(value) or value in {"dev", "development", "testing", "local"}):
+            continue
+        if any(map(setting_name, names)):
+            yield position
+    for value, position in credential_records.values(text, setting_name):
+        # Only bare JSON booleans are switches. In a quoted string, position points at the opening quote.
+        if json_file and value in {"false", "true"} and text.startswith(value, position):
+            continue
+        # A literal in an explicit record may be a short password or even a word such as "test".
+        if value and not commands.HIDDEN.fullmatch(value) and (operator or not _record_reference(value)):
+            yield position
+
+
+def _value_lines(source: str, *, json_file: bool = False) -> set[int]:
+    """Report the line with the value, including multiline calls and shell continuations."""
+    positions = set(_command_arguments(source))
+    positions.update(configured_positions(source, json_file=json_file))
+    if "[" in source and "," in source:
+        for start, command in commands.argument_lines(source):
+            if any(_command_arguments(command)) or _command_field(command):
+                positions.add(start)
+    return _line_numbers(source, sorted(positions))
+
+
+def exact_private_marker(tag) -> bool:
+    return tag[0].isascii() and tag[0] == f"[{tag[1]}{tag[2]}]"
+
+
+def _unpaired_marker(tag) -> bool:
+    """Keep an index expression or a closing tag shown alone in documentation."""
+    source = tag.string
+    if not exact_private_marker(tag):
+        return True
+    before = source[max(0, tag.start() - 64):tag.start()]
+    if tag[1]:
+        return not (before.rstrip(" \t").endswith(":") and _END_OF_LINE.match(source, tag.end()))
+    if before and (before[-1].isalnum() or before[-1] in "_])"):
+        return not _INDEX_END.match(source, tag.end())
+    return True
+
+
+def _marked_positions(source: str):
+    """Keep stand-alone code references and unfilled examples. Never rewrite submitted source."""
+    if "[" not in source:
+        return
+    opening = None
+    for tag in PRIVATE_MARKER.finditer(source):
+        if not tag[1]:
+            if opening is not None and _unpaired_marker(opening):
+                yield opening.start()
+            opening = tag
+            continue
+        if opening is None:
+            if _unpaired_marker(tag):
+                yield tag.start()
+            continue
+        start = opening.start()
+        value = source[opening.end():tag.start()].strip()
+        paired = exact_private_marker(opening) and exact_private_marker(tag) and opening[2].lower() == tag[2].lower()
+        opening = None
+        if paired and value in {"", "…", "...", "<redacted>", "{}"}:
+            continue
+        # Only a nearby f-string prefix makes a braced identifier a slot.
+        # Bound the lookbehind so repeated markers cannot rescan the whole line.
+        if paired and _FORMAT_SLOT.fullmatch(value) and _FORMAT_PREFIX.search(source, max(0, start - 256), start):
+            continue
+        yield start
+    if opening is not None and _unpaired_marker(opening):
+        yield opening.start()
+
+
+def _marked_lines(source: str) -> set[int]:
+    lines = _line_numbers(source, _marked_positions(source))
+    if (source.isascii() and "\0" not in source) or ("[" not in source and "［" not in source):
+        return lines
+    # Check unusual tag spellings without normalizing the source or changing its offsets.
+    from .prompt_privacy import _private_marker
+    positions = (part.start() for part in _BRACKET_TEXT.finditer(source)
+                 if (not part[0].isascii() or "\0" in part[0])
+                 and _private_marker(unicodedata.normalize("NFKC", part[0])))
+    return lines | _line_numbers(source, positions)
+
+
+def _line_numbers(source: str, positions) -> set[int]:
+    lines = set()
+    previous, number = 0, 1
+    for position in positions:
+        number += (source.count("\n", previous, position) + source.count("\r", previous, position)
+                   - source.count("\r\n", previous, position))
+        lines.add(number)
+        previous = position
+    return lines
+
+
 def _unquoted_assignment(line: str, language: str | None) -> bool:
     patterns = _UNQUOTED.get(language or "", ())
     if language == "Dockerfile" and not _DOCKER.match(line):
@@ -256,24 +523,60 @@ def _unquoted_assignment(line: str, language: str | None) -> bool:
     for pattern in patterns:
         for match in pattern.finditer(line):
             name = match.groupdict().get("name")
-            if (name is None or _sensitive(name)) and _literal_value(match.group("value")):
+            if (name is None or credential_name(name)) and _literal_value(match.group("value")):
                 return True
-    return language in _COMMAND_LANGUAGES and any(
-        _sensitive(match.group("name")) and _literal_value(match.group("value")) for match in _LONG_OPTION.finditer(line))
+    return False
+
+
+def _attribute(value: str) -> bool:
+    return "." in value and all(part.isidentifier() for part in value.split("."))
+
+
+def _embedded_environment(line: str, path: str, language: str | None) -> bool:
+    if "${" in line:
+        for match in _ENV_FALLBACK.finditer(line):
+            if credential_name(match["name"]) and not _placeholder(match["value"]):
+                return True
+    if "=" not in line:
+        return False
+    path = path.lower()
+    script = language in _SHELL_LANGUAGES or path.endswith((".yml", ".yaml", ".md", ".log", ".rst"))
+    for field in _EMBEDDED_ENV.finditer(line):
+        if not credential_name(field["name"]):
+            continue
+        # Read operands separately so that cmd=DB_PASSWORD=... still visits the inner assignment.
+        start = field.end()
+        expansion = start + 1 if line.startswith(('"', "'"), start) else start
+        default = _ENV_FALLBACK.match(line, expansion)
+        if default and not _placeholder(default["value"]):
+            return True
+        operand = _EMBEDDED_VALUE.match(line, start)
+        if not operand or line.startswith(("(", "["), operand.end()):
+            continue
+        value = operand[0]
+        if not _supplied(line, start, operand.end()):
+            continue
+        in_text = path.endswith((".txt", ".diff")) and (not field.start() or line[field.start() - 1].isspace())
+        if field["command"] or ((script or in_text) and field["equals"] == "="):
+            return True
+        # Outside a command, a bare identifier often denotes a variable or an attribute in code.
+        if value.isdecimal() and len(value) >= _MIN_CODE_DIGITS:
+            return True
+        if len(value) >= 8 and any(c.isdecimal() for c in value) and not _attribute(value):
+            return True
+    return False
 
 
 def _has_assignment(line: str, path: str) -> bool:
+    if credential_fields.supplied_in_source(line, path):
+        return True
     language = language_for(path)
-    if _unquoted_assignment(line, language):
+    if _command_field(line) or _unquoted_assignment(line, language) or _embedded_environment(line, path, language):
         return True
     if "define" in line and (match := _DEFINE.match(line)):
-        return _sensitive(match.group("name")) and not (_placeholder(match.group("value")) or credential_text.describes(match.group("name"), match.group("value")))
+        return credential_name(match.group("name")) and not (_placeholder(match.group("value")) or credential_text.describes(match.group("name"), match.group("value")))
     if "nput" in line or "NPUT" in line:
         if any(not _placeholder(match.group("value")) for match in _HTML_PASSWORD.finditer(line)):
-            return True
-    for match in _ENVIRONMENT_DEFAULT.finditer(line):
-        value = match.group("value")  # A single plain word is a usual stand-in, such as "dev" or "testing".
-        if _sensitive(match.group("name")) and not _placeholder(value) and not (value.isalpha() and value.islower()):
             return True
     if ":" not in line and "=" not in line and "<-" not in line:
         return False
@@ -283,7 +586,7 @@ def _has_assignment(line: str, path: str) -> bool:
     name = re.split(r"[\\/]", path)[-1]
     if path.endswith(_CONFIG_SUFFIXES) or name.startswith(".env."):
         match = _CONFIG_ASSIGNMENT.match(line)
-        if match and _sensitive(match.group("name")):
+        if match and credential_name(match.group("name")):
             value = match.group("value")
             # An interface text has spaces, and the pattern stops at the first one.
             if not value.startswith(("$", "`")) and not _placeholder(value) and not credential_text.describes(match.group("name"), line[match.start("value"):]):
@@ -295,18 +598,18 @@ def _has_assignment(line: str, path: str) -> bool:
         name, value = match.group("name"), match.group("value")
         if match.group("name_quote") and line[:match.start()].rstrip().endswith("?"):
             continue  # `shown ? "hidePassword" : "showPassword"` names no value
-        if _sensitive(name) and not (_placeholder(value) or _label(name, value) or _spliced(value) or _renamed(name, value) or credential_text.describes(name, value) or credential_text.in_a_test(path, value)):
+        if credential_name(name) and not (_placeholder(value) or _label(name, value) or _spliced(value) or _renamed(name, value) or credential_text.describes(name, value) or credential_text.in_a_test(path, value)):
             return True
     if shell:
         match = _SHELL_ASSIGNMENT.match(line)
-        if match and _sensitive(match.group("name")):
+        if match and credential_name(match.group("name")):
             value = match.group("value")
             if not value.startswith(("$", "`")) and not _placeholder(value):
                 return True
     if path.endswith((".yaml", ".yml")):
         for match in _YAML_ASSIGNMENT.finditer(line):
             value = match.group("value")
-            if _sensitive(match.group("name")) and not (_placeholder(value) or _label(match.group("name"), value) or credential_text.describes(match.group("name"), value)):
+            if credential_name(match.group("name")) and not (_placeholder(value) or _label(match.group("name"), value) or credential_text.describes(match.group("name"), value)):
                 return True
     return False
 
@@ -319,24 +622,64 @@ def _config_flag(path, source):
         root = json.loads(source, object_pairs_hook=unique_object) if path.casefold().endswith(".json") else tomllib.loads(source)
     except (ValueError, RecursionError, OverflowError):
         return INVALID_CONFIGURATION_RULE
-    pending = [(root, None)]
-    while pending:
-        item, sensitive = pending.pop()  # the name of the item, when it is that of a credential
-        if isinstance(item, list):
-            pending.extend((value, sensitive) for value in item)
-        elif isinstance(item, dict):
-            for name, value in item.items():
-                pending.append((value, name if _sensitive(name) else None))
-        elif isinstance(item, str) and sensitive and not (_placeholder(item) or _label(sensitive, item) or _renamed(sensitive, item) or credential_text.describes(sensitive, item)):
-            return SENSITIVE_ASSIGNMENT_RULE
-    return None
+    from .structured_privacy import contains_value
+    return SENSITIVE_ASSIGNMENT_RULE if contains_value(root) else None
+
+
+def path_token(path: str) -> bool:
+    """Recognize provider tokens even when embedded in a filename."""
+    return bool(_PRIVATE_KEY.search(path) or any(
+        not _placeholder(match.group()) for match in _PATH_TOKEN.finditer(path)))
+
+
+_PLAIN_NAME = re.compile(r"[A-Za-z_./\\-]+")
 
 
 def display_path(path: str) -> str:
-    """Withhold a path containing a recognized credential, including embedded filename tokens."""
-    if _PRIVATE_KEY.search(path) or any(not _placeholder(match.group()) for match in _PATH_TOKEN.finditer(path)):
+    """Withhold a credential, a personal identifier or an explicit disclosure in a Git path."""
+    if path_token(path):
         return "[caminho oculto]"
+    if not _PLAIN_NAME.fullmatch(path):
+        from .prompt_privacy import sensitive_path
+        if sensitive_path(path):
+            return "[caminho oculto]"
     return path
+
+
+def public_preview(value):
+    """Hide private paths in plan, index and policy values before printing or retaining them."""
+    if isinstance(value, str):
+        return display_path(value)
+    if isinstance(value, list):
+        return [public_preview(item) for item in value]
+    if isinstance(value, dict):
+        return {key: public_preview(item) for key, item in value.items()}
+    return value
+
+
+def _source_segments(text: str):
+    """Inspect every splitlines segment but only CR, LF and CRLF advance a Git source line."""
+    if not any(mark in text for mark in "\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
+        return enumerate(text.splitlines(), 1)
+    from .python_bindings import physical_lines
+    return ((number, segment) for number, row in enumerate(physical_lines(text), 1) for segment in row.splitlines())
+
+
+def _name_lines(source: str) -> set[int]:
+    """Scan the normalized text once, counting physical lines even if a dash-only row disappears."""
+    if "\r" in source:
+        source = source.replace("\r\n", "\n").replace("\r", "\n")
+    text = source.lower()
+    result = set()
+    normalized = text.replace("_", "").replace("-", "")
+    for pattern in (*_SHORT_FIELDS, _NAME_HINTS):
+        body = normalized if pattern is _NAME_HINTS else text
+        previous, number = 0, 1
+        for match in pattern.finditer(body):
+            number += body.count("\n", previous, match.start())
+            result.add(number)
+            previous = match.end()
+    return result
 
 
 def privacy_flags(files: dict[str, str]) -> list[dict]:
@@ -352,21 +695,82 @@ def privacy_flags(files: dict[str, str]) -> list[dict]:
         if shown != path:
             flags.append({"path": shown, "line": None, "rule": SENSITIVE_PATH_RULE})
             continue
-        previous, source = len(flags), files[path]
-        # Look for the literals that each rule needs in the whole text, then only in the lines that have them.
-        normalized = _normalize_name(source)
-        keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
-        names, urls = _NAME_HINTS.search(normalized), "@" in source
-        lines = zip(source.splitlines(), normalized.splitlines(), strict=True) if keys or tokens or names or urls else ()
-        for number, (line, plain) in enumerate(lines, 1):
-            if keys and _PRIVATE_KEY.search(line):
-                flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
-            if tokens and _TOKEN_HINTS.search(line) and _has_token(line):
-                flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
-            if names and _NAME_HINTS.search(plain) and _has_assignment(line, path):
-                flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
-            if urls and _has_credential_url(line):
-                flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})
-        if len(flags) == previous and (rule := _config_flag(path, source)):
-            flags.append({"path": shown, "line": None, "rule": rule})
+        flags.extend(_content_flags(path, files[path]))
     return flags
+
+
+def _content_flags(path: str, source: str) -> list[dict]:
+    """Inspect content independently of the path used to label it."""
+    flags = []
+    # Look for the literals that each rule needs in the whole text, then only in the lines that have them.
+    keys, tokens = "PRIVATE KEY" in source, _TOKEN_HINTS.search(source)
+    names, urls = _name_lines(source), "@" in source
+    value_lines = _value_lines(source, json_file=path.lower().endswith(".json"))
+    if path.lower().endswith((".md", ".mdx", ".csv", ".tsv", ".yml", ".yaml", ".properties")):
+        from .structured_privacy import value_lines as structured_lines
+        value_lines.update(structured_lines(path.lower(), source))
+    marked = _marked_lines(source)
+    lines = _source_segments(source) if keys or tokens or names or urls or value_lines or marked else ()
+    for number, line in lines:
+        if number in marked:
+            marked.remove(number)
+            flags.append({"path": path, "line": number, "rule": PRIVATE_SPAN_RULE})
+        if keys and _PRIVATE_KEY.search(line):
+            flags.append({"path": path, "line": number, "rule": PRIVATE_KEY_HEADER_RULE})
+        if tokens and _TOKEN_HINTS.search(line) and _has_token(line):
+            flags.append({"path": path, "line": number, "rule": RECOGNIZED_TOKEN_RULE})
+        if number in value_lines or number in names and _has_assignment(line, path):
+            value_lines.discard(number)
+            flags.append({"path": path, "line": number, "rule": SENSITIVE_ASSIGNMENT_RULE})
+        if urls and _has_credential_url(line):
+            flags.append({"path": path, "line": number, "rule": CREDENTIAL_URL_RULE})
+    if not flags:
+        rule = SENSITIVE_ASSIGNMENT_RULE if None in value_lines else _config_flag(path, source)
+        if rule:
+            flags.append({"path": path, "line": None, "rule": rule})
+    return flags
+
+
+# A patch hunk can start inside a configuration object or stop in the middle of a credential list.
+# Locate list boundaries only. The normal parser still interprets the keys, values and nested objects.
+_CONFIG_STRING = r"""(?<!\\)(?:"(?:[^"\\\r\n]++|\\.)*+"|'[^'\r\n]*+')"""
+_ARRAY_FIELD = re.compile(rf"(?<![\w-])(?P<key>{_CONFIG_STRING}|[A-Za-z_][\w.-]{{0,127}})[ \t]*[:=]\s*\[")
+_ARRAY_TOKENS = re.compile(rf"{_CONFIG_STRING}|#[^\r\n]*|[\[\]]")
+
+
+def sensitive_fragment(path: str, text: str) -> bool:
+    """An incomplete JSON or TOML hunk is not by itself a privacy warning."""
+    flags = privacy_flags({path: text})
+    if not flags or flags[0]["rule"] != INVALID_CONFIGURATION_RULE:
+        return bool(flags)
+    position = 0
+    while field := _ARRAY_FIELD.search(text, position):
+        position = field.end()
+        name = field["key"].strip("'")
+        if name.startswith('"'):
+            try:
+                name = json.loads(name)
+            except ValueError:
+                continue
+        if not credential_name(name):
+            continue
+        depth = 1
+        for token in _ARRAY_TOKENS.finditer(text, position):
+            if token[0] == "[":
+                depth += 1
+            elif token[0] == "]":
+                depth -= 1
+                if not depth:
+                    position = token.end()
+                    break
+        if depth:
+            position = len(text)
+        assignment = text[field.start():position]
+        if depth:
+            # Close only the local inspection copy. Never complete missing data or change the proposal.
+            assignment = assignment.rstrip().removesuffix(",") + "]" * depth
+        if path.casefold().endswith(".json"):
+            assignment = "{" + assignment + "}"
+        if _config_flag(path, assignment):
+            return True
+    return False

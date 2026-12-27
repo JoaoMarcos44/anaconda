@@ -11,6 +11,7 @@ from uuid import uuid4
 from review_ledger.models import LedgerError as LedgerError
 from review_ledger.storage import Store as Store
 
+from . import encrypted_fields
 from .integrity import BROKEN_EVIDENCE, LOCAL_METHODS, seal, verify_seal
 from .ledger_attempts import (
     _save_audit_metrics,
@@ -32,9 +33,38 @@ from .ledger_patches import (
     transition_patch as transition_patch,
     verify_patch as verify_patch,
 )
+from .ledger_privacy import check_report
 from .ledger_store import _audit_metadata, _create_tables, _has_table, _json, _missing, _object, _store
+from .privacy import display_path
+from .prompt_privacy import SensitivePrompt
 from .provenance import require_identity
+from .reporting import visit_report_paths
 from .review import ProviderError
+
+
+def _check_locations(report: dict) -> None:
+    """Do not retain recognized secrets as path values or as keys of coverage maps."""
+    checked = set()
+
+    def check(path):
+        if isinstance(path, str) and path not in checked:
+            if display_path(path) != path:
+                raise SensitivePrompt()
+            checked.add(path)
+
+    check(report.get("repository"))
+    # A plan also lists unselected files and local imports. Both keys and values can be paths.
+    pending = [report.get("planning"), report.get("policy")]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            pending.extend(item)
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+        else:
+            check(item)
+    visit_report_paths(report, check)
 
 
 def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, str]]]:
@@ -54,6 +84,7 @@ def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, st
     repository = str(Path(repository).resolve())
     report["repository"] = repository
     report.pop("audit_id", None)
+    check_report(report)
     findings = report.pop("findings")
     if not isinstance(findings, list):
         raise ValueError("findings must be a list")
@@ -118,6 +149,7 @@ def _prepare(report: dict) -> tuple[dict, list[tuple[str, str, str, str, str, st
         finding["finding_id"] = finding_id
         prepared.append((finding_id, identity, legacy_id, legacy_identity,
                          finding["observation"], _json(finding)))
+    _check_locations({**report, "findings": findings})
     return report, prepared
 
 
@@ -125,12 +157,14 @@ def _legacy_matches(conn, finding_id: str, identity: str, observation: str) -> b
     row = conn.execute(
         "SELECT identity_json FROM anaconda_findings WHERE finding_id = ?", (finding_id,)
     ).fetchone()
-    if row is None or row[0] != identity:
+    if row is None or encrypted_fields.unseal(conn, "anaconda_findings.identity_json", (finding_id,), row[0]) != identity:
         return False
     found = False
-    for row in conn.execute("SELECT finding_json FROM anaconda_audit_findings WHERE finding_id = ?", (finding_id,)):
+    rows = conn.execute("SELECT audit_id, finding_json FROM anaconda_audit_findings WHERE finding_id = ?", (finding_id,))
+    for audit_id, value in rows:
+        raw = encrypted_fields.unseal(conn, "anaconda_audit_findings.finding_json", (audit_id, finding_id), value)
         try:
-            finding = json.loads(row[0])
+            finding = json.loads(raw)
         except (TypeError, ValueError, RecursionError):
             return False
         if not isinstance(finding, dict) or finding.get("observation") != observation:
@@ -141,6 +175,8 @@ def _legacy_matches(conn, finding_id: str, identity: str, observation: str) -> b
 
 def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict:
     """Record one audit while sharing stable evidence identities across runs."""
+    from .policy import require_current_project
+
     metadata, findings = _prepare(report)
     execution = metadata.get("provider_execution")
     if isinstance(execution, dict) and execution.get("invocation_id"):
@@ -156,7 +192,7 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
     git_blobs = coverage.get("git_blobs") if isinstance(coverage, dict) else None
     coverage_rows = []
     blob_rows = []
-    if isinstance(digests, dict):
+    if isinstance(digests, dict) and not metadata.get("source_excerpt"):  # never mark an entire file reviewed from one part
         for path, digest in digests.items():
             if (isinstance(path, str) and path and isinstance(digest, str) and len(digest) == 64
                     and all(char in "0123456789abcdefABCDEF" for char in digest)):
@@ -172,8 +208,10 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
     stored_findings = []
     with store.connect() as conn, store.transaction(conn):
         store._checked_version(conn)
+        require_current_project(conn, metadata["repository"])
         _create_tables(conn)
-        conn.execute("INSERT INTO anaconda_audits VALUES (?, ?)", (audit_id, metadata_json))
+        payload = encrypted_fields.seal(conn, "anaconda_audits.report_json", (audit_id,), metadata_json)
+        conn.execute("INSERT INTO anaconda_audits VALUES (?, ?)", (audit_id, payload))
         conn.executemany("""INSERT INTO anaconda_coverage VALUES (?, ?, ?)
             ON CONFLICT(repository, path) DO UPDATE SET digest = excluded.digest""", coverage_rows)
         conn.executemany("""INSERT INTO anaconda_git_blobs VALUES (?, ?, ?, ?)
@@ -188,27 +226,35 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
                 finding = json.loads(finding_json)
                 finding["finding_id"] = finding_id
                 finding_json = _json(finding)
+            identity = encrypted_fields.seal(conn, "anaconda_findings.identity_json", (finding_id,), identity_json)
             inserted = conn.execute(
                 "INSERT INTO anaconda_findings VALUES (?, ?) ON CONFLICT(finding_id) DO NOTHING",
-                (finding_id, identity_json),
+                (finding_id, identity),
             )
             if not inserted.rowcount:
                 existing = conn.execute(
                     "SELECT identity_json FROM anaconda_findings WHERE finding_id = ?", (finding_id,)
                 ).fetchone()
-                if existing[0] != identity_json:
+                raw = encrypted_fields.unseal(conn, "anaconda_findings.identity_json", (finding_id,), existing[0])
+                if raw != identity_json:
                     raise ValueError("finding identity conflict")
+            payload = encrypted_fields.seal(conn, "anaconda_audit_findings.finding_json",
+                                            (audit_id, finding_id), finding_json)
             conn.execute("INSERT INTO anaconda_audit_findings VALUES (?, ?, ?, ?)",
-                         (audit_id, finding_id, position, finding_json))
+                         (audit_id, finding_id, position, payload))
             stored_findings.append(finding_json)
         report = {**metadata, "audit_id": audit_id, "findings": [json.loads(row) for row in stored_findings]}
         metadata["evidence_seal"] = report["evidence_seal"] = seal(report)
-        conn.execute("UPDATE anaconda_audits SET report_json = ? WHERE audit_id = ?", (_json(metadata), audit_id))
+        payload = encrypted_fields.seal(conn, "anaconda_audits.report_json", (audit_id,), _json(metadata))
+        conn.execute("UPDATE anaconda_audits SET report_json = ? WHERE audit_id = ?", (payload, audit_id))
         conn.execute("INSERT INTO anaconda_audit_seals VALUES (?, ?)", (audit_id, report["evidence_seal"]["root"]))
         if attempt_id is not None:
+            # A report can omit the provider, but a stated destination must match the open attempt.
             updated = conn.execute("""UPDATE anaconda_attempts SET state='completed', finished_at=?, audit_id=?
-                WHERE attempt_id=? AND selection_id=? AND commit_oid=? AND state='started'""",
-                (metadata["finished_at"], audit_id, attempt_id, metadata["selection_id"], metadata["commit"]))
+                WHERE attempt_id=? AND selection_id=? AND commit_oid=? AND model=?
+                  AND provider=COALESCE(?, provider) AND state='started'""",
+                (metadata["finished_at"], audit_id, attempt_id, metadata["selection_id"], metadata["commit"],
+                 metadata["model"], metadata.get("provider")))
             if updated.rowcount != 1:
                 raise ValueError("A tentativa não corresponde à auditoria em andamento.")
             _save_audit_metrics(conn, attempt_id, metadata.get("started_at"), metadata.get("provider_execution"))
@@ -217,15 +263,21 @@ def save(data_dir: Path, report: dict, *, attempt_id: str | None = None) -> dict
 
 def _verified_report(conn, audit_id, metadata):
     """Assemble and verify a report against the same SQLite read transaction."""
-    report = {**metadata, "audit_id": audit_id, "findings": [_object(item[0], BROKEN_EVIDENCE) for item in conn.execute(
-        "SELECT finding_json FROM anaconda_audit_findings WHERE audit_id = ? ORDER BY position", (audit_id,),
-    )]}
+    rows = conn.execute("SELECT finding_id, finding_json FROM anaconda_audit_findings "
+                        "WHERE audit_id = ? ORDER BY position", (audit_id,))
+    findings = []
+    for finding_id, value in rows:
+        raw = encrypted_fields.unseal(conn, "anaconda_audit_findings.finding_json", (audit_id, finding_id), value)
+        findings.append(_object(raw, BROKEN_EVIDENCE))
+    report = {**metadata, "audit_id": audit_id, "findings": findings}
     anchor = None
     if _has_table(conn, "anaconda_audit_seals"):
         anchor = conn.execute("SELECT root FROM anaconda_audit_seals WHERE audit_id=?", (audit_id,)).fetchone()
     if anchor is not None and report.get("evidence_seal") is None:
         raise ValueError("Selo de integridade ausente.")
     verify_seal(report, anchor[0] if anchor is not None else None)
+    _check_locations(report)
+    check_report(report)
     return report
 
 
@@ -236,7 +288,7 @@ def load(data_dir: Path, audit_id: str) -> dict:
     store = _store(data_dir)
     if _missing(store):
         raise ValueError(f"ID de análise não encontrado: {audit_id}.")
-    with store.connect() as conn:
+    with store.read_only() as conn:
         conn.execute("BEGIN")
         try:
             store._checked_version(conn)
@@ -246,6 +298,7 @@ def load(data_dir: Path, audit_id: str) -> dict:
             ).fetchone() if tables else None
             if row is None:
                 raise ValueError(f"ID de análise não encontrado: {audit_id}.")
-            return _verified_report(conn, audit_id, _audit_metadata(row[0]))
+            raw = encrypted_fields.unseal(conn, "anaconda_audits.report_json", (audit_id,), row[0])
+            return _verified_report(conn, audit_id, _audit_metadata(raw))
         finally:
             conn.rollback()

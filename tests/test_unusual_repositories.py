@@ -47,5 +47,6 @@ def test_the_other_kinds_keep_their_message(tmp_path, origin, monkeypatch, capsy
         assert cli.main(["analisar", "--ledger-dir", str(tmp_path / "perfil")]) == 1 and words in capsys.readouterr().err
     (origin / ".git" / "config").unlink()
     assert snapshot.incomplete_kind(origin, "repo") is None
+    monkeypatch.chdir(tmp_path)  # Windows keeps the process's working directory open.
     shutil.rmtree(empty)
     assert snapshot.incomplete_kind(empty, "none") is None and snapshot.incomplete_kind(empty, None) is None

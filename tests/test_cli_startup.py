@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -60,6 +61,27 @@ def test_version_does_not_load_cli(entry):
 
 
 @pytest.mark.parametrize("entry", [SCRIPTS["anaconda"], SCRIPTS["anaconda-audit"], "module"])
+@pytest.mark.parametrize("flag, language, columns", [("-h", "en", "110"), ("--help", "pt", "42")])
+def test_standalone_help_uses_the_same_parser_without_starting_a_session(entry, flag, language, columns, monkeypatch):
+    monkeypatch.setenv("ANACONDA_LANG", language)
+    expected = run_entry("anaconda_harness.cli:main", [flag], columns=columns)
+    actual = run_entry(entry, [flag], columns=columns, track_import=True)
+    assert expected.returncode == actual.returncode == 0
+    assert b"--from-line" in actual.stdout and actual.stdout == expected.stdout
+    assert expected.stderr == actual.stderr == b""
+
+
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_global_help_works_on_an_ascii_pipe_without_site_packages(language):
+    result = subprocess.run([sys.executable, "-S", "-B", "-m", "anaconda_harness", "--help"],
+                            env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "ascii",
+                                 "ANACONDA_LANG": language, "COLUMNS": "72"},
+                            cwd=ROOT, capture_output=True, timeout=15)
+    assert result.returncode == 0 and not result.stderr
+    assert result.stdout.isascii() and b"--from-line" in result.stdout and b"--scope" in result.stdout
+
+
+@pytest.mark.parametrize("entry", [SCRIPTS["anaconda"], SCRIPTS["anaconda-audit"], "module"])
 @pytest.mark.parametrize("args", [
     ["--version"], ["--version", "--help"], ["--help", "--version"],
     ["--unknown-option"], ["--rules"], ["--benchmark-cases"],
@@ -82,6 +104,30 @@ def test_version_matches_parser_without_distribution_or_with_long_version(entry,
     )
     if version == "missing":
         assert actual.stdout.replace(b"\r\n", b"\n") == b"anaconda (checkout\nlocal)\n"
+
+
+@pytest.mark.parametrize("complete", [False, True], ids=["interrupted", "intact"])
+def test_version_and_diagnostics_survive_interrupted_metadata(tmp_path, monkeypatch, capsys, complete):
+    from anaconda_harness import launcher
+
+    info = tmp_path / "anaconda_research_harness-1.2.3+local.dist-info"
+    info.mkdir()
+    # Interrupt a UTF-8 README in METADATA after the version header has been written.
+    data = "Metadata-Version: 2.4\nName: anaconda-research-harness\nVersion: 1.2.3+local\n\nCafé".encode()
+    (info / "METADATA").write_bytes(data if complete else data[:-1])
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setattr(sys, "argv", ["anaconda", "--version"])
+    assert launcher.main() == 0
+    out, err = capsys.readouterr()
+    assert out == ("anaconda 1.2.3+local\n" if complete else "anaconda (checkout local)\n")
+    assert not err
+
+    monkeypatch.setattr(sys, "argv", ["anaconda", "--doctor"])
+    assert launcher.main() == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["package"]["version"] == ("1.2.3+local" if complete else None)
+    assert not err
 
 
 def test_programmatic_cli_keeps_cache_and_json_hooks(monkeypatch, capsys):
@@ -133,3 +179,18 @@ else:
     assert result.stdout.strip() == (b"" if failure else b"updated")
     assert result.stderr.strip() == (b"ANACONDA: offline" if failure else b"")
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("header", [b"Version:", b"Version: ", b"Version:\t\n"])
+def test_doctor_treats_an_empty_version_header_as_unavailable(tmp_path, monkeypatch, capsys, header):
+    from anaconda_harness import launcher
+
+    info = tmp_path / "anaconda_research_harness-1.2.3.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_bytes(b"Metadata-Version: 2.4\nName: anaconda-research-harness\n" + header)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["anaconda", "--doctor"])
+    assert launcher.main() == 0
+    out, err = capsys.readouterr()
+    assert not err
+    assert json.loads(out)["package"]["version"] is None

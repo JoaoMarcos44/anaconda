@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from ._syntax.common import _bounded_writers
 
+from .python_aliases import _first_write
 from .python_bindings import (
     _SCOPES, _annotation_expressions, _concrete_definition, _definition_header, _header_loads, _module_bindings,
     _helper_receiver, _item_accesses, _literal_key, _scope_binding_counts,
@@ -884,6 +885,14 @@ def _name_entry(item, imports, bindings, used, context):
         if not isinstance(item.ctx, ast.Load) or item.id not in used:
             return None
         origin = _name_origin(item.id, imports, bindings)
+    elif isinstance(item.value, ast.Name) and (entry := imports.get(item.value.id)) and entry[0] == "from":
+        # The inventory distinguishes a submodule from an object in the parent module.
+        root = item.value.id
+        changed = context.writes.get((root, item.attr))
+        if (root not in used or not isinstance(item.ctx, ast.Load) or bindings[root] != 1
+                or bindings[f"{root}.{item.attr}"] or (changed and changed <= (item.lineno, item.col_offset))):
+            return None
+        return f"{entry[2]}.{item.attr}", _kind(item, item.attr, context), entry[1]
     else:
         origin = _module_member(item, imports, used)
     if origin is None:
@@ -970,7 +979,7 @@ class _UsageContext:
     """How the target uses each expression: type positions, calls and receivers with a known type."""
 
     def __init__(self, node, klass):
-        self.types, self.called = set(), set()
+        self.types, self.called, self.writes = set(), set(), {}
         for item in ast.walk(node):
             self._mark(item)
         if klass is not None:
@@ -982,7 +991,10 @@ class _UsageContext:
 
     def _mark(self, item):
         annotations = []
-        if isinstance(item, ast.arg):
+        if (isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name)
+                and isinstance(item.ctx, (ast.Store, ast.Del))):
+            _first_write(self.writes, (item.value.id, item.attr), (item.lineno, item.col_offset))
+        elif isinstance(item, ast.arg):
             annotations.append(item.annotation)
         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
             annotations.append(item.returns)

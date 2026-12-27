@@ -90,6 +90,13 @@ def _without_comments(contents):
     return _COMMENT_LINE.sub(b"", b"".join((*kept, contents[position:])))
 
 
+def trivial(contents: bytes) -> bool:
+    """Overview ranking needs only the trivial flag, never a full review score."""
+    if next(islice(_CODE_LINE.finditer(contents), _TRIVIAL_LINES - 1, None), None) is not None:
+        return False
+    return _score("", contents)[0]
+
+
 def _score(path, contents):
     """(whether the file has next to no code, how much sensitive code it seems to have)."""
     lowered = _without_comments(contents).lower()

@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from . import claude_code, codex
-from .provenance import Reply, finish
-from .review import AUDIT_PROVIDERS, DESTINATIONS, render_prompt
+from .provenance import Reply, finish, invalid_reply
+from .review import AUDIT_PROVIDERS, DESTINATIONS, checked_prompt, render_prompt
 
 
 class Provider(ABC):
@@ -45,6 +45,7 @@ class Provider(ABC):
     def complete(self, prompt: str, model: str, *, authorized: bool, blue: bool = False, effort: str | None = None,
                  deadline: float | None = None, schema: Path | None = None) -> Reply:
         """Send one prompt and return a checked reply. The settings were validated by the caller."""
+        prompt = checked_prompt(prompt)
         return finish(self._complete(prompt, model, authorized=authorized, blue=blue, effort=effort,
                                      deadline=deadline, schema=schema), model)
 
@@ -86,16 +87,18 @@ class Codex(Provider):
     def _complete(self, prompt, model, *, authorized, blue, effort, deadline, schema):
         execution: dict = {}
         chosen: dict[str, Any] = {"effort": effort, "deadline": deadline, "schema": schema}
-        text, usage = codex.complete(prompt, model, blue, execution=execution,
-                                     **{key: value for key, value in chosen.items() if value is not None})
-        return Reply(text, usage, execution)
+        response = codex.complete(prompt, model, blue, execution=execution,
+                                  **{key: value for key, value in chosen.items() if value is not None})
+        if not isinstance(response, (tuple, list)) or len(response) != 2:
+            raise invalid_reply(Reply(execution=execution))
+        return Reply(*response, execution=execution)
 
     def _audit(self, files, model, *, authorized, blue, **focus):
         return codex.review(files, model, blue, **focus)
 
 
 class ClaudeCode(Provider):
-    """This client has no reply schema and no caller deadline. The caller checks the text, and its own limit applies."""
+    """The caller checks the text because this client has no reply schema."""
     name, label, needs_consent, reports_model = "claude-code", "Claude Code", True, True
 
     def installed_path(self):
@@ -117,7 +120,8 @@ class ClaudeCode(Provider):
 
     def _complete(self, prompt, model, *, authorized, blue, effort, deadline, schema):
         self._refuse(blue, effort)
-        return claude_code.complete(prompt, model, authorized=authorized, retries=claude_code.CHAT_RETRIES)
+        options = {} if deadline is None else {"deadline": deadline}
+        return claude_code.complete(prompt, model, authorized=authorized, retries=claude_code.CHAT_RETRIES, **options)
 
     def _audit(self, files, model, *, authorized, blue, **focus):
         self._refuse(blue)

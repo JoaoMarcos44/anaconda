@@ -16,12 +16,38 @@ from ._version import package_version as package_version
 from .bounded_io import read_limited, regular_input as regular_input
 from .calibration import score_calibration
 from .paired_controls import score_controls
+from .privacy import display_path
 from .review import unique_object
 from .snapshot import _git_executable
 
 
 MAX_BENCHMARK_BYTES = 4 * 1024 * 1024
 CORPUS = Path(__file__).with_name("corpus-v1.json")
+
+
+JOB_TITLE = "Configuração informada pelo Windows"
+JOB_FIELDS = {
+    "job_memory": "Memória do grupo", "active_processes": "Processos ativos",
+    "kill_on_close": "Encerramento do grupo", "ui_restrictions": "Restrições da interface",
+}
+
+
+def _windows_job() -> dict[str, bool | str]:
+    from .processes import ProcessLimits
+    from .sandbox_git import MAX_SANDBOX_PROCESSES, SANDBOX_RAM_LIMIT
+    from .windows_job import read_job_limits
+
+    try:
+        settings = read_job_limits(ProcessLimits(SANDBOX_RAM_LIMIT, MAX_SANDBOX_PROCESSES))
+    except (AttributeError, OSError):
+        settings = dict.fromkeys(JOB_FIELDS, False)
+    if not all(settings.values()):
+        settings["reason"] = "O Windows não confirmou todas as restrições. Evite testar patches e executar o RSI neste ambiente."
+    return settings
+
+
+def _public_executable(path: str | None) -> str | None:
+    return display_path(path) if path else path
 
 
 def doctor() -> dict[str, Any]:
@@ -35,9 +61,9 @@ def doctor() -> dict[str, Any]:
                 path = None
         else:
             path = claude_code.installed_path()
-        executables[name] = {"available": path is not None, "path": path}
-    return {
-        "python": {"version": platform.python_version(), "executable": sys.executable},
+        executables[name] = {"available": path is not None, "path": _public_executable(path)}
+    report = {
+        "python": {"version": platform.python_version(), "executable": _public_executable(sys.executable)},
         "package": {"version": package_version()},
         "executables": executables,
         "providers": {"codex": {"cli_available": executables["codex"]["available"],
@@ -47,6 +73,9 @@ def doctor() -> dict[str, Any]:
                                       "checksum_configured": bool(os.environ.get("ANACONDA_CLAUDE_CODE_SHA256")),
                                       "capabilities": providers.get("claude-code").capabilities()}},
     }
+    if sys.platform == "win32":
+        report["windows_job"] = _windows_job()
+    return report
 
 
 def finding_ids(value: Any, location: str) -> set[str]:

@@ -1,7 +1,7 @@
 """Prepare and validate a patch, then apply it after human review."""
 from __future__ import annotations
 
-from contextlib import closing, suppress
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field, replace
 import hashlib
 import keyword
@@ -13,19 +13,20 @@ from typing import NamedTuple, TypedDict
 import unicodedata
 
 from . import lazy_re as re
-from . import engineering_context, patch_kind, patch_sources, plain_names, providers, scope_lookup, snapshot
-from .kept_files import Kept
-from .ledger import patch_attempt, patch_record, patches, transition_patch, verify_patch
-from .ledger_patches import record_verification
+from . import engineering_context, patch_kind, patch_sources, plain_names, prompt_privacy, providers, scope_lookup, snapshot
+from .kept_files import Kept, Postimage, crlf_paths, git_image, postimage
+from .ledger import patch_attempt, patch_record, transition_patch, verify_patch
+from .ledger_patches import latest_patch, matching_patch_ids, record_verification
 from .ledger_store import patiently
 from .locking import audit_lock
-from .patch_prompt import PATCH_SCHEMA, PatchResponse, extract_response, build_request
+from .patch_prompt import PATCH_SCHEMA, PatchResponse, SensitivePatch, build_request, extract_response, sensitive_diff
 from .patching import Limits, Validation, _git_path, _invalid_path, _protected, applied_reasons, validate_patch
+from .path_spelling import directory_scope, within_directory
 from .policy import ScopePolicy, policy_for
 from .provenance import Reply, require_identity
-from .review import validate_settings
+from .review import ProviderError, validate_settings
 from .sandbox_git import (
-    UNFINISHED_CODE, UNPROVEN_CODE, Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree,
+    UNFINISHED_CODE, UNPROVEN_CODE, GitWrite, Outcome, _git, apply_patch, execute_reviewed as execute, with_worktree,
 )
 from .snapshot import _repository_location, inventory, read_inventory, repository_root
 
@@ -57,8 +58,8 @@ class Repair:
 class Preparation:
     root: Path
     commit: str
-    request: str
-    prompt: str
+    request: str = field(repr=False)
+    prompt: str = field(repr=False)
     targets: tuple[str, ...]
     inventory: frozenset[str]
     policy: ScopePolicy
@@ -199,7 +200,10 @@ def failed_on_base_and_candidate(outcomes: dict) -> bool:
     When the request keeps the behavior, the new tests pass on the base, and a failure of the candidate alone is what to repair.
     """
     base = outcomes.get("testes_base")
-    passed = patch_kind.keeps_behavior(outcomes.get("pedido")) and isinstance(base, dict) and base.get("codigo") == 0 and base.get("estourou_prazo") is False
+    passed = (patch_kind.keeps_behavior(outcomes.get("pedido")) and isinstance(base, dict)
+              and type(base.get("codigo")) is int and base["codigo"] == 0 and base.get("estourou_prazo") is False)
+    if outcomes.get("pedido") == patch_kind.SAME and not passed:
+        return False
     for key in ("testes",) if passed else ("testes_base", "testes"):
         run = outcomes.get(key)
         if (not isinstance(run, dict) or run.get("estourou_prazo") is not False
@@ -218,7 +222,7 @@ def _repair_plan(data_dir: Path, reference: str, index: snapshot.Inventory, over
         raise ValueError("Use --corrigir com um patch REJEITADO após falha do teste novo na base e no candidato.")
     if previous["commit_base"] != index.commit:
         raise ValueError("O HEAD mudou desde o teste da proposta. Prepare uma implementação nova.")
-    diff = outcomes.get("diff")
+    diff = recorded_diff(previous)
     if not isinstance(diff, str) or _sha(diff) != previous["diff_sha256"]:
         raise ValueError("Falha de integridade no diff a corrigir.")
     try:
@@ -248,6 +252,7 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
 
     `kind` comes from the request, unless the caller added its own text to it or always needs a test that fails first.
     """
+    prompt_privacy.check(request)
     location = _repository_location(repo)
     root = repository_root(location)
     policy = policy_for(data_dir, root)
@@ -299,7 +304,8 @@ def prepare(repo: Path, scope: str, data_dir: Path, request: str, tests=(), *,
             raise patch_sources.secret_in(*next(iter(flagged.items()))) if flagged else ValueError("Nenhum arquivo legível no escopo autorizado.")
         neighbors, suggestions = {}, ()
         # Keep the root-wide collision inventory local; only the selected directory may reach the provider.
-        mapping = tuple(sorted(path for path in overall.entries if (root / path).is_relative_to(location)))
+        directory = directory_scope(root, location)
+        mapping = tuple(sorted(path for path in overall.entries if within_directory(path, directory)))
     kind = repair.kind if repair else patch_kind.CHANGE if new_files else patch_kind.of(request, tuple(targets)) if kind is None else kind
     named = [path for path in targets if any(f"/{path}".endswith(f"/{name}") for name in patch_sources._WRITTEN_FILE.findall(request.replace("\\", "/")))]
     prompt = build_request(request, targets, neighbors, "\n".join(mapping), True, new_files=new_files,
@@ -323,7 +329,11 @@ def send(prompt: str, provider: str, model: str, blue: bool, *, effort: str | No
     reply = providers.get(provider).complete(prompt, model, authorized=True, blue=blue, effort=effort, deadline=deadline,
                                              schema=PATCH_SCHEMA)
     if reply.execution["identity_status"] == "mismatch":
-        require_identity(model, reply.execution)
+        try:
+            require_identity(model, reply.execution)
+        except ProviderError as error:
+            error.execution, error.usage = reply.execution, reply.usage
+            raise
     return reply
 
 
@@ -334,8 +344,9 @@ def _new_test(path: str) -> bool:
 
 def _scope_reasons(validation: Validation, preparation: Preparation) -> list[str]:
     reasons = []
+    directory = directory_scope(preparation.root, preparation.location)
     for path in validation.files:
-        if not (preparation.root / path).is_relative_to(preparation.location):
+        if not within_directory(path, directory):
             reasons.append(f"arquivo fora do diretório autorizado: {path}")
         if path in preparation.inventory:
             if path not in preparation.targets:
@@ -377,24 +388,29 @@ def _blocks_of(diff: str, paths) -> str:
     return "".join(parts)
 
 
-def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str], *, may_pass: bool = False) -> tuple[list[str], dict]:
-    """New tests alone must fail on the baseline (exit 1) or fail collection (exit 2), unless the request keeps the behavior."""
+def _red_on_base(root: Path, commit: str, diff: str, new_tests: list[str], *, require_green: bool = False) -> tuple[list[str], dict]:
+    """Require a test or collection failure for changes and a complete pass for refactors."""
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *new_tests]
     with with_worktree(root, commit) as worktree:
         applied = apply_patch(worktree, _blocks_of(diff, new_tests))
         if applied.code != 0 or applied.timed_out:
             return ["git apply dos testes novos falhou no worktree da base"], {"aplicacao_base": _outcome(applied)}
-        base = execute(command, worktree, TEST_TIMEOUT_S)
+        base = execute(command, worktree, TEST_TIMEOUT_S, must_pass=tuple(new_tests), case_files=tuple(new_tests))
     extras = {"testes_base": _outcome(base, command)}
     if base.timed_out:
         return [f"testes novos na base excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
-    if base.code == 0:
-        return ([] if may_pass else ["teste novo não falha na base (sem RED)"]), extras
-    if base.code == UNFINISHED_CODE:
+    if require_green:
+        if base.code != 0:
+            return ["os testes novos precisam passar na base para preservar o comportamento (sem GREEN)"], extras
+    elif base.code == 0:
+        return ["teste novo não falha na base (sem RED)"], extras
+    elif base.code == UNFINISHED_CODE:
         return ["o processo dos testes novos na base terminou antes de o pytest concluir (sem RED)"], extras
-    if base.code not in (1, 2):
+    elif base.code == UNPROVEN_CODE:
+        return ["os testes novos na base não comprovaram uma falha de teste ou de coleta (sem RED)"], extras
+    elif base.code not in (1, 2):
         return [f"testes novos na base terminaram com código {base.code}, não com RED (1 ou 2)"], extras
-    return [], extras
+    return [], {**extras, "_cases": base.cases}
 
 
 def _verification_targets(tests, new: list[str]) -> tuple[list[str], list[str]]:
@@ -422,32 +438,50 @@ def _verify_in_worktree(root: Path, commit: str, tests, diff: str,
     # Without a change in the code, the base commit and the candidate are the same.
     only_tests = kind == patch_kind.TESTS and set(_diff_files(diff)) <= set(new_tests)
     if new_tests and not only_tests:
-        options = {"may_pass": True} if kind == patch_kind.SAME else {}
+        options = {"require_green": True} if kind == patch_kind.SAME else {}
         reasons, extras_base = _red_on_base(root, commit, diff, new_tests, **options)
         if reasons:
             return reasons, extras_base
-    reasons, extras = _green_on_candidate(root, commit, diff, targets, tuple(new_tests))
+    reasons, extras = _green_on_candidate(root, commit, diff, targets, () if only_tests else tuple(new_tests))
+    # Only compare the new files. A genuine collection error on the base can leave one without IDs.
+    before = extras_base.pop("_cases", None)
+    after = extras.pop("_cases", ())
+    if before is not None:
+        pairs = [(old, current) for old, current in zip(before, after) if old is not None]
+        incomplete = len(before) != len(new_tests) or len(before) != len(after) or None in after
+        changed = any(old and current and old != current for old, current in pairs)
+        if changed or (not reasons and incomplete):
+            extras["testes"]["codigo"] = UNPROVEN_CODE
+            reasons = ["os casos dos testes novos mudaram entre a base e o candidato (sem GREEN)"]
+        elif any(old == b"" or current == b"" for old, current in pairs):
+            extras["testes"]["codigo"] = UNPROVEN_CODE
+            reasons = ["não foi possível comprovar os parâmetros dos testes novos (sem GREEN)"]
     return reasons, {**extras_base, **extras}
 
 
 def _green_on_candidate(root: Path, commit: str, diff: str, targets: list[str],
                         new_tests: tuple[str, ...] = ()) -> tuple[list[str], dict]:
-    """Every new test has to pass. A skipped test keeps the RED result unanswered."""
-    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets]
+    """Require every new test and every explicit selection to pass without skips."""
+    # pytest 8 collects a case twice when both it and its file are passed. Keep the
+    # selector in must_pass so a missing case cannot be replaced by a passing sibling.
+    whole = {posixpath.normpath(t) for t in targets if "::" not in t}
+    selected = [t for t in targets if "::" not in t or posixpath.normpath(t.partition("::")[0]) not in whole]
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *selected]
     with with_worktree(root, commit) as worktree:
         applied = apply_patch(worktree, diff)
         if applied.code != 0 or applied.timed_out:
             return ["git apply --check falhou no worktree descartável"], {"aplicacao": _outcome(applied)}
         if reasons := applied_reasons(worktree, diff):
             return reasons, {"aplicacao": _outcome(applied)}
-        tests = execute(command, worktree, TEST_TIMEOUT_S, must_pass=new_tests)
+        tests = execute(command, worktree, TEST_TIMEOUT_S, must_pass=tuple(targets), case_files=new_tests)
     extras = {"testes": _outcome(tests, command)}
     if tests.timed_out:
         return [f"testes excederam o prazo de {TEST_TIMEOUT_S:.0f} s"], extras
     if tests.code == UNFINISHED_CODE:
         return ["o processo de teste terminou antes de o pytest concluir"], extras
     if tests.code == UNPROVEN_CODE:
-        return ["teste novo pulado ou sem aprovação no candidato (sem GREEN)"], extras
+        return ["teste obrigatório pulado ou sem aprovação no candidato (sem GREEN)"], extras
+    extras["_cases"] = tests.cases
     if tests.code != 0:
         return [f"testes reprovados (código {tests.code})"], extras
     return [], extras
@@ -531,6 +565,7 @@ def implement(preparation: Preparation, *, provider: str, model: str, blue: bool
     """Send the request and validate the diff without applying or executing provider output."""
     if preparation.preview:
         raise ValueError("Uma prévia é apenas local. Prepare o pedido novamente para enviar.")
+    prompt_privacy.check(preparation.request)
     with audit_lock(data_dir):
         current_policy = policy_for(data_dir, preparation.root)
         if current_policy != preparation.policy:
@@ -544,10 +579,12 @@ def implement(preparation: Preparation, *, provider: str, model: str, blue: bool
 
 def _implement_locked(preparation: Preparation, provider: str, model: str, blue: bool, data_dir: Path,
                       effort: str | None) -> Result:
+    execution = {"prompt_bytes": preparation.bytes}
     with patch_attempt(data_dir, commit_base=preparation.commit, request_sha256=_sha(preparation.request),
-                       files=[*preparation.targets, *preparation.new_files]) as patch_id:
+                       files=[*preparation.targets, *preparation.new_files], execution=execution) as patch_id:
         options: _SendOptions = {"effort": effort} if effort is not None else {}
         reply = send(preparation.prompt, provider, model, blue, **options)
+        execution.update(reply.execution, usage=reply.usage)
         reasons, diff, response, extras = _evaluate(preparation, reply.text)
         state = "REJEITADO" if reasons else "VALIDADO"
         outcomes = {"diff": diff, "motivos": reasons, "uso": reply.usage, **extras}
@@ -561,7 +598,8 @@ def _implement_locked(preparation: Preparation, provider: str, model: str, blue:
         fields = {"diff_sha256": _sha(diff)} if diff else {}
         if state == "VALIDADO":
             fields["files"] = _diff_files(diff)
-        patiently(lambda: transition_patch(data_dir, patch_id, state, provider_receipt=reply.execution, outcomes=outcomes,
+        receipt = {**reply.execution, "prompt_bytes": execution["prompt_bytes"]}
+        patiently(lambda: transition_patch(data_dir, patch_id, state, provider_receipt=receipt, outcomes=outcomes,
                                            reason="; ".join(reasons)[:2000] or None, **fields))
     return Result(patch_id, state, tuple(reasons), diff, response, extras.get("testes"))
 
@@ -603,12 +641,22 @@ def resolve_id(data_dir: Path, text: str) -> str:
         return text
     if not _SHORT.match(text):
         raise ValueError("Informe o ID do patch (patch_…) ou o ID curto de 8 caracteres. Consulte /patches.")
-    findings = [r["id"] for r in patches(data_dir, 1000) if short_id(r["id"]) == text]
-    if not findings:
+    matches = matching_patch_ids(data_dir, text)
+    if not matches:
         raise ValueError("ID curto desconhecido. Consulte /patches.")
-    if len(findings) > 1:
-        raise ValueError(f"ID curto ambíguo ({len(findings)} patches). Use o ID completo.")
-    return findings[0]
+    if len(matches) > 1:
+        raise ValueError(f"ID curto ambíguo ({len(matches)} patches). Use o ID completo.")
+    return matches[0]
+
+
+def pending_patch(data_dir: Path, repo: Path) -> dict | None:
+    return latest_patch(data_dir, "VALIDADO", _head(repository_root(repo)))
+
+
+def command_id(data_dir: Path, patch_id: str) -> str:
+    """Use a short command only when it identifies this patch on its own."""
+    short = short_id(patch_id)
+    return short if matching_patch_ids(data_dir, short) == [patch_id] else patch_id
 
 
 def _head(root: Path) -> str:
@@ -628,14 +676,24 @@ def _closed(patch_id: str, state: str) -> str:
         "Este patch não recebeu uma resposta do modelo. Peça outro com /implementar.")
 
 
+def recorded_diff(record: dict) -> str | None:
+    """Apply today's privacy checks to older records without changing their contents or seals."""
+    diff = (record["desfechos"] or {}).get("diff")
+    if not isinstance(diff, str):
+        return None
+    if sensitive_diff(diff):
+        raise SensitivePatch()
+    return diff
+
+
 def validated_diff(data_dir: Path, patch_id: str) -> tuple[dict, str]:
     """Recheck the record seal and diff SHA-256 for a validated patch."""
     record = patch_record(data_dir, patch_id)
     verify_patch(record)
     if record["estado"] != "VALIDADO":
         raise ValueError(_closed(patch_id, record["estado"]))
-    diff = (record["desfechos"] or {}).get("diff")
-    if not isinstance(diff, str) or not diff or _sha(diff) != record["diff_sha256"]:
+    diff = recorded_diff(record)
+    if not diff or _sha(diff) != record["diff_sha256"]:
         raise ValueError("Falha de integridade: o diff registrado diverge do sha256 validado.")
     return record, diff
 
@@ -643,7 +701,7 @@ def validated_diff(data_dir: Path, patch_id: str) -> tuple[dict, str]:
 def _existing_in_head(root: Path, files: list[str]) -> list[str]:
     if not files:
         return []
-    result = _git(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *files])
+    result = _git(root, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *files])
     if result.code != 0 or result.timed_out:
         raise ValueError("Não foi possível listar os arquivos tocados em HEAD. Nada foi aplicado.")
     return [c for c in result.output.split("\0") if c]
@@ -656,21 +714,15 @@ class _Part(NamedTuple):
 
 
 def _parts(root: Path, files: list[str], existing: list[str], diff: str) -> list[_Part]:
-    """The diff in at most two parts: the files that need explicit autocrlf, because system Git settings are ignored, and the others.
-
-    With CRLF in the folder and LF in the index, Git has to convert. A file that an editor wrote with LF keeps it.
-    """
+    """Enable autocrlf for CRLF files with LF in the index, preserving LF in files saved that way."""
     converted = []
     if existing:
-        result = _git(root, ["ls-files", "--eol", "-z", "--", *existing])
+        result = _git(root, ["--literal-pathspecs", "ls-files", "--eol", "-z", "--", *existing])
         if result.code != 0 or result.timed_out:
             raise ValueError("Não foi possível ler os fins de linha dos arquivos tocados. Nada foi aplicado.")
-        for entry in filter(None, result.output.split("\0")):
-            attributes, _, path = entry.partition("\t")
-            if attributes.split()[:2] == ["i/lf", "w/crlf"]:
-                converted.append(path)
+        converted = crlf_paths(result.output)
     if not converted:
-        return [_Part([], existing, diff)]
+        return [_Part(["-c", "core.autocrlf=false"] if existing else [], existing, diff)]
     options, others = ["-c", "core.autocrlf=true"], [path for path in existing if path not in converted]
     if not others:
         return [_Part(options, existing, diff)]
@@ -684,66 +736,90 @@ _APPLY = ("apply", "--whitespace=nowarn")
 
 
 def _check_tree(root: Path, extra: list[str], existing: list[str]) -> list[str]:
-    """Return the files with local changes. Refuse the ones whose changes Git does not report."""
+    """Refuse hidden changes before checking the working tree."""
     if existing:
-        # Git reports no change in a file with these flags, so its local edits would mix with the patch.
-        flags = _git(root, ["ls-files", "-v", "-z", "--", *existing])
+        flags = _git(root, ["--literal-pathspecs", "ls-files", "-v", "-z", "--", *existing])
         if flags.code != 0 or flags.timed_out:
             raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
         if any(entry[0] == "S" or entry[0].islower() for entry in flags.output.split("\0") if entry):
             raise ValueError("Arquivos tocados pelo patch estão marcados no Git como assume-unchanged ou skip-worktree, "
                              "que ocultam alterações locais. Remova a marca com git update-index antes. "
                              "Nada foi aplicado.")
-        clean = _git(root, [*extra, "diff", "--quiet", "HEAD", "--", *existing])
-        if clean.code == 1:
-            names = set(_git(root, [*extra, "diff", "--name-only", "-z", "HEAD", "--", *existing]).output.split("\0")) - {""}
-            # With a warning of Git in the output, all of them count as changed.
-            return [path for path in existing if path in names] if names and names <= set(existing) else existing
-        if clean.code != 0 or clean.timed_out:
-            raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
-    return []
+    return _changes(root, existing, extra)
+
+
+def _changes(root: Path, files: list[str], options=(), *, staged=False) -> list[str]:
+    """Check for changes without refreshing the index."""
+    if not files:
+        return []
+    kind = ["--cached", "--ita-visible-in-index"] if staged else []
+    result = _git(root, ["--literal-pathspecs", "-c", "diff.autoRefreshIndex=false", *options, "diff", *kind,
+                         "--exit-code", "--no-renames", "--name-only", "-z", "HEAD", "--", *files])
+    if result.timed_out or result.code not in (0, 1):
+        raise ValueError("Não foi possível conferir alterações locais nos arquivos tocados. Nada foi aplicado.")
+    if result.code == 0:
+        return []
+    names = set(result.output.split("\0")) - {""}
+    return [path for path in files if path in names] if names and names <= set(files) else files
 
 
 def _written_by_patch(root: Path, commit: str, diff: str, paths: list[str]) -> bool:
     """Whether these files are exactly what the patch writes: an earlier application ended before its record."""
-    def contents(path: Path) -> bytes:
-        return path.read_bytes().replace(b"\r\n", b"\n")
-
     for path in paths:  # the usual case is an edit of the person, and it does not need a copy of the project
         added = {line[1:].rstrip("\r").encode("utf-8") for line in _blocks_of(diff, [path]).split("\n") if line.startswith("+") and not line.startswith("+++ ")}
         try:
-            if not added <= set(contents(root / path).split(b"\n")):
+            data, _ = git_image(root / path)
+            if not added <= set((data or b"").split(b"\n")):
                 return False
         except OSError:
             return False
     with with_worktree(root, commit) as worktree:
-        applied = apply_patch(worktree, _blocks_of(diff, paths))
-        return applied.code == 0 and not applied.timed_out and all(contents(root / path) == contents(worktree / path) for path in paths)
+        applied = _git(worktree, [*_APPLY, "-"], _blocks_of(diff, paths).encode("utf-8"))
+        try:
+            return applied.code == 0 and not applied.timed_out and all(git_image(root / path) == git_image(worktree / path) for path in paths)
+        except OSError:
+            return False
 
 
 def _named(paths: list[str]) -> str:
     return ", ".join([*paths[:5], *(["…"] if len(paths) > 5 else [])])
 
 
-def files_to_write(root: Path, record: dict, diff: str) -> tuple[list[str], list[str]]:
-    """The files of the patch that exist and the new ones, without those that an interrupted application already wrote.
+def _local_changes(paths: list[str]) -> ValueError:
+    return ValueError(f"O patch muda arquivos com alterações locais suas: {_named(paths)}. Faça commit ou stash antes. Nada foi aplicado.")
 
-    Refuse a project whose files have other local changes.
-    """
+
+def files_to_write(root: Path, record: dict, diff: str) -> tuple[list[str], list[str]]:
+    """Return only the remaining files after a possible interruption. Never write over local changes."""
     files = list(record["arquivos"])
+    if staged := _changes(root, files, staged=True):
+        raise _local_changes(staged)
     existing = _existing_in_head(root, files)
     changed = [path for part in _parts(root, files, existing, diff) for path in _check_tree(root, part.options, part.existing)]
     present = [path for path in files if path not in existing and (root / path).exists()]
     if (written := [*changed, *present]) and not _written_by_patch(root, record["commit_base"], diff, written):
         if changed:
-            raise ValueError(f"O patch muda arquivos com alterações locais suas: {_named(changed)}. Faça commit ou stash antes. Nada foi aplicado.")
+            raise _local_changes(changed)
         raise ValueError(f"O patch cria arquivos que já existem no projeto: {_named(present)}. Mova ou remova antes. Nada foi aplicado.")
     return [path for path in existing if path not in written], [path for path in files if path not in existing and path not in written]
 
 
+def _postimages(root: Path, commit: str, parts: list[_Part]) -> dict[Path, Postimage | None]:
+    """Reconstruct the patch's own bytes away from a possibly edited working tree."""
+    expected = {}
+    with with_worktree(root, commit) as worktree:
+        for part in parts:
+            done = _git(worktree, [*part.options, *_APPLY, "-"], part.diff.encode("utf-8"))
+            if done.code != 0 or done.timed_out:
+                raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
+            for path in _diff_files(part.diff):
+                expected[root / path] = postimage(worktree / path)
+    return expected
+
+
 def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | None = None) -> dict:
     """Apply to the working tree and record APLICADO. Leave the index and commit history unchanged."""
-    with audit_lock(data_dir):
+    with audit_lock(data_dir), ExitStack() as opened:
         record, diff = validated_diff(data_dir, patch_id)
         root = repository_root(repo)
         if _head(root) != record["commit_base"]:
@@ -751,23 +827,65 @@ def apply(data_dir: Path, repo: Path, patch_id: str, *, verification: dict | Non
         existing, new = files_to_write(root, record, diff)
         files = [*existing, *new]
         parts = _parts(root, files, existing, _blocks_of(diff, files)) if files else []
-        fields = {"outcomes": {**(record["desfechos"] or {}), **verification}} if verification else {}
+        for part in parts:  # A read-only refusal must never trigger a write to the project.
+            checked = _git(root, [*part.options, *_APPLY, "--check", "-"], part.diff.encode("utf-8"))
+            if checked.code != 0 or checked.timed_out:
+                raise ValueError("git apply recusou o patch na árvore de trabalho: " + checked.output[-500:].strip())
         kept = Kept(root, existing, new)
+        outcomes = {**record["desfechos"], **(verification or {}), "originais": kept.originals(record["arquivos"])}
+        attempted = []
+        interrupted = None
+        recording = False
         try:
-            for check in (["--check"], []):
-                for part in parts:
-                    done = _git(root, [*part.options, *_APPLY, *check, "-"], part.diff.encode("utf-8"))
-                    if done.code != 0 or done.timed_out:
-                        raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
-            applied = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", **fields)
+            for part in parts:
+                if staged := _changes(root, _diff_files(part.diff), staged=True):
+                    raise _local_changes(staged)
+                command = GitWrite([*part.options, *_APPLY, "-"])
+                payload = part.diff.encode("utf-8")
+                interrupted = part
+                attempted.append(part)
+                done = _git(root, command, payload)
+                # A normal refusal writes nothing. A fatal I/O error or signal can leave a prefix on disk.
+                if not done.timed_out and done.code in (0, 1):
+                    interrupted = None
+                    if done.code == 1:
+                        attempted.pop()
+                if done.code != 0 or done.timed_out:
+                    raise ValueError("git apply recusou o patch na árvore de trabalho: " + done.output[-500:].strip())
+            if kept.modes_changed():
+                kept.preserve_modes(_postimages(root, record["commit_base"], attempted), opened)
+            recording = True
+            applied = transition_patch(data_dir, patch_id, "APLICADO", expected_state="VALIDADO", outcomes=outcomes)
             if applied is None:
                 raise ValueError("O estado do patch mudou durante a aplicação; a aplicação foi desfeita.")
         except BaseException as exc:
-            if isinstance(exc, KeyboardInterrupt):
-                with suppress(Exception, KeyboardInterrupt):
-                    if (complete := patch_record(data_dir, patch_id))["estado"] == "APLICADO":
-                        return complete  # Ctrl+C came when everything was already done
-            if failed := kept.put_back():
+            if recording:
+                # An exception during cleanup can arrive after SQLite has committed the decision.
+                try:
+                    complete = patch_record(data_dir, patch_id)
+                except (Exception, KeyboardInterrupt):
+                    raise ValueError(f"Não foi possível confirmar o registro do patch. Os arquivos foram preservados. Confira git diff e /patches {patch_id}.") from exc
+                if complete["estado"] == "APLICADO":
+                    if isinstance(exc, KeyboardInterrupt):
+                        return complete
+                    raise
+            if interrupted and command.preparation_failed:
+                attempted.pop()
+                interrupted = None
+            if not attempted:
+                raise
+            partial = kept.interrupted_files(interrupted.existing) if interrupted else None
+            names = [path for part in attempted for path in _diff_files(part.diff)]
+            try:
+                expected = _postimages(root, record["commit_base"], attempted)
+                staged = _changes(root, names, staged=True)
+            except (KeyboardInterrupt, OSError, RuntimeError, ValueError):
+                failed = names
+            else:
+                for name in staged:
+                    expected.pop(root / name, None)
+                failed = staged + kept.put_back(expected, partial)
+            if failed:
                 raise ValueError(f"A aplicação parou no meio e estes arquivos não voltaram ao que eram: {', '.join(failed)}. Revise com git diff.") from exc
             raise
         return applied

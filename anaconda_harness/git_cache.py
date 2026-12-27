@@ -2,7 +2,8 @@
 
 Starting `git` takes about 3 ms on Linux and from 30 to 100 ms on Windows, and a question about the code used to start it up
 to 23 times. The names and sizes of a commit never change, so they stay for the session. The contents only stay until the
-command ends or the prompt is ready. A read outside the console starts Git as before.
+command ends or the prompt is ready. Standalone questions and previews share reads only while selecting their sources.
+Other reads outside the console start Git as before.
 
 The parsers of the other languages are programs too. What they answered about a source, line numbers and names by the hash of
 that source, also stays for the session.
@@ -12,6 +13,7 @@ from __future__ import annotations
 import os
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -155,24 +157,26 @@ def head_state(location: Path, *, index: bool = False):
         return None
 
 
-_CURRENT: ContextVar[GitCache | None] = ContextVar("anaconda_git_cache", default=None)
+_CURRENT: ContextVar[Callable[[], GitCache | None]] = ContextVar("anaconda_git_cache", default=lambda: None)
 
 
 def current() -> GitCache | None:
-    return _CURRENT.get()
+    return _CURRENT.get()()
 
 
 def forget_texts() -> None:
-    if (cache := _CURRENT.get()) is not None:
+    if (cache := current()) is not None:
         cache.forget_texts()
 
 
 @contextmanager
 def during(cache: GitCache):
     """Use the cache in one command. The contents go away with it, also when it fails."""
-    token = _CURRENT.set(cache)
+    active: GitCache | None = cache
+    token = _CURRENT.set(lambda: active)
     try:
         yield cache
     finally:
+        active = None  # A copied Context must not reach this cache during a later command.
         _CURRENT.reset(token)
         cache.forget_texts()

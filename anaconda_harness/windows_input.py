@@ -10,8 +10,11 @@ import time
 from prompt_toolkit.key_binding import KeyPress
 from prompt_toolkit.keys import Keys
 
+from .display import whole_characters
+
 _GAP_MS = 25
 _LONGEST_SECONDS = 10.0
+_BATCH_KEYS = 32  # Keep short bursts of typing as keystrokes, even on a busy console.
 _BREAKS = (Keys.ControlM, Keys.ControlJ)
 
 
@@ -19,17 +22,17 @@ def _is_text(key: KeyPress) -> bool:
     return not isinstance(key.key, Keys)
 
 
-def _pasted(keys: list[KeyPress]) -> list[KeyPress]:
+def _pasted(keys: list[KeyPress], *, tabs: bool = False) -> list[KeyPress]:
     """The keys with each run of letters and line breaks as one paste."""
     found: list[KeyPress] = []
     data: list[str] = []
     for key in [*keys, None]:
-        if key is not None and (_is_text(key) or key.key in _BREAKS):
+        if key is not None and (_is_text(key) or key.key in _BREAKS or tabs and key.key == Keys.ControlI):
             data.append(key.data)
             continue
         if data:
             # The two halves of an emoji can come in different readings.
-            text = "".join(data).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+            text = whole_characters("".join(data))
             found.append(KeyPress(Keys.BracketedPaste, text))
             data = []
         if key is not None:
@@ -57,10 +60,27 @@ class PasteReader:
             elif self._clock() - last > _GAP_MS / 1000:
                 break  # only the release of the keys, or the mouse
         breaks, text = any(key.key in _BREAKS for key in keys), any(map(_is_text, keys))
+        tabs = False
+        if text and any(key.key == Keys.ControlI for key in keys):
+            # Excel separates cells with Tab. Completion would swallow the separator
+            # before the editor can check a password column. Preserve ordinary shortcuts.
+            from .prompt_privacy import ends_in_field
+            cells = "".join(key.data for key in keys).split("\t")
+            tabs = (breaks and len(cells) > 2) or any(b and ends_in_field(a) for a, b in zip(cells, cells[1:]))
+            if tabs and not breaks:
+                return _pasted(keys, tabs=True)
+        if not breaks and len(keys) >= _BATCH_KEYS and all(map(_is_text, keys)):
+            # Scanning every prefix of a long one-line paste makes the privacy check quadratic.
+            # Do not arm the multiline grace period: a separate Enter still submits the line.
+            try:
+                line = whole_characters("".join(key.data for key in keys), strict=True)
+            except UnicodeDecodeError:
+                return keys  # A split pair can still be completed by the next read.
+            return [KeyPress(Keys.BracketedPaste, line)]
         if not breaks or not text and not after_paste:
             return keys
         self._last_paste = self._clock()
-        return _pasted(keys)
+        return _pasted(keys, tabs=tabs)
 
 
 def native_input():

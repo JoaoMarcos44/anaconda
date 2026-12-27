@@ -2,6 +2,7 @@
 
 import ctypes
 from ctypes import wintypes
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import sys
 import tempfile
 from threading import Thread
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -57,6 +59,14 @@ def delete_owned_directory(directory, root):
         shutil.rmtree(path)
 
 
+@pytest.fixture
+def deferred_cleanup(monkeypatch):
+    # Do not intercept other libraries registering their own handlers, e.g. weakref.finalize.
+    later = []
+    monkeypatch.setattr(processes, "atexit", SimpleNamespace(register=lambda *call, **options: later.append((call, options))))
+    return later
+
+
 def test_process_cwd_reproduces_windows_sharing_violation(tmp_path):
     directory = tempfile.TemporaryDirectory(dir=tmp_path)
     holder = hold_current_directory(directory.name)
@@ -66,7 +76,16 @@ def test_process_cwd_reproduces_windows_sharing_violation(tmp_path):
         assert error.value.winerror == 32
     finally:
         stop_holder(holder)
-        directory.cleanup()
+        # The process handle can be signalled just before Windows releases its cwd.
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except PermissionError as exc:
+                if exc.winerror != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.025)
     assert not Path(directory.name).exists()
 
 
@@ -94,15 +113,21 @@ def test_temporary_workdir_retries_only_until_holder_exits(tmp_path, monkeypatch
             delete_owned_directory(directory, tmp_path)
 
 
-def test_temporary_workdir_leaves_a_folder_in_use_for_the_end_of_the_program(tmp_path, monkeypatch):
+def test_temporary_workdir_leaves_a_folder_in_use_for_the_end_of_the_program(tmp_path, monkeypatch, deferred_cleanup):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    directory, holder, later = None, None, []
-    monkeypatch.setattr(processes.atexit, "register", lambda *call, **options: later.append((call, options)))
+    directory = holder = None
     try:
         with processes.temporary_workdir(prefix="fixture-") as directory:
             holder = hold_current_directory(directory)
-        assert [call[1] for call, _ in later] == [directory]
+        ((cleanup, path), options), = deferred_cleanup
+        assert path == directory and not options
         assert Path(directory).exists() and holder.poll() is None
+        stop_holder(holder)
+        assert holder.returncode == 0
+        holder = None
+        # Test the registered cleanup. A signalled Windows process can still hold its cwd.
+        cleanup(path, **options)
+        assert not Path(directory).exists()
     finally:
         if holder is not None:
             stop_holder(holder)
@@ -199,7 +224,8 @@ def test_claude_response_survives_transient_cwd_holder(tmp_path, monkeypatch):
     monkeypatch.setattr(claude_code, "_capture", capture)
     try:
         reply = claude_code.complete("synthetic request", "test-model", authorized=True)
-        assert reply.text == "synthetic response" and len(reply.execution["response_sha256"]) == 64
+        assert reply.text == "synthetic response" and reply.execution["provider_calls"] == 1
+        assert reply.execution["response_sha256"] == hashlib.sha256(b"synthetic response").hexdigest()
         assert reply.execution["hook_events"] == {"hook_started": 1, "hook_response": 1}
         assert not Path(directory).exists()
     finally:
@@ -212,7 +238,7 @@ def test_claude_response_survives_transient_cwd_holder(tmp_path, monkeypatch):
             delete_owned_directory(directory, tmp_path)
 
 
-def test_claude_persistent_holder_reports_error_without_killing_holder(tmp_path, monkeypatch):
+def test_claude_persistent_holder_preserves_the_reply_and_defers_only_cleanup(tmp_path, monkeypatch, deferred_cleanup):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(claude_code, "_BREAKER", CircuitBreaker())
     monkeypatch.setattr(claude_code, "verified_binary", lambda: (["synthetic"], "a" * 64))
@@ -233,11 +259,16 @@ def test_claude_persistent_holder_reports_error_without_killing_holder(tmp_path,
 
     monkeypatch.setattr(claude_code, "_capture", capture)
     try:
-        with pytest.raises(claude_code.ProviderError) as error:
-            claude_code.complete("synthetic request", "test-model", authorized=True)
-        assert error.value.kind == "transport_error" and error.value.execution["provider_calls"] == 1
-        assert len(error.value.execution["response_sha256"]) == 64
+        reply = claude_code.complete("synthetic request", "test-model", authorized=True)
+        assert reply.text == "synthetic response" and reply.execution["provider_calls"] == 1
+        assert reply.execution["response_sha256"] == hashlib.sha256(b"synthetic response").hexdigest()
         assert holder.poll() is None and Path(directory).exists()
+        ((cleanup, path), options), = deferred_cleanup
+        assert path == directory
+        stop_holder(holder)
+        holder = None
+        cleanup(path, **options)
+        assert not Path(directory).exists()
     finally:
         if holder is not None:
             stop_holder(holder)

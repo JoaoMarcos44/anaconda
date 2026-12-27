@@ -7,12 +7,27 @@ from __future__ import annotations
 
 import json
 
-from . import lazy_re as re
+from . import lazy_re as re, prompt_privacy
 from .i18n import tr
 from .python_bindings import physical_lines
 from .review import unique_object
 
 _MAX_FINDINGS, _MAX_LIMITATIONS, _MAX_ITEMS, _MAX_TEXT, _MAX_SHORT = 32, 16, 8, 4000, 2000
+
+
+def check_privacy(answer: dict) -> None:
+    """Inspect the exact fields of a verified answer before it becomes a local report."""
+    blocked = "A verificação de privacidade bloqueou o relatório."
+    if prompt_privacy.sensitive(answer["summary"]) or any(map(prompt_privacy.sensitive, answer["limitations"])):
+        raise ValueError(blocked)
+    for item in answer["findings"]:
+        details = (item["observation"], item["recommendation"], item.get("cause"), item.get("impact"),
+                   *item.get("preconditions", ()))
+        if any(prompt_privacy.sensitive(text) for text in details if text):
+            raise ValueError(blocked)
+        for citation in (item, *item.get("references", ())):
+            if prompt_privacy.sensitive(citation["path"]) or prompt_privacy.sensitive_literal(citation["quote"]):
+                raise ValueError(blocked)
 
 
 def strictly_parsed(text: str) -> dict:

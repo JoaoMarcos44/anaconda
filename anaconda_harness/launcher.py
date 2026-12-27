@@ -1,5 +1,8 @@
-"""Start the CLI without loading runtime dependencies for version checks or package repairs."""
+"""Start the CLI with lightweight paths for help, version checks and package repairs."""
 
+from contextlib import redirect_stdout
+import errno
+import io
 import os
 import sys
 
@@ -20,23 +23,24 @@ def utf8_for_msys(*streams) -> None:
 
 
 def replace_what_the_encoding_lacks(stream) -> None:
-    """A file or a pipe with an old code page chosen by the person gets `\\u2713` instead of an error in the middle of the text."""
+    """Escape unrepresentable text in a file, a pipe or a terminal without changing its code page."""
     try:
-        if not stream.isatty() and hasattr(stream, "reconfigure"):
+        if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
     except (AttributeError, OSError, ValueError):
         pass
 
 
-def reader_left(*, failed: bool = True) -> bool:
-    """Whether the program that read the output has closed it, as `| head` does. The rest of the output is dropped.
+def _discard_output() -> None:
+    """Keep Python from retrying a failed buffered write at shutdown."""
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), sys.stdout.fileno())
 
-    `failed` says that a write already raised, so an open pipe means that another one was broken.
-    """
+
+def reader_left() -> bool:
+    """Distinguish a broken stdout pipe from a failed write to another program."""
     try:
         sys.stdout.flush()
-        if not failed:
-            return False
         from select import POLLERR, poll  # Windows has none and keeps the usual error
         state = poll()
         state.register(sys.stdout.fileno(), 0)
@@ -46,26 +50,81 @@ def reader_left(*, failed: bool = True) -> bool:
         pass
     except (ImportError, AttributeError, OSError, ValueError):
         return False
-    # Python writes what is left once more when it exits, so the output needs another place to go.
-    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    _discard_output()
     return True
 
 
 def main() -> int:
+    return run_cli(_run)
+
+
+def io_error(exc: OSError) -> int:
+    """Use the same exit status and message for buffered and direct output failures."""
+    if isinstance(exc, BrokenPipeError) and reader_left():
+        return PIPE_CLOSED
+    from .display import human_error, safe_text
+    print(f"ANACONDA: {human_error(safe_text(exc), console=False)}", file=sys.stderr)
+    return 1
+
+
+class _DirectOutput(io.FileIO):
+    """With -u, TextIOWrapper ignores short writes and would-block returns from FileIO."""
+
+    def write(self, data):
+        remaining = memoryview(data).cast("B")
+        size = len(remaining)
+        while remaining:
+            written = super().write(remaining)
+            if not written:
+                raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+            remaining = remaining[written:]
+        return size
+
+
+def run_cli(command) -> int:
+    stream = sys.stdout
+    if stream is sys.__stdout__ and isinstance(getattr(stream, "buffer", None), io.FileIO) and not stream.isatty():
+        raw = _DirectOutput(stream.fileno(), "wb", closefd=False)
+        with io.TextIOWrapper(raw, encoding=stream.encoding, errors=stream.errors, write_through=True) as output:
+            with redirect_stdout(output):
+                return _run_cli(command)
+    return _run_cli(command)
+
+
+def _run_cli(command) -> int:
+    code = 0
     try:
-        code = _run()
+        try:
+            code = command()
+        except SystemExit as exc:
+            # argparse exits directly after writing help. It can still be buffered.
+            if exc.code not in (None, 0):
+                raise
+        sys.stdout.flush()
     except BrokenPipeError:
         if not reader_left():
             raise
         return PIPE_CLOSED
+    except OSError as exc:
+        _discard_output()
+        return code or io_error(exc)
     except KeyboardInterrupt:  # while the program still starts, or in a command that does not report it
         from .i18n import tr
         print(tr("ANACONDA: comando interrompido."), file=sys.stderr)
         return 130
-    return PIPE_CLOSED if reader_left(failed=False) else code
+    return code
 
 
 def _run() -> int:
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        # Leave help following a command or another option to the ordinary argument routing.
+        from .cli_arguments import _build_parser
+
+        utf8_for_msys()
+        replace_what_the_encoding_lacks(sys.stdout)
+        _build_parser().print_help()
+        return 0
+
     if sys.argv[1:] == ["--version"]:
         from argparse import HelpFormatter
 
@@ -84,6 +143,7 @@ def _run() -> int:
         from .updater import update_package
 
         utf8_for_msys()
+        replace_what_the_encoding_lacks(sys.stdout)
         try:
             return update_package(*words[1:])
         except (ValueError, OSError, RuntimeError) as exc:

@@ -35,7 +35,8 @@ def _git(repo: Path, env: dict[str, str], *args: str) -> None:
 
 
 def _commit(repo: Path, env: dict[str, str]) -> None:
-    _git(repo, env, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    # This fixture builds a fresh environment without conftest's settings for disposable repositories.
+    _git(repo, env, "-c", "maintenance.auto=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
          "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}", "commit", "-qm", "fixture")
 
 

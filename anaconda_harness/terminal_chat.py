@@ -1,27 +1,42 @@
 """Render prompt previews, confirmed source rows, chat answers and cache usage."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 
-from . import answer_ui, clipboard, theme
+from . import answer_ui, chat_history, clipboard, theme
 from .commands import COMPACT_WORDS, english_name, portuguese_name
 from .conversation import MAX_PAIRS, SourceContext
-from .display import safe_text as _safe
+from .display import print_answer, safe_text as _safe
 from .i18n import language, tr, word
 from .inspection import write_markdown
-from .privacy import privacy_flags
+from .prompt_privacy import check, sensitive
 from .provider_usage import TOTAL_INPUT, token_counts
 from .snapshot import repository_root
 from .review import DESTINATIONS
 from .theme import Block, Field, Item, Line, Note, Spans, Title, emit
 
-from .terminal_views import _argument, _count, _path_label, _working
+from .terminal_views import _IDENTITY, _NOT_KEPT, _argument, _count, _path_label, _scope_field, _working
 from .worktree import uncommitted
 
 if TYPE_CHECKING:
     from .terminal import Session
+
+
+def show_once(result: dict, *, withheld: bool) -> None:
+    """Show a private or withheld reply without hiding identity or receipt warnings."""
+    execution = result.get("provider_execution") or {}
+    if execution.get("evaluation_status") == "inconclusive":
+        emit(Note(_IDENTITY, "warn"))
+    if withheld:
+        emit(Note(_NOT_KEPT, "info"))
+    else:
+        print_answer(result["answer"])
+    if reason := execution.get("receipt_error"):
+        emit(Note(f"A resposta está completa, mas o recibo dela não foi gravado: {reason}.", "warn"))
+
 
 def _ranges(numbers) -> str:
     """``1–2, 4–9`` for 1, 2, 4, 5, 6, 7, 8, 9 (``-`` without Unicode)."""
@@ -77,7 +92,7 @@ def _patch_to_copy(session: Session, value: str) -> tuple[str, str, str] | None:
     elif not re.fullmatch(r"patch_[0-9a-f]{32}|[0-9a-f]{8}", first) or session.last_answer and first.isdecimal():
         return None
     record = patch_record(session.data_dir, implementation.resolve_id(session.data_dir, first))
-    if not (diff := (record["desfechos"] or {}).get("diff")):
+    if not (diff := implementation.recorded_diff(record)):
         raise ValueError("This record does not contain a diff.")
     return implementation.short_id(record["id"]), diff, rest
 
@@ -102,23 +117,38 @@ def offer_to_apply(session: Session) -> None:
     if session.apply_offered or session.one_shot or "```" not in session.last_answer and "~~~" not in session.last_answer:
         return
     from . import apply_answer  # lazy: most answers have no code for a file of the project
-    if files := apply_answer.hint(session):
+    if hint := apply_answer.hint(session):
         session.apply_offered = True
-        emit(Line(f"  Para trocar a função em {files}, escreva aplique isso. O diff aparece antes.", "muted"))
+        emit(Line(f"  {hint}", "muted"))
 
 
 _MOST_TRANSCRIPT = 4 * 1024 * 1024  # characters of one window
 
 
+@dataclass(frozen=True)
+class AnswerSources:
+    """The locations sent for this answer. Preparing another question may change the context even if cancelled."""
+    revision: tuple[Path, str]
+    paths: tuple[str, ...]
+
+
 def remember(session: Session, question: str, result: dict) -> None:
-    """Keep a turn for `/copiar conversa`. It stays in the memory of this window, and a possible secret stays out as in the chat."""
-    if privacy_flags({"question": question, "answer": result["answer"]}):
+    """Keep the answer, its destinations and the transcript only in this window."""
+    session.clear_answer()
+    if result.get("answer_withheld") or sensitive(question) or sensitive(result["answer"]):
         return
+    session.last_answer = result["answer"]
+    if session.chat.context:
+        revision = session.chat.context.revision
+        session.answer_sources = AnswerSources((revision.root, revision.commit), tuple(result["selected"]))
     provider = result.get("provider") or session.provider
     about = [DESTINATIONS.get(provider, provider), str(result.get("model") or session.model)]
     if result.get("commit") and result.get("selected"):
         about.append(f"commit {result['commit'][:12]}")
-    session.transcript.append((question, result["answer"], " · ".join(about)))
+    label = " · ".join(about)
+    if sensitive(label):
+        return
+    session.transcript.append((question, result["answer"], label))
     while len(session.transcript) > 1 and sum(len(part) for turn in session.transcript for part in turn) > _MOST_TRANSCRIPT:
         del session.transcript[0]
 
@@ -140,6 +170,9 @@ def _heading(question: str) -> str:
 def _copy_chat(session: Session, path: str) -> None:
     if not session.transcript:
         raise ValueError("There is no answer to copy in this session. Ask a question first.")
+    for turn in session.transcript:
+        for field in turn:
+            check(field)
     text = _chat_text(session)
     if destination := _argument(path):
         _save(text, destination)
@@ -147,6 +180,12 @@ def _copy_chat(session: Session, path: str) -> None:
         raise ValueError("The system did not accept the text in the clipboard. Save it to a file: /copy chat FILE.md.")
     else:
         emit(Note(f"Chat copied to the clipboard: {_count(len(session.transcript), 'question', 'questions')}.", "ok"))
+
+
+def missing_block(count: int) -> str:
+    if not count:
+        return "The last answer has no code block. Use /copy to copy the whole answer."
+    return f"The last answer has {_count(count, 'code block', 'code blocks')}. Use /copy N with the number above the code."
 
 
 def copy_answer(session: Session, value: str) -> None:
@@ -165,6 +204,7 @@ def copy_answer(session: Session, value: str) -> None:
         return
     if not session.last_answer:
         raise ValueError("There is no answer to copy in this session. Ask a question first.")
+    check(session.last_answer)
     blocks = answer_ui.codes(session.last_answer)
     first, _, path = value.strip().partition(" ")
     number = 0
@@ -176,8 +216,7 @@ def copy_answer(session: Session, value: str) -> None:
     else:
         path = value
     if number < 0:
-        raise ValueError(f"The last answer has {_count(len(blocks), 'code block', 'code blocks')}. Use /copy N with the number above the code." if blocks
-                         else "The last answer has no code block. Use /copy to copy the whole answer.")
+        raise ValueError(missing_block(len(blocks)))
     text = clipboard.clean(blocks[number - 1] if number else session.last_answer)
     if destination := _argument(path):
         _save(text, destination, code=number)
@@ -220,6 +259,8 @@ def compact_chat(session: Session, value: str) -> None:
 
 
 def preview_prompt(session: Session, question: str, *, include_tokens: bool = False) -> None:
+    check(question)  # Check the complete paste before dropping repeated lines, just as Session.ask does.
+    question = without_repetition(session, question)
     method = None
 
     def count(text):
@@ -267,7 +308,7 @@ _LISTED = 5
 def without_repetition(session: Session, text: str) -> str:
     """The text, or its start, its end and each kind of error when it is a long pasted error, so that the code also fits."""
     budget = session.chat_settings().budget
-    if len(text) <= budget // 2:
+    if len(text.encode("utf-8")) <= budget // 2:
         return text
     from . import error_text
     shorter, left_out = error_text.shortened(text, budget // 4, lambda count: tr(f"[… {_count(count, 'line', 'lines')} left out …]"))
@@ -307,7 +348,7 @@ def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ..
         *lead,
         Field("Access program", "Daybreak Blue" if session.blue else "standard"),
         Field("Repository", _path_label(revision.root)), Field("Commit", _safe(revision.commit)),
-        Field("Scope", "root" if revision.scope == "." else _path_label(revision.scope)),
+        _scope_field(revision.scope),
         Field("Source size", f"{context.size_bytes:,} of {session.budget:,} UTF-8 bytes"),
         Title("Sources", note=str(len(context.paths)), level=2),
     ]
@@ -345,12 +386,6 @@ def show_sources(session: Session, context: SourceContext, lead: tuple[Block, ..
     emit(*blocks)
 
 
-def _history_text_bytes(session: Session) -> int:
-    """Text kept in memory, excluding JSON framing and separators added for the provider."""
-    full = sum(len(text.encode("utf-8")) for pair in session.chat.history for text in pair)
-    return full + sum(len(text.encode("utf-8")) for text in session.chat.excerpts)
-
-
 def _lookup_usage(session):
     cache = session.lookup_cache
     files = _count(len(cache.blobs.files), "file", "files")
@@ -377,7 +412,7 @@ def show_cache(session: Session):
     if base is not None:
         blocks.append(Field("Base Git slice in memory", f"{base.size_bytes}{utf8} (stored separately)"))
     blocks += [
-        measured("Stored chat text", _history_text_bytes(session), utf8),
+        measured("Stored chat text", chat_history.text_bytes(chat.history, chat.excerpts), utf8),
         Field("Full turns in memory", f"{len(chat.history)}/{MAX_PAIRS}"),
     ]
     if chat.excerpts:

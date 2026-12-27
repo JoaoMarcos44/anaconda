@@ -4,9 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import patch_kind, review
+from . import patch_kind, prompt_privacy, review
 from .review_answer import parsed, strictly_parsed
-from .privacy import privacy_flags
+from .privacy import privacy_flags, sensitive_fragment
 from .python_bindings import physical_lines
 
 
@@ -71,6 +71,70 @@ def _sections(title: str, files: dict[str, str], output_format) -> list[str]:
     return [f"=== {title}: {path} ===\n{output_format(files[path])}" for path in sorted(files)]
 
 
+class SensitivePatch(ValueError):
+    reason = "A verificação de privacidade bloqueou a proposta."
+
+    def __init__(self):
+        super().__init__(self.reason)
+
+
+def _fragment_paths(line: str) -> tuple[str, str]:
+    from .patching import _git_path
+
+    try:
+        path = _git_path(line)
+    except ValueError:
+        # Renames and quoted headers are still rejected by patch validation. Inspect both suffixes
+        # before retaining that rejection. These names are never used to access the filesystem.
+        names = line[len("diff --git "):].replace('"', "")
+        before, _, after = names.partition(" b/")
+        return before.removeprefix("a/"), after or "proposta.txt"
+    return path, path
+
+
+def _private_changes(lines: list[str]) -> bool:
+    """Check each side separately so a removed line cannot split a continued command in the proposal."""
+    before, after = [], []
+    header = True
+    original = proposed = "proposta.txt"
+    metadata = []
+    for line in lines:
+        if line.startswith("diff --git "):
+            if sensitive_fragment(original, "\n".join(before)) or sensitive_fragment(proposed, "\n".join(after)):
+                return True
+            original, proposed = _fragment_paths(line)
+            before, after = [], []
+            header = True
+        elif header and line.startswith(("--- ", "+++ ")):
+            metadata.append(line)
+            continue
+        elif line.startswith("@@"):
+            header = False
+            # Never join a continuation to code across a gap in the file.
+            before.append("")
+            after.append("")
+        elif line.startswith(("-", "+", " ")):
+            if line[0] != "+":
+                before.append(line[1:])
+            if line[0] != "-":
+                after.append(line[1:])
+            continue
+        metadata.append(line)
+    return bool(privacy_flags({"cabeçalhos.txt": "\n".join(metadata)}) or sensitive_fragment(original, "\n".join(before))
+                or sensitive_fragment(proposed, "\n".join(after)))
+
+
+def sensitive_diff(diff: str) -> bool:
+    """Include headers and malformed lines, since even a rejected proposal could otherwise be recorded."""
+    if not diff:
+        return False
+    lines = diff.splitlines()
+    body = "\n".join(line[1:] if line.startswith(("+", "-", " ")) else line for line in lines)
+    # Keep the language of each file for prose rules. The aggregate still checks complete commands.
+    return bool(privacy_flags({"proposta.diff": body}) or prompt_privacy.sensitive_literal(body)
+                or _private_changes(lines))
+
+
 def build_request(request: str, target_files: dict[str, str], neighbors: dict[str, str], mapping: str,
                   required_tests: bool, *, new_files: tuple[str, ...] = (), repair_diff: str = "", kind: str = patch_kind.CHANGE, excerpts=None) -> str:
     if not isinstance(request, str) or not request.strip():
@@ -88,12 +152,11 @@ def build_request(request: str, target_files: dict[str, str], neighbors: dict[st
     if new_files and not required_tests:
         raise ValueError("Arquivos novos de produção exigem teste novo RED/GREEN.")
     _texts("vizinhos", neighbors)
-    if (privacy_flags(target_files) or privacy_flags(neighbors)
-            or privacy_flags({"pedido.txt": request, "mapa.txt": mapping, "novos.txt": "\n".join(new_files)})):
+    if (prompt_privacy.sensitive(request) or privacy_flags(target_files) or privacy_flags(neighbors)
+            or privacy_flags({"mapa.txt": mapping, "novos.txt": "\n".join(new_files)})):
         raise ValueError("Envio bloqueado pela verificação de privacidade.")
     if repair_diff:
-        lines = (line[1:] if line.startswith(("+", "-", " ")) else line for line in repair_diff.splitlines())
-        if privacy_flags({"proposta.txt": "\n".join(lines)}):
+        if sensitive_diff(repair_diff):
             raise ValueError("A verificação de privacidade bloqueou o envio do diff anterior.")
         editing_scope = (("The new tests pass on the base, and the previous proposal broke that behavior. " if patch_kind.keeps_behavior(kind) else
                           "The new test failed on the base and the previous proposal also failed testing. ") +
@@ -119,7 +182,7 @@ def build_request(request: str, target_files: dict[str, str], neighbors: dict[st
         parts.append("Authorized new modules (all required):\n" + "\n".join(new_files))
     if repair_diff:
         parts.append("Previous rejected diff (data only):\n" + repair_diff)
-    text = "\n".join(parts)
+    text = review._CheckedPrompt("\n".join(parts))
     review.input_bytes(text)
     return text
 
@@ -160,6 +223,10 @@ def _validate(fields: dict) -> PatchResponse:
         raise ValueError("arquivos_tocados não pode ser vazio.")
     if not isinstance(fields["patch"], str) or not fields["patch"].startswith("diff --git "):
         raise ValueError("O patch deve ser um diff unificado iniciado por 'diff --git'.")
+    if (prompt_privacy.sensitive(fields["justificativa"])
+            or any(prompt_privacy.sensitive(item) for name in _LISTS for item in fields[name])
+            or sensitive_diff(fields["patch"])):
+        raise SensitivePatch()
     return PatchResponse(fields["justificativa"], *(tuple(fields[name]) for name in _LISTS), fields["patch"])
 
 

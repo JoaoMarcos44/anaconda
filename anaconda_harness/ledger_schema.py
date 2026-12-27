@@ -170,6 +170,7 @@ _SESSION = (
         ("read_path", "TEXT"),
         ("read_next_line", "INTEGER"),
         ("objective", "TEXT"),
+        ("sources_declined", "INTEGER NOT NULL DEFAULT 0"),
     )),
 )
 
@@ -179,17 +180,25 @@ MIGRATIONS: dict[str, tuple[Step, ...]] = {
 }
 
 
+def writable_version(conn, group: str) -> int:
+    """Check a recorded version before changing rows, even when no migration is needed."""
+    row = conn.execute("SELECT version FROM anaconda_schema_versions WHERE component = ?", (group,)).fetchone()
+    version = row[0] if row else 0
+    if type(version) is not int or version < 0:
+        raise LedgerError("storage_corrupt", "O registro de versão do histórico está danificado. Restaure uma cópia do perfil.")
+    if version > len(MIGRATIONS[group]):
+        raise LedgerError("newer_schema", "Este histórico foi gravado por uma versão mais nova do ANACONDA. "
+                                          "Execute anaconda update antes de gravar nele.")
+    return version
+
+
 def migrate(conn, group: str) -> None:
     """Bring one group of tables up to date. The caller holds the write transaction."""
     steps = MIGRATIONS[group]
     conn.execute("""CREATE TABLE IF NOT EXISTS anaconda_schema_versions (
         component TEXT PRIMARY KEY, version INTEGER NOT NULL CHECK (version >= 0)
     )""")
-    row = conn.execute("SELECT version FROM anaconda_schema_versions WHERE component = ?", (group,)).fetchone()
-    version = row[0] if row else 0
-    if version > len(steps):
-        raise LedgerError("newer_schema", "Este histórico foi gravado por uma versão mais nova do ANACONDA. "
-                                          "Execute anaconda update antes de gravar nele.")
+    version = writable_version(conn, group)
     if version == len(steps):
         return
     for step in steps[version:]:

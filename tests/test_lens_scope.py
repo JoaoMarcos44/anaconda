@@ -124,6 +124,23 @@ def test_nested_templates_do_not_exhaust_the_scan(tmp_path, text):
     assert time.monotonic() - started < 15
 
 
+@pytest.mark.parametrize("seconds", [0.0, lens_scope._BATCH_SECONDS])
+def test_a_batch_cannot_complete_exactly_at_its_deadline(monkeypatch, seconds):
+    from types import SimpleNamespace
+
+    from anaconda_harness._lenses import index
+
+    # A coarse monotonic clock can give the same reading for a whole small batch.
+    monkeypatch.setattr(lenses, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    monkeypatch.setattr(index, "time", SimpleNamespace(monotonic=lambda: 100.0 + seconds))
+    files = {"a.py": PLAIN, "b.py": PLAIN}
+    expired = lenses.select(files, seconds=seconds)
+    assert expired.exhausted and not expired.index
+    assert not any(expired.signals_by_lens.values())
+    later = lenses.select(files, seconds=seconds + 1)
+    assert not later.exhausted and later.index
+
+
 def test_one_slow_batch_leaves_time_for_the_others(tmp_path, monkeypatch):
     fixture_repository(tmp_path / "repo", {f"a/f{n:02}.py": PLAIN for n in range(32)} | {"b/z.py": SINK}, "Lentes")
     budgets, original = [], lenses.select

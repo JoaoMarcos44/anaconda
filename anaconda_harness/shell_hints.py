@@ -13,8 +13,8 @@ import sys
 from . import lazy_re as re
 
 _ACTIVE: ContextVar[bool] = ContextVar("anaconda_hints_for_the_shell", default=False)
-# Neither a part of a path nor of a web address. What follows is a space, the end or punctuation.
-_COMMAND = re.compile(r"(?<![\w./\\:~<>-])/(?P<name>[a-z][a-z-]{1,30})(?![\w/\\-]|\.\w)(?=(?P<next> [^\s.,;)]+)?)")
+# Exclude paths, web addresses and closing tags such as [/private].
+_COMMAND = re.compile(r"(?<![\w./\\:~<>\[-])/(?P<name>[a-z][a-z-]{1,30})(?![\w/\\-]|\.\w)(?=(?P<next> [^\s.,;)]+)?)")
 # They change the session, and the next command of the shell starts another one.
 _OPTIONS = {"/escopo": "--scope", "/repo": "--repo", "/orcamento": "--budget-bytes", "/modelo": "--model", "/provedor": "--provider", "/esforco": "--effort",
             "/fatiar": "--slice"}

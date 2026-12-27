@@ -7,6 +7,7 @@ never changed: the backticks only guide the search for the sources.
 from __future__ import annotations
 
 from collections import OrderedDict
+import hashlib
 
 from . import lazy_re as re
 from . import name_definitions
@@ -41,7 +42,11 @@ _ORDERS = tuple(re.compile(pattern) for pattern in (
 
 def declared(index, name: str) -> bool:
     """Whether the scope declares a function or a type written just like this word."""
-    key = index.repo, index.commit, index.scope, len(index.entries), name
+    # Two policies can select the same number of files with different declarations.
+    paths = hashlib.sha256()
+    for path in name_definitions.readable(index):
+        paths.update(path.encode("utf-8") + b"\0")
+    key = index.repo, index.commit, index.scope, paths.digest(), name
     if key not in _KNOWN:
         found = name_definitions.find(index, name.replace(".", "::"))
         _KNOWN[key] = bool(found.locations or found.methods)

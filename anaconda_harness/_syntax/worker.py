@@ -72,8 +72,27 @@ def _dependency_batch(groups):
     return [_dependency_group(suffix, source.encode("utf-8"), targets) for suffix, source, targets in groups]
 
 
+def _check_insertions(suffix, source, names):
+    if suffix == ".java":
+        from tree_sitter import Language, Parser
+        from tree_sitter_java import language
+        parser = Parser(Language(language()))
+    else:
+        parser, _, _ = _dependency_parser(suffix)
+    root = parser.parse(source.encode()).root_node
+    if suffix in {".ts", ".tsx"}:
+        from .typescript import check_insertions
+        return check_insertions(root, names)
+    from .insertions import check_insertions
+    return check_insertions(root, suffix, names)
+
+
 def main():
-    if sys.argv[1] == "--outline":
+    if sys.argv[1] == "--check-insertions":
+        sys.path.append(sys.argv[2])
+        suffix, source, names = json.loads(sys.stdin.buffer.read())
+        print(_check_insertions(suffix, source, names))
+    elif sys.argv[1] == "--outline":
         from .outline import outline
         sys.path.extend(sys.argv[2:])
         groups = json.loads(sys.stdin.buffer.read())

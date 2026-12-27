@@ -5,11 +5,12 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
-from . import chat_context, chat_history, providers
+from . import chat_context, chat_history, prompt_privacy, providers
 from .chat_context import ChatSettings, SourceContext
 from .display import activity
 from .ledger import conversation_receipt
 from .provenance import require_identity
+from .review import _CheckedPrompt
 
 
 def _messages(history: list[tuple[str, str]], question: str) -> list[dict]:
@@ -34,7 +35,7 @@ def _within_confirmed(base: SourceContext, confirmed: SourceContext) -> bool:
     return True
 
 
-@dataclass
+@dataclass(repr=False)
 class Prompt:
     system: str
     sources: SourceContext | None
@@ -102,6 +103,13 @@ class Prompt:
         return size
 
     def submit(self, settings: ChatSettings, *, authorized: bool = False, data_dir: Path | None = None) -> tuple[str, dict | None, dict]:
+        prompt_privacy.check(self.system)
+        prompt_privacy.check_messages(self.messages)
+        if self.sources:
+            self.sources.check_privacy()
+        wire = self._render(chat_context._json(msg) for msg in self.messages)
+        if wire != self.text:
+            raise prompt_privacy.SensitivePrompt()
         provider = providers.get(settings.provider)
         if provider.needs_consent and not authorized:
             raise ValueError(f"Autorize explicitamente o envio da pergunta ao {provider.label}.")
@@ -110,10 +118,11 @@ class Prompt:
         selection_id = self.sources.selection_id if self.sources else None
         with conversation_receipt(profile, provider=provider.client, model=settings.model,
                                   commit=revision.commit if revision else None, selection_id=selection_id) as (receipt_id, execution):
+            execution["prompt_bytes"] = len(wire.encode("utf-8"))
             level = f" · {settings.effort}" if settings.effort else ""
             from .motion import HINT
             activity(f"Contacting {provider.destination} · {settings.model}{level} · {HINT}")
-            reply = provider.complete(self.text, settings.model, authorized=authorized, blue=settings.blue,
+            reply = provider.complete(_CheckedPrompt(wire), settings.model, authorized=authorized, blue=settings.blue,
                                       effort=settings.effort)
             execution.update(reply.execution, usage=reply.usage)
             if execution["identity_status"] == "mismatch":

@@ -1,10 +1,12 @@
 """Check implementation, application and dismissal using synthetic patches."""
 from __future__ import annotations
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
+import os
 import sqlite3
+import stat
 import subprocess
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -151,6 +153,57 @@ def test_failing_tests_reject_patch(environment):
     assert "REJECTED" in out
 
 
+@pytest.mark.parametrize("field", [
+    "justificativa", "riscos", "testes_novos", "arquivos_tocados", "diff", "contact", "yaml",
+    "removed_shell", "config_list", "inline_env", "config_call", "personal_data",
+    "comment_password", "comment_code", "cookie_header",
+])
+def test_sensitive_proposal_is_never_displayed_or_saved(environment, field):
+    from uuid import uuid4
+
+    repo, profile = environment
+    marker = "synthetic" + uuid4().hex
+    header, patch = GOOD.split("\n<<<PATCH\n")
+    data = json.loads(header)
+    if field == "diff":
+        patch = patch.replace("+    return a + b", f"+    api_key = '{marker}'")
+    elif field == "contact":
+        patch = patch.replace("+    return a + b", f"+    return a + b  # {marker}@example.invalid")
+    elif field == "yaml":
+        patch = patch.replace("calc.py", "ci.yml").replace("+    return a + b", f"+password: {marker}")
+    elif field == "config_list":
+        patch = patch.replace("calc.py", "cfg.json").replace("+    return a + b", f'+  "api_key": ["{marker}"],')
+    elif field == "config_call":
+        patch = patch.replace("+    return a + b", f"+    return settings.get('api_key', '{marker}')")
+    elif field == "personal_data":
+        patch = patch.replace("+    return a + b", f"+    profile.set('cpf', '{marker}')")
+    elif field in {"comment_password", "comment_code", "cookie_header"}:
+        label = {"comment_password": "Senha atual: ", "comment_code": "Código de login: ", "cookie_header": "JSESSIONID="}
+        patch = patch.replace("+    return a + b", f"+    return a + b  # {label[field]}{marker}")
+    elif field == "inline_env":
+        patch = patch.replace("+    return a + b", f"+    return a + b  # env API_TOKEN={marker} deploy")
+    elif field == "removed_shell":
+        patch = patch.replace("calc.py", "run.sh").replace("-    return a - b", f"-API_KEY={marker}")
+    elif field == "justificativa":
+        data[field] = "minha senha é " + marker
+    else:
+        data[field] = ["token=" + marker]
+    text = json.dumps(data) + "\n<<<PATCH\n" + patch
+    code, out, err, sends = console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"], text=text)
+    assert code == 0 and len(sends) == 1
+    record = unique_patch(profile)
+    assert record["estado"] == "REJEITADO"
+    assert not record["desfechos"].get("diff") and not record["desfechos"].get("resposta")
+    assert "privacidade" in " ".join(record["desfechos"]["motivos"])
+    assert marker not in out + err + json.dumps(record)
+    for entry in profile.rglob("*"):
+        assert marker not in entry.name
+        if entry.is_file():
+            content = entry.read_bytes()
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                assert marker.encode(encoding) not in content
+
+
 def test_malformed_response_rejected(environment):
     repo, profile = environment
     console(repo, profile, ["/implementar corrigir a soma", "sim", "/sair"], text="sem patch")
@@ -214,7 +267,7 @@ def test_apply_rejects_modified_record(environment):
     pid = validate(repo, profile)
     record = unique_patch(profile)
     outcomes = {**record["desfechos"], "diff": record["desfechos"]["diff"].replace("a + b", "a ** b")}
-    with sqlite3.connect(ledger._store(profile).path) as conn:
+    with closing(sqlite3.connect(ledger._store(profile).path)) as conn, conn:
         conn.execute("UPDATE anaconda_patches SET desfechos=? WHERE id=?", (json.dumps(outcomes), pid))
     _, out, _, _ = console(repo, profile, [f"/aplicar {pid}", "sim", pid[6:14], "/sair"])
     assert "integridade" in out
@@ -569,12 +622,13 @@ def test_discard_reports_current_state(environment):
         implementation.discard(profile, pid)
 
 
-def test_distinguish_unknown_and_ambiguous_ids(environment, monkeypatch):
+def test_distinguish_unknown_and_ambiguous_ids(environment):
     _, profile = environment
     with pytest.raises(ValueError, match=r"ID curto desconhecido\. Consulte /patches\."):
         implementation.resolve_id(profile, "deadbeef")
-    twins = [{"id": "patch_deadbeef" + "0" * 24}, {"id": "patch_deadbeef" + "1" * 24}]
-    monkeypatch.setattr(implementation, "patches", lambda *a, **k: twins)
+    for digit in "01":
+        with patch("anaconda_harness.ledger_patches.uuid4", return_value=SimpleNamespace(hex="deadbeef" + digit * 24)):
+            ledger.record_patch(profile, commit_base="a" * 40, request_sha256="b" * 64)
     with pytest.raises(ValueError, match=r"ambíguo \(2 patches\)"):
         implementation.resolve_id(profile, "deadbeef")
 
@@ -733,7 +787,9 @@ def test_the_folders_of_new_files_leave_with_them(tmp_path):
     assert kept.put_back() == [] and (tmp_path / "a/b/da_pessoa.txt").is_file()
 
 
-def test_a_second_ctrl_c_does_not_stop_the_return(tmp_path, monkeypatch):
+@pytest.mark.parametrize("system, expected_checks", [("posix", 3), ("nt", 4)])
+def test_a_second_ctrl_c_does_not_stop_the_return(tmp_path, monkeypatch, system, expected_checks):
+    monkeypatch.setattr(kept_files, "os", SimpleNamespace(name=system))
     (tmp_path / "a.py").write_bytes(b"antes\r\n")
     kept, real, calls = Kept(tmp_path, ["a.py"], []), kept_files._write, []
 
@@ -745,7 +801,53 @@ def test_a_second_ctrl_c_does_not_stop_the_return(tmp_path, monkeypatch):
         real(path, before)
     monkeypatch.setattr(kept_files, "_write", interrupted)
     (tmp_path / "a.py").unlink()
-    assert kept.put_back() == [] and (tmp_path / "a.py").read_bytes() == b"antes\r\n" and len(calls) == 3
+    assert kept.put_back() == [] and (tmp_path / "a.py").read_bytes() == b"antes\r\n"
+    assert len(calls) == expected_checks  # Windows checks once more after a possible late write.
+
+
+@pytest.mark.parametrize("contents", [b"antes\r\n", b"meio\n"])
+def test_put_back_restores_permissions_even_if_the_original_bytes_are_already_back(tmp_path, contents):
+    path = tmp_path / "a.py"
+    path.write_bytes(b"antes\r\n")
+    before = stat.S_IMODE(path.stat().st_mode)
+    kept = Kept(tmp_path, [path.name], [])
+    try:
+        path.write_bytes(contents)
+        os.chmod(path, stat.S_IREAD)
+        assert stat.S_IMODE(path.stat().st_mode) != before
+        assert kept.put_back() == []
+        assert stat.S_IMODE(path.stat().st_mode) == before
+        assert path.read_bytes() == b"antes\r\n"
+    finally:
+        os.chmod(path, before)
+
+
+def test_a_retry_after_interrupted_chmod_finishes_restoring_a_read_only_file(tmp_path, monkeypatch):
+    path = tmp_path / "a.py"
+    path.write_bytes(b"antes\n")
+    writable = stat.S_IMODE(path.stat().st_mode)
+    os.chmod(path, stat.S_IREAD)
+    before = stat.S_IMODE(path.stat().st_mode)
+    kept = Kept(tmp_path, [path.name], [])
+    os.chmod(path, writable)
+    path.unlink()
+    attempts = []
+
+    def interrupt_once(file, mode, **options):
+        if file == path:
+            attempts.append(file.read_bytes())
+            if len(attempts) == 1:
+                raise KeyboardInterrupt
+        return os.chmod(file, mode, **options)
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(kept_files, "chmod", interrupt_once)
+            assert kept.put_back() == []
+        assert attempts == [b"antes\n", b"antes\n"]
+        assert stat.S_IMODE(path.stat().st_mode) == before
+    finally:
+        os.chmod(path, writable)
 
 
 def test_a_write_that_arrives_late_on_windows_is_undone(tmp_path, monkeypatch):

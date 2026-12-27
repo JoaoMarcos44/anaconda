@@ -53,7 +53,7 @@ _ABOUT_TESTS = tuple(re.compile(pattern) for pattern in (
 ))
 _NAME = (r"(?:(?:a|o|as|os|la|el|las|los|le|les|il|the|die|das|der|den|l')\s+)?"
          r"(?:(?:funcao|metodo|classe|constante|variavel|funcion|clase|function|method|class|constant|variable|"
-         r"fonction|methode|funzione|funktion|klasse)\s+)?`?((?:[a-z_$][\w$]*(?:\.|::))?[a-z_$][\w$]*)`?(?:\(\))?")
+         r"fonction|methode|funzione|funktion|klasse)\s+)?`?((?:[a-z_$][\w$]*(?:\.|::))*[a-z_$][\w$]*)`?(?:\(\))?")
 _ARTICLE = re.compile(r"\b(?:a|o|as|os|la|el|las|los|le|les|il|the|die|das|der|den)\s+$")
 _FUNCTION = re.compile(r"\b(?:funcao|metodo|classe|funcion|clase|function|method|class|fonction|methode|funzione|funktion|klasse)\s+`?$")
 _DECLARES = r"(?:func|function|def|fn|fun|sub|class|struct|interface|trait|enum|type|record|object|module)"
@@ -137,6 +137,13 @@ def asked_usage(question):
     return found[0] if (found := _asked(question)) else None
 
 
+def packaged_name(question):
+    """A qualified usage question chooses its package even when the last subject had the same leaf."""
+    if question.count(".") >= 2 and (asked := asked_usage(question)) and asked[0].count(".") >= 2:
+        return asked[0]
+    return None
+
+
 def asked_again(question, sources):
     """The same for a follow-up. `where is the result used?` and `alguém usa data?` speak of what the sources already have."""
     if (found := _asked(question)) is None:
@@ -153,11 +160,17 @@ def _is_a_variable(name, sources):
     return not any(declared.search(code) for code in lines) and any(used.search(code) for code in lines)
 
 
+# Keep the package as well as the module in `shop.prices.total()`. File paths are not symbols.
+_DOTTED = re.compile(r"(?<![\w$.:/\\])([^\W\d]\w*(?:\.[^\W\d]\w*){2,})(?=\(|`)")
+
+
 def _asked(question):
     """((name, whether it is written as code), how surely it is one: "", "word" or "article" before an ordinary word), or None."""
     folded = _folded(question)
     marks, using = ([match for pattern in patterns if (match := pattern.search(folded))] for patterns in (_BEFORE_NAME, _HOW_TO_USE))
     names = [(start, f"{owner}.{leaf}" if owner else leaf) for start, owner, leaf, _ in _mentions(question, _DEFINITION_SUFFIXES)]
+    names += [(match.start(), match[1]) for match in _DOTTED.finditer(question)
+              if "." + match[1].rpartition(".")[2].casefold() not in _DEFINITION_SUFFIXES]
     leaves = {name.rpartition(".")[2] for _, name in names}
     names += [(match.start(), match.group(1)) for match in _CALLED.finditer(question) if match.group(1) not in leaves]
     names.sort()

@@ -11,7 +11,8 @@ Modes (resolved per stream, at call time, by :func:`mode`):
 * ``width``: ``min(shutil.get_terminal_size().columns, 100)`` (honours ``COLUMNS``), one less on Windows.
 
 Blocks (frozen dataclasses). Every string a block receives goes through
-``display.safe_text`` (idempotent); Note and Line keep newlines. Plain output is
+``display.safe_text`` (idempotent). Note and Line keep newlines. On Item, Note and
+Line, ``data=True`` skips translation while preserving escaping and wrapping. Plain output is
 the exact text the legacy ``print()`` calls produced:
 
 =====================================  ==========================================
@@ -266,12 +267,14 @@ class Field:
 class Item:
     text: object
     indent: str = "  "
+    data: bool = False
 
 
 @dataclass(frozen=True)
 class Note:
     text: object
     kind: str = ""
+    data: bool = False
 
 
 @dataclass(frozen=True)
@@ -279,6 +282,7 @@ class Line:
     text: object
     style: str = ""
     hard: bool = False  # rich: break by cell with a continuation marker (code, diffs)
+    data: bool = False
 
 
 @dataclass(frozen=True)
@@ -661,7 +665,9 @@ def _localized(block: Block) -> Block:
         return replace(block, label=label, value=value)
     if isinstance(block, Title):
         return replace(block, text=tr(block.text), note=tr(block.note) if block.note else "")
-    if isinstance(block, (Item, Note)) or isinstance(block, Line) and not block.hard:
+    if isinstance(block, (Item, Note, Line)):
+        if block.data or isinstance(block, Line) and block.hard:
+            return block
         return replace(block, text=tr(block.text))
     if isinstance(block, Commands):
         return replace(block, rows=tuple((usage if block.data else tr_usage(tr(usage)), tr(text))

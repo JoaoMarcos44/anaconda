@@ -2,6 +2,7 @@
 import os
 import subprocess
 import time
+from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,8 +24,12 @@ def git(repo, *args):
 def settle(repo, seconds=60):
     """The dates of a repository that nobody touched for a while."""
     past = time.time() - seconds
-    for path in (repo / ".git").rglob("*"):
-        os.utime(path, (past, past))
+    git = repo / ".git"
+    # Objects are immutable and may be read-only on Windows. Only metadata
+    # and references decide which commit the cache can reuse.
+    for path in (*git.glob("*"), *(git / "refs").rglob("*")):
+        if path.is_file():
+            os.utime(path, (past, past))
 
 
 @pytest.fixture
@@ -185,6 +190,33 @@ def test_the_console_asks_git_less_and_answers_the_same(repo, tmp_path, started,
     assert counts[1] <= 8
 
 
+def test_standalone_trace_reads_the_tree_once_and_sees_the_next_commit(repo, tmp_path, started):
+    source = GitScope(repo, ".", tmp_path / "profile")
+    question = "Erro em usar (loja/uso.py:4:5)"
+    prompts = []
+
+    def count(text):
+        assert git_cache.current() is None
+        prompts.append(text)
+        return 0
+
+    def preview():
+        started.clear()
+        view = Conversation().preview(question, ChatSettings(), source, count_tokens=count)
+        assert sum("ls-tree" in call for call in started) == 1
+        assert git_cache.current() is None
+        return view.commit
+
+    first = preview()
+    path = repo / "loja/uso.py"
+    path.write_text(FILES["loja/uso.py"].replace("[1]", "[235]"), encoding="utf-8")
+    git(repo, "commit", "-qam", "novo")
+    path.write_text("raise RuntimeError('uncommitted')\n", encoding="utf-8")
+    assert preview() != first
+    assert "total([1])" in prompts[0] and "total([235])" in prompts[1]
+    assert "uncommitted" not in prompts[1]
+
+
 def test_a_question_forgets_the_contents_before_the_confirmation(repo, tmp_path):
     seen = []
 
@@ -194,6 +226,22 @@ def test_a_question_forgets_the_contents_before_the_confirmation(repo, tmp_path)
     with git_cache.during(git_cache.GitCache()), pytest.raises(ValueError, match="Cancelado"):
         Conversation().ask("o que faz loja/caixa.py?", ChatSettings(), GitScope(repo, ".", Path(tmp_path / "p")), confirm=confirm)
     assert seen == [(True, {})]
+
+
+def test_a_copied_context_cannot_reactivate_a_previous_command():
+    cache = git_cache.GitCache()
+    with git_cache.during(cache):
+        saved = copy_context()
+        assert saved.run(git_cache.current) is cache
+        with git_cache.during(git_cache.GitCache()) as inner:
+            nested = copy_context()
+            assert nested.run(git_cache.current) is inner
+        assert nested.run(git_cache.current) is None and git_cache.current() is cache
+    with git_cache.during(cache):
+        cache.keep_text(b"new", b"next turn")
+        assert saved.run(git_cache.current) is None
+        saved.run(git_cache.forget_texts)
+        assert cache.texts == {b"new": b"next turn"}
 
 
 @pytest.mark.parametrize("windows", [False, True])

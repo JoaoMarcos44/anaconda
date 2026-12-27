@@ -52,7 +52,7 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | `python_closure.py` | Same-file dependency closure, member state and references to other files |
 | `statement_graph.py` | Control flow, statement origins and the backwards slice |
 
-`typescript_context.py` owns the host side of optional parsing for TypeScript, JavaScript, Go and Rust. `script_definitions.py` finds the function forms of scripts, such as arrows, object members and exports, without a parser. `other_definitions.py` does the same for C#, PHP, Kotlin, Swift and Dart, `c_definitions.py` for C and C++, and `ruby_definitions.py` for Ruby. `name_definitions.py` uses these readers to find a declaration in the whole scope for `/buscar defs:`, `name_imports.py` does the same for `imports:`, `text_search.py` counts the lines of a plain text search, and `nested_functions.py` finds the function that holds an inner one. `project_context.py` answers a question about the project as a whole with its README, folders and key files. `type_context.py` answers a question about a class or another type with its declaration, and `focus_experiment.py` holds the disabled question focus. `evidence_views.py` draws the terminal screens of a saved review and `architecture_view.py` the one of `/arquitetura`. `project_graph.py` builds the map of that screen: `architecture.py` resolves the imports of Python and `import_links.py` the ones of the other languages. `review_order.py` decides which files of a large scope a review reads first. `lens_scope.py` and `rule_scope.py` look for lens signals and rule findings in the files that a review or an analysis leaves out. `indirect_tests.py` follows the callers of a function up to the tests. It selects the installed grammar location, enforces the input and time limits, and checks the results. The isolated worker in `_syntax/worker.py` loads a selector only for a requested language. The selectors share byte spans, line numbering and field writer limits in `_syntax/common.py`. Batched requests parse each source once and preserve the order of targets.
+`typescript_context.py` owns the host side of isolated parsing for TypeScript, JavaScript, Go and Rust. `script_definitions.py` finds the function forms of scripts, such as arrows, object members and exports, without a parser. `other_definitions.py` does the same for C#, PHP, Kotlin, Swift and Dart, `c_definitions.py` for C and C++, and `ruby_definitions.py` for Ruby. `name_definitions.py` uses these readers to find a declaration in the whole scope for `/buscar defs:`, `name_imports.py` does the same for `imports:`, `text_search.py` counts the lines of a plain text search, and `nested_functions.py` finds the function that holds an inner one. `project_context.py` answers a question about the project as a whole with its README, folders and key files. `type_context.py` answers a question about a class or another type with its declaration, and `focus_experiment.py` holds the disabled question focus. `evidence_views.py` draws the terminal screens of a saved review and `architecture_view.py` the one of `/arquitetura`. `project_graph.py` builds the map of that screen: `architecture.py` resolves the imports of Python and `import_links.py` the ones of the other languages. `review_order.py` decides which files of a large scope a review reads first. `lens_scope.py` and `rule_scope.py` look for lens signals and rule findings in the files that a review or an analysis leaves out. `indirect_tests.py` follows the callers of a function up to the tests. It selects the installed grammar location, enforces the input and time limits, and checks the results. The isolated worker in `_syntax/worker.py` loads a selector only for a requested language. The selectors share byte spans, line numbering and field writer limits in `_syntax/common.py`. Batched requests parse each source once and preserve the order of targets.
 
 ## Conversations
 
@@ -61,6 +61,8 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Task | Starting point |
 | --- | --- |
 | Fit the message history in the prompt and tell what a confirmation covered | `chat_prompt.py` |
+| Check operator text before dispatch, recall, compaction and storage | `prompt_privacy.py` |
+| Read one hidden question and send only the unmarked text in an isolated chat | `private_prompt.py` |
 | Inspect settings, revision identity, source envelopes or byte accounting | `chat_context.py` |
 | Interpret a file, symbol, signature or traceback in a question | `question_target.py` |
 | Select a language-specific target excerpt and fit dependencies | `target_context.py` |
@@ -76,6 +78,7 @@ Use `slicing.py` for named Python excerpts, statement slices and committed slice
 | Name the packages from outside that the code imports | `external_imports.py` |
 | Send the documents that a question names | `document_context.py` |
 | Keep what a console session already read from Git and what the parsers answered, so each command starts fewer programs | `git_cache.py` |
+| Share one Git object reader for file sizes and selected content until a question is ready for confirmation | `git_batch.py` |
 | Suggest the file for a name without its folder, a typo or a function name | `nearby.py` |
 | Compile a regular expression when it is first used, to open the program faster | `lazy_re.py` |
 | Turn paths typed as in Windows, or with other letter case, into the ones of the commit | `path_spelling.py`, `question_target.posix_paths` |
@@ -123,11 +126,13 @@ When changing selection, compare the final prompt at several budgets. Include a 
 
 ## Local ledger
 
-Use `ledger.py` to save or load a report. It also exports the existing names for recording attempts, patch transitions and labels. Each operation uses the profile's existing SQLite file.
+Use `ledger.py` to save or load a report. It also exports the existing names for recording attempts, patch transitions and labels. The profile uses SQLite by default and SQLCipher when encrypted.
 
 | Task | Starting point |
 | --- | --- |
 | Open a profile, check the base schema or serialize one value | `ledger_store.py` |
+| Prompt for a profile password and open an encrypted session | `profile_cli.py`, `encrypted_profile.py` |
+| Convert an existing profile and move its RSI journal into the database | `profile_conversion.py`, `encrypted_journal.py` |
 | Continue with the history of a project that changed folder | `moved_profile.py` |
 | Create a table or change one that is already in use | `ledger_schema.py`. Append a numbered step and never edit a published one |
 | Record an audit attempt, a conversation receipt or an interrupted operation | `ledger_attempts.py` |
@@ -157,6 +162,7 @@ Saving a completed audit still records its metrics in the same transaction as th
 | Keep a pasted text in one piece in the Windows console | `windows_input.py` |
 | Explain why the Codex client failed | `codex_failures.py` |
 | Read the report of a review and put each quote at its line | `review_answer.py` |
+| Select a complete range of lines for a large file and restore original line numbers after verification | `review_excerpt.py` |
 | Inspect a prompt preview, a source confirmation or cache use | `terminal_chat.py` |
 | Change the provider, the model, the effort, the focus or the size limit | `review_options.py` |
 | Choose the interface language or translate a message | `i18n.py`, with the texts in `ui_pt.json` and `ui_en.json` |

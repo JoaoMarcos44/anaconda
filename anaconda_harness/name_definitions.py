@@ -59,20 +59,23 @@ def find(index, query: str, *, prefix: bool = False, path: str | None = None) ->
             return result._replace(complete=False)
         suffix = PurePosixPath(source_path).suffix.casefold()
         rows = _masked(suffix, source) or source.split("\n")
-        found = []
+        found, methods = [], set()
         for item in question_focus.definitions(source_path, source):
             if not matches(item.leaf) or owner not in ("", item.owner):
                 continue
             if suffix == ".py" and item.owner and not owner:
-                result.methods.add(f"{item.owner}::{item.leaf}")
+                methods.add(f"{item.owner}::{item.leaf}")
             else:
                 found.append((_name_line(rows, item), "method" if item.owner else "function"))
         found += [] if owner else _types(rows, name, prefix)
         found += [] if owner or suffix not in C_SUFFIXES else _c_names(rows, source.split("\n"), name, prefix)
-        if not found:
+        if not found and not methods:
             continue
         if privacy_flags({source_path: source}):
             result.withheld.add(source_path)
+            continue
+        result.methods.update(methods)
+        if not found:
             continue
         result.texts[source_path] = source
         for line, kind in found:

@@ -1,6 +1,7 @@
 """Class labels (CWE/CAPEC/VRT) attached to saved findings, catalog resolution and report display."""
 from __future__ import annotations
 
+from contextlib import closing
 import re
 import sqlite3
 
@@ -24,7 +25,7 @@ def saved(tmp_path):
 
 
 def _tables(data_dir):
-    with sqlite3.connect(data_dir / "review-ledger.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "review-ledger.sqlite3")) as conn:
         return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 

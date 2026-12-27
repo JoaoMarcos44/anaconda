@@ -318,6 +318,52 @@ def test_unknown_or_switched_model_never_scores_even_a_perfect_answer(catalog, t
     assert result["paired"]["gpt-6.2-sol"]["complete_pairs"] == 0 and transport.call_count == 1
 
 
+@pytest.mark.parametrize("version", [
+    "senha=demo", "codex-cli 0.1.2\nuser@example.test", "x" * 115 + " password=demo",
+])
+def test_codex_version_omits_diagnostics_before_truncation(version, monkeypatch):
+    read = Mock(return_value=version.encode("utf-8"))
+    monkeypatch.setattr(experiment_models, "_local_codex_metadata", read)
+    assert experiment_models.codex_version() is None
+    read.return_value = b"codex-cli 0.1.2\n"
+    assert experiment_models.codex_version() == "codex-cli 0.1.2"
+
+
+@pytest.mark.parametrize("outcome", ["tuple", "reply", "error", "kind"])
+def test_experiment_does_not_journal_untrusted_adapter_fields(outcome, catalog, tmp_path):
+    from uuid import uuid4
+
+    from anaconda_harness.provenance import Reply, begin
+
+    marker = uuid4().hex
+    secret = "senha=" + marker
+    design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 2, 320)
+    usage = {"input_tokens": 11, "output_tokens": secret, "notes": marker}
+    response = json.dumps({"verdict": "satisfied", "explanation": "fixture", "citations": []})
+
+    def transport(model, client, prompt):
+        if outcome == "tuple":
+            return response, usage, secret
+        details = begin("codex-exec", model, {})
+        details.update(reported_model=secret, diagnostic=marker, elapsed_ms=12)
+        if outcome in ("error", "kind"):
+            kind = "network_error" if outcome == "error" else secret
+            failure = ProviderError(kind, "offline", usage=usage, reported_model=secret)
+            failure.execution = details
+            raise failure
+        return Reply(response, usage, details)
+
+    journal = tmp_path / "metrics.jsonl"
+    result = experiment.run(design, tmp_path, journal, 1, transport=transport)
+    saved = journal.read_text(encoding="utf-8")
+    assert marker not in saved and marker not in json.dumps(result)
+    trial = json.loads(saved.splitlines()[-2])
+    assert trial["reported_model"] is None and "score" not in trial
+    assert trial["usage"] == {"input_tokens": 11}
+    assert trial["evaluation_status"] == "inconclusive"
+    experiment.verify_journal(journal)
+
+
 def test_benchmark_never_combines_runs_slots_or_provider_identities(catalog, tmp_path):
     design = experiment.plan(catalog, ["gpt-6.2-sol"], "development", 1, 2, 320)
     response = json.dumps({"verdict": "inconclusive", "explanation": "fixture", "citations": []})

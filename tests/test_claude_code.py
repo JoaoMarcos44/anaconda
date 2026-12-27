@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -88,7 +89,7 @@ else:
     emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "num_turns": 1,
           "duration_ms": 23, "duration_api_ms": 12, "total_cost_usd": 0.002, "usage": {
               "input_tokens": 20, "output_tokens": 6, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 0},
-          "modelUsage": {model: {}}, "result": text,
+          "modelUsage": {("senha:PRIVATE-METADATA" if scenario == "sensitive-model" else model): {}}, "result": text,
           **({"stop_reason": "refusal"} if scenario == "refusal" else {}),
           **({"is_error": True, "api_error_status": 403, "errors": ["RAW-DIAGNOSTIC"]} if scenario == "denied" else {})})
 '''
@@ -171,6 +172,7 @@ def test_preview_consent_submission_and_sealed_receipt(native, project, capsys):
     ("bad-json", "failed", "invalid_response"), ("bad-citation", "failed", "invalid_response"),
     ("mismatch", "failed", "model_mismatch"), ("switched-session", "failed", "session_mismatch"),
     ("refusal", "refused", "provider_refusal"), ("api-route", "refused", "access_rejected"),
+    ("sensitive-model", "failed", "invalid_response"),
 ])
 def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, state, outcome, native, project, capsys):
     trace = native(scenario)
@@ -182,6 +184,10 @@ def test_failures_stop_without_retry_and_retain_only_safe_receipts(scenario, sta
     assert metrics["outcome"] == outcome and metrics["elapsed_ms"] >= 0
     assert "RAW-DIAGNOSTIC" not in str(row) + error and "DIAGNOSTICO-PRIVADO" not in str(row) + error
     assert metrics["evaluation_status"] == "inconclusive"
+    if scenario == "sensitive-model":
+        assert "PRIVATE-METADATA" not in error + str(row)
+        assert metrics["usage"]["output_tokens"] == 6
+        assert not any(b"PRIVATE-METADATA" in p.read_bytes() for p in project[1].rglob("*") if p.is_file())
     if scenario == "refusal":
         assert metrics["category"] == "safety_refusal"
     if scenario in {"no-auth", "api-route"}:
@@ -217,6 +223,45 @@ def test_expired_deadline_never_starts_a_process(monkeypatch, tmp_path):
         cc._capture(["unused"], tmp_path, b"", lambda stream: None, 0)
     assert ex.value.kind == "timeout"
     forbidden.assert_not_called()
+
+
+@pytest.mark.parametrize("duration", [45, 86400])
+def test_request_deadline_also_bounds_the_local_client(native, monkeypatch, duration):
+    native("chat")
+    deadlines = []
+    capture = cc._capture
+
+    def observe(args, cwd, data, reader, deadline, **kwargs):
+        deadlines.append(deadline)
+        return capture(args, cwd, data, reader, deadline, **kwargs)
+
+    monkeypatch.setattr(cc, "_capture", observe)
+    start = time.monotonic()
+    limit = start + duration
+    providers.get("claude-code").complete("question", MODEL, authorized=True, deadline=limit)
+    version, login, request = deadlines
+    assert login <= version == request <= limit
+    if duration < cc.TIMEOUT_SECONDS:
+        assert request == limit
+    else:
+        assert start + cc.TIMEOUT_SECONDS <= request <= time.monotonic() + cc.TIMEOUT_SECONDS
+
+
+def test_expired_request_is_refused_before_checking_the_client(monkeypatch):
+    monkeypatch.setattr(cc, "verified_binary", Mock(side_effect=AssertionError("unexpected client")))
+    with pytest.raises(ProviderError) as caught:
+        providers.get("claude-code").complete("question", MODEL, authorized=True, deadline=0)
+    assert caught.value.kind == "timeout"
+    assert caught.value.execution["provider_calls"] == 0
+    cc.verified_binary.assert_not_called()
+
+
+@pytest.mark.parametrize("deadline", [True, float("nan"), float("inf"), -float("inf"), "60"])
+def test_an_invalid_deadline_never_starts_a_client(monkeypatch, deadline):
+    monkeypatch.setattr(cc, "verified_binary", Mock(side_effect=AssertionError("unexpected client")))
+    with pytest.raises(ValueError, match="prazo"):
+        providers.get("claude-code").complete("question", MODEL, authorized=True, deadline=deadline)
+    cc.verified_binary.assert_not_called()
 
 
 def test_prompt_and_tui_require_consent_even_for_pasted_text(native, capsys, monkeypatch, tmp_path):
@@ -322,6 +367,24 @@ def test_protocol_stops_on_first_refusal_action_or_invalid_completion(events, ki
     with pytest.raises(ProviderError) as ex:
         cc._read_events(stream, MODEL, cc.Reply())
     assert ex.value.kind == kind
+
+
+@pytest.mark.parametrize("where", ["system", "assistant", "result", "refusal"])
+def test_client_model_ids_cannot_carry_sensitive_data_into_errors_or_receipts(where):
+    from uuid import uuid4
+    marker = uuid4().hex
+    model = "senha:" + marker
+    event = {
+        "system": {"type": "system", "subtype": "init", "model": model, "tools": []},
+        "assistant": {"type": "assistant", "message": {"model": model, "content": []}},
+        "result": result_event(modelUsage={model: {}}),
+        "refusal": result_event(modelUsage={model: {}}, stop_reason="refusal"),
+    }[where]
+    reply = cc.Reply()
+    with pytest.raises(ProviderError) as error:
+        cc._read_events(io.BytesIO(json.dumps(event).encode()), MODEL, reply)
+    assert marker not in str(error.value) + str(reply.execution)
+    assert error.value.kind == ("provider_refusal" if where == "refusal" else "invalid_response")
 
 
 def test_refusal_keeps_labeled_partial_usage_without_reading_the_following_event():
@@ -502,7 +565,9 @@ def test_terminal_outcomes_belong_to_the_observed_session(event, outcome):
 
 @pytest.mark.parametrize("ending, kind, words", [
     ("sys.stderr.write(\"error: unknown option '--permission-prompts'\"); sys.exit(1)", "client_outdated", "não aceita uma opção"),
-    ("os.kill(os.getpid(), 9)" if os.name != "nt" else "os._exit(0xC0000005)", "client_crashed", "fechou sozinho"), ("sys.exit(3)", "provider_error", "código 3"),
+    # os._exit takes a signed C int. Windows reports the same bits as an unsigned exit status.
+    ("os.kill(os.getpid(), 9)" if os.name != "nt" else "os._exit(0xC0000005 - (1 << 32))", "client_crashed", "fechou sozinho"),
+    ("sys.exit(3)", "provider_error", "código 3"),
     ("sys.exit(0)", "incomplete_response", "encerrou sem um resultado final")])
 def test_a_client_that_ends_without_a_result_says_why(tmp_path, monkeypatch, ending, kind, words):
     script = tmp_path / "client.py"
@@ -514,3 +579,5 @@ def test_a_client_that_ends_without_a_result_says_why(tmp_path, monkeypatch, end
     with pytest.raises(ProviderError) as error:
         cc.complete("Texto de teste", MODEL, authorized=True)
     assert error.value.kind == kind and words in str(error.value) and error.value.execution["provider_calls"] == 1
+    if os.name == "nt" and kind == "client_crashed":
+        assert "0xc0000005" in str(error.value)

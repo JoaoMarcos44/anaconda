@@ -12,7 +12,7 @@ from .conversation import GitScope
 from .development_targets import Selection, find_targets, named_paths, names_a_path, read_targets
 from .display import Cancelled
 from .patching import Limits
-from .policy import policy_for
+from .policy import permitted_inventory, policy_for
 from .question_changes import asked_changes
 from .review import validate_settings
 from .terminal_views import _count, _path_label, _working
@@ -95,6 +95,7 @@ def _repository(session: Session, intent: Intent) -> tuple[Path, Path, bool] | N
         shown = _show_choices(found, "Local Git repositories", "/repo PATH")
         if not session.one_shot:
             session.repository_choices = shown
+            session.repository_query = session.failed_line  # A number has no meaning when the list closes.
             emit(Line("Type a repository number and press Enter. Press Enter alone to cancel.", "brand"))
         emit(Line("Use /repo PATH to select a checkout. Nothing was sent.", "muted"))
         return None
@@ -199,7 +200,7 @@ def continue_request(session: Session, text: str) -> bool:
     try:
         if not _has_python(session, location):
             return False  # no patch there, and the chat answers with the code
-        index = snapshot.inventory(location, session.scope, permits=policy_for(session.data_dir, location).includes, include_config=session.include_config)
+        index = permitted_inventory(session.data_dir, location, session.scope, include_config=session.include_config)
     except ValueError:
         return False  # the chat reports what is wrong with the repository
     finding = finding_request.order(session, index, text)

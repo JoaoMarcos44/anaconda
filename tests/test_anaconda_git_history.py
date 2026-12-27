@@ -1,6 +1,7 @@
 """Git blob history for incremental local audit planning."""
 from __future__ import annotations
 
+from contextlib import closing
 from copy import deepcopy
 import hashlib
 import os
@@ -59,13 +60,13 @@ def test_missing_store_and_legacy_coverage_do_not_create_history_on_read(tmp_pat
     data_dir = tmp_path / "ledger"
     report["coverage"] = {"digests": {"src/example.py": "a" * 64}}
     save(data_dir, report)
-    with sqlite3.connect(data_dir / "review-ledger.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "review-ledger.sqlite3")) as conn, conn:
         conn.execute("DROP TABLE IF EXISTS anaconda_git_blobs")
         before = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert workflow.prior_git_blobs(data_dir, report["repository"], ["src/example.py", "missing.py"]) == {
         "src/example.py": None
     }
-    with sqlite3.connect(data_dir / "review-ledger.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "review-ledger.sqlite3")) as conn, conn:
         after = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert after == before
 
@@ -77,7 +78,7 @@ def test_legacy_writer_invalidates_stale_oid_without_changing_coverage_schema(tm
     save(data_dir, report)
     assert workflow.prior_git_blobs(data_dir, report["repository"], [path]) == {path: "b" * 40}
     repository = os.path.normcase(os.path.abspath(report["repository"]))
-    with sqlite3.connect(data_dir / "review-ledger.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "review-ledger.sqlite3")) as conn, conn:
         assert len(conn.execute("PRAGMA table_info(anaconda_coverage)").fetchall()) == 3
         conn.execute("""INSERT INTO anaconda_coverage VALUES (?, ?, ?)
             ON CONFLICT(repository, path) DO UPDATE SET digest = excluded.digest""",
@@ -94,7 +95,7 @@ def test_failed_save_rolls_back_blob_history_with_coverage_and_audit(tmp_path, r
     path = "src/example.py"
     report["coverage"] = {"digests": {path: "a" * 64}, "git_blobs": {path: "b" * 40}}
     first = save(data_dir, report)
-    with sqlite3.connect(data_dir / "review-ledger.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "review-ledger.sqlite3")) as conn, conn:
         conn.execute("""CREATE TRIGGER anaconda_abort_git_history
             BEFORE INSERT ON anaconda_audit_findings
             BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
@@ -105,5 +106,5 @@ def test_failed_save_rolls_back_blob_history_with_coverage_and_audit(tmp_path, r
     assert workflow.prior_git_blobs(data_dir, report["repository"], [path]) == {path: "b" * 40}
     assert workflow.prior_coverage(data_dir, report["repository"], [path]) == {path: "a" * 64}
     assert load(data_dir, first["audit_id"]) == first
-    with sqlite3.connect(data_dir / "review-ledger.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "review-ledger.sqlite3")) as conn, conn:
         assert conn.execute("SELECT count(*) FROM anaconda_audits").fetchone()[0] == 1

@@ -31,17 +31,19 @@ def process_alive(pid: int) -> bool:
     if os.name != "nt":
         try:
             os.kill(pid, 0)
+            if sys.platform.startswith("linux"):
+                try:
+                    # A zombie still responds to kill(pid, 0) even though it has released the worktree.
+                    state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2]
+                    return not state.startswith((b"Z ", b"X "))
+                except OSError:
+                    # The process may have been reaped since the first probe. A missing
+                    # or restricted /proc alone does not mean the process is gone.
+                    os.kill(pid, 0)
         except ProcessLookupError:
             return False
         except PermissionError:
             return True
-        if sys.platform.startswith("linux"):
-            try:
-                # A zombie still responds to kill(pid, 0) even though it has released the worktree.
-                state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2]
-                return not state.startswith((b"Z ", b"X "))
-            except OSError:
-                pass  # The host may not expose /proc.
         return True
     # Avoid os.kill(pid, 0) on Windows because it terminates the process.
     import ctypes
@@ -79,6 +81,28 @@ def _sweep() -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
+def _remove_when_released(cleanup, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            cleanup()
+            return True
+        except OSError as exc:
+            if os.name != "nt" or getattr(exc, "winerror", None) not in _BUSY_FOLDER:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.05, remaining))
+
+
+def _remove_at_exit(path):
+    # A process can signal its exit before the OS releases its working directory.
+    # Leave anything still held to the next run's sweep.
+    with suppress(OSError):
+        _remove_when_released(lambda: shutil.rmtree(path), 0.25)
+
+
 @contextmanager
 def temporary_workdir(*, prefix):
     """Remove an owned workdir, allowing short Windows sharing delays to clear.
@@ -91,19 +115,14 @@ def temporary_workdir(*, prefix):
     try:
         yield directory.name
     finally:
-        deadline = time.monotonic() + 2.0
-        while True:
-            try:
-                directory.cleanup()
-                break
-            except OSError as exc:
-                remaining = deadline - time.monotonic()
-                if os.name != "nt" or getattr(exc, "winerror", None) not in _BUSY_FOLDER:
-                    raise
-                if remaining <= 0:
-                    atexit.register(shutil.rmtree, directory.name, ignore_errors=True)
-                    break
-                time.sleep(min(0.05, remaining))
+        try:
+            removed = _remove_when_released(directory.cleanup, 2.0)
+        except KeyboardInterrupt:
+            # TemporaryDirectory may already have detached its finalizer.
+            _remove_at_exit(directory.name)
+            raise
+        if not removed:
+            atexit.register(_remove_at_exit, directory.name)
 
 
 @dataclass(frozen=True)

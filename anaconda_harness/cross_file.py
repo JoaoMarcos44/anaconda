@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -16,10 +17,12 @@ from importlib import import_module
 from pathlib import PurePosixPath
 
 from . import lazy_re as re
-from .architecture import _aliases, _module, _relative_base
+from .architecture import _aliases, _lookup_module, _module, _relative_base
 from .languages import SCRIPT_SUFFIXES
 from .privacy import privacy_flags
-from .python_parsing import parse_module
+from .python_bindings import parse_source
+from .python_calls import _imported_module, _package_bindings
+from .python_parsing import identifier_form, parse_module
 from .review import ProviderError
 from .snapshot import read_inventory
 
@@ -88,9 +91,9 @@ class _Cited:
         scope = (self.scope.rpartition("/")[0] or ".") if self.scope in self.entries else self.scope
         modules = {}
         for path in self.entries:
-            if path != self.path and path.casefold().endswith(".py"):
+            if path.casefold().endswith(".py"):
                 for alias in _aliases(_module(path), scope):
-                    modules.setdefault(alias, []).append(path)
+                    modules.setdefault(alias, set()).add(path)
         return modules
 
 
@@ -134,21 +137,35 @@ def _python(cited, item):
     parts, minimum = _python_origin(cited, item.origin, item.name)
     if parts is None:
         return OUTSIDE
-    splits = []
+    options = []
+    relative = item.origin.startswith(".")
     for split in range(len(parts) - 1, minimum - 1, -1):
         module = ".".join(parts[:split])
-        paths = cited.python_modules.get(module, ())
-        if item.origin.startswith("."):
-            # _python_origin already resolved the package. A shortened alias can
-            # otherwise supply a definition from a different source root.
-            paths = [path for path in paths if _module(path) == module]
-        splits.append(paths)
-    if any(path[:-3] + "/__init__.py" in paths for paths in splits for path in paths):
-        # `x.py` beside `x/__init__.py`: the import alone does not prove which one Python loads.
-        return AMBIGUOUS
-    options = tuple((path, ".".join(parts[len(parts) - 1 - offset:]))
-                    for offset, paths in enumerate(splits) for path in paths)
-    return options or OUTSIDE
+        path, ambiguous = _lookup_module(cited.python_modules, module, relative=relative)
+        if ambiguous or (path and _imported_module(module, cited.python_modules, relative=relative) is None):
+            return AMBIGUOUS
+        if path and path != cited.path:
+            options.append((path, ".".join(parts[split:])))
+    return tuple(options) or OUTSIDE
+
+
+def _python_references(cited, unresolved):
+    """For `from pkg import x; x.y`, prefer the qualified use only when pkg.x is a module."""
+    roots = {(item.name, item.origin) for item in unresolved}
+    chosen, qualified = [], set()
+    for item in unresolved:
+        head, dot, _ = item.name.partition(".")
+        if dot and item.kind != "membro" and (head, item.origin) in roots:
+            parts, _ = _python_origin(cited, item.origin, head)
+            if not parts:
+                continue
+            module, multiple = _lookup_module(cited.python_modules, ".".join(parts),
+                                              relative=item.origin.startswith("."))
+            if not module and not multiple:
+                continue
+            qualified.add((head, item.origin))
+        chosen.append(item)
+    return [item for item in chosen if (item.name, item.origin) not in qualified]
 
 
 _TYPED = {".ts", ".tsx", ".mts", ".cts"}
@@ -320,11 +337,14 @@ def resolve(path, unresolved, entries, scope):
     safe = _safe(path, cited.entries)
     suffix = PurePosixPath(path).suffix.casefold()
     resolver = _RESOLVERS.get(suffix) if safe else None
+    if resolver is _python:
+        unresolved = _python_references(cited, tuple(unresolved))
     groups = {}
     for item in dict.fromkeys(unresolved):
-        groups.setdefault((item.name, item.kind), []).append(item)
+        # Distinct Python aliases can legitimately use two modules' definitions of the same symbol.
+        groups.setdefault((item.name, item.kind, item.origin if resolver is _python else None), []).append(item)
     found, omitted = [], []
-    for (name, kind), items in sorted(groups.items(), key=lambda pair: pair[0][1] not in _FIRST_KINDS):
+    for (name, kind, _), items in sorted(groups.items(), key=lambda pair: pair[0][1] not in _FIRST_KINDS):
         if resolver is None:
             omitted.append(Omission(name, kind, UNSUPPORTED if safe else OUTSIDE))
             continue
@@ -358,20 +378,82 @@ def _mentions(source, symbol):
     return all(re.search(rf"(?<![\w$]){re.escape(part)}(?![\w$])", source) for part in symbol.split("."))
 
 
+def _package_object(item, files, private, packages):
+    """An object declared in __init__.py may hide a same-named child of that package."""
+    head, dot, _ = item.name.partition(".")
+    if not dot or item.kind == "membro" or len(item.options) < 2:
+        return None
+    for path, symbol in item.options:
+        if symbol != item.name or not path.endswith("/__init__.py"):
+            continue
+        if path not in packages:
+            try:
+                tree = parse_source(files[path]) if path in files and path not in private else None
+            except _PARSE_ERRORS:
+                tree = None
+            packages[path] = _package_bindings(tree)
+        names = packages[path]
+        if "*" in names or head in names:
+            return path, head
+
+
 def _checks(found, files, private, package, deadline=None):
     """Options worth proving; an unreadable or private option leaves its reason when nothing else proves."""
-    checks, reasons = [], [NOT_FOUND] * len(found)
+    checks, reasons, packages = [], [NOT_FOUND] * len(found), {}
     for number, item in enumerate(found):
-        for (option, symbol), stage in zip(item.options, item.stages):
+        _in_time(deadline)
+        obj = _package_object(item, files, private, packages)
+        options = [(obj, 0)] if obj else zip(item.options, item.stages)
+        for (option, symbol), stage in options:
             _in_time(deadline)
             text = files.get(option)
             if text is None or option in private:
                 reasons[number] = UNREADABLE if text is None else PRIVATE
                 continue
             other = _GO_PACKAGE.search(text) if package else None
-            if _mentions(text, symbol) and (package is None or other and other.group(1) == package.group(1)):
+            searchable = identifier_form(text) if option.casefold().endswith(".py") else text
+            if _mentions(searchable, symbol) and (package is None or other and other.group(1) == package.group(1)):
                 checks.append((number, option, symbol, stage))
     return checks, reasons
+
+
+def _read_options(index, found, package, deadline):
+    wanted = list(dict.fromkeys(option for item in found for option, _ in item.options if option in index.entries))
+    limits = {} if deadline is None else {"deadline": deadline}
+    files = read_inventory(index, wanted, **limits).files if wanted else {}
+    _in_time(deadline)
+    private = {name for name, contents in files.items() if privacy_flags({name: contents})}
+    checks, reasons = _checks(found, files, private, package, deadline)
+    return files, checks, reasons
+
+
+def _script_imports(index, path, imports, deadline):
+    """Warm only explicit, checked imports. Leave selection and proof to collect, including new names."""
+    from . import git_batch, git_cache, snapshot
+
+    if index is None or not imports or len(imports) > MAX_IMPORTED_SCAN or git_cache.current() is None:
+        return ()
+    # The final proof can change the order of candidates. Only read ahead when even a different
+    # order would still fit the same capture budget, including names the parser has yet to discover.
+    if (len(index.entries) > snapshot.MAX_FILES
+            or sum(entry.size for entry in index.entries.values()) > snapshot.MAX_TOTAL_BYTES):
+        return ()
+    found, _ = resolve(path, imports, index.entries, index.scope)
+    if any(len(item.options) != 1 for item in found) or len({item.options[0][0] for item in found}) > MAX_FILES:
+        return ()
+    _in_time(deadline)
+    try:
+        files, checks, _ = _read_options(index, found, None, deadline)
+    except (OSError, git_batch.ReadInterrupted):
+        # A failed optimization must not suppress the normal lookup after parsing the cited file.
+        _in_time(deadline)
+        return ()
+    return [(option, files[option], symbol) for _, option, symbol, _ in checks]
+
+
+def _resolution_paths(index, path):
+    """Oversized Python modules can make an import ambiguous even though their text cannot be captured."""
+    return getattr(index, "resolution_paths", index.entries) if path.casefold().endswith(".py") else index.entries
 
 
 def collect(index, path, source, unresolved, root, *, name=None, question="", deadline=None):
@@ -384,16 +466,12 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
     """
     _in_time(deadline)
     extras = imported_values(path, source, unresolved)
-    found, omitted = resolve(path, [*unresolved, *extras], index.entries, index.scope)
+    found, omitted = resolve(path, [*unresolved, *extras], _resolution_paths(index, path), index.scope)
     extra = {(item.name, item.kind) for item in extras}
     found = sorted(found, key=lambda item: (item.name, item.kind) in extra)
     omitted = [item for item in omitted if (item.name, item.kind) not in extra]
-    wanted = list(dict.fromkeys(option for item in found for option, _ in item.options))
-    files = read_inventory(index, wanted).files if wanted else {}
-    _in_time(deadline)
-    private = {name for name in files if privacy_flags({name: files[name]})}
     package = _GO_PACKAGE.search(source) if path.endswith(".go") else None
-    checks, reasons = _checks(found, files, private, package, deadline)
+    files, checks, reasons = _read_options(index, found, package, deadline)
     proven = dependency_batch([(option, files[option], symbol) for _, option, symbol, _ in checks], root,
                               deadline=deadline)
     proofs = [[] for _ in found]
@@ -409,6 +487,13 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
         selected[option] = {**selected.get(option, {}), **rows}
         names[option] = [*names.get(option, ()), label]
 
+    # A block for one of two imported homonyms cannot replace the other's import line.
+    origins = {}
+    if path.casefold().endswith(".py"):
+        for item in unresolved:
+            if "." not in item.name:
+                origins.setdefault(item.name, set()).add(item.origin)
+
     for item, candidates, reason in zip(found, proofs, reasons):
         if (item.name, item.kind) in extra:
             continue
@@ -418,10 +503,11 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
             omitted.append(Omission(item.name, item.kind, AMBIGUOUS if first else reason))
             continue
         (_, option, rows), = first
+        label = f"{_module(option)}.{item.name}" if len(origins.get(item.name, ())) > 1 else item.name
         if option not in selected and len(selected) >= MAX_FILES:
-            omitted.append(Omission(item.name, item.kind, LIMIT))
+            omitted.append(Omission(label, item.kind, LIMIT))
             continue
-        add(option, rows, (item.name, item.kind))
+        add(option, rows, (label, item.kind))
     for dependency in producers.dependencies if producers else ():
         files.setdefault(dependency.path, producers.sources[dependency.path])
         for label in dependency.names:
@@ -458,7 +544,7 @@ def collect(index, path, source, unresolved, root, *, name=None, question="", de
 
 _FAMILIES = {".py": (".py",), ".rs": (".rs",), ".go": (".go",), ".java": (".java",),
              **dict.fromkeys(SCRIPT_SUFFIXES, SCRIPT_SUFFIXES)}
-_CACHE: ContextVar[dict | None] = ContextVar("cross_file_cache", default=None)
+_CACHE: ContextVar[Callable[[], dict | None]] = ContextVar("cross_file_cache", default=lambda: None)
 
 
 def has_candidates(path, entries):
@@ -470,10 +556,12 @@ def has_candidates(path, entries):
 @contextmanager
 def question_cache():
     """Within one question, the same (source, name) is analyzed once."""
-    token = _CACHE.set({})
+    cache: dict | None = {}
+    token = _CACHE.set(lambda: cache)
     try:
         yield
     finally:
+        cache = None  # Release the rows in copied contexts too.
         _CACHE.reset(token)
 
 
@@ -482,7 +570,7 @@ def _cache_key(kind, path, source, name):
 
 
 def _cached(kind, path, source, name, compute):
-    cache = _CACHE.get()
+    cache = _CACHE.get()()
     if cache is None:
         return compute()
     key = _cache_key(kind, path, source, name)
@@ -534,15 +622,17 @@ def _python_batch(chosen, deadline=None):
     return rows
 
 
-def _script_batch(chosen, root):
+def _script_batch(chosen, root, deadline):
     batch = _language("typescript_context").dependency_batch
+    limits = {} if deadline is None else {"deadline": deadline}
     grouped = _type_members(chosen)
     entries = [(path, source, *member) if member else (path, source, name)
                for (path, source, name), member in zip(chosen, grouped)]
-    rows = [found for found, _ in batch(entries, repo=root)]
+    rows = [found for found, _ in batch(entries, repo=root, **limits)]
     retry = [number for number, found in enumerate(rows) if not found and grouped[number]]
     if retry:
-        for number, (found, _) in zip(retry, batch([chosen[number] for number in retry], repo=root)):
+        _in_time(deadline)
+        for number, (found, _) in zip(retry, batch([chosen[number] for number in retry], repo=root, **limits)):
             rows[number] = found
     return rows
 
@@ -577,7 +667,7 @@ def dependency_batch(items, root, *, deadline=None):
         if language == "python":
             rows = _python_batch(chosen, deadline)
         elif language == "script":
-            rows = _script_batch(chosen, root)
+            rows = _script_batch(chosen, root, deadline)
         elif language == "java":
             rows = _java_batch(chosen, root)
         else:
@@ -592,23 +682,42 @@ def _unresolved(rows, unresolved):
     return tuple(Unresolved(*item) for item in unresolved) if rows else None
 
 
-def prepare_targets(path, source, names, root, deadline):
-    """Answer `unresolved_names` of several targets of one file with a single parser process.
+def prepare_targets(path, source, names, root, deadline, *, have_imports=False, index=None, imports=()):
+    """Resolve a file in one process. Split a failed batch once before isolating individual names."""
+    cache = _CACHE.get()()
+    if cache is None or _LANGUAGES.get(PurePosixPath(path).suffix.casefold()) != "script":
+        return
+    keys = {name: _cache_key("target", path, source, name) for name in dict.fromkeys(names)}
+    pending = [name for name, key in keys.items() if key not in cache]
 
-    When that process fails nothing is kept, and `unresolved_names` tries each target alone.
-    """
-    cache = _CACHE.get()
-    pending = [name for name in dict.fromkeys(names) if cache is not None
-               and _cache_key("target", path, source, name) not in cache]
-    if len(pending) < 2 or _LANGUAGES.get(PurePosixPath(path).suffix.casefold()) != "script":
-        return
-    try:
-        found = _language("typescript_context").resolve_batch(
-            [(path, source, name) for name in pending], repo=root, deadline=deadline)
-    except (OSError, ProviderError, ValueError, RecursionError):
-        return
-    for name, (rows, unresolved) in zip(pending, found):
-        cache[_cache_key("target", path, source, name)] = _unresolved(rows, unresolved)
+    def resolve(group, limit, *, split=False, prefetch=()):
+        try:
+            options = {"prefetch": prefetch} if prefetch else {}
+            found = _language("typescript_context").resolve_batch(
+                [(path, source, name) for name in group], repo=root, deadline=limit, **options)
+        except (OSError, ProviderError, ValueError, RecursionError):
+            if len(group) == 1 and not prefetch:
+                return
+            # If we already have imports to verify, reserve half the remaining
+            # time for reading and proving those definitions after a failure.
+            if split and (imports or have_imports):
+                now = time.monotonic()
+                limit = min(limit, now + (limit - now) / 2)
+            # Avoid one process per function when only the large request failed.
+            size = (len(group) + 1) // 2 if split and len(group) >= 4 else 1
+            for start in range(0, len(group), size):
+                if time.monotonic() >= limit:
+                    return
+                resolve(group[start:start + size], limit)
+            return
+        for name, (rows, unresolved) in zip(group, found):
+            cache[keys[name]] = _unresolved(rows, unresolved)
+
+    if pending:
+        resolve(pending, deadline, split=True, prefetch=_script_imports(index, path, imports, deadline))
+        # An unbounded lookup for an abandoned name would spend the time we just reserved.
+        for name in pending:
+            cache.setdefault(keys[name], None)
 
 
 def unresolved_names(path, source, name, root):
@@ -864,7 +973,8 @@ def _signature_types(index, path, source, lines, name, unresolved):
     header = _target_header(suffix, lines, name)
     if header is None:
         return None, []
-    found, _ = resolve(path, [item for item in unresolved if "." not in item.name], index.entries, index.scope)
+    found, _ = resolve(path, [item for item in unresolved if "." not in item.name], _resolution_paths(index, path),
+                       index.scope)
     known = {item.name for item in found}
     types = []
     squeezed = [_squeezed(line) for line in lines if len(line) <= _MAX_LINE]

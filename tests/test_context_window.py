@@ -197,8 +197,10 @@ def test_typing_a_question_keeps_the_snapshot_visible_without_echoing_question_t
     output = Vt100_Output(io.StringIO(), lambda: Size(rows=25, columns=90))
     with create_pipe_input() as pipe:
         ui = console_ui._ConsoleUI(terminal.completion_commands(), input=pipe, output=output)
-        pipe.send_text("private question\r")
-        ui.read("repo", ".", "gpt-a", sources=True, context_indicator="Local 17% | ~1,375/128,000 tokens")
+        # A leading "private" is a command that rejects inline text.
+        question = "a private question"
+        pipe.send_text(question + "\r")
+        assert ui.read("repo", ".", "gpt-a", sources=True, context_indicator="Local 17% | ~1,375/128,000 tokens") == question
         status = "".join(text for _, text in ui._toolbar())
     assert "codex" in status and "Git on" in status and "Local 17%" in status and "1,375" in status
     assert "private" not in status and get_cwidth(status) <= 90

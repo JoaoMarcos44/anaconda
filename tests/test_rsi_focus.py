@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
-from anaconda_harness import codex_models, rsi
+from anaconda_harness import codex_models, i18n, ledger, rsi
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.policy import ScopePolicy
 from anaconda_harness.provenance import Reply
+from tests.test_rsi import GENEROUS_BUDGET, Fakes, ab, args_cycle, call, environment, journal
 
 
 @pytest.fixture
@@ -53,6 +54,62 @@ def test_preview_reports_focused_plan_without_side_effects(planning, capsys, act
     rsi.record.assert_not_called()
 
 
+@pytest.mark.parametrize("language", ["pt", "en"])
+@pytest.mark.parametrize("tokens, cost, reason", [
+    (125, "0.125", ""), (124, "0.125", "tokens"), (125, "0.124", "cost"), (1, "0.001", "tokens"),
+])
+def test_preview_explains_when_the_first_proposal_exceeds_the_budget(planning, capsys, language, tokens, cost, reason):
+    repo, profile, _, plan = planning
+    with i18n.using(language):
+        assert rsi.main_cli(["cycle", "--preview", "--repo", str(repo), "--scope", "pkg",
+                             "--ledger-dir", str(profile), "--max-cycles", "1", "--max-output", "2",
+                             "--usd-per-mtok", "1000", "--max-tokens", str(tokens), "--max-cost", cost,
+                             "--deadline", "0.4"]) == 0
+    output = capsys.readouterr().out
+    pt = language == "pt"
+    assert ("1 ciclo," if pt else "1 cycle,") in output
+    assert ("0,4 s" if pt else "0.4 s") in output
+    assert ("US$ " + cost.replace(".", ",") if pt else "USD " + cost) in output
+    assert ("~US$ 0,125" if pt else "~USD 0.125") in output
+    warning = "Nenhuma proposta" if pt else "No proposal"
+    assert (warning in output) == bool(reason)
+    if reason:
+        assert ("--max-tokens" if reason == "tokens" else "--max-custo" if pt else "--max-cost") in output
+    assert plan.prompt not in output and not profile.exists()
+    rsi.implementation.send.assert_not_called()
+    rsi.execute_cycle.assert_not_called()
+    rsi.record.assert_not_called()
+
+
+@pytest.mark.parametrize("language", ["pt", "en"])
+def test_preview_distinguishes_an_exact_reservation_from_a_lower_limit(planning, capsys, language):
+    repo, profile, _, _ = planning
+    options = ["cycle", "--preview", "--repo", str(repo), "--scope", "pkg", "--ledger-dir", str(profile),
+               "--max-cycles", "3", "--max-output", "2", "--max-tokens", "375", "--deadline", "1e-6"]
+    with i18n.using(language):
+        assert rsi.main_cli([*options, "--max-cost", "0.001875"]) == 0
+        exact = capsys.readouterr().out
+        assert rsi.main_cli([*options, "--max-cost", "0.0018749999999999997"]) == 0
+        lower = capsys.readouterr().out
+    pt = language == "pt"
+    assert ("3 ciclos, 375 tokens, US$ 0,001875, prazo de 0,000001 s." if pt else
+            "3 cycles, 375 tokens, USD 0.001875, deadline 0.000001 s.") in exact
+    assert ("~US$ 0,001875." if pt else "~USD 0.001875.") in exact
+    warning = "Nenhuma proposta" if pt else "No proposal"
+    assert warning not in exact and warning in lower
+    assert not profile.exists()
+    rsi.implementation.send.assert_not_called()
+    rsi.execute_cycle.assert_not_called()
+
+
+@pytest.mark.parametrize("language, expected", [("pt", "1 registro ("), ("en", "1 entry (")])
+def test_status_with_a_single_entry(tmp_path, capsys, language, expected):
+    rsi.record(tmp_path, "inicio", {})
+    with i18n.using(language):
+        assert rsi.main_cli(["status", "--ledger-dir", str(tmp_path)]) == 0
+    assert expected in capsys.readouterr().out
+
+
 def test_local_cycle_help_explains_english_options(capsys):
     with pytest.raises(SystemExit) as exit_code:
         rsi.main_cli(["cycle", "--help"])
@@ -61,6 +118,70 @@ def test_local_cycle_help_explains_english_options(capsys):
     for term in ("--preview", "--target", "production file", "reasoning level", "without submitting"):
         assert term in help_text
     assert "gpt-6.3-astra" in help_text and "persistent" in help_text
+
+
+@pytest.mark.parametrize("limit, count, stop", [
+    ("tokens", 0, "max_tokens_previsto"),
+    ("cost", 0, "max_custo_previsto"),
+    ("equal", 1, "max_ciclos"),
+    ("next", 1, "max_tokens_previsto"),
+])
+def test_cli_reserves_the_request_with_metrics_and_previous_rejections(environment, limit, count, stop):
+    repo, _, profile = environment
+    request = rsi.metrics_request(ab(5, 0.8, 0.5, 1000))
+    plan = rsi.implementation.prepare(repo, ".", profile, request, target_paths=("calc.py",),
+                                      kind=rsi.patch_kind.CHANGE)
+    tokens = plan.estimated_tokens + 16
+    # The second request also includes the first rejection, so two copies
+    # of the first reservation no longer suffice.
+    ceiling = {"tokens": tokens - 1, "next": 2 * tokens}.get(limit, tokens)
+    cost = (tokens - 1) / 100_000 if limit == "cost" else 10
+    args = args_cycle(environment, "--authorized", "--target", "calc.py", "--max-output", "16",
+                      "--max-cycles", "2" if limit == "next" else "1", "--max-tokens", str(ceiling),
+                      "--usd-per-mtok", "10", "--max-cost", str(cost))
+    with (
+        i18n.using("pt" if limit == "cost" else "en"),
+        patch.object(rsi, "evaluate_with_ab", side_effect=Fakes().evaluate),
+        patch.object(rsi.implementation, "send", return_value=Reply("sem patch", {}, {})) as send,
+    ):
+        code, output, error, seen = call(args, ["RSI"])
+    assert code == 0 and not error and len(seen) == 1
+    assert send.call_count == count
+    assert stop in output
+    if limit == "cost":
+        amount = str(tokens / 100_000).replace(".", ",")
+        assert f"reserva de ~US$ {amount} ultrapassaria --max-custo" in output
+    elif limit == "tokens":
+        assert f"Reserving ~{tokens} tokens would exceed --max-tokens" in output
+    elif limit == "next":
+        assert "The next request was not sent" in output
+    else:
+        assert "The next request was not sent" not in output
+    assert len(ledger.patches(profile)) == count
+    end = journal(profile)[-1]["dados"]
+    assert end["parada"] == stop and end["tokens"] == tokens * count
+
+
+def test_no_patch_attempt_if_time_runs_out_while_building_the_prompt(environment):
+    repo, dev, profile = environment
+    now = 0.0
+    prepare = rsi.implementation.prepare
+
+    def slow_prepare(*args, **kwargs):
+        nonlocal now
+        plan = prepare(*args, **kwargs)
+        now = GENEROUS_BUDGET.timeout_s
+        return plan
+
+    generate = rsi.implementation_generator(repo, ".", profile, provider="codex", model="fixture",
+                                            max_output=16, target_paths=("calc.py",))
+    with patch.object(rsi.implementation, "prepare", slow_prepare), patch.object(rsi.implementation, "send") as send:
+        report = rsi.execute_cycle(repo, dev, generate_patch=generate, evaluate=Fakes().evaluate,
+                                   approve_patch=lambda *_: False, budget=GENEROUS_BUDGET, data_dir=profile,
+                                   clock=lambda: now)
+    send.assert_not_called()
+    assert report.stop == "prazo" and not report.cycles
+    assert ledger.patches(profile) == []
 
 
 @pytest.mark.parametrize("missing", ["repo", "scope"])
@@ -317,8 +438,11 @@ def test_preview_uses_real_local_effort_validator(planning, monkeypatch, provide
     codex_models.catalog.assert_not_called()
 
 
-@pytest.mark.parametrize("effort", [None, "persistent"])
-def test_real_cycle_passes_effort_and_one_deadline_only_after_acceptance(planning, monkeypatch, effort):
+@pytest.mark.parametrize("provider, model, effort", [
+    ("codex", "gpt-6.3-astra", None), ("codex", "gpt-6.3-astra", "persistent"),
+    ("claude-code", "claude-sonnet-4-6", None),
+])
+def test_real_cycle_passes_effort_and_one_deadline_only_after_acceptance(planning, monkeypatch, provider, model, effort):
     repo, profile, _, plan = planning
     plan.policy = ScopePolicy()
     dev = repo.parent / "dev"
@@ -336,35 +460,47 @@ def test_real_cycle_passes_effort_and_one_deadline_only_after_acceptance(plannin
     report = rsi.Report(rsi.Metrics(1, 1.0, 1.0, 1), (), "max_ciclos", 0, 0.0)
     monkeypatch.setattr(rsi, "execute_cycle", Mock(return_value=report))
     args = ["cycle", "--repo", str(repo), "--scope", "pkg", "--dev-set", str(dev), "--authorized",
-            "--ledger-dir", str(profile), "--provider", "codex", "--model", "gpt-6.3-astra", "--deadline", "45"]
+            "--ledger-dir", str(profile), "--provider", provider, "--model", model, "--deadline", "45"]
     if effort:
         args += ["--effort", effort]
     assert rsi.main_cli(args) == 0
+    generator.assert_called_once()
+    rsi.execute_cycle.assert_called_once()
     kwargs = generator.call_args.kwargs
+    cycle = rsi.execute_cycle.call_args.kwargs
+    assert cycle["generate_patch"] is generator.return_value
+    assert kwargs["deadline"] == cycle["deadline"] == 145.0
+    assert kwargs["effort"] == effort
+    clock.assert_called_once_with()
+    assert events == ["aceite", "relógio"]
     if effort:
-        validate.assert_called_once_with("codex", "gpt-6.3-astra", effort)
-        assert kwargs["effort"] == effort and kwargs["deadline"] == 145.0
-        clock.assert_called_once_with()
-        assert events == ["aceite", "relógio"]
+        validate.assert_called_once_with(provider, model, effort)
     else:
         validate.assert_not_called()
-        clock.assert_not_called()
-        assert "effort" not in kwargs and "deadline" not in kwargs
 
 
-def test_generator_passes_effort_and_deadline_to_send(monkeypatch, tmp_path):
+@pytest.mark.parametrize("effort", [None, "persistent"])
+def test_generator_shares_the_same_deadline_across_requests(monkeypatch, tmp_path, effort):
     plan = SimpleNamespace(prompt="pedido", estimated_tokens=123)
     monkeypatch.setattr(rsi.implementation, "prepare", Mock(return_value=plan))
-    monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: 50.0))
+    now = 50.0
+    monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: now))
     send = Mock(return_value=Reply("sem patch", {}, {}))
     monkeypatch.setattr(rsi.implementation, "send", send)
     generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="gpt-6.3-astra",
-                                            effort="persistent", deadline=60.0)
-    generate("pedido")
-    send.assert_called_once_with("pedido", "codex", "gpt-6.3-astra", False, effort="persistent", deadline=60.0)
+                                            effort=effort, deadline=60.0)
+    for now in (50.0, 59.0):
+        generate("pedido")
+        send.assert_called_once_with("pedido", "codex", "gpt-6.3-astra", False, effort=effort, deadline=60.0)
+        send.reset_mock()
+    now = 60.0
+    with pytest.raises(ValueError, match="prazo"):
+        generate("pedido")
+    send.assert_not_called()
 
 
-def test_generator_does_not_send_if_preparation_consumes_deadline(monkeypatch, tmp_path):
+@pytest.mark.parametrize("effort", [None, "persistent"])
+def test_generator_does_not_send_if_preparation_consumes_deadline(monkeypatch, tmp_path, effort):
     now = [50.0]
     monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: now[0]))
 
@@ -376,18 +512,19 @@ def test_generator_does_not_send_if_preparation_consumes_deadline(monkeypatch, t
     send = Mock(side_effect=AssertionError("envio fora do prazo"))
     monkeypatch.setattr(rsi.implementation, "send", send)
     generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="gpt-6.3-astra",
-                                            effort="persistent", deadline=60.0)
+                                            effort=effort, deadline=60.0)
     with pytest.raises(ValueError, match="prazo"):
         generate("pedido")
     send.assert_not_called()
 
 
-def test_generator_does_not_prepare_if_deadline_already_expired(monkeypatch, tmp_path):
+@pytest.mark.parametrize("effort", [None, "persistent"])
+def test_generator_does_not_prepare_if_deadline_already_expired(monkeypatch, tmp_path, effort):
     monkeypatch.setattr(rsi, "time", SimpleNamespace(monotonic=lambda: 60.0))
     prepare = Mock(side_effect=AssertionError("preparação fora do prazo"))
     monkeypatch.setattr(rsi.implementation, "prepare", prepare)
     generate = rsi.implementation_generator(tmp_path, "pkg", tmp_path, provider="codex", model="gpt-6.3-astra",
-                                            effort="persistent", deadline=60.0)
+                                            effort=effort, deadline=60.0)
     with pytest.raises(ValueError, match="prazo"):
         generate("pedido")
     prepare.assert_not_called()

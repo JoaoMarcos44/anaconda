@@ -19,6 +19,29 @@ from anaconda_harness.review import ProviderError
 MODEL = "fixture-model"
 
 
+def test_only_documented_fields_and_typed_measurements_survive_a_reply():
+    metadata = begin("codex-exec", MODEL, {"budget": 50})
+    session = "00000000-0000-0000-0000-000000000001"
+    metadata.update(reported_model=MODEL, provider_session_id=session, provider_calls=0, estimated_cost_usd=0.0,
+                    prompt_sha256="0" * 64, observed_plan="max", cli_version="2.1.285", logged_in=False,
+                    duration_ms=-1, duration_api_ms=True, observed_skills_count="1", diagnostics="unstructured",
+                    usage_source="not_an_adapter_source", binary_sha256="secret", auth_method="password=demo",
+                    isolation_env=["CLAUDE_CODE_DISABLE_ATTACHMENTS", "key=value"])
+    reply = finish(Reply("ok", {"output_tokens": 0, "input_tokens": True, "extra": 12}, metadata), MODEL)
+    assert reply.usage == {"output_tokens": 0}
+    assert reply.execution["isolation_env"] == ["CLAUDE_CODE_DISABLE_ATTACHMENTS"]
+    assert reply.execution["identity_status"] == "matched" and reply.execution["evaluation_status"] == "verified"
+    for key in ("client", "invocation_id", "provider_session_id", "configuration_sha256", "prompt_sha256",
+                "reported_model", "requested_model", "provider_calls", "estimated_cost_usd", "logged_in",
+                "observed_plan", "cli_version"):
+        assert reply.execution[key] == metadata[key]
+    for key in ("duration_ms", "duration_api_ms", "observed_skills_count", "diagnostics", "usage_source",
+                "binary_sha256", "auth_method"):
+        assert key not in reply.execution
+    first = dict(reply.execution)
+    assert finish(reply, MODEL).execution == first
+
+
 def test_digest_covers_exact_text_and_detects_changes():
     reply = Reply("função\n", execution=begin("claude-code-cli", MODEL, {"budget": 50}))
     reply.execution["reported_model"] = MODEL

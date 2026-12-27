@@ -84,8 +84,8 @@ class Links(NamedTuple):
     missing: list[tuple[str, str]]  # (file, what it imports) when the project should have that file or folder and has not
 
 
-def module_names(manifests: dict[str, str]) -> dict[str, dict[str, str]]:
-    """{file name: {module or package: its folder}} of the texts of the project files."""
+def module_names(manifests: dict[str, str]) -> dict[str, dict[str, str | None]]:
+    """Map each module or package to its folder. A duplicate npm name is local but its folder is unknown."""
     found = {name: {} for name in MANIFESTS}
     for path, text in manifests.items():
         folder, _, name = path.rpartition("/")
@@ -100,14 +100,18 @@ def module_names(manifests: dict[str, str]) -> dict[str, dict[str, str]]:
                 continue
             module = value.get("name") if isinstance(value, dict) else None
         if module and isinstance(module, str):
-            found[name].setdefault(module, folder)
+            if name == "package.json" and module in found[name]:
+                found[name][module] = None
+            else:
+                found[name].setdefault(module, folder)
     return found
 
 
-def link(files: dict[str, str], names: dict[str, dict[str, str]] | None = None, others=frozenset()) -> Links:
+def link(files: dict[str, str], names: dict[str, dict[str, str | None]] | None = None, others=frozenset(), *, on_script=None) -> Links:
     """The links among these files. The caller decides which ones to read, and `names` comes from `module_names`.
 
     `others` has every path of the commit, so an import of a file that was not read does not count as a missing one.
+    `on_script` can keep the source, target, line and deferred flag of each resolved script import before aggregation.
     """
     names, tree = names or {}, _Tree(files, others)
     edges, missing, read = {}, [], Counter()
@@ -120,7 +124,7 @@ def link(files: dict[str, str], names: dict[str, dict[str, str]] | None = None, 
             read[suffix] += 1
     for family, group in groups.items():
         if family == "script":
-            found = _scripts(group, tree, names.get("package.json", {}))
+            found = _scripts(group, tree, names.get("package.json", {}), on_script)
         elif family == ".go":
             found = _go(group, tree, names.get("go.mod", {}))
         elif family == ".dart":
@@ -159,7 +163,16 @@ def _by_suffix(paths):
     return ends
 
 
-def _scripts(files, tree, packages):
+def _alias_file(path, ends, module, typed):
+    """Choose the nearest alias root. Extension preference only breaks ties inside that same root."""
+    roots = {}
+    for ending in _script_options(module[2:], typed):
+        for candidate in ends.get(ending, ()):
+            roots.setdefault(candidate.removesuffix(ending), candidate)
+    return roots.get(_nearest(path, roots))
+
+
+def _scripts(files, tree, packages, on_script):
     known, ends = set(files), _by_suffix(files)
     for path, source in files.items():
         lines = physical_lines(source)
@@ -177,14 +190,16 @@ def _scripts(files, tree, packages):
                     continue
             elif module.startswith(("@/", "~/")):
                 # The usual aliases of the source folder, which is in the settings of the project.
-                endings = _script_options(module[2:], script)
-                target = next((near for ending in endings if (near := _nearest(path, ends.get(ending, ())))), None)
+                target = _alias_file(path, ends, module, script)
                 if target is None:
                     continue
             elif (target := _package_file(known, packages, module, script)) is None:
                 continue  # an external package
             line = lines[number - 1] if number <= len(lines) else ""
-            yield path, target, number in typed or re.search(r"\bimport[ \t]*\(", line) is not None
+            deferred = number in typed or re.search(r"\bimport[ \t]*\(", line) is not None
+            if on_script is not None and path != target:
+                on_script(path, target, number, deferred)
+            yield path, target, deferred
 
 
 def _dart(files, tree, packages):
@@ -517,6 +532,8 @@ def _declarations(suffix, rows):
     found, continued, own, stack, pending = set(), set(), set(), [], None
     private = _PRIVATE if suffix in {".kt", ".kts", ".swift"} else None
     for row in rows:
+        # Only the first marker matters. Rescanning every prefix is quadratic on a line with many declarations.
+        partial = row.find("partial")
         if suffix in {".kt", ".kts"} and not stack and row[:1] not in " \t" and (match := _TOP_KOTLIN.match(row)):
             own.add(match["name"]) if match["own"] else found.add(("", match["name"]))
         for match in _TYPE.finditer(row):
@@ -530,7 +547,7 @@ def _declarations(suffix, rows):
                 outer = ".".join(filter(None, stack))
                 if match[1] != "namespace":
                     pending = match[2]
-                    if match[1] or "partial" in row[:match.start()]:
+                    if match[1] or 0 <= partial <= match.start() - len("partial"):
                         continued.add(".".join(filter(None, (outer, pending))))
                     if private and not stack and private.search(row[max(0, match.start() - 60):match.start()]):
                         own.add(pending)

@@ -11,10 +11,11 @@ from . import motion, theme
 from .commands import (
     COMMANDS, COMMAND_EXAMPLES, COMMAND_GROUPS, ENGLISH_COMMANDS, ENGLISH_HELP, HELP_EXAMPLES, HELP_GROUPS, KEYS_HELP,
     KEYS_TOPIC, PORTUGUESE_NAMES, SHORTCUTS, command_name, english_alias, english_name, portuguese_name,
-    shown_description, shown_param, unknown_command,
+    shown_description, shown_english_help, shown_param, unknown_command,
 )
 from .display import Cancelled, ErrorContext, human_error, readable, safe_text as _safe, source_error
 from .i18n import language, tr, usage as tr_usage, using, word
+from .local_tools import JOB_FIELDS, JOB_TITLE
 from .privacy import display_path
 from .report_ui import STATES
 from .review import DESTINATIONS
@@ -23,6 +24,11 @@ from .theme import Commands, Field, Item, Line, Note, Spans, Title, emit
 
 def _path_label(path) -> str:
     return _safe(display_path(str(path)))
+
+
+def _scope_field(path) -> Field:
+    """Only the display name for the root is a message. A directory can itself be named 'root'."""
+    return Field("Scope", "root" if path == "." else _path_label(path), data=path != ".")
 
 
 _LINES = re.compile(r"([0-9]+)(?:-([0-9]+))?")
@@ -130,6 +136,68 @@ def _cli(text: str, one_shot: bool) -> str:
     return _SESSION_HINT.sub(r"anaconda \1", tr(text)) if one_shot else text
 
 
+def _plan_hints(provider: str, first: int | None, allowed: bool) -> list[Line]:
+    """Keep the same range when the next command checks or submits this plan."""
+    if not first:
+        if provider == "codex":
+            return [Line("Próximo: /privacidade para conferir o lote; /auditar exige o Claude Code (/provedor claude-code).", "muted")]
+        return [Line("Próximo: /privacidade para conferir o lote e /auditar para enviar." if allowed else
+                     "Use /privacy to check why this selection is blocked.", "muted")]
+    check = Line(f"Check with /privacy --from-line={first}.", "muted")
+    if provider == "codex":
+        return [check, Line("A review requires Claude Code (/provider claude-code).", "muted")]
+    if not allowed:
+        return [Line(f"Use /privacy --from-line={first} to check why this selection is blocked.", "muted")]
+    return [check, Line(f"Request a review with /audit --from-line={first}.", "muted")]
+
+
+def _excerpt_notes(result: dict, one_shot: bool = False, *, can_continue: bool = True) -> list:
+    if result.get("excerpt_blocked"):
+        return _blocked_excerpt(result, one_shot)
+    if part := result.get("source_excerpt"):
+        first, last, total = (part[key] for key in ("first_line", "last_line", "total_lines"))
+        notes = [Note(f"Partial review of lines {first}–{last} of {total}.", "warn")]
+        if last < total:
+            if can_continue:
+                notes.append(_next_excerpt(result, last + 1, one_shot))
+            else:
+                notes.append(Note("Check that the selected file and commit match this report before continuing.", "warn"))
+        return notes
+    if result.get("skipped", {}).get("file_size"):
+        return [Line(_cli("Use /scope FILE and /plan to preview an excerpt of a file up to 768 KiB.", one_shot), "muted")]
+    if result.get("skipped", {}).get("prompt_budget") and not result.get("selected"):
+        return [Note("No complete source fits. Check the prompt budget or select a shorter line.", "warn")]
+    return []
+
+
+def _blocked_excerpt(result: dict, one_shot: bool) -> list:
+    part = result["excerpt_blocked"]
+    first, following = part["first_line"], part["next_line"]
+    if part["reason"] == "line_size":
+        reason = f"Line {first} exceeds the 48 KiB excerpt limit. It was left out."
+    elif part["reason"] == "prompt_budget":
+        reason = f"Line {first} needs a prompt of at least {part['required_prompt_bytes']} bytes. It was left out."
+    elif following:
+        reason = f"Only blank lines fit starting at line {first}."
+    else:
+        reason = f"All lines from line {first} to the end are blank."
+    notes = [Note(reason, "warn")]
+    if following:
+        notes.append(_next_excerpt(result, following, one_shot))
+    return notes
+
+
+def _next_excerpt(result: dict, start: int, one_shot: bool) -> Line:
+    """Shell invocations have no memory of the selected scope. Only quote ordinary path characters."""
+    if not one_shot:
+        return Line(f"Preview the next excerpt with /plan --from-line={start}.", "muted")
+    path = result.get("scope") or ""
+    if (re.fullmatch(r"[\w./ -]{1,300}", path) and " /" not in path and path != "." and _path_label(path) == path):
+        message = tr(f'With the same repository and options, run anaconda plan --from-line={start} --scope="{{}}".')
+        return Line(message.format(path), "muted", data=True)
+    return Line(f"Keep --scope and the other options when running anaconda plan --from-line={start}.", "muted")
+
+
 _HELP_FOOTER = ("Use /ajuda COMANDO para consultar a sintaxe, /ajuda investigação para comandos de casos e "
                 "/ajuda teclas para atalhos e acessibilidade. Caminhos são relativos à raiz Git.")
 
@@ -138,7 +206,7 @@ def _usage(name: str) -> tuple[str, str]:
     """The Portuguese name first; the English one stays valid and is named after the description."""
     if language() == "en":
         alias = english_name(name)
-        param, description = ENGLISH_HELP[alias]
+        param, description = shown_english_help(alias)
         return f"{alias} {param}".rstrip(), description
     param, description = shown_param(name), shown_description(name)
     if name in PORTUGUESE_NAMES:
@@ -228,7 +296,7 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
     emit(*blocks)
 
 
-_OWN_TEXT = {"notice", "hypothesis", "text", "observation", "recommendation", "contract", "reason"}  # often a message of ours
+_OWN_TEXT = {"notice", "hypothesis", "observation", "recommendation", "contract", "reason"}  # often a message of ours
 
 
 def _field(label: str, item, indent: str, rich: bool, key: object = "") -> Field:
@@ -246,6 +314,7 @@ def _field(label: str, item, indent: str, rich: bool, key: object = "") -> Field
 
 # Portuguese labels for keys of saved records shown by /achados, /estado, /diagnostico and similar views.
 _LABELS = {
+    "windows_job": JOB_TITLE, **JOB_FIELDS,
     "audit_id": "ID da análise", "repository": "Repositório", "findings": "Achados", "finding_id": "ID do achado",
     "kind": "Tipo", "commit": "Commit", "scope": "Pasta ou arquivo em foco", "model": "Modelo",
     "provider": "Serviço do modelo", "state": "Estado", "history": "Histórico", "note": "Nota",
@@ -372,15 +441,19 @@ def _doctor_verdict(report: dict, provider: str, one_shot: bool) -> Note:
     """One line after /diagnostico from what ``doctor()`` already knows: it starts no client and checks no login."""
     if provider == "claude":
         return Note("A API deste checkpoint foi retirada. Escolha /provedor claude-code ou /provedor codex.", "warn")
-    destination = DESTINATIONS.get(provider, provider)
+    destination = tr(DESTINATIONS.get(provider, provider))
     if (report.get("executables") or {}).get("git", {}).get("available") is False:
         return Note(human_error("Git executable not found in absolute PATH entries", console=not one_shot), "warn")
     client = (report.get("providers") or {}).get(provider) or {}
     if not client.get("cli_available"):
-        if step := _node_step():
-            return Note(f"Faltam o Node.js, que traz o npm, e o {destination}. {step}, abra outro terminal e rode {_install_command(provider)}.", "warn")
-        return Note(f"Falta instalar o {destination}: rode {_install_command(provider)} em um terminal.", "warn")
-    return Note(f"{destination} instalado. Login: confira com {'anaconda login' if one_shot else '/login'}", "info")
+        from .executables import missing_npm
+        command = _install_command(provider)
+        message = missing_npm(destination, command, diagnosis=True) or f"Falta instalar o {destination}: rode {command} em um terminal."
+        return Note(message, "warn")
+    login = "anaconda login" if one_shot else "/login"
+    if one_shot and provider == "claude-code":
+        login += " claude-code"
+    return Note(f"{destination} instalado. Login: confira com {login}", "info")
 
 
 def _shown_value(key: str, value: str) -> str:
@@ -434,10 +507,8 @@ _NEXT = {  # rich only: the likely next step after an important command
     "/repo": "Use /analyze to inspect the code or /scope PATH to select a folder.",
     "/auditar": "Use /status ID to see the details of a finding, type “fix ID” to request the patch, or /export to save the report.",
     "/indexar": "Use /read PATH to open a file. Press Tab to complete its path.",
-    "/plano": "Próximo: /privacidade para conferir o lote e /auditar para enviar.",
 }
 _NOTHING_FOUND = "Use /export to save the report."  # after a review without findings
-_NEXT_CODEX = {"/plano": "Próximo: /privacidade para conferir o lote; /auditar exige o Claude Code (/provedor claude-code)."}
 _HUNT = "nada por aqui ainda — /analisar começa a caçada"  # rich only: the last line of an empty state
 _EMPTY = {  # rich only: what to do when a list is empty
     "/historico": "  Use /analyze to inspect the current commit locally.",
@@ -453,19 +524,14 @@ _DAYBREAK_NOTE = ("O Daybreak Blue exige inscrição aprovada na sua conta; sem 
 def client_missing(provider: str) -> str:
     """What to do when the client of a provider is not on this computer. The other one may be."""
     from . import providers  # lazy: the help does not need the clients
+    from .executables import missing_npm
     label = providers.get(provider).label
     other = next((item for item in providers.PROVIDERS.values() if item.name != provider and item.installed_path() is not None), None)
-    if other is None and (step := _node_step()):
-        return f"{label} não está instalado, e falta o Node.js, que traz o npm. {step}, abra outro terminal e rode {_install_command(provider)}."
-    if other is None:
-        return f"{label} is not installed. Run {_install_command(provider)} in a terminal and check with /doctor."
-    return (f"{label} is not installed. Run {_install_command(provider)} in a terminal and check with /doctor. "
-            f"{other.label} is installed here: to use it, type /provider {other.name}.")
-
-
-def _node_step() -> str:
-    from .executables import node_step
-    return node_step()
+    command = _install_command(provider)
+    message = missing_npm(label, command) or f"{label} is not installed. Run {command} in a terminal and check with /doctor."
+    if other is not None:
+        message += f" {other.label} is installed here: to use it, type /provider {other.name}."
+    return message
 
 
 def _install_command(provider: str) -> str:
@@ -488,7 +554,7 @@ def restart_chat(chat, *, english: bool = False, **options) -> None:
 
 
 _NOTHING_SENT = "Cancelado. Nada foi enviado."
-_CANCELLED = {"/perguntar": "Question cancelled.", "/login": "Login cancelled.", "/auditar": "Review cancelled.",
+_CANCELLED = {"/perguntar": "Question cancelled.", "/privado": "Question cancelled.", "/login": "Login cancelled.", "/auditar": "Review cancelled.",
               "/analisar": "Analysis cancelled.", "/lentes": "Signal search cancelled.", "/buscar": "Search cancelled.",
               "/arquitetura": "Architecture map cancelled.", "/indexar": "Indexing cancelled.", "/cobertura": "Coverage check cancelled.",
               "/implementar": "Patch request cancelled.", "/testar": "Tests cancelled. Nothing was applied.",

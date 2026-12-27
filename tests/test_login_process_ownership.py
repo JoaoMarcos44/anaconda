@@ -92,6 +92,19 @@ def test_windows_interactive_job_keeps_console_handles(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job protocol")
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("code", [3, 0x80000001, 0xC0000005])
+def test_windows_job_preserves_the_full_exit_code(tmp_path, interactive, code):
+    from anaconda_harness.windows_job import job_process
+
+    command = [sys.executable, "-I", "-c", f"import ctypes; ctypes.windll.kernel32.ExitProcess({code})"]
+    with job_process(command, interactive=interactive, cwd=tmp_path, stdin=subprocess.PIPE,
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        process.communicate(timeout=10)
+        assert process.returncode == code
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job protocol")
 def test_windows_interactive_job_uses_separate_stdin_for_child(tmp_path):
     from anaconda_harness.windows_job import job_process
 
