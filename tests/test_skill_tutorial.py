@@ -233,6 +233,8 @@ def test_skill_guide_keeps_the_whole_catalog_next_to_its_actions(
                 row = next(row for row in rows if row.strip().startswith(f"/{name}  "))
                 offsets.append(get_cwidth(row[:row.index(i18n.tr(description))]))
             assert len(set(offsets)) == 1
+            if language == "en":
+                assert not [line for line in rows if line.startswith("    ")]  # One row per example at 80 columns.
         assert i18n.usage("/compact preview") in tutorial and i18n.usage("/help effort") in tutorial
         assert i18n.usage("/implement --preview TEXT") in tutorial
         assert state.skill == active and state.chat.history == [("keep", "this")]
