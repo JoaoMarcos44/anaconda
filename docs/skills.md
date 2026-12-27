@@ -207,4 +207,6 @@ Add `--require-red-green` to require a new pytest file under `tests/`. After you
 
 Use `anaconda rsi status --run latest --attempts --format json` to include interrupted attempts. The `run.attempts` section lists current patch states and recorded usage. A missing `cycle_seq` means there is no unique matching cycle. The run totals still come from its final journal entry.
 
+To review a local change without a provider, run `anaconda rsi evaluate-diff --preview --repo . --scope anaconda_harness --target anaconda_harness/retrieval.py --diff-file ../candidate.diff --dev-set ../dev --format json`. Use a UTF-8 Git diff up to 256 KiB. Pin the preview with `--expected-commit`, `--diff-sha256` and `--manifest-sha256`. Remove `--preview` to review the diff and confirm the exact `EXECUTAR` phrase before the baseline, tests and candidate run. The JSON report goes to stdout and the diff review goes to stderr. A validated patch remains pending review in the same profile.
+
 Use **`anaconda rsi cycle --help`** to see the options. For session commands, **`anaconda search --help`** displays the same explanation as **`/help search`**.

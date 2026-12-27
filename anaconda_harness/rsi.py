@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -29,7 +29,7 @@ from .contained_files import regular_file
 from .ledger import patch_attempt, transition_patch
 from .locking import audit_lock
 from .patch_prompt import SensitivePatch, extract_response, sensitive_diff
-from .patching import applied_reasons, validate_patch
+from .patching import Validation, applied_reasons, validate_patch
 from .policy import policy_for
 from .processes import temporary_workdir
 from .provenance import billing_metrics, measured_usage
@@ -37,6 +37,7 @@ from .review import ProviderError, validate_settings
 from .rsi_budget import Budget, Proposal, estimated_cost, spending, validate_estimates, validate_spending
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .rsi_history import RunIndex, RunSummary
+from .rsi_local import LocalDiff, read_candidate
 from .rsi_metrics import ARM, CaseOutcomes, InconsistentMetrics, Metrics, case_transitions, check_breakdown
 from .sandbox_git import (DeadlineReached as _DeadlineReached, SandboxError, _git, apply_patch,
                           execute_reviewed as execute, git_time_budget, with_worktree)
@@ -132,6 +133,20 @@ class CycleResult:
     reasons: tuple[str, ...]
     candidate: Metrics | None
     case_changes: dict[str, int] | None = field(default=None, hash=False)
+
+    @property
+    def reason_code(self) -> str | None:
+        """Report a stable decision without copying diagnostics from a candidate."""
+        if not self.reasons:
+            return None
+        codes = {
+            NEW_TEST_REQUIRED: "new_test_required", RED_UNPROVEN: "red_unproven",
+            GREEN_UNPROVEN: "green_unproven", TEST_CASES_CHANGED: "test_cases_changed",
+            SUITE_FAILED: "suite_failed", SCALE_CHANGED: "scale_changed", EVALUATOR_FAILED: "evaluator_failed",
+            METRICS_INCONSISTENT: "inconsistent_metrics", OUTSIDE_WORKTREE: "outside_worktree",
+            COMPLETE_CASE_LOST: "complete_case_lost", REVIEW_REJECTED: "review_rejected", TIME_EXPIRED: "deadline",
+        }
+        return codes.get(self.reasons[0], "guard_rejected" if self.candidate is not None else "invalid_patch")
 
 
 @dataclass(frozen=True)
@@ -381,10 +396,12 @@ def metrics_request(data: dict, previous: Sequence[str] = (), *, preserve_comple
 
 # Cycle
 
-def _stop(budget: Budget, cycles: int, tokens: int, cost: Fraction,
+def _stop(budget: Budget | None, cycles: int, tokens: int, cost: Fraction,
             reserve_tokens: int = 0, reserve_cost: float = 0.0) -> str | None:
     if _TIME_LEFT.get()() <= 0:
         return "prazo"
+    if budget is None:  # A confirmed local diff has exactly one attempt and no provider budget.
+        return "max_ciclos" if cycles else None
     if cycles >= budget.max_cycles:
         return "max_ciclos"
     if tokens >= budget.max_tokens:
@@ -507,16 +524,25 @@ def _test_candidate(ctx, diff, new_tests):
     return [SUITE_FAILED] if suite.code != 0 or suite.timed_out else []
 
 
-def _candidate(ctx: _Context, diff: str, inventory, policy,
-               approve_patch: Callable[[str, str], bool], *,
-               target_paths: Sequence[str] = ()) -> tuple[list[str], tuple[Metrics, dict[str, int]] | None]:
+def _validate_candidate(diff: str, inventory, policy, target_paths) -> tuple[Validation, tuple[str, ...]]:
+    """Apply identical path and patch checks before local review and before any candidate runs."""
     validation = validate_patch(diff, inventory, policy)
     if not validation.accepted:
-        return list(validation.reasons), None
+        return validation, ()
     new_tests = tuple(path for path in validation.files if path.startswith("tests/")
                       and path not in inventory and implementation._new_test(path))
     if target_paths and any(path not in target_paths and path not in new_tests for path in validation.files):
-        return ["patch contém arquivo fora dos alvos autorizados ou teste novo permitido"], None
+        reason = "patch contém arquivo fora dos alvos autorizados ou teste novo permitido"
+        validation = replace(validation, accepted=False, reasons=(reason,))
+    return validation, new_tests
+
+
+def _candidate(ctx: _Context, diff: str, inventory, policy,
+               approve_patch: Callable[[str, str], bool], *,
+               target_paths: Sequence[str] = ()) -> tuple[list[str], tuple[Metrics, dict[str, int]] | None]:
+    validation, new_tests = _validate_candidate(diff, inventory, policy, target_paths)
+    if not validation.accepted:
+        return list(validation.reasons), None
     # Keep validation pure until the operator reviews the exact diff and confirms its digest.
     # Only then may the proposed changes reach a worktree or a process.
     _remaining()
@@ -624,8 +650,8 @@ def _measure_base(ctx: _Context) -> tuple[_Context, dict, Metrics]:
     return replace(ctx, reference_sha=_reference_digest(data), base_cases=cases), data, metrics
 
 
-def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], Proposal], evaluate: Callable,
-                   approve_patch: Callable[[str, str], bool], budget: Budget, data_dir: Path,
+def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], Proposal] | LocalDiff, evaluate: Callable,
+                   approve_patch: Callable[[str, str], bool], budget: Budget | None, data_dir: Path,
                    command_suite: Sequence[str] | None = None,
                    clock: Callable[[], float] = time.monotonic, reserve_tokens: int = 0,
                    reserve_cost: float = 0.0, target_paths: Sequence[str] = (),
@@ -638,8 +664,16 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         raise ValueError("preserve_complete deve ser True ou False.")
     if type(require_red_green) is not bool:
         raise ValueError("require_red_green deve ser True ou False.")
+    local = generate_patch if isinstance(generate_patch, LocalDiff) else None
+    if (budget is None) != (local is not None):
+        raise ValueError("Only a local diff runs without a provider budget.")
+    if local:
+        limits = {"max_ciclos": 1, "prazo_s": local.timeout_s}
+        origin = {"fonte": "local_diff", "diff_sha256": _sha(local.diff)}
+    else:
+        limits, origin = budget.to_record(), {}
     data_dir = Path(data_dir)
-    with _cycle_time(budget.timeout_s, clock, deadline), ExitStack() as stack:
+    with _cycle_time(limits["prazo_s"], clock, deadline), ExitStack() as stack:
         # Freeze and inspect the actual arguments, including a value separated from its option.
         command_suite = tuple(command_suite or _pytest_command("tests"))
         for argument in command_suite:
@@ -650,7 +684,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         except _DeadlineReached:
             # Another console still owns the journal. Leave it untouched.
             return Report(None, (), "prazo", 0, 0.0, reserve_tokens, reserve_cost)
-        start_hash = record(data_dir, "inicio", {"orcamento": budget.to_record(), "limitacoes": list(LIMITATIONS),
+        limitations = (_ISOLATION, *LIMITATIONS[2:]) if local else LIMITATIONS
+        start_hash = record(data_dir, "inicio", {"orcamento": limits, **origin, "limitacoes": list(limitations),
                                                  "preservar_completos": preserve_complete,
                                                  "exigir_red_green": require_red_green})
         cycles, tokens, cost, previous = [], 0, Fraction(0), []
@@ -666,6 +701,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         try:
             _remaining()
             ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite, expected_manifest, expected_commit)
+            if local and policy_for(data_dir, ctx.root) != local.policy:
+                raise IntegrityViolation("The scope policy changed after review. Try again.")
             ctx, data_base, base = _measure_base(ctx)
             ctx = replace(ctx, preserve_complete=preserve_complete, require_red_green=require_red_green)
             journal_hash = record(data_dir, "base", {
@@ -675,9 +712,13 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             _remaining()
             inventory, policy = _inventory(ctx.root, ctx.commit), policy_for(data_dir, ctx.root)
             while (stop := _stop(budget, len(cycles), tokens, cost, reserve, reserve_cost)) is None:
-                request = metrics_request(data_base, previous, preserve_complete=preserve_complete,
-                                          require_red_green=require_red_green)
-                if isinstance(generate_patch, _ImplementationGenerator):
+                request = ("local_diff:" + origin["diff_sha256"] if local else
+                           metrics_request(data_base, previous, preserve_complete=preserve_complete,
+                                           require_red_green=require_red_green))
+                if local:
+                    attempt_execution = {"provider_calls": 0}
+                    generate = partial(Proposal, local.diff, source="local_diff")
+                elif isinstance(generate_patch, _ImplementationGenerator):
                     # Metrics and previous rejections were absent from the preview.
                     # Reserve the prompt we will send before opening a patch attempt.
                     plan = generate_patch.prepare(request)
@@ -696,6 +737,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                 _check_manifest(ctx)
                 _remaining()
                 with patch_attempt(data_dir, commit_base=ctx.commit, request_sha256=_sha(request),
+                                   diff_sha256=origin.get("diff_sha256"),
                                    execution=attempt_execution, rsi_start_sha256=start_hash) as patch_id:
                     _remaining()
                     proposal = generate()
@@ -1053,6 +1095,65 @@ def _approve_patch_cli(diff: str, sha256: str) -> bool:
     return response.strip() == expected
 
 
+def _evaluate_diff(args) -> int:
+    from .profile_cli import unlocked
+    if not math.isfinite(args.deadline) or args.deadline <= 0:
+        return rsi_cli.invalid_options(args, "The evaluation deadline must be positive and finite.")
+    try:
+        root = repository_root(args.repo)
+        manifest = _verify_dev_set(root, args.dev_set, args.manifest_sha256)
+    except (ValueError, OSError, RuntimeError):
+        return _status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
+    if args.check_cases and _check_cases(args):
+        return 1
+    with unlocked(args.ledger_dir):
+        local = read_candidate(args, root)
+        validation, tests = _validate_candidate(local.diff, _inventory(root, local.commit), local.policy, local.targets)
+        if not validation.accepted:
+            # Patch diagnostics may quote added lines. Never echo an unreviewed file.
+            return _status_error(args.format, "invalid", "Check the Git diff format, selected files and scope policy.")
+        if not local.permits_tests(args.repo, tests):
+            return _status_error(args.format, "invalid", "To include new tests outside this folder, use the Git root with --repo.")
+        if not set(local.targets).intersection(validation.files):
+            return _status_error(args.format, "invalid", "The diff must change a selected production file.")
+        if args.require_red_green and not tests:
+            return _status_error(args.format, "invalid", NEW_TEST_REQUIRED)
+        if args.diff_sha256 and args.diff_sha256 != validation.sha256:
+            return _status_error(args.format, "invalid", "The diff does not match --diff-sha256.")
+        _verify_dev_set(root, args.dev_set, manifest)
+        plan = rsi_cli.local_plan(args, local, validation.sha256, manifest, tests)
+        if args.preview:
+            if args.format == "json":
+                print(json.dumps({"status": "preview", **plan}, allow_nan=False))
+            else:
+                rsi_cli.show_local_plan(plan, preview=True)
+            return 0
+        with redirect_stdout(sys.stderr if args.format == "json" else sys.stdout):
+            rsi_cli.show_local_plan(plan, preview=False)
+            say("Approval runs the baseline, tests and candidate in disposable worktrees.")
+            say(_ISOLATION)
+            approved = _approve_patch_cli(local.diff, validation.sha256)
+        if approved is not True:
+            return _status_error(args.format, "cancelled", "Evaluation cancelled. No project code ran.")
+
+        def confirmed(diff, digest):
+            return (diff == local.diff and digest == validation.sha256
+                    and policy_for(args.ledger_dir, root) == local.policy and _head(root) == local.commit)
+
+        if not confirmed(local.diff, validation.sha256):
+            return _status_error(args.format, "invalid", "The commit or scope policy changed after review. Try again.")
+        _verify_dev_set(root, args.dev_set, manifest)
+        try:
+            report = execute_cycle(root, args.dev_set, generate_patch=local, evaluate=evaluate_with_ab,
+                                   approve_patch=confirmed, budget=None, data_dir=args.ledger_dir,
+                                   target_paths=local.targets, expected_commit=local.commit, expected_manifest=manifest,
+                                   preserve_complete=args.preserve_complete, require_red_green=args.require_red_green)
+        except Exception:
+            # An evaluator exception can contain private case data. Keep its text out of the CLI.
+            return _status_error(args.format, "failed", "Local evaluation failed. Check the journal and the A/B cases.")
+        return rsi_cli.show_local_result(plan, report, args.format)
+
+
 def _cycle(args) -> int:
     if args.format == "json" and not args.preview:
         return rsi_cli.invalid_options(args, "Use --format json only with --preview.")
@@ -1151,6 +1252,8 @@ def main_cli(argv: Sequence[str]) -> int:
             return _dataset_command(args)
         if args.action in ("baseline", "base"):
             return _baseline(args)
+        if args.action == "evaluate-diff":
+            return _evaluate_diff(args)
         if args.action == "status":
             if args.before is not None and not args.runs:
                 return rsi_cli.invalid_options(args, "--before requires --runs.")

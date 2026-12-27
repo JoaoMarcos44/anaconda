@@ -105,6 +105,25 @@ O prazo começa depois da confirmação. O padrão é 1.800 segundos. Use `--pra
 
 Com `--format json`, os avisos e o pedido de confirmação vão para a saída de erro. A saída padrão contém um objeto com `status` igual a `measured`, `schema_version` igual a 1, `source` igual a `local_baseline`, `commit`, `manifest_sha256`, `evaluator_sha256`, `reference_sha256` e `metrics`. As métricas incluem casos completos, total de casos, recall essencial, precisão, bytes e falhas. Uma medição avulsa fica fora do histórico de `status`. Um ciclo posterior mede a própria base novamente.
 
+## Avaliar um diff local sem provedor
+
+Use `avaliar-diff` (ou `evaluate-diff`) para medir uma alteração que você já tem. A partir da raiz do repositório, salve um diff Git em um arquivo separado. Por exemplo, para uma alteração em `retrieval.py`, use
+
+```shell
+git diff --output=../candidato.diff HEAD -- anaconda_harness/retrieval.py
+anaconda rsi avaliar-diff --previa --repo . --scope anaconda_harness --alvo anaconda_harness/retrieval.py --arquivo-diff ../candidato.diff --dev-set ../dev --validar-casos --format json
+```
+
+O conjunto de desenvolvimento precisa estar selado. A prévia verifica o manifesto, os arquivos e a política do perfil. Ela não executa o projeto, não consulta um modelo e não grava uma tentativa. O teste de aplicação pelo Git só ocorre após a aprovação. Para repetir os mesmos dados, copie os valores completos de `commit`, `diff_sha256` e `manifest_sha256` para as opções `--expected-commit`, `--diff-sha256` e `--manifest-sha256`.
+
+O arquivo indicado por `--arquivo-diff` (`--diff-file`) deve conter um diff Git com cabeçalhos LF, em UTF-8, com até 256 KiB. Indique cada alvo de produção com `--alvo` ou `--target`. Ao menos um deles precisa mudar. O diff também pode adicionar testes pytest em `tests/`. Nesse caso, informe a raiz Git em `--repo` e inclua os arquivos novos no diff. O Git ignora arquivos ainda não rastreados ao gerar o diff do exemplo. Arquivos protegidos e testes existentes continuam bloqueados. A avaliação local funciona mesmo quando a política desativa o envio ao provedor.
+
+Para executar, retire `--previa`. Confira o commit, o manifesto, o diff e o aviso de isolamento. Digite `EXECUTAR` seguido de um espaço e dos 12 primeiros caracteres do SHA-256 mostrado. Essa confirmação autoriza o código da base e do candidato em cópias descartáveis. No Windows e no macOS, o código pode acessar a rede e os arquivos locais. Se recusar, a execução termina antes da medição e da abertura do diário.
+
+O RSI usa a cópia do diff lida para revisão, mesmo que alguém substitua o arquivo. O prazo padrão é de 7.200 segundos. Para exigir uma prova com teste novo, adicione `--exigir-red-green`. Para manter cada caso já completo, inclua `--preservar-completos`. A avaliação exige melhora estrita e deixa o patch validado para revisão. A árvore de trabalho original permanece intacta.
+
+Com `--format json`, a revisão aparece na saída de erro e o relatório na saída padrão. O resultado traz `source` igual a `local_diff`, consumo do provedor zerado, `patch_id`, métricas e variações. A prévia válida e o resultado `validated` retornam código 0. A rejeição, o cancelamento, o prazo esgotado ou a falha retornam 1. Erros de argumentos podem retornar 2. Para uma rejeição, consulte `reason`. Por exemplo, `red_unproven` significa que não houve prova de falha na base e `green_unproven` indica que não houve prova de sucesso no candidato. Consulte o registro depois com `anaconda rsi status --execucao ultima --tentativas` no mesmo perfil.
+
 ## Rodar o ciclo
 
 Também é possível usar `anaconda rsi cycle` com as mesmas opções e confirmações de `anaconda rsi ciclo`.

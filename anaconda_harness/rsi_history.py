@@ -198,6 +198,8 @@ class RunSummary:
                 "stop": None, "error": None,
             }
             self._active = True
+            if data.get("fonte") == "local_diff" and (digest := _hex(data.get("diff_sha256"), (64,))):
+                self._summary.update(source="local_diff", diff_sha256=digest)
             if data.get("preservar_completos") is True:
                 self._summary["preserve_complete"] = True
             if data.get("exigir_red_green") is True:
