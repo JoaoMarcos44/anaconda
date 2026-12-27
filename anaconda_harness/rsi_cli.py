@@ -72,6 +72,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
                       help=tr("show one run by its starting sequence number or latest"))
     view.add_argument("--runs", "--execucoes", action="store_true",
                       help=tr("list runs with the most recent first"))
+    view.add_argument("--compare", "--comparar", type=_sequence, nargs=2, metavar=("FROM", "TO"),
+                      help=tr("compare two measurements by run start, baseline or cycle entry number"))
     status.add_argument("--before", "--antes", type=_sequence, metavar="SEQ",
                         help=tr("with --runs, show runs starting before this entry"))
     status.add_argument("--limit", "--limite", type=_limit, default=10, metavar="N",
@@ -209,15 +211,16 @@ def _points(value: float) -> str:
     return sign + tr(f"{magnitude} pp")
 
 
-def _change(delta: dict | None) -> None:
+def _change(delta: dict | None, *, comparison: bool = False) -> None:
     if delta is None:
         return
     if not any(delta.values()):
-        say("    No change from baseline.")
+        say("    Identical metrics." if comparison else "    No change from baseline.")
         return
     complete, size, failed = (f"{delta[key]:+d}" if delta[key] else "0" for key in ("completos", "bytes", "falhas"))
     recall, precision = _points(delta["recall_essencial"]), _points(delta["precisao"])
-    say(f"    Change from baseline · complete cases {complete} · essential recall {recall} "
+    heading = "Change between measurements" if comparison else "Change from baseline"
+    say(f"    {heading} · complete cases {complete} · essential recall {recall} "
         f"· precision {precision} · {size} bytes · failures {failed}")
 
 
@@ -260,6 +263,33 @@ def show_runs(page: dict) -> None:
         _usage(run["tokens"], run["cost_usd"], indent="    ")
     if page["next_before"] is not None:
         say(f"See earlier runs with --runs --before {page['next_before']}.")
+
+
+COMPARISON_ERRORS = {
+    "not_found": "Select two journal entries for a run start, baseline or cycle.",
+    "missing_baseline": "The selected entry has no matching baseline.",
+    "ambiguous_baseline": "The selected run has multiple baseline entries.",
+    "missing_identity": "The journal lacks a valid commit, measurement identity or candidate decision.",
+    "manifest_mismatch": "The measurements use different dataset manifests.",
+    "evaluator_mismatch": "The measurements use different evaluators.",
+    "reference_mismatch": "The measurements use different reference results or byte budgets.",
+    "baseline_mismatch": "The cycle does not repeat the baseline of its run.",
+    "missing_metrics": "The selected entry has missing or invalid metrics.",
+    "cases_mismatch": "Both measurements need the same positive number of cases.",
+}
+
+
+def show_comparison(comparison: dict) -> None:
+    left, right = comparison["from"], comparison["to"]
+    say(f"RSI measurements {left['seq']} → {right['seq']}")
+    for item in (left, right):
+        label = tr("Baseline metrics") if item["kind"] == "baseline" else tr("Candidate metrics")
+        details = [str(item["seq"]), label, f"--run {item['start_seq']}", item["commit"][:12]]
+        if item["kind"] == "candidate":
+            details.extend((item["patch_id"] or "?", item["state"]))
+        print("  " + " · ".join(details))
+        _metrics(item["metrics"])
+    _change(comparison["delta"], comparison=True)
 
 
 def show_run(run: dict) -> None:

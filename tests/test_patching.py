@@ -150,7 +150,7 @@ def test_inventory_requires_existing_file_or_parent_for_new_file() -> None:
     "benchmarks/novo.json", ".github/workflows/ci.yml", "pyproject.toml",
     "anaconda_harness/policy.py", "anaconda_harness/patching.py", "anaconda_harness/rsi.py",
     "anaconda_harness/rsi_protegidos.json", "anaconda_harness/schema.json", "anaconda_harness/experiment_tokens.py",
-    "anaconda_harness/experiment-novo.json", "Benchmarks/x.json",
+    "anaconda_harness/experiment-novo.json", "Benchmarks/x.json", "anaconda_harness/rsi_future.py",
 ])
 def test_reject_protected_paths(path: str) -> None:
     inventory = INVENTORY | {path}
@@ -168,7 +168,7 @@ def test_protected_file_list_contains_contract() -> None:
     data = json.loads(Path(patching.__file__).with_name("rsi_protegidos.json").read_text("utf-8"))
     assert set(data["protegidos"]) == set(protected())
     for module in ("policy", "privacy", "prompt_privacy", "private_prompt", "snapshot", "git_batch", "integrity", "ledger", "windows_job",
-                   "executables", "patching", "rsi", "rsi_budget", "rsi_cli", "rsi_dataset", "rsi_history", "rsi_metrics",
+                   "executables", "patching", "rsi", "rsi_budget", "rsi_cli", "rsi_compare", "rsi_dataset", "rsi_history", "rsi_metrics",
                    "sandbox_git", "processes", "implementation",
                    "cli", "repository_actions", "providers", "review", "patch_ui", "engineering_context",
                    "credential_commands", "credential_text", "chat_prompt", "patch_prompt", "lens_verifier",

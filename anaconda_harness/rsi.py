@@ -785,6 +785,9 @@ def _status(args) -> int:
         selected = RunIndex(args.limit, before=args.before)
     elif args.run is not None:
         selected = RunSummary(None if args.run == "latest" else args.run, args.limit)
+    elif args.compare is not None:
+        from .rsi_compare import Comparison
+        selected = Comparison(*args.compare)
     matched = False
 
     def collect(entry):
@@ -807,10 +810,16 @@ def _status(args) -> int:
     summary = selected.result() if selected is not None else None
     if selected is not None and summary is None:
         return _status_error(args.format, "not_found", "No RSI run starts at the requested entry.")
+    if args.compare is not None and "reason" in summary:
+        reason = summary["reason"]
+        state = "not_found" if reason == "not_found" else "incomparable"
+        return _status_error(args.format, state, rsi_cli.COMPARISON_ERRORS[reason], reason=reason)
     if args.format == "json":
         result = {"status": "verified", "total": total, "last_sha256": last_digest if total else None}
         if args.runs:
             result.update(summary)
+        elif args.compare is not None:
+            result["comparison"] = summary
         elif summary is not None:
             result["run"] = summary
         else:
@@ -829,6 +838,8 @@ def _status(args) -> int:
         print(f"  --checkpoint {total - 1}:{last_digest}")
     if args.runs:
         rsi_cli.show_runs(summary)
+    elif args.compare is not None:
+        rsi_cli.show_comparison(summary)
     elif summary is not None:
         rsi_cli.show_run(summary)
     for entry in recent:
@@ -837,9 +848,12 @@ def _status(args) -> int:
     return 0
 
 
-def _status_error(output_format: str, state: str, message: str) -> int:
+def _status_error(output_format: str, state: str, message: str, *, reason: str | None = None) -> int:
     if output_format == "json":
-        print(json.dumps({"status": state, "message": tr(message)}))
+        result = {"status": state, "message": tr(message)}
+        if reason is not None:
+            result["reason"] = reason
+        print(json.dumps(result))
     else:
         say(message, file=sys.stderr if state == "unreadable" else sys.stdout)
     return 1

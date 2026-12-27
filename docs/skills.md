@@ -182,6 +182,6 @@ To prepare an existing development set outside the checkout, run `anaconda rsi s
 
 Use `anaconda rsi verify --dev-set ../dev --changes` to count additions, modifications and removals before replacing the manifest. File names stay private.
 
-Add `--format json` to the preview to inspect how many cycles fit the estimated token and cost budget. Use `anaconda rsi status --runs` to find a run or `anaconda rsi status --run latest` to see the latest recorded decisions and usage. Use the same `--ledger-dir` throughout. See the [RSI operator guide](auto-rsi.md) for historical runs and journal checkpoints.
+Add `--format json` to the preview to inspect how many cycles fit the estimated token and cost budget. Use `anaconda rsi status --runs` to find a run or `anaconda rsi status --run latest` to see the latest recorded decisions and usage. Use `anaconda rsi status --compare FROM TO` with two run or cycle entry numbers to measure changes on the same evaluation set. Use the same `--ledger-dir` throughout. See the [RSI operator guide](auto-rsi.md) for historical runs and journal checkpoints.
 
 Use **`anaconda rsi cycle --help`** to see the options. For session commands, **`anaconda search --help`** displays the same explanation as **`/help search`**.

@@ -19,7 +19,8 @@ def test_guide_explains_dataset_and_journal_verification():
     text = (ROOT / "docs" / "auto-rsi.md").read_text(encoding="utf-8")
     for term in ("anaconda rsi selar", "anaconda rsi verificar", "--substituir", "--manifest-sha256",
                  "--format json", "reservation", "projection", "--run latest", "--execucao ultima",
-                 "--limit", "--checkpoint", "last_sha256", "checkpoint_mismatch", "recorded_cycles"):
+                 "--limit", "--checkpoint", "last_sha256", "checkpoint_mismatch", "recorded_cycles",
+                 "--runs", "--before", "next_before", "--changes", "--compare", "reference_mismatch"):
         assert term in text, term
 
 

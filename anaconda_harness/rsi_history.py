@@ -1,4 +1,4 @@
-"""Summarize one already-verified RSI journal run without retaining its contents."""
+"""Summarize runs and measurements from an already-verified RSI journal."""
 from collections import deque
 from copy import deepcopy
 from datetime import datetime
@@ -55,17 +55,20 @@ _METRIC_FIELDS = {
 }
 
 
+def complete_metrics(data) -> dict | None:
+    """Filter a recorded measurement and require all six metrics within range."""
+    metrics = _fields(data, _METRIC_FIELDS)
+    if (metrics is None or len(metrics) != len(_METRIC_FIELDS)
+            or metrics["completos"] > metrics["casos"] or metrics["falhas"] > metrics["casos"]):
+        return None
+    return metrics
+
+
 def metric_delta(baseline, candidate) -> dict | None:
     """Compare complete aggregate metrics for the same nonempty set of cases."""
-    baseline = _fields(baseline, _METRIC_FIELDS)
-    candidate = _fields(candidate, _METRIC_FIELDS)
-    if (baseline is None or candidate is None or len(baseline) != len(_METRIC_FIELDS)
-            or len(candidate) != len(_METRIC_FIELDS)):
-        return None
-    cases = baseline["casos"]
-    if (cases == 0 or cases != candidate["casos"]
-            or any(record["completos"] > cases or record["falhas"] > cases
-                   for record in (baseline, candidate))):
+    baseline = complete_metrics(baseline)
+    candidate = complete_metrics(candidate)
+    if not baseline or not candidate or not baseline["casos"] or baseline["casos"] != candidate["casos"]:
         return None
     return {
         "completos": candidate["completos"] - baseline["completos"],
@@ -98,6 +101,16 @@ def _patch_id(value):
     if type(value) is str and value.startswith("patch_") and _hex(value[6:], (32,)):
         return value
     return None
+
+
+def measurement_identity(data: dict) -> dict:
+    """Keep only valid digests, including the identity of the reference arms."""
+    return {
+        "commit": _hex(data.get("commit"), (40, 64)),
+        "manifest_sha256": _hex(data.get("manifesto_sha256"), (64,)),
+        "evaluator_sha256": _hex(data.get("avaliador_sha256"), (64,)),
+        "reference_sha256": _hex(data.get("referencias_sha256"), (64,)),
+    }
 
 
 class RunSummary:
@@ -137,17 +150,10 @@ class RunSummary:
         elif not self._active:
             return
         elif kind == "base":
-            self._summary.update({
-                "commit": _hex(data.get("commit"), (40, 64)),
-                "manifest_sha256": _hex(data.get("manifesto_sha256"), (64,)),
-                "evaluator_sha256": _hex(data.get("avaliador_sha256"), (64,)),
-                "baseline": _fields(data.get("metricas"), _METRIC_FIELDS),
-            })
-            reference = _hex(data.get("referencias_sha256"), (64,))
-            if reference is None:
-                self._summary.pop("reference_sha256", None)
-            else:
-                self._summary["reference_sha256"] = reference
+            self._summary.update(measurement_identity(data))
+            if self._summary["reference_sha256"] is None:
+                del self._summary["reference_sha256"]
+            self._summary["baseline"] = _fields(data.get("metricas"), _METRIC_FIELDS)
         elif kind == "ciclo" and seq is not None:
             state = data.get("estado")
             state = state if type(state) is str and state in ("VALIDADO", "REJEITADO") else None

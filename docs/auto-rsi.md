@@ -126,6 +126,21 @@ Use `--limit N` ou `--limite N` para exibir de 1 a 100 registros recentes. Com `
 
 O relatório compara cada candidato medido com a base da própria execução. Em texto, as variações de recall e precisão aparecem em pontos percentuais. No JSON, `delta` contém as diferenças nas unidades originais, calculadas como candidato menos base. Por exemplo, uma precisão que passa de 0,75 para 0,80 aparece como +5 p.p. em texto e `0.05` em JSON. Se faltarem métricas, a base registrada no ciclo divergir ou o número de casos mudar, `delta` fica nulo. A comparação não altera a decisão registrada sobre o patch.
 
+### Comparar duas medições
+
+Escolha dois números do diário. O registro de início de uma execução e o registro de base apontam para a mesma medição. Já o número de um ciclo seleciona o candidato daquele ciclo. Por exemplo, se a primeira execução começou no registro 0 e o candidato de outra execução aparece no registro 12, use
+
+```shell
+anaconda rsi status --comparar 0 12 --ledger-dir .anaconda
+anaconda rsi status --compare 0 12 --ledger-dir .anaconda --format json
+```
+
+O JSON traz `comparison.from`, `comparison.to` e `comparison.delta`. A variação é a segunda medição menos a primeira. Uma redução de 200 bytes aparece como `-200`. A consulta preserva a decisão registrada sobre cada candidato e não executa código do projeto.
+
+Os commits podem ser distintos. As duas medições precisam ter métricas completas, o mesmo número positivo de casos e os mesmos hashes de manifesto, avaliador e resultados de referência. Um candidato também precisa repetir a base da sua execução. Sem essas garantias, o comando retorna código 1, `status` igual a `incomparable` e um motivo em `reason`, sem calcular a variação. Por exemplo, `reference_mismatch` indica que os resultados de referência ou a régua de avaliação mudaram. Um número inexistente ou de outro tipo retorna `not_found`. Registros antigos sem os hashes continuam disponíveis em `--run`.
+
+### Integridade do diário
+
 O prazo inclui a espera pelo perfil em uso por outro terminal. Se o prazo vencer durante essa espera, o resultado é `prazo` com zero ciclos. O diário do outro processo permanece intacto. Se o limite de espera do perfil vencer antes, a CLI informa que o perfil está ocupado.
 
 Depois de obter acesso exclusivo, cada execução registra entradas encadeadas por hash. No perfil comum, o diário fica em `rsi/diario.jsonl` dentro da pasta do perfil. No perfil criptografado, fica no banco SQLCipher `review-ledger.sqlite3`.
@@ -134,7 +149,7 @@ Para converter o perfil padrão, feche as outras sessões, faça uma cópia de s
 
 `rsi status` confere a cadeia inteira. Em texto, mostra o caminho do arquivo ou do banco, o total de entradas e até dez registros recentes, com número de sequência, tipo (`inicio`, `base`, `ciclo`, `fim` ou `abortado`), ID do patch e estado, motivo de parada ou erro.
 
-Com `--format json`, uma verificação bem-sucedida retorna `status` igual a `verified` e inclui `total`, o hash da última entrada em `last_sha256` e as últimas entradas em `recent` ou a execução em `run`. O hash fica nulo quando o diário está vazio.
+Com `--format json`, uma verificação bem-sucedida retorna `status` igual a `verified` e inclui `total`, o hash da última entrada em `last_sha256` e a consulta escolhida em `recent`, `run`, `runs` ou `comparison`. O hash fica nulo quando o diário está vazio.
 
 **Para detectar a perda das últimas entradas**, guarde fora do perfil o trecho `--checkpoint SEQ:SHA256` exibido pelo comando em texto. Em JSON, use `total - 1` e `last_sha256` de um diário não vazio. Repita a consulta com esse argumento. Novas entradas são permitidas. Se a entrada guardada estiver ausente ou tiver outro hash, o comando retorna código 1 e `checkpoint_mismatch`. A conferência sempre percorre a cadeia inteira, inclusive os registros posteriores ao ponto salvo.
 

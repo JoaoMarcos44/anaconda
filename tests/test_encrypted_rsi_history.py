@@ -174,3 +174,32 @@ def test_selected_run_and_checkpoint_survive_profile_conversion(profile, passwor
     prompt.assert_called_once()
     opened.assert_called_once()
     assert storage.read_bytes() == before and not path.exists()
+
+
+def test_run_index_and_measurement_comparison_survive_profile_conversion(profile, password, capsys, monkeypatch):
+    from tests.test_rsi_compare_cli import BASE, add_run
+
+    saved = add_run(profile, "a", BASE)
+    add_run(profile, "b", {**BASE, "bytes": 750})
+    args = ["rsi", "status", "--ledger-dir", str(profile), "--format", "json", "--checkpoint", f"3:{saved}"]
+    prompt = Mock(return_value=password)
+    monkeypatch.setattr(profile_cli, "_password", prompt)
+
+    def inspect():
+        reports = []
+        for view in [["--runs", "--limit", "1"], ["--runs", "--before", "4"], ["--compare", "2", "4"]]:
+            assert cli.main([*args, *view]) == 0
+            out, err = capsys.readouterr()
+            assert not err and "private" not in out
+            reports.append(json.loads(out))
+        return reports
+
+    expected = inspect()
+    assert expected[0]["next_before"] == 4 and expected[1]["runs"][0]["start_seq"] == 0
+    assert expected[2]["comparison"]["delta"]["bytes"] == 110
+    prompt.assert_not_called()
+    encrypted_profile.protect(profile, password)
+    storage = profile / "review-ledger.sqlite3"
+    before = storage.read_bytes()
+    assert inspect() == expected and prompt.call_count == 3
+    assert storage.read_bytes() == before and not rsi.journal_path(profile).exists()
