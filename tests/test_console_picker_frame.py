@@ -216,6 +216,7 @@ def test_partial_effort_page_shows_its_range_model_and_purposes(tmp_path, monkey
     with i18n.using(language):
         state.execute("/effort 1")
         menu = state.picker
+        positions = []
         for number in (1, 5, 10):
             parts = console_hints.picker_lines(menu, str(number), theme.Mode(rich=True), width - 4, height, framed=True)
             lines = "".join(text for _, text in parts).splitlines()
@@ -225,10 +226,12 @@ def test_partial_effort_page_shows_its_range_model_and_purposes(tmp_path, monkey
             assert number in numbers and len(items) < len(menu.values)
             assert f"{numbers[0]}-{numbers[-1]}/{len(menu.values)}" in lines[0], lines
             assert "2/2" in lines[0] and model in lines[0]
+            positions.append((lines[0].index(i18n.tr("Effort")), lines[0].index(model)))
             for row, n in zip(items, numbers):
                 assert row.endswith(menu.summaries[n - 1]), row
             detail = " ".join(text.strip() for style, text in parts if style == "class:info")
             assert menu.hints[number - 1] in " ".join(detail.split())
+        assert len(set(positions)) == 1
 
 
 def test_summary_fits_the_last_narrow_row_without_wrapping_a_single_word(frame):

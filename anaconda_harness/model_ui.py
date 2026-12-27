@@ -28,9 +28,9 @@ EFFORT_SUMMARIES = {
     "medium": "Everyday coding",
     "high": "Debug across files",
     "xhigh": "Check edge cases",
-    "max": "Weigh design tradeoffs",
-    "ultra": "Long multi-step tasks",
-    "persistent": "Run for up to 24 hours",
+    "max": "Design tradeoffs",
+    "ultra": "Multi-step tasks",
+    "persistent": "Up to 24 hours",
 }
 _EFFORT_GUIDE = "Effort sets reasoning depth. Higher levels may cost time and tokens."
 _NO_MODELS = "No models were listed by Codex. Check /login or select a known model with /model ID."
