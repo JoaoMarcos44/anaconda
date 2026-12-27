@@ -743,6 +743,8 @@ def emit_fragments(fragments: Fragments, stream: TextIO | None = None, flush: bo
     stream = sys.stdout if stream is None else stream
     if not fragments:
         return
+    from .motion import finish_pending
+    finish_pending(stream)
     m = mode(stream)
     if m.color:
         output = _color_output(stream, m)

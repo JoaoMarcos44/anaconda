@@ -15,6 +15,7 @@ import re
 import sys
 import threading
 import time
+from weakref import WeakValueDictionary
 
 from . import theme
 from .i18n import tr
@@ -39,6 +40,14 @@ HINT = "Ctrl+C cancels"
 _MOTION_ENV = ("ANACONDA_REDUCED_MOTION", "ANACONDA_NO_ANIMATION")
 _CANCEL_SUFFIX = " · " + HINT
 _current: list["Waiting"] = []
+_unfinished: WeakValueDictionary[int, Waiting] = WeakValueDictionary()
+
+
+def finish_pending(stream=None) -> None:
+    """Take back a stalled frame before reusing its terminal for a message or prompt."""
+    target = sys.stdout if stream is None else stream
+    if previous := _unfinished.pop(id(target), None):
+        previous._restore_cursor(closing=True)
 
 
 def announce(message: str) -> bool:
@@ -378,6 +387,7 @@ class Waiting:
         self.clock, self.delay, self.interval = clock, delay, interval
         self.prompt = prompt
         stream = sys.stdout if stream is None else stream
+        self._stream = stream
         self.m = theme.mode(stream) if m is None else m
         self.output = output
         if output is None and self.m.rich and not in_ci():
@@ -449,6 +459,7 @@ class Waiting:
 
     def __enter__(self):
         if self.active:
+            finish_pending(self._stream)
             self._start = self.clock()
             self._thread = threading.Thread(target=self._loop, name="anaconda-progress", daemon=True)
             try:
@@ -510,22 +521,28 @@ class Waiting:
             self._pause_drawing()
 
     def _pause_drawing(self, *, closing: bool = False) -> None:
-        """On exit a busy writer restores the cursor when its current write returns."""
+        """An interrupted writer or the next foreground output can finish the last frame."""
         if not self._output_lock.acquire(blocking=not closing):
+            _unfinished[id(self._stream)] = self
             return
         try:
+            self._restore_cursor(closing=closing)
+        finally:
+            self._output_lock.release()
+
+    def _restore_cursor(self, *, closing: bool) -> None:
+        # A slow flush can outlive __exit__. Only one caller may erase these rows.
+        with self._lock:
             if not self.active or self._paused:
                 return
             self._paused = True
-            if not closing:
-                _show_typed_keys()
-            with suppress(Exception):
-                self._erase()
-            with suppress(Exception):
-                self.output.show_cursor()
-                self.output.flush()
-        finally:
-            self._output_lock.release()
+        if not closing:
+            _show_typed_keys()
+        with suppress(Exception):
+            self._erase()
+        with suppress(Exception):
+            self.output.show_cursor()
+            self.output.flush()
 
     def _width(self) -> int:
         try:
