@@ -594,6 +594,7 @@
  "Name one tracked file to read, for example /read src/cart.py:10.": "Informe um arquivo versionado para ler, por exemplo /ler src/cart.py:10.",
  "Narrow the search when results are partial.": "Restringir a busca quando os resultados forem parciais.",
  "New file": "Arquivo novo",
+ "File removal": "Remoção de arquivo",
  "New files": "Arquivos novos",
  "New folder": "Pasta nova",
  "New module in proposal": "Módulo novo",
