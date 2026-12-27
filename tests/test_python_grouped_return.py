@@ -40,6 +40,43 @@ def test_import_closing_line_and_complete_chain_fit_and_shrink_together(tmp_path
     assert envelope.blocks(smaller.text, smaller.paths)[APP].rows == block.rows
 
 
+def test_grouped_caller_chain_stays_minimal_with_a_large_budget(tmp_path):
+    app = GROUP + CALL
+    scope = project(tmp_path, app=app, cost=COST_SOURCE + "unrelated = 12\n")
+    selected = context(scope, 32000)
+
+    assert selected.paths == (APP, COST, TAX)
+    assert dict(selected.lines_by_path) == {APP: (1, 2, 3, 4, 5, 6), COST: (1, 2, 3), TAX: (1, 2)}
+    assert envelope.blocks(selected.text, selected.paths)[APP].rows == dict(enumerate(app.splitlines(), 1))
+    assert "return 17" in selected.text and "unrelated = 12" not in selected.text
+    assert "unrelated padding" not in selected.text and selected.size_bytes <= 32000
+
+
+def test_parameter_shadowing_a_grouped_alias_removes_the_group(tmp_path):
+    app = GROUP + "async def checkout(total):\n    return await total()\n"
+    cost = COST_SOURCE.replace("def ", "async def ").replace("return ", "return await ")
+    tax = TAX_SOURCE.replace("def ", "async def ")
+    selected = context(project(tmp_path, app=app, cost=cost, tax=tax))
+
+    assert selected.paths == (APP,)
+    assert dict(selected.lines_by_path) == {APP: (5, 6)}
+    assert "return await total()" in selected.text
+    assert "from .cost import" not in selected.text and "return 17" not in selected.text
+
+
+def test_unaliased_group_is_restored_in_the_single_file_fallback(tmp_path):
+    app = "from .cost import (\n    calc,\n)\nasync def checkout():\n    return await calc()\n"
+    selected = context(project(tmp_path, app=app, cost="async def calc():\n    return 17\n"))
+
+    assert selected.paths == (APP, COST)
+    assert dict(selected.lines_by_path) == {APP: (4, 5), COST: (1, 2)}
+    assert "from .cost import" not in selected.text
+    fallback = selected.fallback_context
+    assert fallback and fallback.paths == (APP,)
+    assert dict(fallback.lines_by_path) == {APP: (1, 2, 3, 4, 5)}
+    assert _within_confirmed(fallback, selected)
+
+
 def test_a_second_module_in_the_first_batch_never_spends_an_extra_read(tmp_path, monkeypatch):
     app = "from .imported import optional\n" + GROUP + CALL
     scope = project(tmp_path, app=app, extra={"shop/imported.py": "optional = 88\n" + PADDING})
