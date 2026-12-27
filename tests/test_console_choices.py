@@ -279,6 +279,21 @@ def test_picker_keys_use_the_visible_options(session, catalog, commands, keys, e
     assert catalog.call_count <= 1
 
 
+@pytest.mark.parametrize("menu", ["/models", "/effort", "/effort 2", "/skill"])
+@pytest.mark.parametrize("shortcut", ["model 2 high", "effort 2 xhigh", "effort high"])
+def test_completed_shortcuts_show_the_command_instead_of_an_unrelated_menu(session, catalog, menu, shortcut):
+    session.inline_choices = True
+    session.execute(menu)
+    with create_pipe_input() as source:
+        ui = console_ui._ConsoleUI(terminal.completion_commands(), input=source, output=DummyOutput())
+        ui._picker = session.picker
+        ui._session.default_buffer.reset(Document("/" + shortcut))
+        expected = ui._message(), ui._toolbar()
+        ui._session.default_buffer.reset(Document(shortcut))
+        assert (ui._message(), ui._toolbar()) == expected
+    session.ask.assert_not_called()
+
+
 @pytest.mark.parametrize("keys, expected", [("\x7f", "back"), ("hig\x03", ""), ("hig\x1b", "")])
 def test_level_shortcuts_work_in_the_prompt(session, catalog, keys, expected):
     session.inline_choices = True
