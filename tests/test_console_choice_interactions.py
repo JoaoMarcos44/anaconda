@@ -810,3 +810,39 @@ def test_same_model_resume_keeps_live_effort_including_auto(session, monkeypatch
     session.execute("/resume")
     assert session.effort == initial
     load.assert_not_called()
+
+
+def test_provider_round_trip_keeps_the_active_options_until_the_session_ends(tmp_path, monkeypatch):
+    from anaconda_harness import cli, console_preferences
+
+    profile = tmp_path / "profile"
+    console_preferences.save_model(profile, "codex", "gpt-6.3-astra", "high")
+    console_preferences.save_skill(profile, "codex", "code-review")
+    console_preferences.save_model(profile, "claude-code", "other-model", None)
+    console_preferences.save_skill(profile, "claude-code", "regression-review")
+    ui = Mock(inline_choices=True)
+    ui.read.side_effect = ["/provider claude-code", "/provider codex", "/exit", "/exit"]
+    monkeypatch.setattr(terminal, "repository_context", lambda _: (None, None))
+    monkeypatch.setattr(terminal, "interactive_console", lambda _: ui)
+    args = ["--console", "--ledger-dir", str(profile)]
+    flags = ["--model", "gpt-6.1-sol", "--effort", "xhigh", "--skill", "context-builder"]
+    assert cli.main([*args, *flags]) == 0
+    assert cli.main(args) == 0
+    seen = [(call.args[2], call.kwargs["effort"], call.kwargs["skill"]) for call in ui.read.call_args_list]
+    explicit = ("gpt-6.1-sol", "xhigh", "context-builder")
+    assert seen == [explicit, ("other-model", None, "regression-review"), explicit,
+                    ("gpt-6.3-astra", "high", "code-review")]
+
+
+def test_later_tui_choices_supersede_the_initial_provider_options(session, monkeypatch):
+    from anaconda_harness import console_preferences
+
+    session.inline_choices = True
+    session.skill = "code-review"
+    monkeypatch.setattr(console_preferences, "save_model", Mock(side_effect=OSError("read only")))
+    monkeypatch.setattr(console_preferences, "save_skill", Mock(side_effect=OSError("read only")))
+    for command in ("/provider claude-code", "/provider codex", "/effort auto", "/skill off",
+                    "/provider claude-code", "/provider codex"):
+        session.execute(command)
+    assert (session.model, session.effort, session.skill) == ("gpt-small", None, None)
+    assert not session.data_dir.exists()

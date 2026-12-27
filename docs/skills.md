@@ -75,7 +75,9 @@ For the Codex provider, use **`/models`** to load the model catalog for the sess
 
 Run **`/provider`** to see which client handles chat and whether it supports formal reviews. This check is local. Codex supports chat and patch requests. ANACONDA stops a formal **`/audit`** before sending because the current Codex output cannot verify model identity. Claude Code supports formal reviews when the response confirms the requested model and passes the review checks. See **`/help audit`** for details.
 
-Switch clients with **`/provider codex`** or **`/provider claude-code`**. Changing providers starts a new chat. The interactive terminal recalls your confirmed model, effort and skill for each provider in the current local profile. If you have never selected a model for a provider, it starts with its default. Startup options such as **`--model`** and **`--skill`** override remembered choices for that session. One-shot commands leave saved choices unchanged.
+Switch clients with **`/provider codex`** or **`/provider claude-code`**. Changing providers starts a new chat. The interactive terminal recalls your confirmed model, effort and skill for each provider in the current local profile. If you have never selected a model for a provider, it starts with its default. When you switch back, the terminal restores the choices you were using in this session.
+
+Startup options such as **`--model`**, **`--effort`** and **`--skill`** override individual choices for this session. If you specify the saved model, its saved effort still applies unless you override it. When **`/resume`** changes the model, the saved effort applies only if it matches the checkpoint's provider and model. Startup options and one-shot commands leave saved choices unchanged.
 
 Use **`/login sign-in`** to sign in to ChatGPT through Codex. In a remote terminal, use **`/login device`**. Run **`/models`** to list models and reasoning levels for that login. This list can be cached. Seeing an entry does not guarantee access to the model.
 
