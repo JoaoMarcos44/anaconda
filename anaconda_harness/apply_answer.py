@@ -17,7 +17,7 @@ from . import lazy_re as re
 from . import answer_ui, console_ui, patching, prompt_privacy, question_focus, script_definitions, snapshot
 from .bounded_io import when_free
 from .contained_files import regular_file
-from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, language_for
+from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, fence_suffix, language_for
 from .policy import policy_for
 from .question_mentions import _DEFINITION_SUFFIXES, _TYPE_HEADER, _brace_span
 from .question_target import _QUOTED_REFERENCE, _SOURCE_SUFFIXES
@@ -30,7 +30,6 @@ _MAX_FILE = 1024 * 1024
 _SUFFIXES = tuple(sorted(_DEFINITION_SUFFIXES - {".py"}))
 _FAMILIES = (frozenset({".ts", ".tsx", ".cts", ".mts"}), frozenset({".js", ".jsx", ".cjs", ".mjs"}),
              frozenset(C_SUFFIXES), frozenset({".kt", ".kts"}))
-_TAGS = {"typescript": ".ts", "javascript": ".js", "csharp": ".cs", "c#": ".cs", "golang": ".go", "kotlin": ".kt", "rust": ".rs", "ruby": ".rb", "c++": ".cpp", "python": ".py", "python3": ".py"}
 # A method alone is no declaration for a reader that expects its class around it.
 _IN_A_CLASS = frozenset({".java", ".cs", ".kt", ".kts", ".php", ".dart", ".swift", *SCRIPT_SUFFIXES})
 _CUT = re.compile(r"(?://|#|/\*|--|<!--)[ \t]*(?:\.{3}|…|\[?\.\.\.\]?|(?:o\s+)?(?:resto|restante)\b|rest\s+of\b|(?:existing|remaining|same|previous|other)\s+(?:code|body|logic|as)\b|c[óo]digo\s+(?:existente|anterior|original|igual)|(?:sem|no)\s+(?:mudan|altera|change)|unchanged|igual\b|como\s+antes|as\s+before)"
@@ -65,11 +64,6 @@ class _Place(NamedTuple):
     shared: bool
 
 
-def _suffix_of(tag: str) -> str:
-    tag = tag.strip().split(" ")[0].casefold().lstrip(".")
-    return _TAGS.get(tag, f".{tag}" if tag and language_for(f"x.{tag}") else "")
-
-
 def _related(suffix: str) -> frozenset[str]:
     return next((family for family in _FAMILIES if suffix in family), frozenset({suffix}))
 
@@ -91,7 +85,7 @@ def _blocks(answer: str, *, complete: bool = False) -> list[tuple[str, str, str]
     for part in answer_ui.sections(answer):
         if isinstance(part, answer_ui.CodeBlock):
             code = part.text if part.closing or not complete else ""
-            found.append((_suffix_of(part.name), code, _cited_file(prose)))
+            found.append((fence_suffix(part.name), code, _cited_file(prose)))
             prose = ""
         elif part.strip():
             prose = part

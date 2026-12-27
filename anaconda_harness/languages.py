@@ -212,6 +212,25 @@ def language_rounds(paths):
     return rounds
 
 
+_FENCE_TAGS = {
+    "typescript": ".ts", "javascript": ".js", "csharp": ".cs", "c#": ".cs", "golang": ".go",
+    "kotlin": ".kt", "rust": ".rs", "ruby": ".rb", "c++": ".cpp", "python": ".py", "python3": ".py",
+}
+_FENCE_LABELS = {name.casefold(): name for name in (*LANGUAGES, "JSON", "YAML", "TOML", "XML", "Markdown")}
+
+
+def fence_language(tag: str) -> str:
+    """A display label from the local catalog, never the fence's free-form metadata."""
+    key = tag.partition(" ")[0].casefold().lstrip(".")
+    return _FENCE_LABELS.get(key) or _EXTENSION_LANGUAGES.get(_FENCE_TAGS.get(key, "." + key), "")
+
+
+def fence_suffix(tag: str) -> str:
+    """Map a Markdown code fence to the extension used for a proposed change."""
+    tag = tag.strip().partition(" ")[0].casefold().lstrip(".")
+    return _FENCE_TAGS.get(tag, f".{tag}" if tag and language_for(f"x.{tag}") else "")
+
+
 def language_for(path: str) -> str | None:
     """Return a readable source label for a literal path, if recognized."""
     name = path.replace("\\", "/").rsplit("/", 1)[-1].casefold()

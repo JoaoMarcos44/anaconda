@@ -246,6 +246,66 @@ def test_preview_does_not_change_transport_checks(waiting):
     assert not any(waiting.frames)
 
 
+@pytest.mark.parametrize("tag,label", [
+    ("python3", "Python"), ("ts", "TypeScript"), ("c++", "C++"),
+    ("Rust", "Rust"), ("powershell", "PowerShell"), ("shell", "Shell"), ("json", "JSON"),
+    ("yaml", "YAML"), ("unknown-language", ""), ("", ""),
+])
+def test_draft_identifies_its_copy_number_and_only_a_known_language(waiting, tag, label):
+    from anaconda_harness import answer_ui, live_code
+
+    answer = f"~~~text\nfirst\n~~~\n> ~~~{tag} title=ignored\n> second\n> ~~~"
+    with live_code.showing(waiting) as preview:
+        preview.update(answer)
+    heading, row = waiting.frames[-1].splitlines()
+    assert heading == "Draft code  #2" + (" · " + label if label else "")
+    assert "first" not in row and row.strip() == "1  second"
+    assert answer_ui.codes(answer) == ["first\n", "second\n"]
+
+
+@pytest.mark.parametrize("tag", ["diff", "PATCH", "diff title=ignored"])
+def test_chat_diff_uses_the_same_signs_and_styles_as_the_answer(waiting, tag):
+    from anaconda_harness import answer_ui, live_code
+
+    answer = f"~~~{tag}\n@@ -1 +1 @@\n-return before\n+return after\n~~~"
+    with live_code.showing(waiting) as preview:
+        preview.update(answer)
+    parts = waiting.preview.call_args.args[0]
+    assert waiting.frames[-1].splitlines()[0] == "Draft code  #1 · Diff"
+    assert ("class:diff.hunk", "@@ -1 +1 @@") in parts
+    assert ("class:diff.del", "-return before") in parts
+    assert ("class:diff.add", "+return after") in parts
+    rich = theme.Mode(rich=True, color=True)
+    lines = answer_ui.answer_blocks(answer, rich)
+    assert [part.style for part in lines[-3:]] == ["diff.hunk", "diff.del", "diff.add"]
+    assert answer_ui.codes(answer) == ["@@ -1 +1 @@\n-return before\n+return after\n"]
+
+
+def test_regular_draft_keeps_literal_operators_and_never_echoes_fence_metadata(waiting):
+    from anaconda_harness import live_code
+
+    waiting.m = theme.Mode(rich=True, color=False, unicode=False)
+    with live_code.showing(waiting) as preview:
+        preview.update("~~~py title=hidden\n-number\n+number\n~~~")
+    heading, *_ = waiting.frames[-1].splitlines()
+    assert heading == "Draft code  #1 | Python"
+    assert not any("diff" in style for style, _ in waiting.preview.call_args.args[0])
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+@pytest.mark.parametrize("margin", ["", "> "])
+def test_stream_loses_only_the_line_ending_until_the_next_complete_row(waiting, end, margin):
+    from anaconda_harness import live_code
+
+    response = (f"{margin}~~~py{end}{margin}if ready:{end}"
+                f"{margin}\tprint('ok'){end}{margin}not yet")
+    with live_code.showing(waiting) as preview:
+        preview.update(response, complete=False)
+    assert waiting.frames[-1].splitlines() == [
+        "Draft code  #1 · Python", "   1  if ready:", "   2      print('ok')",
+    ]
+
+
 def test_chat_previews_only_code_and_escapes_terminal_sequences(waiting):
     from anaconda_harness import live_code
 

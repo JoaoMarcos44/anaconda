@@ -77,10 +77,14 @@ class Preview:
         self._draw([])
         self._next = 0.0
 
-    def code(self, heading, rows) -> None:
+    def code(self, heading, rows, *, diff=False) -> None:
+        from .answer_ui import diff_style
+
         parts = [("class:brand", heading), ("", "\n")]
         for number, line in rows:
-            parts.extend([("class:muted", f"{number:>4}  "), ("", safe_text(readable(line))), ("", "\n")])
+            style = diff_style(line) if diff else ""
+            parts.extend([("class:muted", f"{number:>4}  "),
+                          ("class:" + style if style else "", safe_text(readable(line))), ("", "\n")])
         self._draw(parts)
 
     def update(self, text: str, *, complete: bool = True) -> None:
@@ -108,15 +112,21 @@ class Preview:
                 if fragments:
                     self._draw([("class:brand", tr("Draft") + "  ")] + fragments)
             else:
-                from .answer_ui import codes
+                from .answer_ui import CodeBlock, sections
                 if not complete:
-                    text = text.rpartition("\n")[0]
-                blocks = codes(text)
-                if not blocks or not blocks[-1].strip() or prompt_privacy.sensitive(text):
+                    text = text.rpartition("\n")[0].removesuffix("\r")
+                number, block = 0, None
+                for part in sections(text):
+                    if isinstance(part, CodeBlock):
+                        number, block = number + 1, part
+                if not block or not any(row.strip() for row in block.rows) or prompt_privacy.sensitive(text):
                     self.clear()
                     return
-                lines = blocks[-1].removesuffix("\n").split("\n")
-                self.code(tr("Draft code"), enumerate(lines[-7:], max(1, len(lines) - 6)))
+                heading = f"{tr('Draft code')}  #{number}"
+                if language := block.language:
+                    heading += f" {theme.glyph('dot', self.waiting.m)} {language}"
+                rows = enumerate(block.rows[-7:], max(1, len(block.rows) - 6))
+                self.code(heading, rows, diff=block.diff)
         except (ValueError, UnicodeError, RecursionError):
             # Incomplete or sensitive responses never become terminal content.
             self.clear()
