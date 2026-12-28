@@ -74,6 +74,8 @@ O avaliador A/B padrão captura um único pedido local por caso, no momento em q
 
 As fontes enviadas precisam coincidir com a seleção declarada. Cada recorte deve manter o texto original das linhas, a numeração em ordem crescente e o marcador `…` entre dois trechos descontínuos. Um arquivo integral em JSON deve conter todo o texto. Linhas repetidas, omitidas ou alteradas invalidam a medição e contam como falha. Uma linha citada apenas na pergunta não dá crédito de cobertura.
 
+O avaliador também reconstrói a sequência inteira de fontes. Texto solto antes, entre ou depois dos recortes invalida a medição, mesmo que seja uma linha verdadeira do arquivo. A legenda, os avisos declarados, as ressalvas dos candidatos Java e o rótulo de dependências omitidas podem acompanhar os trechos nas posições previstas. Esses avisos consomem bytes do pedido e não contam como linhas de código.
+
 Se o avaliador informar o recall das linhas relevantes e omitir o total selecionado, o RSI verifica se existe uma seleção possível. Por exemplo, com dois acertos relevantes, uma precisão de 2/3 exige três linhas selecionadas. Uma precisão de 75% exigiria 8/3 de linha. O RSI rejeita a segunda medição com `inconsistent_metrics`, mesmo sem `--mostrar-casos`.
 
 Em relatórios antigos que omitem também o recall das linhas relevantes, `--validar-casos` verifica se alguma seleção possível explica a precisão. Se o caso tem uma única linha relevante e ela é essencial, errar essa linha obriga a precisão a ser zero.

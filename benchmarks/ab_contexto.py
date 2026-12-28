@@ -16,6 +16,7 @@ import importlib.util
 from itertools import groupby
 import json
 from pathlib import Path
+import re
 import shutil
 import statistics
 import sys
@@ -150,6 +151,28 @@ def context_lines(context, files):
     return lines
 
 
+_JAVA_NOTICES = (
+    (envelope.AUXILIARY, "As linhas candidatas auxiliares são declarações candidatas por nome e aridade. "
+                         "Verifique a compatibilidade dos tipos antes de concluir a vinculação."),
+    (envelope.FIELDS, "As linhas de campo candidato mostram um campo literal candidato pelo identificador retornado."),
+)
+
+
+def _verified_layout(context, blocks, sections):
+    """Rebuild the entire source envelope, not just the rows that earned credit."""
+    notes = list(context.notes)
+    if any(not note or "\n" in note or "\r" in note for note in notes):
+        return False
+    # A Java target carries fixed warnings immediately before its candidate
+    # declarations. These are part of its renderer, outside context.notes.
+    for prefix, notice in _JAVA_NOTICES:
+        if any(path.casefold().endswith(".java") and any(line.startswith(prefix) for line in block.meta)
+               for path, block in blocks.items()):
+            notes.append(notice)
+    body = "\n".join([*notes, *(sections[index] for index in sorted(sections))])
+    return context.text == envelope.framed(body)
+
+
 def _verified_lines(prompt, files):
     """Require the declared selection, rendered sources and submitted prompt to agree."""
     context = prompt.sources
@@ -173,13 +196,13 @@ def _verified_lines(prompt, files):
     if (tuple(declared) != context.paths or len(declared) != len(context.lines_by_path)
             or any(type(n) is not int for rows in declared.values() if rows is not None for n in rows)):
         raise ValueError(invalid)
-    seen, sent = set(blocks), set()
+    seen, sent, sections = set(blocks), set(), {}
     for path, block in blocks.items():
         # Round-trip the exact block. A set of rows loses the spelling of each
         # number, the order, duplicate entries and the placement of gap markers.
-        if (path not in files or declared[path] != tuple(block.rows)
-                or block.render() != "\n".join(rendered[block.start:block.end])):
+        if path not in files or declared[path] != tuple(block.rows):
             raise ValueError(invalid)
+        sections[block.start] = block.render()
         source = physical_lines(files[path])
         for number, text in block.rows.items():
             if not 1 <= number <= len(source) or source[number - 1] != text:
@@ -197,12 +220,23 @@ def _verified_lines(prompt, files):
             raise ValueError(invalid) from None
         if not isinstance(whole, dict) or not whole:
             raise ValueError(invalid)
+        end = index + 2
+        # A whole-file target may carry a single unresolved-dependency
+        # label in the same format as the metadata of a numbered target.
+        if end < len(rendered) and rendered[end].startswith(envelope.UNRESOLVED):
+            items = rendered[end][len(envelope.UNRESOLVED):].split("; ")
+            if (len(whole) != 1 or tuple(whole) != context.paths[:1]
+                    or any(path in context.reference_paths for path in whole)
+                    or not all(re.fullmatch(r"[^();]+ \([^,();]+, [^,();]+\)", item) for item in items)):
+                raise ValueError(invalid)
+            end += 1
+        sections[index] = "\n".join(rendered[index:end])
         for path, text in whole.items():
             if path in seen or path not in files or path not in declared or declared[path] is not None or text != files[path]:
                 raise ValueError(invalid)
             seen.add(path)
             sent.update(_file_lines(path, text))
-    if seen != set(declared):
+    if seen != set(declared) or not _verified_layout(context, blocks, sections):
         raise ValueError(invalid)
     return sent
 
