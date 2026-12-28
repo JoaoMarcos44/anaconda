@@ -243,6 +243,7 @@ class _ReturnedImport:
     span: range
     awaited: bool
     no_arguments: bool
+    root_import: bool
 
 
 def _returned_import(modules, path, source, parts, *, selected=None) -> _ReturnedImport | None:
@@ -307,8 +308,21 @@ def _returned_import(modules, path, source, parts, *, selected=None) -> _Returne
                     return None
             if max(len(lines[n - 1]) for n in (*numbers, call.lineno)) > _MAX_LINE:
                 return None
+            root = not member and not relative and dest in (f"{module}.py", f"src/{module}.py")
             return _ReturnedImport(site, {n: lines[n - 1] for n in numbers},
-                                   range(node.lineno, node.end_lineno + 1), awaited, not call.args and not call.keywords)
+                                   range(node.lineno, node.end_lineno + 1), awaited, not call.args and not call.keywords, root)
+
+
+def _return_target(parts, symbol, awaited):
+    _, _, _, bindings, function, _, _ = parts
+    expected = ast.AsyncFunctionDef if awaited else ast.FunctionDef
+    if not isinstance(function, expected) or function.decorator_list or bindings[symbol] != 1:
+        return False
+    if awaited:
+        from .python_flow import _function_body_nodes
+        # An async generator cannot be awaited, even though its declaration is an async def.
+        return not any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in _function_body_nodes(function))
+    return True
 
 
 def _returned_chain(index, path, source, name, first, middle, deadline, target_rows) -> Dependency:
@@ -323,13 +337,14 @@ def _returned_chain(index, path, source, name, first, middle, deadline, target_r
     if kind != "chamada" or not symbol.isidentifier():
         return first
     local = sum("def" in text for _, text in first.rows) >= 2
-    if "import" not in middle and not local:
+    root = target_rows and first.path.removeprefix("src/").removesuffix(".py").isidentifier()
+    if "import" not in middle and not (local or root):
         return first
     _in_time(deadline)
     modules = _Cited(path, frozenset(_resolution_paths(index, path)), index.scope).python_modules
     parts = _closure_parts(middle, symbol)
     second = _returned_import(modules, first.path, middle, parts) if "import" in middle else None
-    if not second and not local:
+    if not second and not (local or root):
         return first
     _in_time(deadline)
     caller = _returned_import(modules, path, source, _closure_parts(source, name), selected=target_rows)
@@ -337,8 +352,14 @@ def _returned_chain(index, path, source, name, first, middle, deadline, target_r
         return first
     if not second:
         from .python_calls import _returns_local_helper
-        # Keep the entry point explicit when the sent block contains both called functions.
-        if caller.no_arguments and _returns_local_helper(first.path, middle, parts, first.rows, awaited=caller.awaited):
+        # Multiple definitions need a proven helper call, even for absolute imports.
+        if local and root:
+            sent = dict(first.rows)
+            local = any(node is not parts[4] and node.lineno in sent for node in ast.walk(parts[2])
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))
+        if ((not local and root and caller.root_import and _return_target(parts, symbol, caller.awaited))
+                or (local and caller.no_arguments and
+                    _returns_local_helper(first.path, middle, parts, first.rows, awaited=caller.awaited))):
             _in_time(deadline)
             return replace(first, caller_import=tuple(sorted(caller.rows.items())))
         return first
@@ -352,15 +373,10 @@ def _returned_chain(index, path, source, name, first, middle, deadline, target_r
     leaf = read_inventory(index, [dest], deadline=deadline).files.get(dest)
     if leaf is None or privacy_flags({dest: leaf}):
         return first
-    rows, _, _, bindings, function, _, _ = _closure_parts(leaf, target)
-    expected = ast.AsyncFunctionDef if second.awaited else ast.FunctionDef
-    if not isinstance(function, expected) or function.decorator_list or bindings[target] != 1:
+    parts = _closure_parts(leaf, target)
+    if not _return_target(parts, target, second.awaited):
         return first
-    if second.awaited:
-        from .python_flow import _function_body_nodes
-        # An async generator cannot be awaited, even though its declaration is an async def.
-        if any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in _function_body_nodes(function)):
-            return first
+    rows = parts[0]
     rows = dependency_rows(dest, leaf, lean_rows(dest, leaf, rows), {target})
     _in_time(deadline)
     group = frozenset((first.path, dest))

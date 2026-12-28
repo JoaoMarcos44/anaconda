@@ -822,8 +822,8 @@ def _definition_rows(source, name):
     return {line: lines[line - 1] for line in sorted(closure.rows)}
 
 
-def _import_origins(tree):
-    """Module-level import bindings: name -> ("from", origem, nome original) or ("module", base, caminhos)."""
+def _import_origins(tree, bindings=None):
+    """Merge equal imports, excluding names that also have a non-import binding."""
     found = defaultdict(list)
     pending = list(tree.body)
     while pending:
@@ -839,8 +839,10 @@ def _import_origins(tree):
                          else frozenset(".".join(parts[:end]) for end in range(1, len(parts) + 1)))
                 found[alias.asname or parts[0]].append(("module", alias.name if alias.asname else parts[0], paths))
         elif not isinstance(statement, _SCOPES):
-            pending.extend(child for child in ast.iter_child_nodes(statement) if isinstance(child, ast.stmt))
-    merged = {name: _merged_import(entries) for name, entries in found.items()}
+            pending.extend(c for c in ast.iter_child_nodes(statement)
+                           if isinstance(c, (ast.stmt, ast.ExceptHandler, ast.match_case)))
+    merged = {name: _merged_import(entries) for name, entries in found.items()
+              if bindings is None or bindings[name] == len(entries)}
     return {name: entry for name, entry in merged.items() if entry is not None}
 
 
@@ -854,7 +856,7 @@ def _merged_import(entries):
 
 
 def _unresolved_names(tree, bindings, node, klass, used):
-    imports = _import_origins(tree)
+    imports = _import_origins(tree, bindings)
     context = _UsageContext(node, klass)
     roots = [node, *(klass.bases + klass.keywords + klass.decorator_list if klass else ())]
     items = sorted({id(item): item for root in roots for item in ast.walk(root)
