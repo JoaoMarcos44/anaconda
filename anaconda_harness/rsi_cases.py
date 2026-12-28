@@ -5,13 +5,15 @@ from dataclasses import dataclass, field
 from heapq import nsmallest
 import io
 import json
+import math
 import ntpath
 from pathlib import Path, PureWindowsPath
+import re
 
 from . import prompt_privacy
 from .contained_files import regular_file
 from .rsi_dataset import IntegrityViolation, validate_dataset_root
-from .rsi_metrics import ARM, InconsistentMetrics, _fraction, _valid_case, matches_prompt_budget
+from .rsi_metrics import ARM, InconsistentMetrics, _hits, _valid_case, matches_prompt_budget
 
 
 class CaseError(ValueError):
@@ -33,8 +35,31 @@ def _unique(pairs):
     return value
 
 
-def _invalid_constant(_value):
-    raise ValueError
+def _finite_number(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError
+    return value
+
+
+def json_object(text: str) -> dict:
+    """Read an unambiguous object from a dataset or an evaluation report."""
+    # Decoder recursion limits differ across Python versions. Bound nesting
+    # before allocating containers, skipping escapes and quoted delimiters.
+    depth, quoted = 0, False
+    for match in re.finditer(r'\\.|["{}\[\]]', text):
+        token = match[0]
+        if token == '"':
+            quoted = not quoted
+        elif not quoted:
+            depth += 1 if token in "[{" else -1
+            if not 0 <= depth <= 64:
+                raise ValueError
+    value = json.loads(text, object_pairs_hook=_unique, parse_constant=_finite_number,
+                       parse_float=_finite_number)
+    if not isinstance(value, dict):
+        raise ValueError
+    return value
 
 
 def _records(folder: Path, source: str):
@@ -45,11 +70,9 @@ def _records(folder: Path, source: str):
                     if not line.strip():
                         continue
                     try:
-                        record = json.loads(line, object_pairs_hook=_unique, parse_constant=_invalid_constant)
+                        record = json_object(line)
                     except (ValueError, RecursionError):
                         raise CaseError("invalid_record", source, number) from None
-                    if not isinstance(record, dict):
-                        raise CaseError("invalid_record", source, number)
                     yield number, record
     except (OSError, UnicodeError):
         raise CaseError("document_unreadable", source) from None
@@ -154,16 +177,6 @@ def _line_pairs(mapping, counts: dict[str, int], line: int) -> set[tuple[str, in
     return pairs
 
 
-def _hits(ratio, count: int) -> int:
-    """The frozen evaluator reports an exact quotient of two integer line counts."""
-    if not _fraction(ratio):
-        raise InconsistentMetrics
-    hits = round(ratio * count)
-    if (hits / count if count else 0.0) != ratio:
-        raise InconsistentMetrics
-    return hits
-
-
 def _possible_precision(precision, hits: int, unrelated: int) -> bool:
     """Find an integer selection size using the same quotient as the evaluator."""
     if hits == 0:
@@ -210,9 +223,16 @@ class _Case:
             if selected - matches > self.source_lines - self.relevant_lines:
                 raise InconsistentMetrics
             relevant = matches
-        elif relevant is not None and not _possible_precision(
-                scores["precisao_relevantes"], relevant, self.source_lines - self.relevant_lines):
-            raise InconsistentMetrics
+        else:
+            # A legacy report can omit both the selection size and relevant
+            # recall. The unknown hits can only come from nonessential relevant
+            # lines, and at least one integer selection must give this precision.
+            possible_hits = ((relevant,) if relevant is not None else
+                             range(essential, essential + self.relevant_lines - self.essential_lines + 1))
+            unrelated = self.source_lines - self.relevant_lines
+            if not any(_possible_precision(scores["precisao_relevantes"], hits, unrelated)
+                       for hits in possible_hits):
+                raise InconsistentMetrics
         # Essential lines are included in the evaluator's set of relevant lines.
         if relevant is not None and not 0 <= relevant - essential <= self.relevant_lines - self.essential_lines:
             raise InconsistentMetrics

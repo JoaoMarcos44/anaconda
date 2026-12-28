@@ -152,6 +152,7 @@
  "A revisão leu só uma parte do escopo. Repita a auditoria para ler o próximo lote: o que já foi enviado fica para o fim.": "The review read only a part of the scope. Repeat the audit to read the next batch: what was already sent goes last.",
  "A revisão oficial não contém os metadados esperados do projeto.": "The official revision does not have the expected project metadata.",
  "A saída do avaliador excedeu o limite de leitura.": "The output of the evaluator exceeded the reading limit.",
+ "A saída do avaliador não é um objeto JSON válido.": "The evaluator output is not a valid JSON object.",
  "A seleção inclui arquivos inteiros; inferência de comportamento e ausência de dados sensíveis não são garantidas.": "The selection includes whole files. It guarantees neither the inferred behavior nor the absence of sensitive data.",
  "A tentativa associada ao caso não está disponível.": "The attempt linked to the case is not available.",
  "A tentativa não corresponde ao recibo da execução do provedor.": "The attempt does not match the provider run receipt.",
