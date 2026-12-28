@@ -479,6 +479,11 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
             from .model_ui import EFFORT_HINTS
 
             description = theme.wrap(tr(EFFORT_HINTS["auto"]), width)
+        if len(description) > limit and picker.summaries and limit:
+            # A complete short purpose is more useful than a fragment of the full explanation.
+            summary = theme.wrap(picker.summaries[index], width)
+            if len(summary) <= limit:
+                description = [] if summarize or narrow_skills else summary
     if len(description) > limit:
         description = description[:limit]
         if description:

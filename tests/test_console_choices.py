@@ -113,12 +113,18 @@ def test_narrow_picker_shows_each_complete_english_purpose(session, catalog, uni
 
 
 @pytest.mark.parametrize("unicode,mark", [(True, "…"), (False, ".")])
-def test_hint_reduced_to_one_row_signals_truncation(session, unicode, mark):
+def test_one_row_hint_uses_a_summary_or_signals_truncation(session, unicode, mark):
+    from dataclasses import replace
     from anaconda_harness import console_hints
 
     session.inline_choices = True
     session.execute("/skill")
-    frame = console_hints.picker_lines(session.picker, "4", theme.Mode(rich=True, unicode=unicode), 20, 8)
+    mode = theme.Mode(rich=True, unicode=unicode)
+    frame = console_hints.picker_lines(session.picker, "4", mode, 20, 8)
+    assert [text for style, text in frame if style == "class:info"] == ["Spot bugs"]
+
+    without_summary = replace(session.picker, summaries=())
+    frame = console_hints.picker_lines(without_summary, "4", mode, 20, 8)
     hint, = (text for style, text in frame if style == "class:info")
     assert hint.startswith("Review edge cases") and hint.endswith(mark) and theme.cells(hint) <= 20
 
