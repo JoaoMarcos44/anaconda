@@ -66,7 +66,7 @@ def reach(index, name, sites, found, deadline) -> _Reach:
             here[path] = question_focus.definitions(path, source)
         same = _named([d for items in here.values() for d in items], caller.leaf, exact=True)
         targets = [d for d in same if d.path == caller.path and d.name == caller.name]
-        uses, whole = usage_context._sites(index, search.files, here, caller.name, targets, deadline)
+        uses, whole = usage_context._sites(index, search.files, here, caller.name, targets, deadline, prefer_tests=True)
         complete = complete and whole and not search.partial
         trusted = [site for site in uses if len(same) == 1 or _proven(site)]
         reached = [site for site in trusted if usage_context._is_test(site.definition.path) and site.definition not in direct]
