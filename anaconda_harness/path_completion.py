@@ -30,40 +30,44 @@ class PathIndex:
 
     def __init__(self, paths: Iterable[str]):
         self.paths = tuple(paths)
-        self._range = 0, 0, len(self.paths)
-        self._last: tuple[str, tuple[str, ...]] = ("", ())
+        self._range: tuple[tuple[str, ...], int, int, int] = ((), 0, 0, len(self.paths))
+        self._last: tuple[tuple[str, ...], str, tuple[str, ...]] = ((), "", ())
         self._initials: frozenset[str] | None = None
         self._same_file: tuple[str, ...] = ()
         self._colon_paths: tuple[str, ...] | None = None
 
-    def starting(self, prefix: str) -> Iterator[str]:
-        """Remember a raw path range, before filtering for each command or current visibility."""
-        if not prefix:
+    def starting(self, prefix: str, languages: tuple[str, ...] = ()) -> Iterator[str]:
+        """Remember positions for a prefix and language selection, before checking command and visibility."""
+        if not prefix and not languages:
             yield from self.paths
             return
         paths = self.paths
-        size, start, stop = self._range
-        if size and not prefix.startswith(paths[start].replace("\\", "/").casefold()[:size]):
+        previous, size, start, stop = self._range
+        if ((previous and previous != languages)
+                or (size and not prefix.startswith(paths[start].replace("\\", "/").casefold()[:size]))):
             start, stop = 0, len(paths)
         options = paths if stop - start == len(paths) else map(paths.__getitem__, range(start, stop))
         first = None
         cursor = start
         for path in options:
-            folded = path.casefold()
-            if "\\" in folded:
-                folded = folded.replace("\\", "/")
-            if not folded.startswith(prefix):
+            if prefix:
+                folded = path.casefold()
+                if "\\" in folded:
+                    folded = folded.replace("\\", "/")
+                if not folded.startswith(prefix):
+                    continue
+            if languages and language_for(path) not in languages:
                 continue
             # Locate only hits. The cursor never goes back, even for duplicate paths.
             cursor = paths.index(path, cursor, stop) + 1
             if first is None:
                 first = cursor - 1
-                # A menu can stop at 100 results. Keep only positions, never text from the question.
-                self._range = len(prefix), first, stop
+                # The menu may stop at 100 results. Keep canonical labels and positions, never typed text.
+                self._range = languages, len(prefix), first, stop
             yield path
         if first is not None:
             # Only exhaustion rules out later matches, including disjoint Unicode spellings.
-            self._range = len(prefix), first, cursor
+            self._range = languages, len(prefix), first, cursor
 
     def with_colon(self) -> tuple[str, ...]:
         """A symbol suffix can also match an actual path only if it contains a colon."""
@@ -83,17 +87,17 @@ class PathIndex:
     def __iter__(self) -> Iterator[str]:
         return iter(self.paths)
 
-    def refined(self, prefix: str) -> Iterable[str] | None:
+    def refined(self, prefix: str, languages: tuple[str, ...] = ()) -> Iterable[str] | None:
         if self._initials is not None and prefix[:1] not in self._initials:
             return ()
-        miss, names = self._last
-        if not miss or not prefix.startswith(miss):
+        previous, miss, names = self._last
+        if not miss or (previous and previous != languages) or not prefix.startswith(miss):
             return None
         if prefix == miss:
             return names
         return (path for path in names if path.rpartition("/")[2].casefold().startswith(prefix))
 
-    def ranked(self, prefix: str, *, remember: bool) -> tuple[str, ...]:
+    def ranked(self, prefix: str, *, remember: bool, languages: tuple[str, ...] = ()) -> tuple[str, ...]:
         # Sort by shortest file name, then path, without allocating a key per path.
         lengths: dict[int, list[str]] = {}
         for path in self.paths:
@@ -105,17 +109,15 @@ class PathIndex:
         names = tuple(path for size in sorted(lengths) for path in lengths[size])
         if remember and names and len(prefix) <= 512:
             # Only retain inventory text. A miss can be a word from a private question.
-            self._last = names[0].rpartition("/")[2].casefold()[:len(prefix)], names
+            self._last = languages, names[0].rpartition("/")[2].casefold()[:len(prefix)], names
         elif remember and not names and self._initials is None:
             self._initials = frozenset(part[0].casefold()[0] for path in self.paths
                                        for part in (path, path.rpartition("/")[2]) if part)
         return names
 
 
-def _eligible(path: str, command: str, languages: tuple[str, ...]) -> bool:
-    """Filter each menu independently, even when its file-name order is cached."""
-    if languages and language_for(path) not in languages:
-        return False
+def _eligible(path: str, command: str) -> bool:
+    """Check each command independently, even when its file-name order is cached."""
     if not command and any(char.isspace() for char in path):
         return False  # A question does not quote paths.
     if command == "fatiar" and not language_for(path):
@@ -139,7 +141,7 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
     by_name = command in {"ler", "fatiar", "analisar", "escopo", ""} and len(prefix) >= 2 and "/" not in prefix
     fallback = paths if by_name else None
     if by_name and isinstance(paths, PathIndex):
-        cached = paths.refined(prefix)
+        cached = paths.refined(prefix, languages)
         if cached is not None:
             yield from _named(cached, command, languages)
             return
@@ -148,11 +150,12 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
         paths, fallback = tee(paths)
 
     folders, matched = set(), False
-    direct = paths.starting(prefix) if isinstance(paths, PathIndex) else (
-        path for path in paths if path.replace("\\", "/").casefold().startswith(prefix))
+    direct = paths.starting(prefix, languages) if isinstance(paths, PathIndex) else (
+        path for path in paths if path.replace("\\", "/").casefold().startswith(prefix)
+        and (not languages or language_for(path) in languages))
     for path in direct:
         matched = True
-        if not _eligible(path, command, languages):
+        if not _eligible(path, command):
             continue
         fallback = None
         if command == "escopo":
@@ -165,14 +168,15 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
                     yield folder, "pasta"
         yield path, ""
     if fallback is not None:
-        # Only a raw prefix miss stays a miss across commands and visibility changes.
+        # A miss inside a language selection says nothing about files in other languages.
         index = fallback if isinstance(fallback, PathIndex) else PathIndex(fallback)
-        yield from _named(index.ranked(prefix, remember=not matched), command, languages)
+        ranked = index.ranked(prefix, remember=not matched, languages=languages)
+        yield from _named(ranked, command, languages)
 
 
 def _named(paths: Iterable[str], command: str, languages: tuple[str, ...]) -> Iterator[tuple[str, str]]:
     for path in paths:
-        if _eligible(path, command, languages):
+        if (not languages or language_for(path) in languages) and _eligible(path, command):
             yield path, ""
 
 
