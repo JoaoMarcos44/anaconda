@@ -112,7 +112,25 @@ class PathIndex:
         return names
 
 
-def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str = ".") -> Iterator[tuple[str, str]]:
+def _eligible(path: str, command: str, languages: tuple[str, ...]) -> bool:
+    """Filter each menu independently, even when its file-name order is cached."""
+    if languages and language_for(path) not in languages:
+        return False
+    if not command and any(char.isspace() for char in path):
+        return False  # A question does not quote paths.
+    if command == "fatiar" and not language_for(path):
+        return False
+    if command == "buscar" and not path.casefold().endswith(".py"):
+        return False
+    if command == "defs" and not supports_definitions(path):
+        return False
+    if command == "imports" and not supports_imports(path):
+        return False
+    return _shown(path)
+
+
+def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str = ".", *,
+               languages: tuple[str, ...] = ()) -> Iterator[tuple[str, str]]:
     """(path, kind) for matching paths and folders, falling back to the file name."""
     if ":" in prefix and isinstance(paths, PathIndex):
         paths = paths.with_colon()
@@ -123,7 +141,7 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
     if by_name and isinstance(paths, PathIndex):
         cached = paths.refined(prefix)
         if cached is not None:
-            yield from _named(cached, command)
+            yield from _named(cached, command, languages)
             return
     elif by_name and isinstance(paths, Iterator):
         # Preserve the fallback for one-shot inputs without delaying the first direct result.
@@ -134,17 +152,7 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
         path for path in paths if path.replace("\\", "/").casefold().startswith(prefix))
     for path in direct:
         matched = True
-        if not command and any(char.isspace() for char in path):
-            continue  # A question does not quote paths.
-        if command == "fatiar" and not language_for(path):
-            continue
-        if command == "buscar" and not path.casefold().endswith(".py"):
-            continue
-        if command == "defs" and not supports_definitions(path):
-            continue
-        if command == "imports" and not supports_imports(path):
-            continue
-        if not _shown(path):
+        if not _eligible(path, command, languages):
             continue
         fallback = None
         if command == "escopo":
@@ -159,16 +167,12 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
     if fallback is not None:
         # Only a raw prefix miss stays a miss across commands and visibility changes.
         index = fallback if isinstance(fallback, PathIndex) else PathIndex(fallback)
-        yield from _named(index.ranked(prefix, remember=not matched), command)
+        yield from _named(index.ranked(prefix, remember=not matched), command, languages)
 
 
-def _named(paths: Iterable[str], command: str) -> Iterator[tuple[str, str]]:
+def _named(paths: Iterable[str], command: str, languages: tuple[str, ...]) -> Iterator[tuple[str, str]]:
     for path in paths:
-        if command == "fatiar" and not language_for(path):
-            continue
-        if not command and any(char.isspace() for char in path):
-            continue
-        if _shown(path):
+        if _eligible(path, command, languages):
             yield path, ""
 
 
