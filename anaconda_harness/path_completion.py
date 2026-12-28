@@ -25,6 +25,16 @@ def _shown(text: str) -> bool:
     return display_path(text) == text and safe_text(text) == text
 
 
+def _prefixed(paths: Iterable[str], prefix: str) -> Iterator[str]:
+    """Scan a normalized prefix without collecting or sorting the inventory."""
+    for path in paths:
+        folded = path.casefold()
+        if "\\" in folded:
+            folded = folded.replace("\\", "/")
+        if folded.startswith(prefix):
+            yield path
+
+
 class PathIndex:
     """An immutable listing and lazy matches for file names and symbol selectors."""
 
@@ -46,16 +56,12 @@ class PathIndex:
         if ((previous and previous != languages)
                 or (size and not prefix.startswith(paths[start].replace("\\", "/").casefold()[:size]))):
             start, stop = 0, len(paths)
-        options = paths if stop - start == len(paths) else map(paths.__getitem__, range(start, stop))
+        options: Iterable[str] = paths if stop - start == len(paths) else map(paths.__getitem__, range(start, stop))
         first = None
         cursor = start
+        if prefix:
+            options = _prefixed(options, prefix)
         for path in options:
-            if prefix:
-                folded = path.casefold()
-                if "\\" in folded:
-                    folded = folded.replace("\\", "/")
-                if not folded.startswith(prefix):
-                    continue
             if languages and language_for(path) not in languages:
                 continue
             # Locate only hits. The cursor never goes back, even for duplicate paths.
@@ -151,8 +157,7 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
 
     folders, matched = set(), False
     direct = paths.starting(prefix, languages) if isinstance(paths, PathIndex) else (
-        path for path in paths if path.replace("\\", "/").casefold().startswith(prefix)
-        and (not languages or language_for(path) in languages))
+        path for path in _prefixed(paths, prefix) if not languages or language_for(path) in languages)
     for path in direct:
         matched = True
         if not _eligible(path, command):
