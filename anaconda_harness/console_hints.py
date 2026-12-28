@@ -214,6 +214,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
 
     values = picker.values
     matches, levels = picker.preview(text)
+    unlisted_auto = not matches and levels == ("auto",)
     choice = next(iter(matches), None if text else picker.pending_model)
     focus = choice or (picker.current if picker.current in values else values[0])
     index = values.index(focus)
@@ -250,6 +251,14 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
             model_line = cut_right(detail, width, left=True, ellipsis=ellipsis)
             detail = ""
             available -= 1
+    elif unlisted_auto:
+        # Enter applies this shortcut directly to the current model, without a second step.
+        step, title = "", tr("Effort")
+        page_width = 3 * digits + 4  # Allow for "  N-N/N" before deciding where the model fits.
+        if available >= 3 and get_cwidth(title + dot + detail) + page_width > width:
+            model_line = fit_model_label(detail, width, dot, ellipsis)
+            detail = ""
+            available -= 1
     # On a very narrow screen keep the full explanation beside its own option.
     indent = " " * (digits + 4 if width >= 32 else 2 if width >= 20 else 0)
     if below_list and width >= 20:
@@ -270,14 +279,18 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     if levels:
         from .model_ui import EFFORT_HINTS
 
-        if len(levels) == 1:
+        if unlisted_auto:
+            description = theme.wrap("auto  " + tr("Follow Codex settings for the current model."), detail_width)
+        elif len(levels) == 1:
             description = theme.wrap(f"{levels[0]}  {tr(EFFORT_HINTS[levels[0]])}", detail_width)
         else:
             description = theme.wrap(tr("Levels") + "  " + ", ".join(levels), detail_width)
     guide = theme.wrap(tr(picker.guide), width) if available >= 8 else []
     if len(guide) > 2:
         guide = []
-    if text and (not matches or levels == ()):
+    if unlisted_auto:
+        footer = tr("Changing effort keeps this chat.")
+    elif text and (not matches or levels == ()):
         footer = ""
     elif levels or picker.kind == "effort-model":
         footer = tr("Changing effort keeps this chat." if focus == picker.current else
@@ -392,7 +405,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
                 line(("class:info", indent + part))
     if below_list and description:
         # Keep the numbered rows in place as the focused explanation changes.
-        tag = f"#{index + 1}"
+        tag = "" if unlisted_auto else f"#{index + 1}"
         prefix = tag.ljust(len(indent)) if len(tag) < len(indent) else indent
         for part in description:
             line(("class:info", prefix + part))

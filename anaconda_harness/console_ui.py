@@ -248,6 +248,7 @@ class _ConsoleUI:
             action = picker.action if picker else None
             app.erase_when_done = picker is not None and picker.accepts(entry) and (
                 not entry or first.isdecimal() or bool(picker.matches(first))
+                or (picker.kind == "effort-model" and bool(picker.preview(entry)[1]))
                 or (action is not None and entry.casefold() == action[0]))
 
     def _choosing(self) -> bool:

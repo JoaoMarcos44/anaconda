@@ -187,6 +187,7 @@
  "Unknown help topic. Use /help for commands or /skill for review focuses.": "Tópico de ajuda desconhecido. Use /ajuda para comandos ou /skill para focos de revisão.",
  "Use /effort to choose a model and reasoning level together.": "Use /esforco para escolher o modelo e o nível de raciocínio juntos.",
  "Follow Codex settings.": "Usar as configurações do Codex.",
+ "Follow Codex settings for the current model.": "Usar as configurações do Codex para o modelo atual.",
  "Follow Codex settings (listed default {}).": "Usar as configurações do Codex (padrão listado {0}).",
  "Codex will check support before sending. Use /effort to see listed levels.": "O Codex verifica o suporte antes do envio. Use /esforco para ver os níveis listados.",
  "Work up to 24 hours. Ctrl+C cancels.": "Trabalhe por até 24 horas. Ctrl+C cancela.",
