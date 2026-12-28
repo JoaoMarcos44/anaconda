@@ -14,16 +14,15 @@ from .commands import (
     full_help_topic, shown_description, shown_english_help, shown_param, unknown_command,
 )
 from .display import Cancelled, ErrorContext, InterruptedRecovery, human_error, readable, safe_text as _safe, source_error
-from .i18n import language, tr, usage as tr_usage, using, word
+from .i18n import language, shown_path, tr, usage as tr_usage, using, word
 from .local_tools import JOB_FIELDS, JOB_TITLE
-from .privacy import display_path
 from .report_ui import STATES
 from .review import DESTINATIONS
 from .theme import Commands, Field, Item, Line, Note, Spans, Title, emit
 
 
 def _path_label(path) -> str:
-    return _safe(display_path(str(path)))
+    return _safe(shown_path(str(path)))
 
 
 def _scope_field(path) -> Field:

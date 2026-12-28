@@ -35,11 +35,10 @@ from .console_completion import _ConsoleCompleter, _DEVELOPMENT_OPTION as _DEVEL
 from .console_hints import (bar, basename, choice_toolbar, cut_right, development_toolbar, fit_fragments, fit_left,
                             fit_model_label, frame_inset, idle_toolbar, picker_lines, question_toolbar, quick_help_lines,
                             shell_toolbar, welcome_actions, welcome_links, welcome_path)
-from .i18n import language, tr, tr_field, usage as shown_usage, word
+from .i18n import language, shown_path, tr, tr_field, usage as shown_usage, word
 from .choice_ui import Picker
 from .model_ui import EFFORT_HINTS, model_by_number
 from .console_history import CommandHistory, MenuGuard, ProtectedSession
-from .privacy import display_path
 from .review import SKILLS
 
 
@@ -391,7 +390,7 @@ class _ConsoleUI:
 
     def _context_values(self, repo, scope, model, effort):
         label = f"{model} {theme.glyph('dot', self._mode())} {effort}" if effort else model
-        return display_path(str(repo)), display_path(str(scope)), label
+        return shown_path(str(repo)), shown_path(str(scope)), label
 
     def _context_header(self, mode, context, skill):
         """Keep the model and level together. Put the focus below them if the line is full."""
