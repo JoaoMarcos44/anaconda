@@ -136,3 +136,42 @@ def test_real_prompt_keeps_the_explicit_choice_and_no_unrelated_sources(tmp_path
     assert "9090" not in prompt.text and "OMIT THIS" not in prompt.text
     assert (IMPORT in prompt.sources.text) is visible
     assert "return amount * 2" in prompt.text
+
+
+@pytest.mark.parametrize("prefix,wait", [("", ""), ("async ", "await ")])
+@pytest.mark.parametrize("kind", ["nested", "default"])
+@pytest.mark.parametrize("spacing", ["", "\n\n"], ids=["whole", "excerpt"])
+def test_proven_entry_point_is_sent_once_and_all_reductions_stay_confirmed(tmp_path, prefix, wait, kind, spacing):
+    # The automatic provenance of a local helper takes precedence over optional import evidence.
+    order = f"{IMPORT}\n{spacing}{prefix}def checkout():\n    return {wait}total()\n"
+    helper = f"{prefix}def rate():\n    return 41\n"
+    if kind == "nested":
+        total = f"{prefix}def total():\n    {prefix}def rate():\n        return 41\n    return {wait}rate()\n"
+    else:
+        total = helper + f"{prefix}def total(chosen=rate):\n    return {wait}chosen()\n"
+    repo = tmp_path / "repo"
+    other = "shop/unused.py"
+    files = {APP: order, PRICES: total, other: "def rate():\n    return 99\n"}
+    rev = fixture_repository(repo, files, "Entry point")
+    state = conversation.Revision(repo, repo, rev, ".", tmp_path / "profile", ScopePolicy())
+    question = "Explain checkout() in shop/app.py."
+    automatic = _context(state, question)
+    explicit = _context(state, question + " Show the import statement.")
+    assert automatic.paths == explicit.paths == (APP, PRICES)
+    assert automatic.text == explicit.text
+    assert explicit.text.count(IMPORT) == 1
+    assert "return 41" in explicit.text and "return 99" not in explicit.text
+    assert not explicit.restorable
+    compact = explicit.fallback_context
+    assert compact is not None
+    if spacing:
+        assert compact.paths == explicit.paths and compact.restorable == ((APP, (1,)),)
+        assert dict(explicit.lines_by_path)[APP] == (1, 4, 5)
+        assert dict(compact.lines_by_path)[APP] == (4, 5)
+    else:
+        assert compact.lines_by_path == ((APP, None),) and not compact.restorable
+        assert dict(explicit.lines_by_path)[APP] is None and compact.text.count(IMPORT) == 1
+    assert _context(state, question + " Include the imports.", explicit.size_bytes - 1).text == compact.text
+    while compact:
+        assert _within_confirmed(compact, explicit)
+        compact = compact.fallback_context
