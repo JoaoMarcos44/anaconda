@@ -200,6 +200,7 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
     completed = False
     last_text = last_model = None
     draft = ""
+    draft_bytes = 0
     text_index = None
     in_message = False
     while line := stream.readline(MAX_STREAM_BYTES - total + 1):
@@ -238,8 +239,9 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
             if not isinstance(part, dict):
                 raise ProviderError("invalid_response", "Evento JSON inválido do Claude Code.")
             step = part.get("type")
+            fragment = ""
             if step == "message_start":
-                draft, text_index = "", None
+                draft, draft_bytes, text_index = "", 0, None
                 message = part.get("message")
                 if not isinstance(message, dict) or message.get("role") != "assistant":
                     raise ProviderError("invalid_response", "Mensagem inválida do Claude Code.")
@@ -253,28 +255,31 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
                 if block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
                     raise ProviderError("unexpected_tool", "O Claude Code solicitou uma ferramenta na revisão textual.")
                 text_index = part.get("index") if in_message and block.get("type") == "text" else None
-                draft = block.get("text", "") if text_index is not None else ""
-                if not isinstance(draft, str):
-                    raise ProviderError("invalid_response", "Bloco textual inválido do Claude Code.")
-                if "\n" in draft or r"\n" in draft:
-                    preview.update(draft, complete=False)
+                if text_index is not None:
+                    fragment = block.get("text", "")
             elif step == "content_block_delta" and text_index is not None and part.get("index") == text_index:
                 delta = part.get("delta")
                 if isinstance(delta, dict) and delta.get("type") == "text_delta":
                     fragment = delta.get("text")
-                    if not isinstance(fragment, str):
-                        raise ProviderError("invalid_response", "Bloco textual inválido do Claude Code.")
-                    if len(draft) + len(fragment) > MAX_REPLY_BYTES:
-                        draft, text_index = "", None
-                        preview.clear()
-                    else:
-                        draft += fragment
-                        if "\n" in fragment or r"\n" in fragment:
-                            preview.update(draft, complete=False)
             elif step in {"content_block_stop", "message_stop"}:
-                draft, text_index = "", None
+                text_index = None
                 if step == "message_stop":
                     in_message = False
+                    draft = ""
+            # Public text blocks share the Markdown fences and copy numbers of one answer.
+            if not isinstance(fragment, str):
+                raise ProviderError("invalid_response", "Bloco textual inválido do Claude Code.")
+            if fragment:
+                draft_bytes += len(fragment.encode("utf-8", "surrogatepass"))
+                if draft_bytes > MAX_REPLY_BYTES:
+                    draft, text_index, in_message = "", None, False
+                    preview.clear()
+                else:
+                    # A JSON patch can split its newline escape across two events.
+                    split_newline = draft.endswith("\\") and fragment.startswith("n")
+                    draft += fragment
+                    if "\n" in fragment or r"\n" in fragment or split_newline:
+                        preview.update(draft, complete=False)
         elif kind == "result":
             _result(event, reply, requested)
             if last_text is not None and last_text != reply.text:
@@ -317,10 +322,10 @@ def _read_events(stream, requested, reply, *, retries=0, preview=None):
             last_text = texts[0] if len(texts) == 1 else None
             last_model = message.get("model")
             if preview:
-                if last_text:
-                    preview.update(last_text)
+                # A provisional preview can span blocks. Only the result establishes their final text.
+                if any(texts) and sum(map(len, texts)) <= MAX_REPLY_BYTES:
+                    preview.update("".join(texts))
                 else:
-                    # An empty or multi-block message replaces the previous draft.
                     preview.clear()
         elif kind == "system" and event.get("subtype") == "init":
             _model(reply, event.get("model"), requested, observed=False)
