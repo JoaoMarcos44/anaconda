@@ -199,3 +199,43 @@ def test_compact_implementation_guide_explains_each_effect_once(language, descri
         for command, hint, line in zip(SHORT_ACTIONS["implement"], description, lines, strict=True):
             assert line.split() == [*i18n.usage(command).split(), *hint.split()], line
             assert theme.cells(line) <= width
+
+
+@pytest.mark.parametrize("language, command, topic, pair", [
+    ("pt", "ajuda", "patches", "Exemplo: /patches PATCH_ID (no terminal: anaconda patches PATCH_ID)"),
+    ("en", "help", "patches", "Example: /patches PATCH_ID (in the shell: anaconda patches PATCH_ID)"),
+    ("pt", "ajuda", "implementar", 'Exemplo: /implementar --previa --alvo=src/loja.py Corrija o total '
+     '(no terminal: anaconda implementar --previa --repo . --scope src --alvo src/loja.py "Corrija o total")'),
+    ("en", "help", "implement", 'Example: /implement --preview --target=src/loja.py Fix the total '
+     '(in the shell: anaconda implement --preview --repo . --scope src --target src/loja.py "Fix the total")'),
+])
+def test_one_shot_help_and_flags_include_a_localized_shell_example_once(
+        monkeypatch, capsys, tmp_path, language, command, topic, pair):
+    from anaconda_harness import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(i18n.ENVIRONMENT, language)
+    assert cli.main([command, topic]) == 0
+    standard = capsys.readouterr()
+    assert standard.err == "" and standard.out.count(pair) == 1
+    assert "/patches PATCH_ID" in standard.out
+    assert cli.main([topic, "--help"]) == 0
+    assert capsys.readouterr() == standard
+
+
+@pytest.mark.parametrize("lang", ["en", "pt"])
+@pytest.mark.parametrize("width", [38, 80, 120])
+def test_patch_shell_example_only_uses_space_in_the_expanded_guide(lang, width, capsys, rich_tty, monkeypatch):
+    monkeypatch.setenv("LINES", "18")
+    rich_tty(width=width)
+    with i18n.using(lang):
+        session = terminal.Session()
+        session.execute("/help patches")
+        compact = capsys.readouterr().out.splitlines()
+        assert len(compact) <= 13 and all(theme.cells(line) <= width for line in compact)
+        assert "anaconda patches" not in "\n".join(compact)
+        session.execute("/help patches all")
+        full = capsys.readouterr().out.splitlines()
+        assert all(theme.cells(line) <= width for line in full)
+        assert sum(line.rstrip().endswith("anaconda patches PATCH_ID") for line in full) == 1
+        assert any(line.rstrip().endswith("/patches PATCH_ID") for line in full)

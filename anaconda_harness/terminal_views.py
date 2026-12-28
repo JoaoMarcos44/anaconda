@@ -258,11 +258,12 @@ def command_index(names) -> Spans:
     return Spans(tuple(parts), hang=2)
 
 
-def command_examples(name: str) -> tuple[Field, Field]:
-    """Keep each example copyable without a closing parenthesis or a second command."""
-    console, shell = COMMAND_EXAMPLES[name]
-    return (Field("Console", tr_usage(tr(console)), data=True),
-            Field("Shell", tr_usage(tr(shell)), data=True))
+def command_examples(name: str) -> tuple[Field, Field] | tuple[Line]:
+    """Keep the plain shell hint and give each rich example its own copyable field."""
+    console, shell = (tr_usage(tr(example)) for example in COMMAND_EXAMPLES[name])
+    if _rich():
+        return Field("Console", console, data=True), Field("Shell", shell, data=True)
+    return (Line(f"  Exemplo: {console} (no terminal: {shell})", "muted"),)
 
 
 def _help(topic: str | None = None, *, active_skill: str | None = None, short: bool = False, one_shot: bool = False) -> None:
@@ -304,11 +305,7 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
             else:
                 print(f"{tr_usage(usage)} — {tr(description)}")
             if name in COMMAND_EXAMPLES:
-                if rich:
-                    emit(*command_examples(name))
-                else:
-                    console, shell = COMMAND_EXAMPLES[name]
-                    emit(Line(f"  Exemplo: {tr_usage(tr(console))} (no terminal: {tr_usage(tr(shell))})", "muted"))
+                emit(*command_examples(name))
         return
     rich = _rich()
     blocks = [Title("Comandos da sessão")]
