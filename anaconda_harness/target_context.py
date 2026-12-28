@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import PurePosixPath
 
@@ -27,6 +27,7 @@ from .chat_context import (
     Revision, SourceContext, _DEPENDENCY_FLOOR, _DEPENDENCY_SLACK, _FULL_HEADER, _TARGET_ROLE, _WHOLE_ROLE,
     _dependency_block, _merged_block, _meta, _sized,
 )
+from .question_mentions import _ascii
 from .question_target import _AdjacentNames, _EXPLICIT_FREE_FUNCTION_SUFFIXES
 
 
@@ -490,6 +491,29 @@ def _with_python_support(context, path, source, name, budget, tree):
     return _with_local_rows(context, path, rows, budget, defined=defined)
 
 
+_SHOW_IMPORTS = re.compile(
+    r"(?:^|[.,;:!?]\s*|\b(?:and|e)\s+)(?:(?:also|tambem|please|por favor)\s+)?"
+    r"(?:(?:show(?:\s+me)?|include|keep)\s+(?:the\s+)?"
+    r"(?:imports|import\s+(?:lines?|statements?)|import(?=\s*(?:[.,!?;:](?:\s|$)|$)))"
+    r"|(?:mostre|inclua|mantenha)\s+(?:(?:o|a|os|as)\s+)?(?:linhas?\s+d(?:e|os?|as?)\s+)?(?:imports?|importacao|importacoes))"
+    r"(?=$|\s|[.,;:!?](?:\s|$))"
+)
+
+
+def _requested_imports(context, original, question, limit):
+    """Offer the already selected import rows alongside the definitions, with the compact version as fallback."""
+    if not context.restorable or not _SHOW_IMPORTS.search(_ascii(question.casefold())):
+        return context
+    # Only the single-file selections omit covered imports. Never read extra source lines here.
+    (path, numbers), = context.restorable
+    rows = envelope.blocks(original.text, original.paths)[path].rows
+    text, lines = _merged_block(context.text, context.paths, path, {n: rows[n] for n in numbers})
+    candidate = replace(context, text=text, base_context=context, restorable=(),
+                        lines=lines if context.lines else (),
+                        lines_by_path=((path, lines), *context.lines_by_path[1:]))
+    return candidate if candidate.size_bytes <= limit else context
+
+
 def _cross_file_context(context, index, revision, path, source, name, budget, question=""):
     """Add files defining names the target uses; the fallback chain drops them before shrinking the target."""
     if context.paths != (path,) or context.reference_paths or not cross_file.has_candidates(path, index.entries):
@@ -524,8 +548,8 @@ def _cross_file_context(context, index, revision, path, source, name, budget, qu
     if fitted is not context and len(dependencies) == 1 and (expanded := dependencies[0].expanded):
         trial = _with_dependencies(context, path, expanded, omitted, fitted, source)
         if trial.size_bytes <= limit:
-            return trial
-    return fitted
+            fitted = trial
+    return _requested_imports(fitted, context, question, limit)
 
 
 def _fit_dependencies(context, dependencies, limit, render):
