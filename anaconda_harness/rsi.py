@@ -36,6 +36,8 @@ from .rsi_budget import (PROMPT_BUDGET_ERROR, Budget, Proposal, estimated_cost, 
                          validate_estimates, validate_spending)
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .rsi_local import LocalDiff
+from .rsi_measurements import (COUNT_ERROR, Guard, Measurement, ReferenceMismatch, UnstableMeasurement, WithCaseDetails,
+                               reference_digest as _reference_digest, score_loss as _score_loss, valid_count)
 from .rsi_metrics import (ARM, CaseOutcomes, CaseScores, InconsistentMetrics, Metrics, case_scores,
                           case_transitions, check_breakdown, metrics_request)
 from .rsi_reasons import (CASE_COUNT_CHANGED, CASE_PRECISION_LOST, CASE_RECALL_LOST, CASE_RELEVANT_RECALL_LOST,
@@ -44,7 +46,7 @@ from .rsi_reasons import (CASE_COUNT_CHANGED, CASE_PRECISION_LOST, CASE_RECALL_L
                           METRICS_INCONSISTENT, MORE_FAILURES, NEW_CASE_FAILURE,
                           NEW_TEST_REQUIRED, NO_IMPROVEMENT, OUTSIDE_WORKTREE, RED_UNPROVEN, REJECTION_CODES,
                           PROMPT_BUDGET_MISMATCH, REVIEW_REJECTED, SCALE_CHANGED, SUITE_FAILED, TEST_CASES_CHANGED,
-                          TIME_EXPIRED)
+                          TIME_EXPIRED, UNSTABLE_MEASUREMENT)
 from .sandbox_git import (DeadlineReached as _DeadlineReached, SandboxError, _git, apply_patch,
                           execute_reviewed as execute, git_time_budget, with_worktree)
 from .snapshot import repository_root, tree_paths
@@ -98,27 +100,6 @@ _EVALUATOR_CODE = (
 
 class OutsideWorktree(IntegrityViolation):
     """Evaluator exit code 97. A candidate returning this code rejects only that candidate."""
-
-
-@dataclass(frozen=True)
-class Guard:
-    """Require a strict aggregate gain with no loss of completeness, recall or precision."""
-
-    def decide(self, base: Metrics, candidate: Metrics) -> tuple[bool, str]:
-        if candidate.cases != base.cases:
-            return False, CASE_COUNT_CHANGED
-        if candidate.failures > base.failures:
-            return False, MORE_FAILURES
-        b, c = base.key(), candidate.key()
-        if c[0] < b[0]:
-            return False, FEWER_COMPLETE
-        if c[1] < b[1]:
-            return False, LOWER_RECALL
-        if candidate.precision < base.precision:
-            return False, LOWER_PRECISION
-        if c > b:
-            return True, "melhora lexicográfica estrita (completos, recall essencial, precisão, -bytes)"
-        return False, NO_IMPROVEMENT
 
 
 @dataclass(frozen=True)
@@ -400,6 +381,7 @@ class _Context:
     base_cases: CaseOutcomes = field(default_factory=dict, repr=False)
     base_scores: CaseScores = field(default_factory=dict, repr=False)
     require_red_green: bool = False
+    measurements: int = 1
 
 
 def _check_manifest(ctx: _Context) -> None:
@@ -407,7 +389,7 @@ def _check_manifest(ctx: _Context) -> None:
         raise IntegrityViolation("Conjunto selado de novo durante o RSI: manifesto divergente da base.")
 
 
-def _measure(ctx: _Context, worktree: Path) -> tuple[dict, Metrics]:
+def _measure(ctx: _Context, worktree: Path) -> Measurement:
     _check_manifest(ctx)
     _check_evaluator(ctx.evaluator, ctx.evaluator_sha)
     _remaining()
@@ -417,19 +399,48 @@ def _measure(ctx: _Context, worktree: Path) -> tuple[dict, Metrics]:
         _check_evaluator(ctx.evaluator, ctx.evaluator_sha)
         _check_manifest(ctx)
     _remaining()
-    return data, Metrics.from_ab(data)
+    return Measurement.read(data, ctx.reference_sha)
 
 
-def _reference_digest(data: dict) -> str:
-    """Match the same cases and reference scores regardless of evaluation order. Keep identifiers out of the log."""
-    def fixed(arms):
-        return {name: values for name, values in arms.items() if name != ARM}
-
-    cases = sorted(_sha(json.dumps([case.get("id"), case.get("linguagem"), case.get("defeito"),
-                                    fixed(case["bracos"])], sort_keys=True)) for case in data["casos"])
-    totals = data["agregados"]
-    languages = {lang: fixed(arms) for lang, arms in totals.get("por_linguagem", {}).items()}
-    return _sha(json.dumps([data.get("orcamento_bytes"), fixed(totals["geral"]), languages, cases], sort_keys=True))
+def _measure_series(ctx: _Context, diff: str | None = None) -> tuple[list[str], Measurement | None]:
+    """A fresh copy per observation excludes both test and previous evaluator side effects."""
+    first = None
+    for _ in range(ctx.measurements):
+        _remaining()
+        with with_worktree(ctx.root, ctx.commit) as worktree:
+            if diff is not None:
+                _remaining()
+                if reasons := _apply_checked(worktree, diff):
+                    if first is not None:
+                        raise UnstableMeasurement
+                    return reasons, None
+            # Keep checkout errors outside the candidate evaluation handler.
+            try:
+                result = _measure(ctx, worktree)
+                if ctx.measurements > 1:
+                    observed = result.fingerprint()
+                    _remaining()
+            except OutsideWorktree:
+                # Exit 97 can be a candidate result, but not after a valid observation.
+                if diff is not None and first is not None:
+                    raise UnstableMeasurement from None
+                raise
+            except (IntegrityViolation, SandboxError, _DeadlineReached):
+                raise
+            except Exception as error:
+                # A valid observation followed by a failed one is not repeatable.
+                if first is not None:
+                    raise UnstableMeasurement from None
+                if diff is None or isinstance(error, (InconsistentMetrics, UnstableMeasurement)):
+                    raise
+                return [EVALUATOR_FAILED], None
+            if ctx.measurements > 1:
+                if first is not None and first != observed:
+                    raise UnstableMeasurement
+                first = observed
+    if isinstance(ctx.evaluate, WithCaseDetails):
+        ctx.evaluate.collect(result.data)
+    return [], result
 
 
 def _apply_checked(worktree: Path, diff: str) -> list[str]:
@@ -555,24 +566,6 @@ def _validate_candidate(diff: str, inventory, policy, target_paths) -> tuple[Val
     return validation, new_tests
 
 
-def _score_loss(base: CaseScores, candidate: CaseScores) -> str | None:
-    """Check every paired ID before choosing a reason independently of row order."""
-    losses = set()
-    for name, (recall, precision, relevant) in candidate.items():
-        old_recall, old_precision, old_relevant = base[name]
-        if recall < old_recall:
-            losses.add(CASE_RECALL_LOST)
-        if precision < old_precision:
-            losses.add(CASE_PRECISION_LOST)
-        if old_relevant is not None:
-            if relevant is None:
-                raise InconsistentMetrics
-            if relevant < old_relevant:
-                losses.add(CASE_RELEVANT_RECALL_LOST)
-    priority = (CASE_RECALL_LOST, CASE_PRECISION_LOST, CASE_RELEVANT_RECALL_LOST)
-    return next((reason for reason in priority if reason in losses), None)
-
-
 def _candidate(ctx: _Context, diff: str, inventory, policy,
                approve_patch: Callable[[str, str], bool], *,
                target_paths: Sequence[str] = ()) -> tuple[list[str], tuple[Metrics, dict[str, int], str | None] | None]:
@@ -590,28 +583,22 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
     _check_manifest(ctx)
     if reasons := _test_candidate(ctx, diff, new_tests):
         return reasons, None
-    # Reapply the diff in a fresh worktree to exclude test side effects.
-    _remaining()
-    with with_worktree(ctx.root, ctx.commit) as worktree:
-        _remaining()
-        if reasons := _apply_checked(worktree, diff):
+    try:
+        reasons, result = _measure_series(ctx, diff)
+        if result is None:
             return reasons, None
-        try:
-            data, metrics = _measure(ctx, worktree)
-            if _reference_digest(data) != ctx.reference_sha:
-                return [SCALE_CHANGED], None
-            changes = case_transitions(ctx.base_cases, check_breakdown(data))
-            return [], (metrics, changes, _score_loss(ctx.base_scores, case_scores(data)))
-        except OutsideWorktree:  # A candidate may exit with 97. Reject only that candidate.
-            return [OUTSIDE_WORKTREE], None
-        except (IntegrityViolation, SandboxError, _DeadlineReached):
-            raise
-        except PromptBudgetMismatch:
-            return [PROMPT_BUDGET_MISMATCH], None
-        except InconsistentMetrics:
-            return [METRICS_INCONSISTENT], None
-        except Exception:  # Use a fixed rejection reason when a candidate breaks evaluation.
-            return [EVALUATOR_FAILED], None
+        changes = case_transitions(ctx.base_cases, result.cases)
+        return [], (result.metrics, changes, _score_loss(ctx.base_scores, case_scores(result.data)))
+    except OutsideWorktree:  # A candidate may exit with 97. Reject only that candidate.
+        return [OUTSIDE_WORKTREE], None
+    except ReferenceMismatch:
+        return [SCALE_CHANGED], None
+    except UnstableMeasurement:
+        return [UNSTABLE_MEASUREMENT], None
+    except PromptBudgetMismatch:
+        return [PROMPT_BUDGET_MISMATCH], None
+    except InconsistentMetrics:
+        return [METRICS_INCONSISTENT], None
 
 
 def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inventory, policy, journal_hash,
@@ -672,7 +659,7 @@ def _verify_dev_set(root: Path, dev_set: Path, expected: str | None = None) -> s
 
 
 def _prepare(repo: Path, dev_set: Path, data_dir: Path, evaluate, command_suite, expected_manifest,
-             expected_commit=None) -> _Context:
+             expected_commit=None, *, measurements: int = 1) -> _Context:
     root = repository_root(repo)
     manifest_sha = _verify_dev_set(root, dev_set, expected_manifest)
     dev_set = Path(dev_set).resolve()
@@ -681,16 +668,14 @@ def _prepare(repo: Path, dev_set: Path, data_dir: Path, evaluate, command_suite,
         raise IntegrityViolation("O commit mudou desde a estimativa. Repita o pedido.")
     _remaining()
     evaluator, sha = freeze_evaluator(root, commit, data_dir)
-    return _Context(root, commit, dev_set, evaluator, sha, evaluate, command_suite, manifest_sha)
+    return _Context(root, commit, dev_set, evaluator, sha, evaluate, command_suite, manifest_sha,
+                    measurements=measurements)
 
 
 def _measure_base(ctx: _Context) -> tuple[_Context, dict, Metrics]:
-    _remaining()
-    with with_worktree(ctx.root, ctx.commit) as worktree:
-        data, metrics = _measure(ctx, worktree)
-    cases = check_breakdown(data)
-    return replace(ctx, reference_sha=_reference_digest(data), base_cases=cases,
-                   base_scores=case_scores(data)), data, metrics
+    _, result = _measure_series(ctx)
+    return replace(ctx, reference_sha=result.reference, base_cases=result.cases,
+                   base_scores=case_scores(result.data)), result.data, result.metrics
 
 
 _REQUIRED_CHECKS = {"preservar_completos": True, "sem_novas_falhas": True, "preservar_precisao": True,
@@ -706,9 +691,11 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                    expected_commit: str | None = None, expected_manifest: str | None = None,
                    deadline: float | None = None, preserve_complete: bool = True,
                    require_red_green: bool = False, no_new_failures: bool = True,
-                   reference_sha256: str | None = None) -> Report:
+                   reference_sha256: str | None = None, measurements: int = 1) -> Report:
     """Leave approved patches pending human application. Legacy flags cannot relax case checks."""
     validate_spending(reserve_tokens, reserve_cost)
+    if not valid_count(measurements):
+        raise ValueError(COUNT_ERROR)
     if reference_sha256 is not None and not rsi_dataset.valid_sha256(reference_sha256):
         raise ValueError("Enter a SHA-256 digest with 64 hexadecimal digits.")
     if type(preserve_complete) is not bool:
@@ -739,6 +726,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             return Report(None, (), "prazo", 0, 0.0, reserve_tokens, reserve_cost)
         limitations = (_ISOLATION, *LIMITATIONS[2:]) if local else LIMITATIONS
         start_hash = record(data_dir, "inicio", {"orcamento": limits, **origin, "limitacoes": list(limitations),
+                                                 **({"medicoes": measurements} if measurements > 1 else {}),
                                                  **_REQUIRED_CHECKS, "exigir_red_green": require_red_green})
         cycles, tokens, cost, previous = [], 0, Fraction(0), []
 
@@ -752,7 +740,8 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
         base = None
         try:
             _remaining()
-            ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite, expected_manifest, expected_commit)
+            ctx = _prepare(repo, dev_set, data_dir, evaluate, command_suite, expected_manifest, expected_commit,
+                           measurements=measurements)
             if local and policy_for(data_dir, ctx.root) != local.policy:
                 raise IntegrityViolation("The scope policy changed after review. Try again.")
             ctx, data_base, base = _measure_base(ctx)
@@ -820,6 +809,9 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                     "reserva_tokens": reserve, "reserva_custo_usd": reserve_cost})
                 if result.reasons == (TIME_EXPIRED,):
                     stop = "prazo"
+                    break
+                if result.reasons == (UNSTABLE_MEASUREMENT,):
+                    stop = "medicao_instavel"
                     break
         except _DeadlineReached:
             stop = "prazo"
@@ -925,13 +917,6 @@ def implementation_generator(repo: Path, scope: str, data_dir: Path, *, provider
             diff = ""
         return Proposal(diff, tokens, cost, source)
     return _ImplementationGenerator(prepare, send, max_output, usd_per_mtok, provider)
-
-
-class ReferenceMismatch(InconsistentMetrics):
-    """The confirmed baseline must use the pinned reference results."""
-
-    def __str__(self):
-        return "The baseline does not match the expected reference results."
 
 
 class PromptBudgetMismatch(InconsistentMetrics):

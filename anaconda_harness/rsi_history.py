@@ -7,16 +7,18 @@ import re
 import sys
 
 from .rsi_budget import valid_prompt_budget
+from .rsi_measurements import valid_count
 from .rsi_reasons import REJECTION_CODES
 
 
-_STOPS = {"prazo", "max_ciclos", "max_tokens", "max_custo_usd",
+_STOPS = {"prazo", "max_ciclos", "max_tokens", "max_custo_usd", "medicao_instavel",
           "max_tokens_previsto", "max_custo_previsto"}
 _ERRORS = {"Exception", "RuntimeError", "ValueError", "TypeError", "OSError", "TimeoutError",
            "KeyboardInterrupt", "SystemExit", "AssertionError", "AttributeError", "KeyError",
            "LookupError", "MemoryError", "OverflowError", "PermissionError", "FileNotFoundError",
            "NotADirectoryError", "IsADirectoryError", "UnicodeError", "UnicodeDecodeError",
-           "IntegrityViolation", "InconsistentMetrics", "CaseMismatch", "PromptBudgetMismatch", "ProviderError", "LedgerError"}
+           "IntegrityViolation", "InconsistentMetrics", "CaseMismatch", "PromptBudgetMismatch", "UnstableMeasurement",
+           "ProviderError", "LedgerError"}
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}"
                    r"(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\Z")
 
@@ -203,6 +205,8 @@ class RunSummary:
                 "stop": None, "error": None,
             }
             self._active = True
+            if valid_count(data.get("medicoes")):
+                self._summary["measurements"] = data["medicoes"]
             if data.get("fonte") == "local_diff" and (digest := _hex(data.get("diff_sha256"), (64,))):
                 self._summary.update(source="local_diff", diff_sha256=digest)
             if data.get("preservar_completos") is True:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import redirect_stdout
+from functools import partial
 import json
 import math
 from pathlib import Path
@@ -20,6 +21,7 @@ from .rsi_budget import Budget, estimated_cost, validate_estimates
 from .rsi_dataset import IntegrityViolation
 from .rsi_history import RunIndex, RunSummary
 from .rsi_local import read_candidate, require_commit
+from .rsi_measurements import WithCaseDetails
 from .rsi_metrics import InconsistentMetrics, matches_prompt_budget
 from .rsi_reasons import NEW_TEST_REQUIRED
 from .sandbox_git import DeadlineReached as _DeadlineReached, SandboxError
@@ -41,14 +43,13 @@ def _evaluator_for(checked: rsi_cases.CheckedCases | None, budget_bytes: int | N
             if not checked.matches(data):
                 raise rsi.CaseMismatch
             try:
-                if comparison is None:
-                    checked.validate_scores(data)
-                else:
-                    comparison.add(checked, data)
+                checked.validate_scores(data)
             except InconsistentMetrics:
                 raise InconsistentMetrics("The baseline metrics disagree with the individual cases.") from None
         return data
 
+    if comparison is not None:
+        return WithCaseDetails(evaluate, partial(comparison.add, checked))
     return evaluate
 
 
@@ -67,13 +68,14 @@ def baseline(args) -> int:
     require_commit(commit, args.expected_commit)
     validate = args.check_cases or args.require_zero_failures or args.show_cases is not None
     checked = rsi_cases.inspect_cases(args.dev_set) if validate else None
-    if not _confirm_baseline(commit, digest, duration, args.budget_bytes):
+    if not _confirm_baseline(commit, digest, duration, args.budget_bytes, args.measurements):
         return status_error(args.format, "cancelled", "Baseline cancelled. No project code ran.")
     try:
         with rsi._cycle_time(duration, rsi.time.monotonic, None), temporary_workdir(prefix="anaconda-rsi-base-") as folder:
             rsi._remaining()
             evaluate = _evaluator_for(checked, args.budget_bytes)
-            ctx = rsi._prepare(repo, args.dev_set, Path(folder), evaluate, (), digest, commit)
+            ctx = rsi._prepare(repo, args.dev_set, Path(folder), evaluate, (), digest, commit,
+                               measurements=args.measurements)
             ctx, data, metrics = rsi._measure_base(ctx)
             if args.show_cases:
                 details = checked.details(data, args.show_cases, budget_bytes=args.budget_bytes)
@@ -90,6 +92,8 @@ def baseline(args) -> int:
         return status_error(args.format, "failed", str(exc), reason="case_mismatch")
     except rsi.PromptBudgetMismatch as exc:
         return status_error(args.format, "failed", str(exc), reason="budget_mismatch")
+    except rsi.UnstableMeasurement as exc:
+        return status_error(args.format, "failed", str(exc), reason="unstable_measurement")
     except InconsistentMetrics:
         return status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
                             reason="inconsistent_metrics")
@@ -100,6 +104,7 @@ def baseline(args) -> int:
         "status": "measured", "schema_version": 1, "source": "local_baseline", "commit": ctx.commit,
         "manifest_sha256": ctx.manifest_sha, "evaluator_sha256": ctx.evaluator_sha,
         "reference_sha256": ctx.reference_sha, "metrics": metrics.to_record(),
+        **({"measurements": args.measurements} if args.measurements > 1 else {}),
         **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
     }
     if args.show_cases:
@@ -113,9 +118,9 @@ def baseline(args) -> int:
     return 1 if rejected else 0
 
 
-def _confirm_baseline(commit: str, digest: str, duration: float, budget_bytes: int | None) -> bool:
+def _confirm_baseline(commit: str, digest: str, duration: float, budget_bytes: int | None, measurements: int) -> bool:
     expected = f"MEDIR {commit[:12]}"
-    rsi_cli.baseline_notice(commit, digest, duration, rsi._ISOLATION, budget_bytes)
+    rsi_cli.baseline_notice(commit, digest, duration, rsi._ISOLATION, budget_bytes, measurements)
     say(f"Type {expected} to measure this baseline: ", end="", flush=True, file=sys.stderr)
     try:
         return rsi.prompt_privacy.read_line("") == expected
@@ -319,6 +324,7 @@ def evaluate_diff(args) -> int:
             evaluate = _evaluator_for(checked, args.budget_bytes, comparison)
             report = rsi.execute_cycle(root, args.dev_set, generate_patch=local, evaluate=evaluate,
                                        approve_patch=confirmed, budget=None, data_dir=args.ledger_dir,
+                                       measurements=args.measurements,
                                        target_paths=local.targets, expected_commit=local.commit, expected_manifest=manifest,
                                        preserve_complete=args.preserve_complete, require_red_green=args.require_red_green,
                                        no_new_failures=args.no_new_failures, reference_sha256=args.reference_sha256)
@@ -328,6 +334,8 @@ def evaluate_diff(args) -> int:
             return status_error(args.format, "failed", str(exc), reason="case_mismatch")
         except rsi.PromptBudgetMismatch as exc:
             return status_error(args.format, "failed", str(exc), reason="budget_mismatch")
+        except rsi.UnstableMeasurement as exc:
+            return status_error(args.format, "failed", str(exc), reason="unstable_measurement")
         except Exception as exc:
             if checked is not None and isinstance(exc, InconsistentMetrics):
                 return status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
@@ -421,6 +429,7 @@ def _run_cycle(args, checked: rsi_cases.CheckedCases | None) -> int:
                                             effort=args.effort, deadline=deadline)
     report = rsi.execute_cycle(args.repo, args.dev_set, generate_patch=generate,
                                evaluate=_evaluator_for(checked, args.budget_bytes),
+                               measurements=args.measurements,
                                approve_patch=rsi._approve_patch_cli, budget=budget,
                                data_dir=args.ledger_dir, reserve_tokens=reserve, reserve_cost=reserve_cost,
                                target_paths=preparation.targets if target_paths else (),
@@ -430,4 +439,4 @@ def _run_cycle(args, checked: rsi_cases.CheckedCases | None) -> int:
     if args.reference_sha256 and report.base is not None:
         say("The baseline matches the expected reference results.")
     rsi_cli.show_report(report)
-    return 0
+    return 1 if report.stop == "medicao_instavel" else 0

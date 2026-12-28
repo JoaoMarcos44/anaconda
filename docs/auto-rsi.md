@@ -74,6 +74,8 @@ O avaliador A/B padrão captura um único pedido local por caso, no momento em q
 
 As fontes enviadas precisam coincidir com a seleção declarada. Cada recorte deve manter o texto original das linhas, a numeração em ordem crescente e o marcador `…` entre dois trechos descontínuos. Um arquivo integral em JSON deve conter todo o texto. Linhas repetidas, omitidas ou alteradas invalidam a medição e contam como falha. Uma linha citada apenas na pergunta não dá crédito de cobertura.
 
+O avaliador também reconstrói a sequência inteira de fontes. Texto solto antes, entre ou depois dos recortes invalida a medição, mesmo que seja uma linha verdadeira do arquivo. A legenda, os avisos declarados, as ressalvas dos candidatos Java e o rótulo de dependências omitidas podem acompanhar os trechos nas posições previstas. Esses avisos consomem bytes do pedido e não contam como linhas de código.
+
 Se o avaliador informar o recall das linhas relevantes e omitir o total selecionado, o RSI verifica se existe uma seleção possível. Por exemplo, com dois acertos relevantes, uma precisão de 2/3 exige três linhas selecionadas. Uma precisão de 75% exigiria 8/3 de linha. O RSI rejeita a segunda medição com `inconsistent_metrics`, mesmo sem `--mostrar-casos`.
 
 Em relatórios antigos que omitem também o recall das linhas relevantes, `--validar-casos` verifica se alguma seleção possível explica a precisão. Se o caso tem uma única linha relevante e ela é essencial, errar essa linha obriga a precisão a ser zero.
@@ -122,6 +124,20 @@ anaconda rsi base --repo . --dev-set ../dev --orcamento-bytes 5400 --mostrar-cas
 Com a opção ativa, as prévias, o resultado da base e o relatório do diff local informam `budget_bytes`. O RSI exige que a base e o candidato confirmem o mesmo valor inteiro em `orcamento_bytes`. O contexto de cada caso precisa caber no orçamento, inclusive nas medições antigas sem o tamanho do prompt. Quando o braço `anaconda` informa `bytes_prompt`, o tamanho precisa ser inteiro, incluir todos os bytes do contexto e respeitar o limite. Uma divergência no limite ou no tamanho impede a comparação e produz `budget_mismatch`.
 
 Sem a opção, o avaliador recebe os argumentos habituais e usa seu próprio limite. O avaliador A/B deste repositório usa 32.000 bytes por padrão.
+
+### Exigir medições repetíveis
+
+Use `--medicoes N` ou `--measurements N` em `base`, `avaliar-diff` ou `ciclo`. N é o total de medições por revisão, de 1 a 5. O padrão é 1. Na API Python, use `execute_cycle(..., measurements=N)`.
+
+```shell
+anaconda rsi base --repo . --dev-set ../dev --validar-casos --medicoes 3 --prazo 600 --format json
+```
+
+Com três medições, o RSI mede a base três vezes e cada candidato que passa nos testes outras três vezes. Cada medição usa uma cópia limpa do mesmo commit. Para o candidato, o RSI reaplica o mesmo diff. A proposta, a confirmação e a suíte continuam ocorrendo uma vez por tentativa. As repetições são locais, compartilham o prazo global e mantêm o limite de bytes por pedido.
+
+O RSI confere o orçamento, as referências, os agregados e as métricas de cada caso por ID, inclusive os indicadores opcionais presentes. A ordem dos casos pode mudar. Para o braço ANACONDA, o RSI compara a ocorrência de erros e ignora o texto do diagnóstico. Métricas iguais, por si só, não comprovam que o texto enviado foi idêntico.
+
+Se a base variar, a execução para antes de pedir uma proposta. Se o candidato variar, o RSI rejeita o patch com `unstable_measurement` e encerra com `medicao_instavel`, sem pedir outra proposta. Com mais de uma medição, as prévias, os resultados locais e o histórico da execução informam a quantidade solicitada em `measurements`. O diário guarda essa quantidade e os motivos de parada. A comparação das repetições não grava IDs, impressões de contexto ou resultados individuais no diário.
 
 ## Medir a base sem provedor
 
@@ -225,6 +241,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--format text` ou `--format json` | `text` | Gerar texto ou JSON. JSON só está disponível na prévia do ciclo. |
 | `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
 | `--referencias-sha256 SHA256` | sem valor fixado | Exigir os resultados de referência de uma medição anterior. Requer `--dev-set`. |
+| `--medicoes N` ou `--measurements N` | `1` | Exigir de 1 a 5 medições A/B iguais por revisão dentro do mesmo prazo. |
 | `--commit-esperado COMMIT` | sem valor fixado | Exigir o mesmo commit completo da prévia. |
 | `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
 | `--preserve-complete` ou `--preservar-completos` | sempre ativa | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |
