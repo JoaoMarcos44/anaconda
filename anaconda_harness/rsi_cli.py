@@ -141,13 +141,13 @@ def parse_args(argv, *, max_output, usd_per_mtok):
                              help=tr("limit each A/B evaluation prompt to N UTF-8 bytes"))
         command.add_argument("--expected-commit", "--commit-esperado", type=_commit, metavar="COMMIT",
                              help=tr("require the full commit ID shown by the preview"))
+        command.add_argument("--reference-sha256", "--referencias-sha256", type=_sha256, metavar="SHA256",
+                             help=tr("require the reference results measured by the baseline"))
     for command in (local, cycle):
         command.add_argument("--repo", required=command is local, type=Path)
         command.add_argument("--dev-set", required=command is local, type=Path)
         command.add_argument("--manifest-sha256", type=_sha256, metavar="SHA256",
                              help=tr("require the exact manifest digest shown by the preview"))
-        command.add_argument("--reference-sha256", "--referencias-sha256", type=_sha256, metavar="SHA256",
-                             help=tr("require the reference results measured by the baseline"))
         command.add_argument("--check-cases", "--validar-casos", action="store_true",
                              help=tr("validate A/B cases before opening the profile"))
         command.add_argument("--scope", required=command is local)
@@ -278,9 +278,9 @@ def _pending_reference(digest: str | None) -> dict:
     return {"expected_reference_sha256": digest, "reference_check": "pending"} if digest else {}
 
 
-def _show_reference(digest: str | None) -> None:
+def _show_reference(digest: str | None, *, file=None) -> None:
     if digest:
-        say(f"Reference check pending until the baseline is measured. Expected SHA-256: {digest}")
+        say(f"Reference check pending until the baseline is measured. Expected SHA-256: {digest}", file=file)
 
 
 def local_plan(args, local, digest, manifest, new_tests) -> dict:
@@ -437,7 +437,7 @@ def _points(value: float) -> str:
 
 
 def baseline_notice(commit: str, digest: str, duration: float, isolation: str, budget_bytes: int | None = None,
-                    measurements: int = 1) -> None:
+                    measurements: int = 1, reference_sha256: str | None = None) -> None:
     say("This runs code from the selected commit in a disposable worktree. No provider is used.", file=sys.stderr)
     say(isolation, file=sys.stderr)
     say(f"Commit: {commit}", file=sys.stderr)
@@ -445,6 +445,7 @@ def baseline_notice(commit: str, digest: str, duration: float, isolation: str, b
     say(f"Baseline deadline: {_budget_number(duration, 0)} s.", file=sys.stderr)
     _show_prompt_budget(budget_bytes, file=sys.stderr)
     _show_measurements(measurements, file=sys.stderr)
+    _show_reference(reference_sha256, file=sys.stderr)
 
 
 def _case_metrics(case: dict, label: str = "") -> None:
@@ -478,6 +479,8 @@ def show_baseline(report: dict, output_format: str) -> None:
         _case_metrics(case)
     say(f"Evaluator SHA-256: {report['evaluator_sha256']}")
     say(f"Reference results SHA-256: {report['reference_sha256']}")
+    if report.get("reference_check") == "verified":
+        say("The baseline matches the expected reference results.")
     if report["status"] == "failed":
         print(report["message"])
     else:
