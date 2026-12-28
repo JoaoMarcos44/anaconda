@@ -435,19 +435,32 @@ class _ConsoleUI:
                 line += [separator, ("class:accent", focus)]
                 focus = ""
         mark = ("class:accent", inset + theme.glyph("diamond", mode) + " ")
-        header = [mark, *fit_left(line, avail, ellipsis=ellipsis)]
+        lines = [fit_left(line, avail, ellipsis=ellipsis)]
         if second:
-            header += [("", "\n" + inset + "  "), ("class:muted", fit_model_label(second, avail, separator[1], ellipsis))]
-        if focus and header_rows >= 3:
+            lines.append([("class:muted", fit_model_label(second, avail, separator[1], ellipsis))])
+        free_rows = header_rows - len(lines)
+        # At eight rows keep a lone model on its compact row. An active
+        # model/effort pair already reserves up to two rows at this height.
+        if focus and free_rows > 0 and (level or header_rows >= 3):
             label = next((text for text in (focus, f"/{skill}", skill) if get_cwidth(text) <= avail), None)
-            parts = [label] if label else []
-            if not parts and header_rows >= 3 + bool(second):
+            if label:
+                lines.append([("class:accent", label)])
+            elif free_rows >= 2:
                 start, dash, end = skill.rpartition("-")
                 split = [f"/{start}-", f" {end}"]
                 if dash and all(get_cwidth(text) <= avail for text in split):
-                    parts = split
-            for part in parts:
-                header += [("", "\n" + inset + "  "), ("class:accent", part)]
+                    lines.extend([("class:accent", part)] for part in split)
+        elif focus and free_rows >= 0:
+            # Share spare cells without taking space from the active model or path.
+            for row in reversed(lines):
+                space = avail - get_cwidth("".join(text for _, text in row)) - get_cwidth(separator[1])
+                label = next((text for text in (focus, f"/{skill}") if get_cwidth(text) <= space), None)
+                if label:
+                    row.extend([separator, ("class:accent", label)])
+                    break
+        header = [mark, *lines[0]]
+        for row in lines[1:]:
+            header += [("", "\n" + inset + "  "), *row]
         return [*header, ("", "\n" + inset)]
 
     def _placeholder(self):
