@@ -148,6 +148,7 @@ def test_inventory_requires_existing_file_or_parent_for_new_file() -> None:
 
 @pytest.mark.parametrize("path", [
     "benchmarks/novo.json", ".github/workflows/ci.yml", "pyproject.toml",
+    "tools/check_windows_update.py", "tools/run_installed_tests.py",
     "anaconda_harness/policy.py", "anaconda_harness/patching.py", "anaconda_harness/rsi.py",
     "anaconda_harness/rsi_protegidos.json", "anaconda_harness/schema.json", "anaconda_harness/experiment_tokens.py",
     "anaconda_harness/experiment-novo.json", "Benchmarks/x.json", "anaconda_harness/rsi_future.py",
