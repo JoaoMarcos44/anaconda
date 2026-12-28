@@ -220,6 +220,7 @@ def _choose_effort(session, model):
     if not session.one_shot:
         session.picker = Picker("effort", "Choose effort", _EFFORT_GUIDE, levels, hints, current, model,
                                 model_number=session.model_ids.index(model) + 1 if model.isdecimal() else None,
+                                model_ids=session.model_ids,
                                 summaries=tuple(tr(EFFORT_SUMMARIES[level]) for level in levels))
         if session.inline_choices:
             return

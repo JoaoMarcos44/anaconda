@@ -292,6 +292,56 @@ def _model_rows(picker: Picker, index: int, room: int, width: int) -> tuple[list
     return hints, description
 
 
+def _model_labels(names, width: int, mark: str, *, tail_only: bool = False) -> list[str]:
+    """Keep the family and variant. If both coincide, show the part where the IDs differ."""
+    from os.path import commonprefix
+
+    labels = list(names)
+    if width < 5:
+        return labels
+    groups: dict[str, list[int]] = {}
+    for index, name in enumerate(names):
+        if len(name) > width:  # Catalog IDs are ASCII.
+            if tail_only:
+                labels[index] = mark + name[1 - width:]
+            else:
+                head = (width - 1) // 2
+                tail = name[head + 1 - width:]
+                boundary = tail.find("-")
+                if 0 < boundary < len(tail) // 2:
+                    tail = tail[boundary:]
+                labels[index] = name[:head].rstrip("-") + mark + tail
+        groups.setdefault(labels[index], []).append(index)
+    # In sorted order, the first difference of each adjacent pair separates the
+    # catalog. Use the same positions across groups, even when two groups share a prefix.
+    variants = sorted((names[i], i) for group in groups.values() if len(group) > 1 for i in group)
+    if not variants:
+        return labels
+    differences = [len(commonprefix((left[0], right[0]))) for left, right in zip(variants, variants[1:])]
+    positions = sorted(set(differences))
+    for number, (name, i) in enumerate(variants):
+        if len(name) <= width:
+            continue
+        focus = positions
+        if 2 * len(focus) + 1 > width:
+            focus = sorted(set(differences[max(0, number - 1):number + 1]))
+        take = max(1, (width - 1) // len(focus) - 1)
+        end = 0
+        parts = []
+        for index in focus:
+            start = max(0, index - (take - 1) // 2)
+            if start >= len(name):
+                break
+            if start > end:
+                parts.append(mark)
+            parts.append(name[max(start, end):start + take])
+            end = start + take
+        if end < len(name):
+            parts.append(mark)
+        labels[i] = "".join(parts)
+    return labels
+
+
 def _preview_gap_fits(picker: Picker, width: int, rows: int) -> bool:
     """Only pad above the list if every preview leaves room for the gap."""
     limits = max((bool(size) + bool(maximum) for size, maximum in picker.windows), default=0)
@@ -353,7 +403,11 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         title = tr("Effort")
         if available >= 3 and get_cwidth(step + title + dot + detail) > width:
             # Keep the pending model in view until the level is confirmed.
-            model_line = cut_right(detail, width, left=True, ellipsis=ellipsis)
+            if len(detail) > width and picker.model in picker.model_ids:
+                fitted = _model_labels(picker.model_ids, width, ellipsis, tail_only=True)
+                model_line = fitted[picker.model_ids.index(picker.model)]
+            else:
+                model_line = cut_right(detail, width, left=True, ellipsis=ellipsis)
             detail = ""
             available -= 1
     elif unlisted_auto:
@@ -480,6 +534,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     # Budget for the actual defaults and context sizes, not the unabridged level lists.
     spacing = 1 if any(get_cwidth(hint) == room for hint in hints) else 2
     label_space = width - digits - 4
+    rows_shown = (_model_labels(labels, label_space, ellipsis)
+                  if picker.model_levels and label_space < column else labels)
     for i in range(start, end):
         active = values[i] == picker.current
         selected = values[i] == choice
@@ -495,15 +551,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
             continue
         padding = " " * (column - get_cwidth(labels[i]) + spacing)
         hint = padding + hints[i] if hints[i] and get_cwidth(hints[i]) <= room else ""
-        label = labels[i]
-        if picker.model_levels and 8 <= label_space < len(label):
-            # Model IDs are ASCII. Keep both the family and the variant on a narrow row.
-            head = (label_space - 1) // 2
-            tail = label[-(label_space - head - 1):]
-            boundary = tail.find("-")
-            if 0 < boundary < len(tail) // 2:
-                tail = tail[boundary:]
-            label = label[:head].rstrip("-") + ellipsis + tail
+        label = rows_shown[i]
         line((style, f"{marker} {i + 1:>{digits}}. {label}"), ("class:muted", hint))
         if i == index and not below_list:
             for part in description:
