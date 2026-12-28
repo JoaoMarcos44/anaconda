@@ -180,7 +180,8 @@ def status(args) -> int:
     from .privacy import display_path
     path = rsi.journal_path(args.ledger_dir)
     location = _store(args.ledger_dir).path if protected(args.ledger_dir) else path
-    shown = safe_text(display_path(str(location)))
+    # A comparison can be shared without revealing the operator's profile path.
+    shown = safe_text(display_path(location.name if args.compare is not None else str(location)))
     recent = deque(maxlen=args.limit)
     selected = None
     if args.runs:

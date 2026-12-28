@@ -87,18 +87,13 @@ jobs:
     needs: wheel
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'workflow_dispatch' && 1 || 9 }}
+      max-parallel: ${{ github.event_name == 'workflow_dispatch' && 2 || 9 }}
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
         python: ["3.12", "3.13", "3.14"]
-        # Windows exceeded two hours before the last modules could run.
-        # Split only manual Windows jobs and keep every original pytest batch.
+        # Windows and macOS hit their time limits before the final modules.
+        # Keep the same complete three-module batches for every manual job.
         part: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[1,2,3]' || '[1]') }}
-        exclude:
-          - {os: ubuntu-latest, part: 2}
-          - {os: ubuntu-latest, part: 3}
-          - {os: macos-15, part: 2}
-          - {os: macos-15, part: 3}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 45 }}
     steps:
@@ -235,7 +230,7 @@ jobs:
         shell: python
         env:
           TEST_PART: ${{ matrix.part }}
-          TEST_PARTS: ${{ runner.os == 'Windows' && 3 || 1 }}
+          TEST_PARTS: "3"
         run: |
           import os
           from pathlib import Path

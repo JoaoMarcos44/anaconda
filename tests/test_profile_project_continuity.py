@@ -2,7 +2,6 @@
 from contextlib import closing
 import json
 import ntpath
-import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -210,7 +209,9 @@ def test_independent_projects_keep_distinct_settings_after_two_moves(tmp_path):
     group = tmp_path / "origem"
     group.mkdir()
     profile = group / ".anaconda"
-    labels = ("Loja", "loja") if os.name != "nt" else ("Loja", "Lojas")
+    # Case sensitivity is a property of the volume, including on macOS.
+    alias = tmp_path / "ORIGEM"
+    labels = ("Loja", "Lojas") if alias.exists() and alias.samefile(group) else ("Loja", "loja")
     expected = {}
     for pos, label in enumerate(labels):
         root = group / label
@@ -220,6 +221,7 @@ def test_independent_projects_keep_distinct_settings_after_two_moves(tmp_path):
                                  include_config=bool(pos), use_sources=bool(pos), sources_declined=not pos)
     for name in ("pasta nova", "origem"):
         group = group.rename(tmp_path / name)
+        assert not (group / labels[0]).samefile(group / labels[1])
         profile = group / ".anaconda"
         moved_profile.adopt(profile, moved_profile.origin(profile))
         before = (profile / DB).read_bytes()
