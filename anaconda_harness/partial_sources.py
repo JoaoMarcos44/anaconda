@@ -107,8 +107,10 @@ def _usage_context(index, revision, budget, filenames, question):
         return None
     if selected is None:
         return None
-    context, note = selected
-    return _attach_citations(context, note, "", ()) if note else context
+    context, describe = selected
+    # Smaller excerpts can shed labels but must not spend more space on them.
+    limit = budget - context.size_bytes
+    return _attach_citations(context, lambda current: describe(current, limit), "", ())
 
 
 def _oversized_context(index, revision, budget, path, names):

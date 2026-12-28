@@ -6,6 +6,7 @@ Python step needs a resolved call. Other languages can also use a name that the 
 from __future__ import annotations
 
 import time
+from itertools import groupby
 from typing import NamedTuple
 
 from . import question_focus
@@ -91,16 +92,29 @@ def reach(index, name, sites, found, deadline) -> _Reach:
     return _Reach(steps, tests, complete)
 
 
-def note(name: str, found: _Reach, sent=None) -> str:
-    """Cite a test only when the excerpt shows a call at every step of its path."""
+def _locations(places, labels):
+    """Keep the original order. Two redacted paths must still form separate groups."""
+    parts = []
+    for (path, caller), calls in groupby(places, key=lambda entry: entry[:2]):
+        lines = ",".join(str(row) for _, _, row in calls)
+        parts.append(f"{labels[path]}:{lines} ({labels[caller]})")
+    return ", ".join(parts)
+
+
+def note(name: str, found: _Reach, sent=None, *, limit=None) -> str:
+    """Cite only visible paths. Drop optional labels before they displace the calls they describe."""
     if not found.tests:
         return ""
+
+    if sent is not None:
+        # Several hundred tests can share the same intermediate calls.
+        sent = {path: None if rows is None else frozenset(rows) for path, rows in sent.items()}
 
     def visible(path, lines):
         rows = sent.get(path, ()) if sent is not None else None
         return lines if rows is None else lines.intersection(rows)
 
-    places = []
+    places, labels = [], {}
     count = 0
     for caller, site in found.tests:
         path = site.definition.path
@@ -109,17 +123,24 @@ def note(name: str, found: _Reach, sent=None) -> str:
             continue
         count += 1
         if count <= _LISTED:
-            places.append(f"{_shown(path)}:{min(lines)} ({_shown(caller)})")
+            places.append((path, caller, min(lines)))
+            for value in (path, caller):
+                if value not in labels:
+                    labels[value] = _shown(value)
 
-    notes = []
-    if count < len(found.tests):
-        limits = "" if found.complete else " (busca parcial)"
-        notes.append(f"caminhos indiretos para {name} nas fontes ({count}/{len(found.tests)}){limits}")
-    if places:
-        more = f" e mais {count - _LISTED}" if count > _LISTED else ""
-        listed = ", ".join(places) + more
-        if found.complete:
-            notes.append(f"testes que chegam a {name} por quem a chama: {listed}")
+    limits = "" if found.complete else " (busca parcial)"
+    total = len(found.tests)
+    summary = f"caminhos indiretos para {name} nas fontes ({count}/{total}){limits}"
+    while places:  # At most _LISTED attempts, each one keeping full file names.
+        more = f" e mais {count - len(places)}" if count > len(places) else ""
+        listed = _locations(places, labels) + more
+        if count < total:
+            text = f"{summary} · {listed}"
+        elif found.complete:
+            text = f"testes que chegam a {name} por quem a chama: {listed}"
         else:
-            notes.append(f"testes indiretos de {name} (busca parcial): {listed}")
-    return "\n".join(notes)
+            text = f"testes indiretos de {name} (busca parcial): {listed}"
+        if limit is None or len(text.encode("utf-8")) <= limit:
+            return text
+        places.pop()
+    return summary

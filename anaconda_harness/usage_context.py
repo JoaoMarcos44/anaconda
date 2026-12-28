@@ -384,13 +384,19 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     if through:
         through = through._replace(steps=[], tests=[(caller, site.for_notes()) for caller, site in through.tests])
 
-    def describe(selected):
+    def describe(selected, limit=None):
         if tests and not direct:
             first = (f"nenhum teste do escopo chama diretamente{' (busca parcial)' if partial else ''}: {name}",)
         else:
             first = _notes(selected, name, direct, partial)
-        via = indirect_tests.note(name, through, dict(selected.lines_by_path)) if through else ""
-        return "\n".join(filter(None, (*first, *fixed, via)))
+        prefix = "\n".join(filter(None, (*first, *fixed)))
+        if not through or not through.tests:
+            return prefix
+        remaining = limit
+        if prefix and limit is not None:
+            remaining -= len(prefix.encode("utf-8")) + 1  # newline
+        via = indirect_tests.note(name, through, dict(selected.lines_by_path), limit=remaining)
+        return "\n".join(filter(None, (prefix, via)))
 
     return context, describe if defer_notes else describe(context)
 
@@ -427,9 +433,9 @@ def _notes(context, name, sites, partial):
 
     def shown(site):
         rows = sent.get(site.definition.path, ())
-        if rows is None:
+        if rows is None or (site.proven and not site.lines.isdisjoint(rows)):
             return site
-        if lines := site.lines.intersection(rows):
+        if not site.proven and (lines := site.lines.intersection(rows)):
             return site._replace(lines=lines)
         return None
 
