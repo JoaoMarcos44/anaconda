@@ -105,6 +105,10 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
         and (state.picker is None or
              not state.inline_choices and state.picker.kind in {"model", "effort-model"})
     )
+    if command and command[0] == "/login" and finished is False and state.effort == "persistent":
+        # Successful browser and device sign-in already show the retained level and its cost.
+        login = (t._argument(command[1]) or "").casefold().split()
+        effort_reported = bool(login) and login[-1] in {"entrar", "dispositivo"}
     if state.effort and not effort_reported:
         from .model_ui import effort_blocks
         show_value = not state.inline_choices or (command is not None and not state.picker)
