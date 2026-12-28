@@ -26,12 +26,29 @@ def _shown(text: str) -> bool:
 
 
 class PathIndex:
-    """One immutable listing and the last ordered set of file-name matches."""
+    """An immutable listing and lazy matches for file names and symbol selectors."""
 
     def __init__(self, paths: Iterable[str]):
         self.paths = tuple(paths)
         self._last: tuple[str, tuple[str, ...]] = ("", ())
         self._initials: frozenset[str] | None = None
+        self._same_file: tuple[str, ...] = ()
+        self._colon_paths: tuple[str, ...] | None = None
+
+    def with_colon(self) -> tuple[str, ...]:
+        """A symbol suffix can also match an actual path only if it contains a colon."""
+        if self._colon_paths is None:
+            self._colon_paths = tuple(path for path in self.paths if ":" in path)
+        return self._colon_paths
+
+    def spellings(self, folded: str) -> tuple[str, ...]:
+        """Keep one set of names from the inventory, never the user's selector or a miss."""
+        if self._same_file and self._same_file[0].casefold() == folded:
+            return self._same_file
+        matches = tuple(path for path in self.paths if path.casefold() == folded)
+        if matches:
+            self._same_file = matches
+        return matches
 
     def __iter__(self) -> Iterator[str]:
         return iter(self.paths)
@@ -67,6 +84,10 @@ class PathIndex:
 
 def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str = ".") -> Iterator[tuple[str, str]]:
     """(path, kind) for matching paths and folders, falling back to the file name."""
+    if ":" in prefix and isinstance(paths, PathIndex):
+        paths = paths.with_colon()
+        if not paths:
+            return
     by_name = command in {"ler", "fatiar", "analisar", "escopo", ""} and len(prefix) >= 2 and "/" not in prefix
     fallback = paths if by_name else None
     if by_name and isinstance(paths, PathIndex):
@@ -121,22 +142,33 @@ def _named(paths: Iterable[str], command: str) -> Iterator[tuple[str, str]]:
             yield path, ""
 
 
-def of_a_file(paths: Iterable[str], argument: str, names) -> Iterator[tuple[str, int]]:
-    """(name, how far back it starts) for `src/a.py:tot` in /ler and /fatiar. `names(path)` reads the functions of a file."""
-    written, colon, typed = argument.rpartition(":")
+def of_a_file(paths: Iterable[str], argument: str, names, *, slicing: bool = False) -> Iterator[tuple[str, int]]:
+    """(name, offset) for PATH:prefix, PATH:Type.prefix or PATH:Type::prefix."""
+    # Only a single colon introduces the symbol. A path can itself contain colons.
+    split = None
+    for match in re.finditer(r"(?<!:):(?!:)", argument):
+        split = match.start()
+    if split is None:
+        return
+    written, typed = argument[:split], argument[split + 1:]
     if len(written) > 1 and written[0] in "\"'" and written[-1] == written[0]:
         written = written[1:-1]
     path = written.replace("\\", "/").removeprefix("./")
-    if not colon or not path or names is None or typed[:1].isdecimal():
+    if not path or names is None or typed[:1].isdecimal():
         return
+    if slicing and language_for(path) == "Python":
+        return  # Python slices require a line inside the function.
     folded = path.casefold()
-    matches = [known for known in paths if known.casefold() == folded]
+    matches = (paths.spellings(folded) if isinstance(paths, PathIndex)
+               else tuple(known for known in paths if known.casefold() == folded))
     if path not in matches and len(matches) != 1:
         return
-    typed = typed.replace("::", ".").casefold()
+    # The loader checks the typed spelling against the full Git inventory.
+    # A filtered menu alone cannot resolve a case-insensitive alias.
+    prefix = typed.replace("::", ".").casefold()
     for name in names(path):
-        if name.casefold().startswith(typed) or name.rpartition(".")[2].casefold().startswith(typed):
-            yield name, -len(argument.rpartition(":")[2])
+        if name.casefold().startswith(prefix) or name.rpartition(".")[2].casefold().startswith(prefix):
+            yield name.replace(".", "::") if "::" in typed else name, -len(typed)
 
 
 def in_question(paths: Iterable[str] | Callable[[], Iterable[str]], text: str) -> Iterator[tuple[str, int]]:
