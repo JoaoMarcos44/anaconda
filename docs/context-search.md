@@ -22,6 +22,8 @@ Use `/buscar defs:Conta` para localizar, por exemplo, uma classe Java, uma estru
 
 O nome e o caminho distinguem maiúsculas. Para `defs:`, Tab depois de `@` oferece caminhos indexados com suporte a declarações. Duas declarações na mesma linha compartilham um resultado. O JSON registra os tipos em `declaration_kinds`, o total em `coverage.matched_declarations` e o subconjunto de funções e métodos em `coverage.matched_functions`.
 
+Digite `/buscar --linguagem=Rust defs:calcular@src/` e pressione Tab. O menu oferece apenas arquivos Rust de `src/` que estão no índice atual. O filtro de linguagem também vale para os caminhos de `/forense` e os demais seletores de busca. Se o índice já estiver limitado a um lote, as sugestões ficam dentro dele. Para voltar a todos os arquivos elegíveis, rode `/indexar` sem filtros.
+
 Quando duas classes no mesmo arquivo declaram `calcular`, filtre pelo tipo com `defs:Conta::calcular`. Use `defs:Conta::*` para listar os métodos identificados em `Conta`. A busca considera o tipo declarado diretamente na fonte, sem inferir herança, despacho dinâmico ou tipos anônimos. Tipos homônimos em módulos diferentes podem aparecer juntos. Acrescente `@CAMINHO` para escolher o arquivo.
 
 A associação entre tipo e método usa a sintaxe de Python, Java, Rust, Go, JavaScript, TypeScript, C#, PHP, Kotlin, Swift, Scala, Ruby, C++, Objective-C, Dart, Groovy, Visual Basic, Haxe e CUDA. A cobertura varia com a construção. Por exemplo, um método Ruby declarado sobre outro objeto pode ficar sem associação.
