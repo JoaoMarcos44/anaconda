@@ -259,8 +259,8 @@ class _ConsoleUI:
 
     def _choosing(self) -> bool:
         buffer = self._session.default_buffer
-        return (self._picker is not None and not self._session.masked and not buffer.complete_state
-                and self._session.app.current_buffer is buffer and not buffer.text.lstrip().startswith("/"))
+        return (self._picker_visible() and not buffer.complete_state
+                and self._session.app.current_buffer is buffer)
 
     def _reset_choice_cycle(self, _):
         self._choice_cycle = None
