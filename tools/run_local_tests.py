@@ -225,6 +225,14 @@ def _pytest_worker():
             self.internal_errors += 1
 
         def pytest_configure(self, config):
+            # Some pytest versions parse -o in project addopts after building the ini values.
+            # Restore the last override before pytest applies its own -W and per-test filters.
+            for option in reversed(config.getoption("override_ini") or ()):
+                key, _, value = option.partition("=")
+                if key == "filterwarnings":
+                    config.getini(key)[:] = [line.strip() for line in value.splitlines() if line.strip()]
+                    break
+
             # A conftest wrapper can run outside even a tryfirst wrapper. Observe the whole
             # hook chain, including an exit after the last test and before session shutdown.
             undo = config.pluginmanager.add_hookcall_monitoring(self.before, self.after)
