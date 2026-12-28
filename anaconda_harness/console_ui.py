@@ -415,7 +415,10 @@ class _ConsoleUI:
         second = ""
         model_id, _, level = model.partition(separator[1])
         compact = model_id + (" " + level if level else "")
-        if model and rows >= 10 and room < get_cwidth(compact):
+        # A lone model at the root keeps the one-line prompt when there is
+        # room for a readable prefix, as in fit_model_label. Keep active pairs intact.
+        compact_root = root_scope and not (level or focus) and room >= 5
+        if model and not compact_root and rows >= 10 and room < get_cwidth(compact):
             # Keep a long path above the pair. In a narrower frame put the level
             # beside the folder and give the model ID a line of its own.
             second = model
