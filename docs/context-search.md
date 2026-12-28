@@ -264,6 +264,12 @@ um possível segredo, a contagem indica quantos caminhos estão nas fontes.
 Por exemplo, `(2/5)` significa que o ANACONDA encontrou cinco caminhos
 e conseguiu mostrar as chamadas de dois deles.
 
+Se não houver teste direto e sobrar espaço depois dos avisos, a prévia
+tenta incluir mais chamadas do caminho e os testes que couberem com as
+respectivas referências. Com um orçamento pequeno, você pode ver só a
+chamada intermediária. Nesse caso, `(0/1)` indica que o único caminho
+encontrado ainda está incompleto nas fontes.
+
 Chamadas consecutivas do mesmo arquivo para a mesma função podem dividir
 uma referência. Em `tests/test_cart.py:4,7,10 (total)`, os testes chamam
 `total` nas linhas 4, 7 e 10. Com pouco espaço, a lista de referências
