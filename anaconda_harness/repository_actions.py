@@ -530,8 +530,7 @@ def verify(answer: dict, files: dict[str, str]) -> None:
         if not isinstance(references, list) or len(references) > 8:
             raise ValueError("Lista de referências inválida.")
         for reference in references:
-            if (not isinstance(reference, dict) or set(reference) != {"role", "path", "line", "quote"}
-                    or reference["role"] not in ("source", "sink", "guard", "call", "definition", "context")):
+            if not review_answer.valid_reference(reference):
                 raise ValueError("Referência inválida.")
             location = citation(reference)
             if location in seen:

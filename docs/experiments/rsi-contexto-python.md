@@ -84,6 +84,21 @@ Em ambos os limites, três casos ganharam todas as linhas essenciais. Os outros 
 | 5.400 | `8f63520ef095608414a0448f4f3b49ceac93c8a337ec7404f235120db5a89620` |
 | 32.000 | `574f2e48efdfbd9d39348ae58bd1f393ef7e126ff37a739c118bb6cd3120c366` |
 
+### Importação da função intermediária
+
+Quando a função intermediária chama um auxiliar local ou o recebe como valor padrão, duas definições podem aparecer no mesmo recorte. Preservar a importação em `shop/app.py` identifica qual delas o chamador usa. Os casos `await-no-middle-param` e `await-no-middle-local` recuperaram essa linha com um custo de 25 bytes cada.
+
+No Windows com Python 3.14.1, repetimos a comparação com o avaliador de `6d2e0de2`. A tabela mostra os resultados por orçamento. Os hashes das referências coincidiram com os da tabela anterior.
+
+| Revisão | Orçamento | Casos completos | Recall essencial médio | Precisão média | Bytes de contexto | Falhas |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `6d2e0de2` | 5.400 | 10/12 | 97,62% | 99,24% | 3.778 | 0 |
+| `543135e5` | 5.400 | 12/12 | 100% | 99,24% | 3.828 | 0 |
+| `6d2e0de2` | 32.000 | 10/12 | 97,62% | 99,24% | 3.778 | 0 |
+| `543135e5` | 32.000 | 12/12 | 100% | 99,24% | 3.828 | 0 |
+
+Dos 51 casos por orçamento, 49 mantiveram exatamente as mesmas linhas, texto de contexto e métricas. O gabarito histórico de `export-3` continua intacto. Nenhum dos 102 resultados perdeu precisão ou recall e todos os pedidos respeitaram o limite de bytes.
+
 As quatro matrizes são de desenvolvimento. Algumas perguntas repetem as mesmas linhas em grafias diferentes. A medição avalia recuperação de código em exemplos conhecidos. A qualidade de respostas de modelos, o consumo faturado e a generalização para repositórios inéditos continuam sem medição neste ensaio.
 
 ## Usar os mesmos casos no RSI

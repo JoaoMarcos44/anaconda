@@ -91,8 +91,15 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
         python: ["3.12", "3.13", "3.14"]
+        # Windows exceeded two hours before the last modules could run.
+        # Split only manual Windows jobs and keep every original pytest batch.
+        part: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[1,2,3]' || '[1]') }}
+        exclude:
+          - {os: ubuntu-latest, part: 2}
+          - {os: ubuntu-latest, part: 3}
+          - {os: macos-15, part: 2}
+          - {os: macos-15, part: 3}
     runs-on: ${{ matrix.os }}
-    # The packaged suite has taken nearly 89 minutes on hosted Windows runners.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 45 }}
     steps:
       - uses: actions/checkout@v7
@@ -179,7 +186,7 @@ jobs:
       - name: Verify the official Windows update from wheel and source installs
         if: >-
           github.event_name == 'workflow_dispatch' && github.repository == 'JoaoMarcos44/anaconda'
-          && github.ref == 'refs/heads/main' && runner.os == 'Windows'
+          && github.ref == 'refs/heads/main' && runner.os == 'Windows' && matrix.part == 1
         working-directory: ${{ runner.temp }}/anaconda-wheel
         shell: python
         env:
@@ -226,23 +233,16 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         working-directory: ${{ runner.temp }}
         shell: python
+        env:
+          TEST_PART: ${{ matrix.part }}
+          TEST_PARTS: ${{ runner.os == 'Windows' && 3 || 1 }}
         run: |
           import os
           from pathlib import Path
-          import subprocess
-          import sys
-          tests = sorted((Path(os.environ["GITHUB_WORKSPACE"]) / "tests").glob("test_*.py"))
-          if not tests:
-              raise SystemExit("No test modules found.")
-          failed = []
-          for start in range(0, len(tests), 3):
-              batch = tests[start:start + 3]
-              done = subprocess.run([sys.executable, "-m", "pytest", "-q", "--import-mode=importlib",
-                                     "-p", "no:cacheprovider", *batch])
-              if done.returncode:
-                  failed += [test.name for test in batch]
-          if failed:  # Only after the last batch, so that one run shows every failure of the system.
-              raise SystemExit("Batches with failures: " + ", ".join(failed))
+          import runpy
+          checkout = Path(os.environ["GITHUB_WORKSPACE"])
+          runner = runpy.run_path(str(checkout / "tools" / "run_installed_tests.py"))
+          runner["run"](checkout, int(os.environ["TEST_PART"]), int(os.environ["TEST_PARTS"]))
       - name: Testar o pacote instalado
         if: github.event_name != 'workflow_dispatch'
         working-directory: ${{ runner.temp }}
