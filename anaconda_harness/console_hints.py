@@ -764,7 +764,8 @@ def quick_help_lines(width: int, rows: int, *, unicode: bool) -> theme.Fragments
         ("Ctrl+C", tr("Clear the line or cancel"), tr("Clear line")),
         ("Ctrl+L", tr("Clear screen, keep chat"), tr("Clear screen")),
         ("Ctrl+D", tr("Exit on an empty line"), ""),
-        ("PgUp/PgDn", tr("Page through choices"), ""),
+        # Keep the menu keys together, below the five shortcuts for the current prompt.
+        ("PgUp/PgDn", tr("Page through choices") + "   Ctrl+P/Ctrl+N " + tr("Move one row"), ""),
     )
     # Pick complete labels first. A fixed indent can hide even "Tab Complete".
     visible = []
