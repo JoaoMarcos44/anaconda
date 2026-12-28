@@ -315,11 +315,11 @@ def _visible(sent, path, lines):
 
 
 def _shared_chain(sites):
-    """Multiple test files share one complete route through at least two Python callers."""
+    """Multiple test functions share one complete route through at least two Python callers."""
     callers = tuple((s.definition.path, s.lines) for s in sites if not s.via)
     tests = [s for s in sites if s.via]
     return (len({path for path, _ in callers}) > 1
-            and len({s.definition.path for s in tests}) > 1
+            and len(tests) > 1
             and all(s.definition.path.casefold().endswith(".py") for s in sites)
             and all(s.via == callers for s in tests))
 
@@ -338,6 +338,13 @@ def _short_path_roles(context, role, shown):
     headings = {envelope.header(path, role): envelope.header(path, "teste" if path in shown else "chamada")
                 for path in context.paths}
     return _short_roles(context, headings)
+
+
+def _chain_roles(short, target):
+    headings = {envelope.header(p, "chamada"): envelope.header(p, "uso") for p in short.paths}
+    old = envelope.header(target.path, f"definição sem análise de dependências: {target.name}")
+    headings[old] = envelope.header(target.path, envelope.CHAIN_TARGET)
+    return _short_roles(short, headings)
 
 
 def _fill_paths(context, sites, role, total, describe, target):
@@ -370,7 +377,7 @@ def _fill_paths(context, sites, role, total, describe, target):
         context = _with_companions(context, tests, limit, role, fits=fits)
         sent = dict(context.lines_by_path)
 
-    # When several test files repeat the same target, prefer another proven call over repeated labels.
+    # When several tests share a target, prefer another proven call over repeated labels.
     # Keep the original blocks unless the shorter roles actually let more evidence through.
     shown = {s.definition.path for s in sites if s.via and _visible(sent, s.definition.path, s.lines)}
     early = len(shown) < 2
@@ -394,9 +401,13 @@ def _fill_paths(context, sites, role, total, describe, target):
         first = next(s.definition.path for s in sites if s.via)
         if shown and first not in shown:
             return context
-        extra = _ordered_companions(with_target, missing, limit, "teste", fits_briefly)
-        if not shown and extra is with_target:
-            return context
+        # Multiple functions in one file share a heading. Keep the original titles if the
+        # compact ones don't fit another call, and always account for gaps between functions.
+        grouped = not with_target.notes and all(s.definition.path == first for s in sites if s.via)
+        base = _chain_roles(with_target, target[0]) if grouped else with_target
+        extra = _ordered_companions(base, missing, limit, "teste", fits_briefly)
+        if extra is base:
+            return with_target if shown and with_target is not short else context
     else:
         extra = _with_companions(with_target, missing, limit, "teste", fits=fits_briefly)
     return context if extra is short else extra
@@ -432,10 +443,7 @@ def _complete_paths(context, sites, role, total, summary, target):
     # Multiple Python callers repeat the same role. The summary already names the target.
     if not _shared_chain(sites):
         return None
-    headings = {envelope.header(p, "chamada"): envelope.header(p, "uso") for p in short.paths}
-    old = envelope.header(target.path, f"definição sem análise de dependências: {target.name}")
-    headings[old] = envelope.header(target.path, envelope.CHAIN_TARGET)
-    return finish(_short_roles(short, headings))
+    return finish(_chain_roles(short, target))
 
 
 def select(index, revision, budget, name, path=None, *, declared=False, tests=False, explain=None, defer_notes=False):
