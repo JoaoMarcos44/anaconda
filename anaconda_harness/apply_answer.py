@@ -17,6 +17,7 @@ from . import lazy_re as re
 from . import answer_ui, console_ui, patching, prompt_privacy, question_focus, script_definitions, snapshot
 from .bounded_io import when_free
 from .contained_files import regular_file
+from .i18n import tr
 from .languages import C_SUFFIXES, SCRIPT_SUFFIXES, fence_suffix, language_for
 from .policy import policy_for
 from .question_mentions import _DEFINITION_SUFFIXES, _TYPE_HEADER, _brace_span
@@ -632,5 +633,5 @@ def hint(session) -> str:
         return ""
     files = ", ".join(map(_path_label, planned.files))
     if any(change.inserts for change in planned.changes):
-        return f"Para inserir o código em {files}, escreva aplique isso. O diff aparece antes."
-    return f"Para trocar a função em {files}, escreva aplique isso. O diff aparece antes."
+        return tr("Para inserir o código em {}, escreva aplique isso. O diff aparece antes.").format(files)
+    return tr("Para trocar a função em {}, escreva aplique isso. O diff aparece antes.").format(files)
