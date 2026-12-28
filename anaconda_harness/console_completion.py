@@ -61,7 +61,7 @@ class _ConsoleCompleter(Completer):
         text = document.text_before_cursor
         stripped = text.lstrip()
         bare_model = re.match(r"(?:model|effort)\s", stripped, re.I)
-        if self.picker and not (stripped.startswith("/") or bare_model):
+        if self.picker and not bare_model and self.picker.accepts(document.text):
             yield from self._picker_completions(self.picker, stripped)
             return
         if re.fullmatch(r"\s*/?[^\s/]*", text):
