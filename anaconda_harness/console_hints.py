@@ -440,6 +440,13 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
             model_line = fit_model_label(detail, width, dot, ellipsis)
             detail = ""
             available -= 1
+    missing_level = ""
+    if picker.kind == "effort" and picker.current and picker.current not in values and available >= 3:
+        # The first row is a fallback for navigation, not a change to the requested level.
+        level = safe_text(picker.current)
+        labels_for_level = (tr("Unlisted effort") + "  ", tr("Unlisted") + " ", "! ")
+        missing_level = next((label + level for label in labels_for_level if get_cwidth(label + level) <= width), level)
+        available -= 1
     # On a very narrow screen keep the full explanation beside its own option.
     indent = " " * (digits + 4 if width >= 32 else 2 if width >= 20 else 0)
     if below_list and width >= 20:
@@ -552,6 +559,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
              ("class:muted", " " * gap + context if context and gap >= 3 else ""))
     if model_line:
         line(("class:accent", model_line))
+    if missing_level:
+        line(("class:warn", missing_level))
     for part in guide:
         line(("class:muted", part))
     spare = count - len(values)

@@ -1365,6 +1365,8 @@
  "Unknown language. Use names or extensions, such as --language=Rust,Java or --language=.ts.": "Linguagem desconhecida. Use nomes ou extensões, como --linguagem=Rust,Java ou --linguagem=.ts.",
  "Unknown local action. Nothing was sent.": "Ação local desconhecida. Nada foi enviado.",
  "Unknown review focus. Use /skill to see available names and examples.": "Foco de revisão desconhecido. Use /skill para ver os nomes e exemplos.",
+ "Unlisted": "Ausente",
+ "Unlisted effort": "Esforço ausente",
  "Unresolved calls": "Chamadas sem alvo",
  "Unresolved calls in the batch": "Sem alvo no lote",
  "Up / Down": "Cima / Baixo",
