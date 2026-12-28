@@ -17,7 +17,7 @@ from .languages import C_SUFFIXES, SCRIPT_SUFFIXES
 from .name_definitions import readable
 from .policy import policy_for
 from .privacy import display_path, privacy_flags
-from .question_usage import _folded
+from .question_usage import _folded, cited_subject
 from .slicing import physical_lines
 from .source_layout import _masked
 
@@ -74,7 +74,7 @@ def asked(question, cited=""):
         return Asked("cycles", cited)
     if cited:
         text = _folded(_CODE.sub("#", question.replace(cited, "@", 1).replace("`@`", "@")))
-        if _CALL.search(text):
+        if _CALL.search(text) or cited_subject(question, folded=folded):
             return None
         for kind, patterns in (("imports", _IMPORTS), ("importers", _IMPORTERS)):
             if any(pattern.search(text) for pattern in patterns):
