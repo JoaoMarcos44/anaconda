@@ -208,9 +208,14 @@ def _cutoff(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def _record_reason(text: str, *, summary: bool = False) -> str:
-    """Translate each stored reason before a path placeholder can absorb the next one."""
-    translated = "; ".join(tr(reason) for reason in text.split("; "))
+def _record_reason(record: dict, *, summary: bool = False) -> str:
+    """Use recorded boundaries only when they describe the current rejection."""
+    text = record["motivo"]
+    reasons = (record.get("desfechos") or {}).get("motivos")
+    if not (isinstance(reasons, list) and all(isinstance(r, str) for r in reasons) and "; ".join(reasons) == text):
+        # Legacy records include these two instructions inside a single reason.
+        reasons = re.split(r"; (?!(?:envie com LF|remova o caractere)(?:; |$))", text)
+    translated = "; ".join(map(tr, reasons))
     return _safe(_cutoff(translated, _REASON) if summary else translated)
 
 
@@ -620,7 +625,7 @@ def _inspect(session, arg: str) -> None:
     if receipt.get("requested_reasoning_effort"):
         blocks.append(Field("Requested effort", _safe(receipt["requested_reasoning_effort"])))
     if record["motivo"]:
-        blocks.append(Field("Reason", _record_reason(record["motivo"]),
+        blocks.append(Field("Reason", _record_reason(record),
                             tone="error" if record["estado"] == "REJEITADO" else "", data=True))
     if previous := outcomes.get("corrige"):
         blocks.append(Field("Repairs proposal", _safe(previous)))
@@ -834,7 +839,7 @@ def _card(r: dict) -> list:
                      ("", _safe(", ".join(r["arquivos"])))), hang=4),
               Line(f"  {_safe(r['id'])}", "muted")]
     if r["motivo"]:
-        blocks.append(Spans((("muted", "  " + _record_reason(r["motivo"], summary=True)),), hang=2, data=True))
+        blocks.append(Spans((("muted", "  " + _record_reason(r, summary=True)),), hang=2, data=True))
     return blocks
 
 
@@ -851,7 +856,7 @@ def _list(session) -> None:
                   (_STATES.get(r["estado"], ""), f"{tr(_STATE_LABELS.get(r['estado'], r['estado'])):<10} "),
                   ("muted", f"{_when(r['criado_em'])}  "),
                   ("", _safe(", ".join(r["arquivos"]))),
-                  ("muted", " · " + _record_reason(r["motivo"], summary=True) if r["motivo"] else "")), hang=2, data=True)
+                  ("muted", " · " + _record_reason(r, summary=True) if r["motivo"] else "")), hang=2, data=True)
            for r in records))
 
 
