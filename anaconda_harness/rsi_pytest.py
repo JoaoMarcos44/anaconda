@@ -225,6 +225,7 @@ class Results:
         self.examples = {}
         self.example_count = 0
         self.subtests, self.subreports = {}, {}
+        self.enclosing_subtests = {}
         self.selected = None
         self.started = False
         self.errors, self.skips = set(), set()
@@ -387,6 +388,7 @@ class Results:
         # Take a snapshot on entry. The body can change mutable labels and arguments.
         seen = self.subtests.setdefault(item.nodeid, [])
         entries = {}
+        failed_children = 0
 
         @contextmanager
         def measured(instance, msg=None, **kwargs):
@@ -396,6 +398,7 @@ class Results:
 
         @contextmanager
         def measured_case(instance, *args, **kwargs):
+            before = failed_children
             row = None
             try:
                 with native_case(instance, *args, **kwargs) as value:
@@ -406,8 +409,12 @@ class Results:
                         entries[id(row)] = parameter_digest((label, dict(row.params)))
                     yield value
             finally:
-                # A failed nested subtest can leave its parent without a report.
-                entries.pop(id(row), None)
+                # unittest omits the enclosing reports after an inner failure.
+                # Keep each entered block once, without inventing a pytest report.
+                if id(row) in entries:
+                    entry = entries.pop(id(row))
+                    if failed_children > before:
+                        self.enclosing_subtests.setdefault(item.nodeid, []).append(entry)
 
         # On pytest 8 the item itself is unittest's result. Without addSubTest, unittest
         # omits the parameters and stops at the first failure instead of running every row.
@@ -415,9 +422,12 @@ class Results:
         failures = []
 
         def add_subtest(test, subtest, error):
+            nonlocal failed_children
             seen.append(entries.pop(id(subtest), None))
-            if error is not None and not in_method:
-                self.invalid.add(item.nodeid)
+            if error is not None:
+                failed_children += 1
+                if not in_method:
+                    self.invalid.add(item.nodeid)
             if previous is not None:
                 return previous(test, subtest, error)
             if error is not None:
@@ -607,6 +617,8 @@ class Results:
             subtests = self.subtests.get(node, ())
             # A missing or unobserved row makes the comparison inconclusive.
             missing = hasattr(pytest, "SubtestReport") and self.subreports.get(node, 0) != len(subtests)
+            if parents := self.enclosing_subtests.get(node):
+                subtests = (*subtests, *parents)
             if missing or params is None or None in subtests:
                 return %r
             if subtests:
