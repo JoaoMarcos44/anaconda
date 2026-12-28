@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
+from unicodedata import is_normalized
 
 from .integrity import digest as digest
 from .local_tools import CORPUS, _read_json
@@ -77,12 +79,17 @@ def fixture_repository(repo: Path, files: dict[str, str], message: str) -> str:
 
     executable = _git_executable()
 
-    def git(*args):
+    def git(*args, stdin=None):
         try:
-            return subprocess.check_output(
-                [executable, "-C", str(repo), *args], env=env, encoding="utf-8", timeout=30,
-                stderr=subprocess.DEVNULL
-            ).strip()
+            output = subprocess.check_output(
+                [executable, "-C", str(repo), *args], env=env, input=stdin, timeout=30,
+                stderr=subprocess.STDOUT if stdin is not None else subprocess.DEVNULL,
+            )
+            # update-index can report an ignored path and still exit successfully.
+            # Without a silent staging step there is no proof of a complete index.
+            if stdin is not None and output:
+                raise ValueError("O Git não indexou todos os arquivos da fixture sintética.")
+            return output.decode("utf-8").strip()
         except subprocess.SubprocessError:
             raise ValueError("O Git não concluiu a criação da fixture sintética.") from None
 
@@ -91,7 +98,17 @@ def fixture_repository(repo: Path, files: dict[str, str], message: str) -> str:
         path = paths[name]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(source.encode("utf-8"))
-    git("-c", "core.autocrlf=false", "add", "--", ".")
+    # A fresh fixture already knows every path. Let Git rediscover names when
+    # the volume might have folded their spelling, or a file sets Git rules.
+    relative = [path.relative_to(root) for path in paths.values()]
+    parts = {part for path in relative for part in path.parts}
+    folded = {part.casefold() for part in parts}
+    if (folded & {".gitignore", ".gitattributes"} or len(folded) != len(parts)
+            or any(not is_normalized("NFC", part) for part in parts)):
+        git("-c", "core.autocrlf=false", "add", "--", ".")
+    else:
+        names = b"".join(os.fsencode(path.as_posix()) + b"\0" for path in relative)
+        git("-c", "core.autocrlf=false", "update-index", "--add", "-z", "--stdin", stdin=names)
     git(
         "-c",
         "user.name=Fixture",
