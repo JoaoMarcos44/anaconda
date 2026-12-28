@@ -21,6 +21,32 @@ from .slicing import _first_parameter, _scope_binding_counts, parse_source
 from .source_layout import _MAX_LINE, _PARSE_ERRORS, _masked, _normalized, caller_rows
 
 
+class _CallerFile:
+    """Walk the current caller file once, stopping at the last function actually requested."""
+
+    def __init__(self, source):
+        self.source = source
+        self.tree = parse_source(source)
+        self.lines = source.split("\n")
+        self._pending = ast.walk(self.tree)
+        self._found = {}
+
+    def function(self, caller):
+        key = caller.leaf, caller.last
+        if key not in self._found:
+            for node in self._pending:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    here = node.name, node.end_lineno
+                    self._found.setdefault(here, node)
+                    if here == key:
+                        break
+        return self._found.get(key)
+
+    @cached_property
+    def bindings(self):
+        return _scope_binding_counts(self.tree.body, [])[0]
+
+
 class PythonTargets:
     """Module names and their definitions from the same authorized lookup as the caller."""
 
@@ -31,6 +57,7 @@ class PythonTargets:
         self.owners = {}
         self._verified = {}
         self._caller_bindings = {}
+        self._caller_file = None
         for path in files if module_paths is None else module_paths:
             if path.casefold().endswith(".py"):
                 for name in _aliases(_module(path), scope):
@@ -54,6 +81,17 @@ class PythonTargets:
                 return None
 
         return _ImportIndex(self.modules, self.definitions, load_tree)
+
+    @cached_property
+    def definition_counts(self):
+        """Number of distinct paths that can supply each top-level name."""
+        return Counter(name for _, name in self.definitions)
+
+    def caller_file(self, source):
+        # Callers are visited file by file. Do not keep another tree for every path.
+        if self._caller_file is None or self._caller_file.source != source:
+            self._caller_file = _CallerFile(source)
+        return self._caller_file
 
     def call_scope(self, path, tree, function):
         """Share the module map across callers in one question. Local writes belong to each function."""
@@ -108,21 +146,19 @@ def _method_call_binding(func, path, owner, leaf, target_path):
     return None
 
 
-def _python_caller(source, caller):
+def _python_caller(source, caller, targets):
     try:
-        tree = parse_source(source)
+        module = targets.caller_file(source) if targets is not None else _CallerFile(source)
     except _PARSE_ERRORS:
         return None, None
-    function = next((node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                     and node.name == caller.leaf and node.end_lineno == caller.last), None)
-    return tree, function
+    return module, module.function(caller)
 
 
-def only_parameter_mentions(source, caller, lines, uses, words):
+def only_parameter_mentions(source, caller, lines, uses, words, targets=None):
     """Every matching token must be a parameter or a read of that parameter inside the body."""
     if min(uses) > caller.signature_end:
         return False
-    _, function = _python_caller(source, caller)
+    _, function = _python_caller(_normalized(source), caller, targets)
     if function is None:
         return False
     args = function.args
@@ -144,7 +180,7 @@ def only_parameter_mentions(source, caller, lines, uses, words):
     return known == Counter((n, word) for n in uses for word in re.findall(r"\w+", lines[n - 1]) if word in words)
 
 
-def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targets, direct=None):
+def _python_calls(module, function, lines, caller, owner, leaf, target_path, targets, direct=None):
     """Inspect only the named function's own calls, using the same shadowing rules as search."""
     python_target = targets and target_path and target_path.casefold().endswith(".py")
     candidates = targets.owners.get(leaf, ()) if python_target else ()
@@ -162,13 +198,12 @@ def _python_calls(tree, function, lines, caller, owner, leaf, target_path, targe
         parameter = _method_receiver(function)
     scope = None
     if python_target:
-        scope = targets.call_scope(caller.path, tree, function)
+        scope = targets.call_scope(caller.path, module.tree, function)
     # A unique free function may appear as a bare call in a file with no competing binding.
     allow_bare = False
     if scope and not owner and caller.path != target_path and not scope.origin(leaf):
-        bindings, _ = _scope_binding_counts(tree.body, [])
-        allow_bare = not (bindings[leaf] or bindings["*"]) and not any(
-            path != target_path and name == leaf for path, name in targets.definitions)
+        bindings = module.bindings
+        allow_bare = not (bindings[leaf] or bindings["*"]) and targets.definition_counts[leaf] == 1
     calls, evidence, exports = {}, set(), {}
     target_member = f"{owner}.{leaf}" if owner else leaf
 
@@ -483,20 +518,22 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
     """Keep mandatory alias evidence in the call rows. Plain imports can be requested separately."""
     owner, _, callee_leaf = callee.replace("::", ".").rpartition(".")
     source = _normalized(source)
-    lines = source.split("\n")
     wanted = set(range(caller.start, caller.signature_end + 1))
     exports = {}
     direct = {} if with_direct_imports else None
     function = None
     if caller.path.casefold().endswith(".py"):
-        tree, function = _python_caller(source, caller)
+        module, function = _python_caller(source, caller, targets)
         if function is None:
             return {}
-        calls, imports, exports = _python_calls(tree, function, lines, caller, owner, callee_leaf, target_path, targets, direct)
+        lines = module.lines
+        calls, imports, exports = _python_calls(module, function, lines, caller, owner, callee_leaf,
+                                                target_path, targets, direct)
         wanted.update(imports)
         for call in calls:
             wanted.update(_python_call_window(call, lines, caller.last, after))
     else:
+        lines = source.split("\n")
         masked = _masked(PurePosixPath(caller.path).suffix.casefold(), source)
         if masked is None or caller.body_columns is None:
             return {}
@@ -519,7 +556,9 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
         rows, optional, results = _python_caller_rows(function, rows, lines, calls, question, after)
     # Blank lines participate in a complete literal span. Keep them when restoring it.
     rows = {n: rows[n] for n in sorted(rows) if rows[n].strip() or n in optional}
-    header = _owner_header(tree, function, caller.owner, lines) if function and caller.owner and with_direct_imports else None
+    header = None
+    if function and caller.owner and with_direct_imports:
+        header = _owner_header(module.tree, function, caller.owner, lines)
     if not exports and not optional and not results and not direct and not header:
         return rows
     links = {}
