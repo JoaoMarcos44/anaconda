@@ -7,7 +7,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from review_ledger.models import LedgerError
@@ -173,12 +173,29 @@ class Session:
         self.reset_models()
         self._login_effort = pending
 
+    @property
+    def pending_codex_effort(self) -> str | None:
+        pending = self._login_effort
+        if (pending is not None and self.remember_choices and self.provider == "codex"
+                and self.model == pending[0] and self.effort is None):
+            return pending[1]
+        return None
+
+    def send_settings(self) -> ChatSettings:
+        """Offer the pending level before consent. The provider checks login at send time."""
+        settings = self.chat_settings()
+        if effort := self.pending_codex_effort:
+            from .model_ui import effort_blocks
+            emit(*effort_blocks(effort))
+            return replace(settings, effort=effort)
+        return settings
+
     def recover_codex_login_effort(self) -> bool:
-        pending, self._login_effort = self._login_effort, None
-        if (pending is None or not self.remember_choices or self.provider != "codex"
-                or self.model != pending[0] or self.effort is not None):
+        effort = self.pending_codex_effort
+        self._login_effort = None
+        if effort is None:
             return False
-        self.effort = pending[1]
+        self.effort = effort
         return True
 
     def chat_source(self) -> GitScope | None:
@@ -206,6 +223,7 @@ class Session:
         prompt_privacy.check(question)
         if not client_present(self.provider):  # before any confirmation: nothing could be sent anyway
             raise ValueError(client_missing(self.provider))
+        settings = self.send_settings()
         question = terminal_chat.without_repetition(self, question)
         chat, source = self.chat, self.chat_source()
         if source is None and not authorized and (source := source_offer.offered(self, question)):
@@ -229,7 +247,8 @@ class Session:
                 with waiting.paused():
                     return confirm(context)
             try:
-                result = chat.ask(question, self.chat_settings(), source, confirm=confirm_paused, data_dir=self.data_dir)
+                result = chat.ask(question, settings, source, confirm=confirm_paused, data_dir=self.data_dir)
+                self.recover_codex_login_effort()
             except Cancelled:
                 if chat is self.chat:
                     raise

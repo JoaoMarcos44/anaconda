@@ -43,7 +43,7 @@ Em scripts, `anaconda --models --format json` devolve `models` com `id`, `reason
 
 ### Esforço de raciocínio
 
-No console, use `/modelos` e escolha `/modelo gpt-6.3-astra persistent`. Também funciona `/modelo N persistent` quando `N` corresponde ao GPT‑6.3 Astra na lista atual. Para mudar só o esforço, use `/esforco high` ou `/effort high`. A conversa é mantida. `/esforco auto` remove a escolha explícita. Trocar o modelo ou provedor, iniciar outro login ou retomar um checkpoint também limpa essa escolha.
+No console, use `/modelos` e escolha `/modelo gpt-6.3-astra persistent`. Também funciona `/modelo N persistent` quando `N` corresponde ao GPT‑6.3 Astra na lista atual. Para mudar só o esforço, use `/esforco high` ou `/effort high`. A conversa é mantida. `/esforco auto` remove a escolha explícita. No terminal interativo, concluir o login no mesmo modelo preserva o esforço. Se o login falhar e você entrar pelo cliente oficial, a próxima pergunta (inclusive privada) ou solicitação de patch usa o nível pendente. Ele volta a ficar ativo quando o provedor responde. Cancelar ou falhar no envio preserva a escolha pendente. Uma nova escolha explícita tem prioridade. Cada provedor mantém suas preferências separadamente. Ao retomar um checkpoint, o console procura o esforço salvo para o modelo retomado.
 
 ```shell
 anaconda --console --model gpt-6.3-astra --effort persistent
