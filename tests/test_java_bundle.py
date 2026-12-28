@@ -247,8 +247,8 @@ def test_the_parser_is_compiled_once_per_process(tmp_path, monkeypatch, fresh):
     for _ in range(2):
         assert java_context.find_methods({"Exemplo.java": SOURCE}, ("a",), tmp_path)["Exemplo.java"]["a"] == [(3, 3)]
         assert set(java_context.find_closures([(SOURCE, "a")], tmp_path)[0].rows) >= {3, 4}
-    assert [name for name, *_ in calls] == ["javac", "java", "java", "java", "java"]
-    assert all(options == ["-cp"] for name, options, _ in calls if name == "java")
+    assert [(name, options) for name, options, _ in calls] == [("javac", ["--release"])] + [("java", ["-cp"])] * 4
+    assert len(java_context._COMPILED) == 1 and all(java_context._COMPILED.values())
     assert not any(work.exists() for *_, work in calls)  # the classes only stay in memory
 
 
@@ -272,7 +272,7 @@ def test_a_reviewed_repository_cannot_provide_the_classes(tmp_path, monkeypatch,
     monkeypatch.setenv("CLASSPATH", str(repo))
     monkeypatch.setenv("JDK_JAVAC_OPTIONS", "-d /nonexistent")
     assert java_context.find_methods({"Exemplo.java": SOURCE}, ("b",), repo)["Exemplo.java"]["b"] == [(4, 4)]
-    assert all(java_context._COMPILED.values())
+    assert len(java_context._COMPILED) == 1 and all(java_context._COMPILED.values())
 
 
 @pytest.mark.parametrize("missing", ["javac", "ct.sym", "failure", "foreign class", "invalid bytecode", "no entry point"])
