@@ -150,7 +150,7 @@ def _sites(index, files, found, name, targets, deadline, alternatives=(), *, wit
                 with_direct_imports=with_direct_imports))), None)
             proven = rows is not None or linked
             if (not proven and reached and with_direct_imports and path.casefold().endswith(".py")
-                    and only_parameter_mentions(source, definition, lines, uses, words)):
+                    and only_parameter_mentions(source, definition, lines, uses, words, links)):
                 continue
             # A single call proven to reach another Python definition belongs to that one.
             if (not proven and alternatives and len(uses) == 1 and path.casefold().endswith(".py")
