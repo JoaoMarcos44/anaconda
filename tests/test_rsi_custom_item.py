@@ -9,6 +9,7 @@ from anaconda_harness import sandbox_git
 COLLECTOR = """\
 from types import SimpleNamespace
 import pytest
+from _pytest.scope import Scope
 
 
 def pytest_collect_file(file_path, parent):
@@ -27,7 +28,10 @@ class Example(pytest.Item):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.line, value = map(int, self.path.read_text(encoding="utf-8").split())
-        self.callspec = SimpleNamespace(params={"value": value}, indices={})
+        # pytest 9.2 orders collected items using the scope of every parameter.
+        self.callspec = SimpleNamespace(
+            params={"value": value}, indices={"value": 0}, _arg2scope={"value": Scope.Function},
+        )
 
     def reportinfo(self):
         return self.path, self.line, "sample"
@@ -39,8 +43,10 @@ class Example(pytest.Item):
 
 @pytest.mark.parametrize("candidate, equivalent", [
     ("3 5", True),
+    ("03 05", True),
     ("4 5", False),
     ("3 6", False),
+    ("4 6", False),
 ])
 def test_custom_item_identity_includes_location_and_parameters(tmp_path, candidate, equivalent):
     suites = []
