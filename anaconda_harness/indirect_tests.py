@@ -66,7 +66,7 @@ def reach(index, name, sites, found, deadline) -> _Reach:
             here[path] = question_focus.definitions(path, source)
         same = _named([d for items in here.values() for d in items], caller.leaf, exact=True)
         targets = [d for d in same if d.path == caller.path and d.name == caller.name]
-        uses, whole = usage_context._sites(index, search.files, here, caller.name, targets, deadline)
+        uses, whole = usage_context._sites(index, search.files, here, caller.name, targets, deadline, prefer_tests=True)
         complete = complete and whole and not search.partial
         trusted = [site for site in uses if len(same) == 1 or _proven(site)]
         reached = [site for site in trusted if usage_context._is_test(site.definition.path) and site.definition not in direct]
@@ -87,4 +87,7 @@ def note(name: str, found: _Reach) -> str:
         return ""
     places = [f"{_shown(site.definition.path)}:{min(site.lines)} ({_shown(caller)})" for caller, site in found.tests]
     more = f" e mais {len(places) - _LISTED}" if len(places) > _LISTED else ""
-    return f"testes que chegam a {name} por quem a chama: {', '.join(places[:_LISTED])}{more}"
+    listed = ", ".join(places[:_LISTED]) + more
+    if not found.complete:
+        return f"testes indiretos de {name} (busca parcial): {listed}"
+    return f"testes que chegam a {name} por quem a chama: {listed}"

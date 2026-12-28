@@ -242,6 +242,27 @@ Se a pergunta citar vários chamadores, a seleção tenta incluir cada chamada
 e seus imports na ordem da pergunta antes de acrescentar os textos opcionais.
 A prévia mostra as linhas selecionadas. No prompt, `…` marca a lacuna entre elas.
 
+Para ver a origem de uma função junto com o cálculo, pergunte
+`Explique checkout() em shop/app.py e mostre a linha de importação.`
+Em inglês, use `Explain checkout() in shop/app.py and show the import statement.`
+Se o recorte já inclui a definição de uma dependência, o pedido explícito
+mantém também o import que liga os arquivos quando há espaço. Com menos
+espaço, o ANACONDA pode voltar ao recorte compacto com a definição.
+A seleção só recupera linhas da própria prévia.
+
+## Testes que cobrem uma função
+
+Pergunte `Quais testes cobrem price()?` para localizar as chamadas nos testes.
+Entre os arquivos lidos, a seleção dá prioridade aos testes antes de atingir
+o limite de 100 locais de uso por busca. Um teste indireto chama outra função
+que, por sua vez, chama o alvo. Nesse caso, a prévia indica o caminho do teste,
+a linha e o nome da função intermediária.
+
+O aviso `busca parcial` indica que a lista pode estar incompleta. Uma busca
+direta pode terminar mesmo quando a busca pelas funções intermediárias atinge
+um limite. Os resultados descrevem as chamadas encontradas no código. Para
+medir a cobertura durante a execução, rode os testes com a ferramenta do projeto.
+
 ## Caminhos e linhas
 
 Para caminhos com espaços ou pontuação, coloque o caminho completo entre aspas, como `"src\pasta com espaco\nota (final), v1.py"`, ou selecione-o com `/escopo`. Em listas, separe caminhos Windows por vírgula e espaço ou coloque cada caminho entre aspas. Após um rótulo de uma letra, use espaço antes das aspas para não parecer uma unidade.
@@ -250,7 +271,7 @@ Na pergunta, `src\loja.py:12` identifica o arquivo inteiro. Um traceback como `F
 
 ## Linhas do prompt
 
-Recortes numerados seguem para o provedor em texto compacto, aberto por uma legenda única. Cada arquivo começa com `@@ caminho (papel)`, como `alvo` ou `dependência`. Cada linha enviada aparece como `n|texto`, com o número físico da linha no arquivo, e `…` marca as linhas omitidas entre duas linhas enviadas. Nomes sem definição enviada aparecem em `sem definição: Nome (tipo, motivo)`; o rótulo `nomes externos` do alvo omite nomes cuja definição vai no mesmo envio. Um bloco de dependência não traz os próprios imports nem a linha `package`, exceto re-exportações, imports renomeados, sem nomes ou de `__future__`. Do alvo sai o import cujos nomes usados têm bloco de dependência no envio; a confirmação lista essas linhas, que voltam se o orçamento tirar o bloco. Dentro de uma linha, quebras de linha, outros caracteres de controle (exceto tabulação) e caracteres invisíveis de largura zero ou de direção do texto aparecem como `\U{hex}` (por exemplo `\U{2028}` ou `\U{202E}`). Uma barra invertida seguida de `U{` aparece como `\U{5C}`. No caminho do cabeçalho, `(` aparece como `\U{28}`, e no rótulo `sem definição`, `;` aparece como `\U{3B}`. Assim, o conteúdo de um arquivo não consegue simular um cabeçalho nem a linha de outro arquivo. Arquivos inteiros sem recorte continuam em JSON. A confirmação lista os mesmos caminhos e linhas enviados.
+Recortes numerados seguem para o provedor em texto compacto, aberto por uma legenda única. Cada arquivo começa com `@@ caminho (papel)`, como `alvo` ou `dependência`. Cada linha enviada aparece como `n|texto`, com o número físico da linha no arquivo, e `…` marca as linhas omitidas entre duas linhas enviadas. Nomes sem definição enviada aparecem em `sem definição: Nome (tipo, motivo)`; o rótulo `nomes externos` do alvo omite nomes cuja definição vai no mesmo envio. Um bloco de dependência não traz os próprios imports nem a linha `package`, exceto re-exportações, imports renomeados, sem nomes ou de `__future__`. Por padrão, o alvo omite o import cujos nomes usados já têm bloco de dependência no envio. A confirmação lista essas linhas, que voltam se o orçamento retirar o bloco. Dentro de uma linha, quebras de linha, outros caracteres de controle (exceto tabulação) e caracteres invisíveis de largura zero ou de direção do texto aparecem como `\U{hex}` (por exemplo `\U{2028}` ou `\U{202E}`). Uma barra invertida seguida de `U{` aparece como `\U{5C}`. No caminho do cabeçalho, `(` aparece como `\U{28}`, e no rótulo `sem definição`, `;` aparece como `\U{3B}`. Assim, o conteúdo de um arquivo não consegue simular um cabeçalho nem a linha de outro arquivo. Arquivos inteiros sem recorte continuam em JSON. A confirmação lista os mesmos caminhos e linhas enviados.
 
 Para linguagens com seleção por arquivo, como Go e Rust, defina `/escopo src/total.go` ou `/escopo src/total.rs` e cite um único `nome()`. O arquivo inteiro do commit entra no contexto quando cabe no orçamento.
 

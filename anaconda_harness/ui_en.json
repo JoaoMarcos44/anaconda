@@ -1614,6 +1614,8 @@
  "testes importados que executam a linha: {} com falha, {} sem falha": "imported tests that run the line: {0} failed, {1} passed",
  "testes novos na base excederam o prazo de {} s": "new tests on the base exceeded the limit of {0} s",
  "testes novos na base terminaram com código {}, não com RED (1 ou 2)": "new tests on the base ended with code {0}, not with RED (1 or 2)",
+ "testes indiretos de {} (busca parcial): {}": "indirect tests of {0} (partial search): {1}",
+ "testes indiretos de {} (busca parcial): {} e mais {#}": "indirect tests of {0} (partial search): {1} and {2} more",
  "testes que chegam a {} por quem a chama: {}": "tests that reach {0} through its callers: {1}",
  "testes que chegam a {} por quem a chama: {} e mais {#}": "tests that reach {0} through its callers: {1} and {2} more",
  "testes excederam o prazo de {#} s": "tests timed out after {0} s",

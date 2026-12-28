@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 from collections import defaultdict
 from contextlib import suppress
+from heapq import heappop, heappush
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -94,6 +95,29 @@ def _uses(path, source, words, definitions, leaf):
             if n not in headers and pattern.search(text) and not _IMPORT.match(text) and not declared.search(text)}
 
 
+def _grouped_uses(definitions, uses):
+    """Group lines in source order with the same innermost and tie rules as enclosing()."""
+    grouped = defaultdict(set)
+    if len(uses) <= 1:
+        for line in uses:
+            grouped[question_focus.enclosing(definitions, line)].add(line)
+        return grouped
+    # A decorator can start before the definition itself. Order the intervals
+    # by their actual start, keeping original position for equal-size overlaps.
+    pending = sorted((d.start, i, d) for i, d in enumerate(definitions))
+    active = []
+    pos = 0
+    for line in sorted(uses):
+        while pos < len(pending) and pending[pos][0] <= line:
+            _, index, item = pending[pos]
+            heappush(active, (item.last - item.first, index, item))
+            pos += 1
+        while active and active[0][2].last < line:
+            heappop(active)
+        grouped[active[0][2] if active else None].add(line)
+    return grouped
+
+
 def _window(lines, uses, first, last):
     return {n: lines[n - 1] for use in uses for n in range(max(first, use - _AROUND), min(last, use + _AROUND) + 1)
             if lines[n - 1].strip()}
@@ -110,37 +134,54 @@ def _reaches(index, path, source, target):
     return language_for(path) == language_for(target.path)
 
 
-def _sites(index, files, found, name, targets, deadline, alternatives=(), *, with_direct_imports=False):
+def _sites(index, files, found, name, targets, deadline, alternatives=(), *, with_direct_imports=False,
+           prefer_tests=False):
     """(the places that use the name, proven calls first and tests last; whether every file was looked into)."""
     leaf, sites, complete = scope_lookup.split(name)[1], [], True
     links = _python_targets(index, files, [d for items in found.values() for d in items], deadline)
     alias = re.compile(rf"(?<![\w$]){re.escape(leaf)}\s+as\s+([A-Za-z_]\w*)")
-    for path, source in files.items():
-        if len(sites) >= _MAX_SITES or time.monotonic() >= deadline:
+    # A coverage question must reach its direct tests before a crowded production file exhausts the limit.
+    paths = sorted(files, key=lambda path: not _is_test(path)) if prefer_tests else files
+    for path in paths:
+        if time.monotonic() >= deadline:
             complete = False
             break
-        lines, definitions = physical_lines(source), found[path]
+        source, definitions = files[path], found[path]
+        words = {leaf, *alias.findall(source)}
+        grouped = _grouped_uses(definitions, _uses(path, source, words, definitions, leaf))
+        if not grouped:
+            continue
+        lines = physical_lines(source)
         reached = [target for target in targets if _reaches(index, path, source, target)]
         linked = bool(reached) and PurePosixPath(path).suffix.casefold() in SCRIPT_SUFFIXES
-        grouped = defaultdict(set)
-        words = {leaf, *alias.findall(source)}
-        for use in _uses(path, source, words, definitions, leaf):
-            grouped[question_focus.enclosing(definitions, use)].add(use)
-        for definition, uses in sorted(grouped.items(), key=lambda item: min(item[1])):
+        # Keep the same ordering even at the limit. An early mention may still
+        # give up its place to a later proven call in this file.
+        tentative = []
+        for definition, uses in grouped.items():
+            if definition in targets:
+                continue  # A recursion says nothing about who uses the function.
+            if time.monotonic() >= deadline:
+                complete = False
+                break
+            # A declaration without a use is not an omitted caller at the exact limit.
+            if (definition and path.casefold().endswith(".py")
+                    and only_parameter_mentions(source, definition, lines, uses, words, links, declarations_only=True)):
+                continue
+            if len(sites) >= _MAX_SITES:
+                complete = False
+                break
             if definition is None:
                 imports = {n: text for n, text in enumerate(lines, 1) if _IMPORT.match(text) and leaf in text}
                 outside = question_focus.Definition(path, "", "", "", min(uses), min(uses), max(uses))
                 rows = {**imports, **_window(lines, uses, 1, len(lines))}
-                sites.append(_Site(outside, rows, source, frozenset(uses), linked))
+                (sites if linked else tentative).append(_Site(outside, rows, source, frozenset(uses), linked))
                 continue
-            if definition in targets:
-                continue  # A recursion says nothing about who uses the function.
             rows = next((rows for target in reached if (rows := question_focus.call_rows(
                 source, definition, target.name, target_path=target.path, targets=links,
                 with_direct_imports=with_direct_imports))), None)
             proven = rows is not None or linked
             if (not proven and reached and with_direct_imports and path.casefold().endswith(".py")
-                    and only_parameter_mentions(source, definition, lines, uses, words)):
+                    and only_parameter_mentions(source, definition, lines, uses, words, links)):
                 continue
             # A single call proven to reach another Python definition belongs to that one.
             if (not proven and alternatives and len(uses) == 1 and path.casefold().endswith(".py")
@@ -148,9 +189,18 @@ def _sites(index, files, found, name, targets, deadline, alternatives=(), *, wit
                     and any(question_focus.call_rows(source, definition, other.name, target_path=other.path, targets=links)
                             for other in alternatives)):
                 continue
+            if not proven and len(sites) + len(tentative) >= _MAX_SITES:
+                complete = False
+                continue
             if rows is None:
                 rows = {**_definition_rows(source, definition, 0), **_window(lines, uses, definition.start, definition.last)}
-            sites.append(_Site(definition, rows, source, frozenset(uses), proven))
+            (sites if proven else tentative).append(_Site(definition, rows, source, frozenset(uses), proven))
+        remaining = _MAX_SITES - len(sites)
+        if len(tentative) > remaining:
+            complete = False
+        sites.extend(tentative[:remaining])
+        if not complete:
+            break
     return sorted(sites, key=lambda site: (_is_test(site.definition.path), not site.proven)), complete
 
 
@@ -233,7 +283,7 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
         if len(alternatives) > _MAX_HOMONYMS:
             alternatives = []
     sites, complete = _sites(index, search.files, found, name, targets, deadline, alternatives,
-                             with_direct_imports=explain == "function" and not tests)
+                             with_direct_imports=explain == "function" and not tests, prefer_tests=tests)
     if not sites and not targets:
         return None
     through = None
