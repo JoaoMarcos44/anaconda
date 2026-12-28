@@ -238,6 +238,9 @@ def sections(answer: str) -> Iterator[str | CodeBlock]:
         indent, fence, name = len(mark[1]), mark[2], mark[3].strip()
         rows, closing = [], ""
         while index < len(lines):
+            if index == len(lines) - 1 and answer.endswith("\n"):
+                index += 1  # split's sentinel is not an additional code line
+                break
             code = _unquote(lines[index], depth)
             if code is None:
                 break  # Outside the quote. Reconsider this line as prose or another block.

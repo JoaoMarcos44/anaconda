@@ -271,7 +271,10 @@ def test_the_offer_comes_once_and_only_with_a_place(tmp_path, monkeypatch, capsy
 
 
 @pytest.mark.parametrize("answer, expected", [
-    ("Veja `web/a.ts`:\n\n```typescript\nx\n```\nE em web/b.test.ts\n~~~\ny\n~~~\n", [(".ts", "x\n", "web/a.ts"), ("", "y\n", "web/b.test.ts")]), ("```c#\nz\n```", [(".cs", "z\n", "")]), ("sem código", []), ("```ts\naberto\n", [(".ts", "aberto\n\n", "")]),
+    ("Veja `web/a.ts`:\n\n```typescript\nx\n```\nE em web/b.test.ts\n~~~\ny\n~~~\n", [(".ts", "x\n", "web/a.ts"), ("", "y\n", "web/b.test.ts")]), ("```c#\nz\n```", [(".cs", "z\n", "")]), ("sem código", []),
+    ("```ts\naberto", [(".ts", "aberto\n", "")]),
+    ("```ts\naberto\n", [(".ts", "aberto\n", "")]),
+    ("```ts\naberto\n\n", [(".ts", "aberto\n\n", "")]),
 ])
 def test_the_blocks_keep_the_numbers_of_the_answer(answer, expected):
     assert apply_answer._blocks(answer) == expected
