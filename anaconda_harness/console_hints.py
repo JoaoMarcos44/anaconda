@@ -254,7 +254,8 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     elif unlisted_auto:
         # Enter applies this shortcut directly to the current model, without a second step.
         step, title = "", tr("Effort")
-        if available >= 3 and get_cwidth(title + dot + detail) > width:
+        page_width = 3 * digits + 4  # Allow for "  N-N/N" before deciding where the model fits.
+        if available >= 3 and get_cwidth(title + dot + detail) + page_width > width:
             model_line = fit_model_label(detail, width, dot, ellipsis)
             detail = ""
             available -= 1

@@ -65,6 +65,25 @@ def test_unlisted_auto_previews_the_active_model_without_selecting_a_catalog_row
     state.ask.assert_not_called()
 
 
+@pytest.mark.parametrize("width", [23, 30, 32, 36, 38, 40, 44, 52, 80])
+@pytest.mark.parametrize("language", ["en", "pt"])
+def test_paginated_auto_never_hides_the_model_behind_the_page_number(unlisted, width, language):
+    state, catalog, saved = unlisted
+    catalog.return_value["models"].extend(
+        {"id": f"gpt-choice-{n}", "reasoning_efforts": ["low"]} for n in range(100))
+    with i18n.using(language):
+        state.execute("/effort")
+        parts = console_hints.picker_lines(state.picker, "auto", theme.Mode(rich=True), width - 4, 17, framed=True)
+    lines = "".join(text for _, text in parts).splitlines()
+    assert len(lines) <= 13 and all(theme.cells(row) <= width - 4 for row in lines)
+    assert any("gpt-custom" in line for line in lines[:2]), lines
+    assert "/103" in lines[0] and "high" in " ".join(lines[:2]), lines
+    assert not any(style == "class:completion-menu.completion.current" for style, _ in parts)
+    assert (state.model, state.effort, state.chat.history) == ("gpt-custom", "high", [("keep", "this")])
+    saved.assert_not_called()
+    state.ask.assert_not_called()
+
+
 @pytest.mark.parametrize("language", ["en", "pt"])
 @pytest.mark.parametrize("finish", ["enter", "escape"])
 def test_f1_and_cancel_do_not_change_the_unlisted_auto_choice(unlisted, language, finish):
