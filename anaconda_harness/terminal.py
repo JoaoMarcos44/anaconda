@@ -683,7 +683,7 @@ class Session:
                 self.picker = None  # Replay a question outside the menu, using only confirmed choices.
             emit(Line(tr("Repeating: ") + retry_line.shown(line), "muted", data=True))
         pending = self.failed_line
-        if not (pending and line.startswith("/login")):  # a login that fails is a step of the question that waits for it
+        if not (pending and retry_line.is_login(line)):  # login is a step of the pending question
             self.failed_line = line
         try:
             with git_cache.during(self.git_cache):

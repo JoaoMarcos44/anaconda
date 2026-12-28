@@ -32,6 +32,19 @@ def is_setting(line: str) -> bool:
     return line.startswith("/") or parse_command(line) is not None
 
 
+def is_login(line: str) -> bool:
+    """Recognize the login forms the command parser routes to authentication."""
+    parts = line.split(maxsplit=1)
+    if not parts or command_name(parts[0]) not in {"/login", "/codex"}:
+        return False
+    try:
+        command = parse_command(line)
+    except ValueError:
+        # Extra arguments to "codex login" are rejected locally but still belong to the sign-in step.
+        return len(parts) == 2 and parts[1].split(maxsplit=1)[0].casefold() == "login"
+    return command is not None and command[0] == "/login"
+
+
 def after_success(line: str, pending: str, command: str | None) -> str:
     """Keep a failed question across commands, including a separate private turn."""
     if not pending or line == pending or command in (None, "/perguntar"):

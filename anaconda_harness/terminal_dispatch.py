@@ -112,7 +112,9 @@ def _codex_login_ready(session: Session, *, kept_effort: bool = False) -> None:
     if (kept_effort or recovered_effort) and session.effort == "persistent":
         from .model_ui import effort_blocks
         emit(*effort_blocks(session.effort))
-    if session.failed_line and not session.failed_line.startswith("/login") and not prompt_privacy.sensitive_entry(session.failed_line):
+    if retry_line.is_login(session.failed_line):
+        session.failed_line = ""  # A confirmed login resolves every spelling of the same command.
+    elif session.failed_line and not prompt_privacy.sensitive_entry(session.failed_line):
         emit(Line(tr("Type try again to repeat: ") + retry_line.shown(session.failed_line), "muted", data=True))
 
 
