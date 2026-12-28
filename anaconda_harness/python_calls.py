@@ -15,8 +15,62 @@ from .python_aliases import (
 )
 from .python_bindings import _scope_binding_counts
 from .python_flow import (
-    _FUNCTION, _IterationScope, _StoredIterations, _function_locals, _named_binding, _nodes_without_nested_scope,
+    _FUNCTION, _IterationScope, _StoredIterations, _function_body_nodes, _function_locals, _named_binding,
+    _nodes_without_nested_scope,
 )
+
+
+def _returns_local_helper(path, source, parts, rows, *, awaited):
+    """Prove an argument-free call to a captured default or a nested function in a direct return."""
+    from .python_bindings import physical_lines
+    from .source_layout import lean_rows
+
+    expected = ast.AsyncFunctionDef if awaited else ast.FunctionDef
+
+    def callable_without_arguments(node):
+        if not isinstance(node, expected) or node.decorator_list:
+            return False
+        args = node.args
+        return (len(args.defaults) == len(args.posonlyargs) + len(args.args)
+                and None not in args.kw_defaults)
+
+    _, _, tree, bindings, function, _, _ = parts
+    if not callable_without_arguments(function) or bindings[function.name] != 1:
+        return False
+    body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
+    if len(body) not in (1, 2) or not isinstance(body[-1], ast.Return):
+        return False
+    call = body[-1].value
+    if awaited:
+        if not isinstance(call, ast.Await):
+            return False
+        call = call.value
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.args or call.keywords:
+        return False
+    name = call.func.id
+    if len(body) == 2:
+        helper = body[0]
+        if not isinstance(helper, expected) or helper.name != name:
+            return False
+    else:
+        args = function.args
+        defaults = chain(zip((*args.posonlyargs, *args.args), args.defaults), zip(args.kwonlyargs, args.kw_defaults))
+        default = next((value for param, value in defaults if param.arg == name), None)
+        if not isinstance(default, ast.Name) or bindings[default.id] != 1:
+            return False
+        helper = next((node for node in tree.body if isinstance(node, expected)
+                       and node.name == default.id and node.end_lineno < function.lineno), None)
+    if not callable_without_arguments(helper) or any(
+            isinstance(node, (ast.Yield, ast.YieldFrom)) for node in _function_body_nodes(helper)):
+        return False
+    # Introspection can replace a function's code or default arguments without rebinding its name.
+    if any(isinstance(node, ast.Attribute) and node.attr in {"__defaults__", "__kwdefaults__", "__code__"}
+           and isinstance(node.value, ast.Name) and node.value.id in (function.name, helper.name)
+           for node in ast.walk(tree)):
+        return False
+    lines = physical_lines(source)
+    required = {n: lines[n - 1] for node in (function, helper) for n in range(node.lineno, node.end_lineno + 1)}
+    return lean_rows(path, source, required).items() <= dict(rows).items()
 
 
 def _imported_module(name, targets, *, relative=False):

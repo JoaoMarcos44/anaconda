@@ -473,8 +473,15 @@ def _with_local_rows(context, path, rows, limit, *, defined=()):
     text, lines = joined
     if defined:
         text = _without_sent_names(text, path, (), local=defined)
+    restorable = []
+    for name, covered in context.restorable:
+        if name == path:
+            covered = tuple(n for n in covered if n not in rows)
+        if covered:
+            restorable.append((name, covered))
     candidate = SourceContext(context.revision, context.paths, text, lines, context,
-                              lines_by_path=((path, lines), *context.lines_by_path[1:]))
+                              lines_by_path=((path, lines), *context.lines_by_path[1:]),
+                              restorable=tuple(restorable))
     return candidate if candidate.size_bytes <= limit else context
 
 
@@ -521,10 +528,13 @@ def _cross_file_context(context, index, revision, path, source, name, budget, qu
         return _with_dependencies(context, path, selected, left_out(selected), base, source)
 
     fitted = _fit_dependencies(context, dependencies, limit, render)
-    if fitted is not context and len(dependencies) == 1 and (expanded := dependencies[0].expanded):
-        trial = _with_dependencies(context, path, expanded, omitted, fitted, source)
-        if trial.size_bytes <= limit:
-            return trial
+    if fitted is not context and len(dependencies) == 1:
+        if origin := dependencies[0].caller_import:
+            return _with_local_rows(fitted, path, dict(origin), limit)
+        if expanded := dependencies[0].expanded:
+            trial = _with_dependencies(context, path, expanded, omitted, fitted, source)
+            if trial.size_bytes <= limit:
+                return trial
     return fitted
 
 

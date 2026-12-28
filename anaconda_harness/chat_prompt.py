@@ -25,7 +25,8 @@ def _confirmed_rows(lines: tuple[int, ...], restorable: tuple[int, ...] | None) 
 def _within_confirmed(base: SourceContext, confirmed: SourceContext) -> bool:
     """A fallback may only send files and lines the confirmed selection already covered (None = whole file)."""
     lines, restorable = dict(confirmed.lines_by_path), dict(confirmed.restorable)
-    for path, rows in base.lines_by_path:
+    # An intermediate selection can restore an import on its next reduction.
+    for path, rows in (*base.lines_by_path, *base.restorable):
         if path not in lines:
             return False
         if lines[path] is None:
