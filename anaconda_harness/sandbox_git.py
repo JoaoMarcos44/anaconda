@@ -22,7 +22,7 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
     from typing import Callable, Iterator
     import warnings
 
-    from .processes import ProcessLimits, owned_process, process_alive, temporary_workdir
+    from .processes import ProcessLimits, owned_process, process_alive, temporary_pid, temporary_workdir
     from .sandbox_io import OUTPUT_LIMIT, _output_text, _read_bounded, _read_tail, minimal_environment
     from .snapshot import _environment, _git_executable
     from .worktree_lock import worktree_lock
@@ -190,7 +190,7 @@ CONCURRENT_PYTHONS = 15
 MAX_SANDBOX_PROCESSES = 1 + SLOTS_PER_VENV_PYTHON * CONCURRENT_PYTHONS
 _BWRAP = "/usr/bin/bwrap"
 _WORKTREE_PREFIX = "anaconda-worktree-"
-_ORPHAN = re.compile(r"anaconda-worktree-p?(\d+)-")
+_ORPHAN = re.compile(r"anaconda-worktree-p?(\d{1,10})-[a-zA-Z0-9_]{1,20}")
 _PINNED_GIT: ContextVar[str | None] = ContextVar("sandbox_git_executable", default=None)
 _GIT_REMAINING: ContextVar[Callable[[], float] | None] = ContextVar("sandbox_git_remaining", default=None)
 _INDEX_COPY: ContextVar[str | None] = ContextVar("sandbox_git_index_copy", default=None)
@@ -282,36 +282,61 @@ def _scan_orphans(repo: Path) -> Path:
     return common
 
 
+def _orphan_checkout(record: str, root: Path) -> Path | None:
+    entry, *fields = record.split("\0")
+    if not entry.startswith("worktree ") or "detached" not in fields or any(k.startswith("locked") for k in fields):
+        return None
+    path = Path(entry[len("worktree "):])
+    parent = path.parent
+    if not path.is_absolute() or path.name != "wt" or not (matched := _ORPHAN.fullmatch(parent.name)):
+        return None
+    pid = temporary_pid(matched[1])
+    if pid is None or pid == os.getpid():
+        return None
+    try:
+        if parent.parent.resolve() != root or path.resolve() != root / parent.name / "wt" or process_alive(pid):
+            return None
+        if parent.is_dir() and any(p.name not in {"wt", "materializador"} for p in parent.iterdir()):
+            return None
+    except (OSError, RuntimeError):
+        return None
+    return path
+
+
 def _remove_orphans(repo: Path) -> None:
     """Remove disposable worktrees left by processes that exited before cleanup."""
-    listing = _git(repo, ["worktree", "list", "--porcelain"])
+    listing = _git(repo, ["worktree", "list", "--porcelain", "-z"])
     if listing.code != 0 or listing.timed_out:
         warnings.warn("Não foi possível listar worktrees para varrer órfãos.", RuntimeWarning, stacklevel=3)
         return
     root_temp = Path(tempfile.gettempdir()).resolve()
     scanned = False
-    for line in listing.output.splitlines():
-        if not line.startswith("worktree "):
+    # _git bounds its output. A truncated record may be missing a lock flag.
+    for record in listing.output.split("\0\0")[:-1]:
+        path = _orphan_checkout(record, root_temp)
+        if path is None:
             continue
-        path = Path(line[len("worktree "):]).resolve()
-        parent = path.parent
-        matched = _ORPHAN.match(parent.name)
-        if parent.parent != root_temp or not matched:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError:
             continue
-        pid = int(matched.group(1))
-        if pid == os.getpid() or process_alive(pid):
-            continue
-        scanned = True
-        if path.exists():
+        else:
             removed = _git(repo, ["worktree", "remove", "--force", str(path)])
             if removed.code != 0 or removed.timed_out:
                 warnings.warn(f"Worktree órfão não foi removido: {path}", RuntimeWarning, stacklevel=3)
+                continue
+        scanned = True
         try:
-            shutil.rmtree(parent)
+            isolated = path.parent / "materializador"
+            if isolated.is_dir():
+                shutil.rmtree(isolated)
+            path.parent.rmdir()
         except FileNotFoundError:
             pass
         except OSError as exc:
-            warnings.warn(f"Pasta de worktree órfão não foi apagada: {parent} ({exc})", RuntimeWarning, stacklevel=3)
+            warnings.warn(f"Pasta de worktree órfão não foi apagada: {path.parent} ({exc})", RuntimeWarning, stacklevel=3)
     if scanned:
         _git(repo, ["worktree", "prune"])
 
