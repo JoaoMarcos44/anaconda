@@ -24,7 +24,7 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
 
     from .processes import ProcessLimits, owned_process, process_alive, temporary_workdir
     from .sandbox_io import OUTPUT_LIMIT, _output_text, _read_bounded, _read_tail, minimal_environment
-    from .snapshot import _environment, _git_executable
+    from .snapshot import _RAW_PATHS, _environment, _git_executable
     from .worktree_lock import worktree_lock
     from .rsi_pytest import PYTEST_RUNNER as _PYTEST, UNPROVEN_CODE
     from .rsi_suite_evidence import MAX_CASE_FILES, SuiteEvidence, read_cases, read_suite
@@ -231,7 +231,8 @@ def _git(repo: Path, args: list[str], stdin: bytes | None = None) -> Outcome:
         executable = _PINNED_GIT.get() or _git_executable(repo)
         # The copy adds about 80 characters to each path, and Windows stops at 260 without this.
         long_paths = ["-c", "core.longpaths=true"] if os.name == "nt" else []
-        command = [executable, "-c", "core.hooksPath=", *long_paths, "-C", str(repo), *args]
+        literal = _RAW_PATHS if args and args[0] == "--literal-pathspecs" else ()
+        command = [executable, "-c", "core.hooksPath=", *long_paths, *literal, "-C", str(repo), *args]
         environment = _environment()
         if index := _INDEX_COPY.get():
             environment["GIT_INDEX_FILE"] = index
