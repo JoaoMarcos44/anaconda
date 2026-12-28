@@ -683,6 +683,11 @@ class Session:
                 self.picker = None  # Replay a question outside the menu, using only confirmed choices.
             emit(Line(tr("Repeating: ") + retry_line.shown(line), "muted", data=True))
         pending = self.failed_line
+
+        def preserve_request() -> bool:
+            # A menu answer can become a setting command while it is being executed.
+            return bool(pending and retry_line.is_setting(self.failed_line) and not retry_line.is_setting(pending))
+
         if not (pending and retry_line.is_login(line)):  # login is a step of the pending question
             self.failed_line = line
         try:
@@ -691,14 +696,14 @@ class Session:
         except prompt_privacy.SensitivePrompt:
             self.failed_line = ""
             raise
-        except ValueError as exc:
+        except (ValueError, KeyboardInterrupt) as exc:
             if isinstance(exc, ProviderError) and exc.kind == "unavailable_or_unauthorized" and self.provider == "codex":
                 # Refresh the rejected model and level list when the next menu opens.
                 self.clear_model_catalog()
-            if pending and retry_line.is_setting(self.failed_line) and not retry_line.is_setting(pending):
-                self.failed_line = pending  # Correcting a local choice must not replace the request.
+            if preserve_request():
+                self.failed_line = pending
             raise
-        if not line:
+        if not line or (self.cancelled and preserve_request()):
             self.failed_line = pending
         elif not self.cancelled and self.failed_line:
             self.failed_line = retry_line.after_success(line, pending, command)
