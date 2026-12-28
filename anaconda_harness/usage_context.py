@@ -315,10 +315,11 @@ def _visible(sent, path, lines):
 
 
 def _shared_chain(sites):
-    """A single Python route through multiple caller files, with no step withheld."""
+    """Multiple test files share one complete route through at least two Python callers."""
     callers = tuple((s.definition.path, s.lines) for s in sites if not s.via)
     tests = [s for s in sites if s.via]
-    return (len({path for path, _ in callers}) > 1 and bool(tests)
+    return (len({path for path, _ in callers}) > 1
+            and len({s.definition.path for s in tests}) > 1
             and all(s.definition.path.casefold().endswith(".py") for s in sites)
             and all(s.via == callers for s in tests))
 
