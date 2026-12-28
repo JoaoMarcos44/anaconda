@@ -63,7 +63,7 @@ class PathIndex:
         self.paths = tuple(paths)
         # Two bounded spans: plain prefixes and queries with text after the cursor.
         self._ranges: list[_MatchRange | None] = [None, None]
-        self._last: tuple[tuple[str, ...], str, tuple[str, ...]] = ((), "", ())
+        self._last: tuple[tuple[str, ...], str, int, tuple[str, ...]] = ((), "", 0, ())
         self._initials: frozenset[str] | None = None
         self._same_file: tuple[str, ...] = ()
         self._colon_paths: tuple[str, ...] | None = None
@@ -116,20 +116,30 @@ class PathIndex:
     def __iter__(self) -> Iterator[str]:
         return iter(self.paths)
 
-    def refined(self, prefix: str, languages: tuple[str, ...] = ()) -> Iterable[str] | None:
+    def has_ending(self, ending: str) -> bool:
+        """A missing ending rules out both the direct scan and the basename fallback."""
+        span = self._ranges[1]
+        if span and self.paths[span.start].endswith(ending):
+            return True
+        for path in self.paths:
+            if path.endswith(ending):
+                return True
+        return False
+
+    def refined(self, prefix: str, languages: tuple[str, ...] = (), ending: str = "") -> Iterable[str] | None:
         if self._initials is not None and prefix[:1] not in self._initials:
             return ()
-        previous, miss, names = self._last
+        previous, miss, ending_size, names = self._last
         if not miss or (previous and previous != languages) or not prefix.startswith(miss):
+            return None
+        # A direct path could have been excluded only by its ending.
+        if ending_size and not ending.endswith(names[0][-ending_size:]):
             return None
         if prefix == miss:
             return names
         return (path for path in names if path.rpartition("/")[2].casefold().startswith(prefix))
 
     def ranked(self, prefix: str, *, remember: bool, languages: tuple[str, ...] = (), ending: str = "") -> tuple[str, ...]:
-        # A suffix-only miss cannot rule out a direct match after the user edits the ending.
-        if ending:
-            remember = False
         # Sort by shortest file name, then path, without allocating a key per path.
         lengths: dict[int, list[str]] = {}
         for path in self.paths:
@@ -143,8 +153,9 @@ class PathIndex:
         names = tuple(path for size in sorted(lengths) for path in lengths[size])
         if remember and names and len(prefix) <= 512:
             # Only retain inventory text. A miss can be a word from a private question.
-            self._last = languages, names[0].rpartition("/")[2].casefold()[:len(prefix)], names
-        elif remember and not names and self._initials is None:
+            stem = names[0].rpartition("/")[2].casefold()[:len(prefix)]
+            self._last = languages, stem, len(ending), names
+        elif remember and not ending and not names and self._initials is None:
             self._initials = frozenset(part[0].casefold()[0] for path in self.paths
                                        for part in (path, path.rpartition("/")[2]) if part)
         return names
@@ -173,19 +184,21 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
         if not paths:
             return
     by_name = command in {"ler", "fatiar", "analisar", "escopo", ""} and len(prefix) >= 2 and "/" not in prefix
+    # A folder can end with the requested text even if none of its children do.
+    file_ending = "" if command == "escopo" else ending
     fallback = paths if by_name else None
     if by_name and isinstance(paths, PathIndex):
-        cached = paths.refined(prefix, languages)
+        cached = paths.refined(prefix, languages, file_ending)
         if cached is not None:
             yield from _named(cached, command, languages, ending)
+            return
+        if file_ending and not paths.has_ending(file_ending):
             return
     elif by_name and isinstance(paths, Iterator):
         # Preserve the fallback for one-shot inputs without delaying the first direct result.
         paths, fallback = tee(paths)
 
     folders, matched = set(), False
-    # A folder can end with the requested text even if none of its children do.
-    file_ending = "" if command == "escopo" else ending
     direct = paths.starting(prefix, languages, ending=file_ending) if isinstance(paths, PathIndex) else (
         path for path in _prefixed(paths, prefix, file_ending) if not languages or language_for(path) in languages)
     for path in direct:
@@ -207,8 +220,8 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
     if fallback is not None:
         # A miss inside a language selection says nothing about files in other languages.
         index = fallback if isinstance(fallback, PathIndex) else PathIndex(fallback)
-        ranked = index.ranked(prefix, remember=not matched, languages=languages, ending=ending)
-        yield from _named(ranked, command, languages, "")
+        ranked = index.ranked(prefix, remember=not matched, languages=languages, ending=file_ending)
+        yield from _named(ranked, command, languages, "" if file_ending else ending)
 
 
 def _named(paths: Iterable[str], command: str, languages: tuple[str, ...], ending: str) -> Iterator[tuple[str, str]]:

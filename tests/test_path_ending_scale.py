@@ -100,6 +100,48 @@ def test_basename_search_does_not_rank_an_incompatible_ending_or_poison_later_qu
     assert list(pc.candidates(index, "ler", "disco", ending=".zip")) == [("discount.zip", "")]
 
 
+@pytest.mark.parametrize("second", [".kt", "9.kt"])
+def test_repeated_basename_does_not_rank_again_or_mask_an_unrelated_direct_match(second):
+    nested = tuple(Traced(f"src/module_{i:05}.kt") for i in range(5_000))
+    files = (Traced("module_00.py"), Traced("module_00.kt/payload.rs"), *nested)
+    index = pc.PathIndex(files)
+    assert list(islice(pc.candidates(index, "ler", "module_", ending=".kt"), 100)) == [
+        (p, "") for p in nested[:100]
+    ]
+    expected = [(p, "") for p in nested if p.endswith(second)][:100]
+    Traced.reset()
+    assert list(islice(pc.candidates(index, "ler", "module_", ending=second), 100)) == expected
+    assert Traced.spellings < 20
+    assert Traced.endings <= (202 if second == ".kt" else 1_100)
+    assert list(pc.candidates(index, "escopo", "module_", ending=".kt")) == [("module_00.kt", "pasta")]
+    assert list(pc.candidates(index, "ler", "module_", ending=".py")) == [("module_00.py", "")]
+    assert list(pc.candidates(index, "ler", "module_")) == [(p, "") for p in files[:2]]
+
+
+def test_no_file_with_the_requested_ending_needs_only_one_pass_and_retains_no_query():
+    files = tuple(Traced(f"src/module_{i}.kt") for i in range(5_000))
+    index = pc.PathIndex(files)
+    for ending in (".unpublished", "private-draft-name.kt", ".KT"):
+        Traced.reset()
+        assert list(pc.candidates(index, "ler", "module_", ending=ending)) == []
+        assert Traced.endings <= len(files) + 1
+        assert Traced.spellings < 20
+        assert ending not in repr(vars(index))
+    assert next(pc.candidates(index, "ler", "module_", ending=".kt")) == (files[0], "")
+
+
+def test_basename_cache_respects_language_changes_and_an_exactly_spelled_tail():
+    files = ("ßETA.py", "dir/ßeta.py", "sub/ßeta.py", "sub/ßETA.PY", "sub/ßeta.kt")
+    data = pc.PathIndex(files)
+    for cmd, prefix, right, langs in (
+        ("ler", "ss", ".py", ("Kotlin",)), ("ler", "ss", ".py", ("Python",)),
+        ("fatiar", "sse", "ta.py", ()), ("ler", "ss", ".PY", ()),
+        ("ler", "sse", ".kt", ()), ("ler", "sse", "", ()),
+    ):
+        expected = list(pc.candidates(iter(files), cmd, prefix, languages=langs, ending=right))
+        assert list(pc.candidates(data, cmd, prefix, languages=langs, ending=right)) == expected
+
+
 def test_first_page_of_a_common_ending_remains_lazy():
     index = pc.PathIndex(Traced(f"demo/line{i}.py") for i in range(20_000))
     Traced.reset()
