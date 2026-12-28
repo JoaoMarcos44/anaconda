@@ -309,18 +309,25 @@ def _short_roles(context, headings):
     return replace(context, text=text, base_context=None, fallback_factory=fallback if context.may_reduce else None)
 
 
+def _visible(sent, path, lines):
+    rows = sent.get(path, ())
+    return rows is None or not lines.isdisjoint(rows)
+
+
+def _short_path_roles(context, role, shown):
+    headings = {envelope.header(path, role): envelope.header(path, "teste" if path in shown else "chamada")
+                for path in context.paths}
+    return _short_roles(context, headings)
+
+
 def _fill_paths(context, sites, role, total, describe, target):
     """Spend unused notice space on more of the same paths without replacing any selected calls."""
-    def visible(path, lines):
-        rows = sent.get(path, ())
-        return rows is None or not lines.isdisjoint(rows)
-
     def fits(candidate, limit=None):
         # A new call can add citations and a single Python block can need a longer legend.
         return chat_context._sized(envelope.annotated(candidate.text, describe(candidate, limit=limit))) <= total
 
     sent = dict(context.lines_by_path)
-    pending = [s for s in sites if not visible(s.definition.path, s.lines)]
+    pending = [s for s in sites if not _visible(sent, s.definition.path, s.lines)]
     if not pending:
         return context
     limit = total - len(describe(context).encode("utf-8")) - 1
@@ -329,7 +336,7 @@ def _fill_paths(context, sites, role, total, describe, target):
         if steps:
             context = _with_companions(context, steps, limit, role, fits=fits)
             sent = dict(context.lines_by_path)
-    ready = [s for s in pending if s.via and all(visible(*link) for link in s.via)]
+    ready = [s for s in pending if s.via and all(_visible(sent, *link) for link in s.via)]
     if not ready:
         return context
     if limit > context.size_bytes:
@@ -339,19 +346,41 @@ def _fill_paths(context, sites, role, total, describe, target):
 
     # When several test files repeat the same target, prefer another proven call over repeated labels.
     # Keep the original blocks unless the shorter roles actually let more evidence through.
-    shown = {s.definition.path for s in sites if s.via and visible(s.definition.path, s.lines)}
+    shown = {s.definition.path for s in sites if s.via and _visible(sent, s.definition.path, s.lines)}
     if len(shown) < 2:
         return context
-    missing = [(s.definition, s.rows, s.source) for s in ready if not visible(s.definition.path, s.lines)]
+    missing = [(s.definition, s.rows, s.source) for s in ready if not _visible(sent, s.definition.path, s.lines)]
     if not missing:
         return context
-    headings = {envelope.header(path, role): envelope.header(path, "teste" if path in shown else "chamada")
-                for path in sent}
-    short = _short_roles(context, headings)
+    short = _short_path_roles(context, role, shown)
     limit = total - len(describe(short, limit=0).encode("utf-8")) - 1
     with_target = _add_target(short, target, limit)
     extra = _with_companions(with_target, missing, limit, "teste", fits=lambda candidate: fits(candidate, 0))
     return context if extra is short else extra
+
+
+def _complete_paths(context, sites, role, total, summary):
+    """Try a single combined notice only if it makes every remaining test path visible."""
+    sent = dict(context.lines_by_path)
+
+    tests = [s for s in sites if s.via]
+    missing = [s for s in tests if not _visible(sent, s.definition.path, s.lines)]
+    if not missing or not all(_visible(sent, *step) for site in tests for step in site.via):
+        return None
+    shown = {s.definition.path for s in tests if _visible(sent, s.definition.path, s.lines)}
+    if len(shown) < 2:
+        return None
+
+    limit = total - len(summary.encode("utf-8")) - 1
+    short = _short_path_roles(context, role, shown)
+    if short.size_bytes >= limit:
+        return None
+    pending = [(s.definition, s.rows, s.source) for s in missing]
+    complete = _with_companions(short, pending, limit, "teste")
+    sent = dict(complete.lines_by_path)
+    if not all(_visible(sent, s.definition.path, s.lines) for s in tests):
+        return None
+    return complete if chat_context._sized(envelope.annotated(complete.text, summary)) <= total else None
 
 
 def select(index, revision, budget, name, path=None, *, declared=False, tests=False, explain=None, defer_notes=False):
@@ -477,6 +506,19 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     if defer_notes and indirect and not direct:
         target = (targets[0], files[targets[0].path]) if len(targets) == len(here or defined) == 1 else None
         context = _fill_paths(context, indirect, role, total, describe, target)
+        if (target and target[0].path in context.paths and through.complete and not partial
+                and not any(fixed) and not context.notes
+                and sum(bool(site.via) for site in indirect) == len(through.tests)):
+            count = len(through.tests)
+            summary = f"{name}: sem testes diretos, {count}/{count} caminhos indiretos"
+            if full := _complete_paths(context, indirect, role, total, summary):
+                confirmed = full.lines_by_path
+
+                def notice(selected, limit=None):
+                    # A reduced follow-up no longer proves the full count.
+                    return summary if selected.lines_by_path == confirmed else describe(selected, limit=limit)
+
+                return full, notice
     return context, describe if defer_notes else describe(context)
 
 

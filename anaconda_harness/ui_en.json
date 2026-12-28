@@ -1410,6 +1410,7 @@
  "caminho com possível segredo": "path with a possible secret",
  "caminho inválido": "invalid path",
  "caminho inválido: {}": "invalid path: {0}",
+ "{}: sem testes diretos, {#}/{#} caminhos indiretos": "{0}: no direct tests, {1}/{2} indirect paths",
  "caminhos indiretos para {} nas fontes ({#}/{#})": "indirect paths to {0} in the sources ({1}/{2})",
  "caminhos indiretos para {} nas fontes ({#}/{#}) (busca parcial)": "indirect paths to {0} in the sources ({1}/{2}) (partial search)",
  "caminhos indiretos para {} nas fontes ({#}/{#}) · {}": "indirect paths to {0} in the sources ({1}/{2}) · {3}",
