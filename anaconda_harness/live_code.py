@@ -59,6 +59,28 @@ def _patch(text: str, complete: bool) -> str:
     return diff if complete else diff[:diff.rfind("\n") + 1]
 
 
+def _git_header_path(section: str) -> str:
+    """Keep the full Git path while the optional file markers are still arriving."""
+    if not section.startswith("diff --git "):
+        return ""
+    from .patch_ui import _diff_styles
+    from .patching import _git_path, _headers, _markers
+
+    lines = section.replace("\r\n", "\n").removesuffix("\n").split("\n")
+    path = _git_path(lines[0])
+    index, new, deleted = _headers(lines, 1)
+    if new and deleted:
+        return ""
+    # A streamed header can end after the first marker.
+    if index + 1 == len(lines) and lines[index] == ("--- /dev/null" if new else f"--- a/{path}"):
+        return path
+    start = _markers(lines, index, path, new, deleted)
+    # Inside hunks, lines starting with --- or +++ may be ordinary source.
+    if any(line.startswith(("--- ", "+++ ")) for line in lines[start:]) and "muted" in _diff_styles(lines[start:]):
+        return ""
+    return path
+
+
 def _code(heading, rows, *, diff=False) -> theme.Fragments:
     from .answer_ui import diff_style
 
@@ -126,13 +148,12 @@ class Preview:
                     return self.source
                 _, sep, tail = diff.rpartition("\ndiff --git ")
                 section = "diff --git " + tail if sep else diff
+                path = _git_header_path(section)
+                if not path:
+                    return []
                 fragments = _diff_fragments(section, self.waiting.m, preview=True)
                 if not fragments:
                     # Show a matching source excerpt or the new heading until its first hunk arrives.
-                    heading = section.partition("\n")[0].removesuffix("\r")
-                    path = heading.rpartition(" b/")[2]
-                    if not path or heading != f"diff --git a/{path} b/{path}":
-                        return []
                     if not sep and path == self.source_path:
                         return self.source
                     fragments = [("class:title", safe_text(path)), ("", "\n")]
