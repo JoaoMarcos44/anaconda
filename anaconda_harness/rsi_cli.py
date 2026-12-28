@@ -91,6 +91,8 @@ def parse_args(argv, *, max_output, usd_per_mtok):
                           help=tr("validate A/B cases before confirming execution"))
     baseline.add_argument("--require-zero-failures", "--exigir-zero-falhas", action="store_true",
                           help=tr("validate A/B cases and exit with code 1 if any ANACONDA case fails"))
+    baseline.add_argument("--require-all-complete", "--exigir-todos-completos", action="store_true",
+                          help=tr("validate cases and exit with code 1 if ANACONDA fails or misses any essential line"))
     baseline.add_argument("--show-cases", "--mostrar-casos", type=_limit, metavar="N",
                           help=tr("validate the dataset and show up to N cases, failures and lowest recall first"))
     baseline.add_argument("--deadline", "--prazo", type=float, help=tr("baseline time limit in seconds"))
@@ -456,7 +458,7 @@ def show_baseline(report: dict, output_format: str) -> None:
         _case_metrics(case)
     say(f"Evaluator SHA-256: {report['evaluator_sha256']}")
     say(f"Reference results SHA-256: {report['reference_sha256']}")
-    if report.get("reason") == "case_failures":
+    if report["status"] == "failed":
         print(report["message"])
     else:
         say("Local measurement complete. No proposal or journal entry was created.")
