@@ -313,6 +313,29 @@ def _fit_preview_heading(parts: theme.Fragments, width: int, m: theme.Mode) -> t
         _fragment_slice(parts, path_end, len(text)) if keep_counts else [])
 
 
+def _fit_preview_numbers(lines: list[theme.Fragments], width: int) -> None:
+    """Give code priority over padded columns after a resize, without clipping a line number."""
+    for row in lines:
+        if width == 1 and row and row[-1][0] in {"class:diff.add", "class:diff.del"}:
+            style, body = row[-1]
+            if body.startswith(("+", "-")):
+                row[:] = [(style, body[0])]
+                continue
+        if len(row) not in (1, 2) or row[0][0] != "class:muted":
+            continue
+        gutter = row[0][1]
+        if width - len(gutter) >= 5 or not gutter.endswith(" "):
+            continue
+        numbers = gutter.split()
+        if not numbers or not all(n.isdecimal() for n in numbers):
+            continue
+        body = row[1][1] if len(row) == 2 else ""
+        compact = " ".join(numbers) + (" " if body else "")
+        if width - len(compact) < min(4, theme.cells(body)):
+            compact = ""
+        row[0] = ("class:muted", compact)
+
+
 def _focus_replacements(lines: list[theme.Fragments], width: int, mark: str) -> None:
     """Slide matching diff rows past a long shared prefix to show the first edit."""
     from .console_hints import fit_left
@@ -325,7 +348,7 @@ def _focus_replacements(lines: list[theme.Fragments], width: int, mark: str) -> 
     for group in re.finditer(r"-+([+]+)", pattern):
         split = group.start(1)
         for old, new in zip(lines[group.start():split], lines[split:group.end()]):
-            room = width - theme.cells(old[0][1]) - 1  # keep the gutter and sign
+            room = width - max(theme.cells(old[0][1]), theme.cells(new[0][1])) - 1  # leave both signs visible
             before, after = old[1][1][1:], new[1][1][1:]
             if room < 4 or before == after:
                 continue
@@ -377,6 +400,7 @@ def _preview_lines(fragments: theme.Fragments, width: int, rows: int, m: theme.M
         return [heading]
     mark = "…" if m.unicode else "."
     code = list(lines)
+    _fit_preview_numbers(code, width - 1)
     _focus_replacements(code, width - 1, mark)
     return [heading, *(fit_fragments(parts, width - 1, ellipsis=mark) for parts in code[-room:])]
 
