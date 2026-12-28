@@ -133,3 +133,45 @@ def test_the_existing_file_cap_still_applies_even_when_every_heading_is_short(tm
     assert len(ctx.paths) == 8
     assert "6/10" in ctx.notes[-1]
     confirm_sources(ctx, files)
+
+
+@pytest.mark.parametrize("question", QUESTIONS)
+def test_increasing_the_budget_does_not_trade_a_test_for_the_definition(tmp_path, question):
+    files = shop(10)
+    get = lookup(project(tmp_path, files), question)
+    previous = set()
+    for cap in (542, 543, 579, 633, 678, 711, 726, 727, 728, 734, 735, 813):
+        current = get(cap)
+        confirm_sources(current, files)
+        sent = {(p, n) for p, lines in current.lines_by_path for n in lines}
+        assert previous <= sent
+        if cap >= 543:
+            assert ("account.py", 2) in sent
+            assert "definição sem análise de dependências: credit" in current.text
+        previous = sent
+    assert len(previous) == 16
+
+
+@pytest.mark.parametrize("prefix,limit", [("tests/", 1165), ("tests/", 1270), ("tests/" + "north/" * 10, 883)])
+def test_the_newline_between_notes_and_source_also_costs_a_byte(tmp_path, prefix, limit):
+    files = shop(10 if prefix == "tests/" else 6, prefix)
+    get = lookup(project(tmp_path, files), QUESTIONS[0])
+    for cap in range(limit - 1, limit + 2):
+        ctx = get(cap)
+        confirm_sources(ctx, files)
+        assert "order.py" in ctx.paths
+
+
+@pytest.mark.parametrize("reason", ["secret", "large"])
+def test_spare_space_does_not_restore_a_hidden_or_incomplete_definition(tmp_path, reason):
+    files = shop(10)
+    if reason == "secret":
+        files["account.py"] += "KEY = 'ghp_" + "a1B2" * 9 + "'\n"
+    else:
+        files["account.py"] = "def credit(n):\n    return n * 3" + " + 1" * 400 + "\n"
+    ctx = lookup(project(tmp_path, files), QUESTIONS[0])(690)
+    assert "account.py" not in ctx.paths and "ghp_" not in ctx.text
+    assert len(ctx.paths) >= 3
+    if reason == "secret":
+        assert "arquivos fora das fontes por possível segredo: account.py" in ctx.notes
+    confirm_sources(ctx, files)
