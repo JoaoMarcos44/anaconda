@@ -19,11 +19,41 @@ def valid_count(value: int) -> bool:
     return type(value) is int and 1 <= value <= 5
 
 
-class UnstableMeasurement(ValueError):
-    """Valid observations of the same revision disagree."""
+_NOTICES = {
+    "result_changed": "Measurement {} produced different results.",
+    "reference_changed": "The reference results changed in measurement {}.",
+    "invalid_result": "Measurement {} returned inconsistent metrics.",
+    "evaluation_failed": "Measurement {} could not be completed.",
+    "outside_worktree": "The evaluator could not load the confirmed worktree for measurement {}.",
+    "apply_failed": "The patch did not pass the application checks for measurement {}.",
+}
 
-    def __init__(self):
+
+@dataclass(frozen=True)
+class Instability:
+    """Public context for a failed repetition, without messages from the evaluator."""
+    observation: int
+    cause: str
+
+    def __post_init__(self):
+        if not valid_count(self.observation) or self.observation == 1:
+            raise ValueError("Choose a repetition number from 2 to 5.")
+        if type(self.cause) is not str or self.cause not in _NOTICES:
+            raise ValueError("Unknown reason for the failed measurement.")
+
+    def to_record(self) -> dict[str, int | str]:
+        return {"observation": self.observation, "cause": self.cause}
+
+    def notice(self) -> str:
+        return _NOTICES[self.cause].format(self.observation)
+
+
+class UnstableMeasurement(ValueError):
+    """A valid first measurement could not be reproduced."""
+
+    def __init__(self, instability: Instability | None = None):
         super().__init__(UNSTABLE_MEASUREMENT)
+        self.instability = instability if type(instability) is Instability else None
 
 
 class ReferenceMismatch(InconsistentMetrics):
