@@ -139,7 +139,7 @@ class Preview:
                 return [("class:brand", tr("Draft") + "  ")] + fragments
             from .answer_ui import CodeBlock, sections
             if not complete:
-                text = text.rpartition("\n")[0].removesuffix("\r")
+                text = text[:text.rfind("\n") + 1]
             number, block = 0, None
             for part in sections(text):
                 if isinstance(part, CodeBlock):
