@@ -958,6 +958,7 @@
  "Select a known model ID directly.": "Selecione diretamente um ID de modelo conhecido.",
  "Number + Enter to select. Esc cancels.": "Número + Enter para escolher. Esc cancela.",
  "Model and effort": "Modelo e esforço",
+ "Model and reasoning": "Modelo e raciocínio",
  "Confirmed choices are saved for this profile.": "As escolhas confirmadas ficam salvas neste perfil.",
  "Model, then level.": "Modelo, depois nível.",
  "Available levels depend on the Codex catalog.": "Os níveis dependem do catálogo do Codex.",

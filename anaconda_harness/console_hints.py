@@ -234,21 +234,23 @@ def welcome_path(path, room: int, mode: theme.Mode) -> str:
 
 def welcome_links(provider: str, width: int, *, effort: bool) -> theme.Fragments:
     """Keep complete shortcuts on one row when the full introduction is too tall."""
-    names = [shown_usage(command) for command, _ in first_steps(provider)]
-    if effort:
-        names.insert(-1, shown_usage("/effort"))
+    names = [shown_usage(command) for command, _ in first_steps(provider, effort=effort)]
     while names and get_cwidth("  " + "   ".join(names)) > width:
         names.pop(0)
     return [("", "  "), ("class:brand", "   ".join(names)), ("", "\n")] if names else []
 
 
-def welcome_actions(provider: str, width: int):
+def welcome_actions(provider: str, width: int, *, effort: bool = False):
     """One row per action. Keep the command intact before adding optional hints."""
-    commands, full_hints = zip(*((shown_usage(command), tr(hint)) for command, hint in first_steps(provider)))
+    steps = first_steps(provider, effort=effort)
+    commands, full_hints = zip(*((shown_usage(command), tr(hint)) for command, hint in steps))
     column = max(map(get_cwidth, commands)) + 4
-    claude = provider == "claude-code"
-    hints = tuple(map(tr, ("Check Claude Code" if claude else "ChatGPT via Codex",
-                           "Local analysis", "Review skills", "All commands")))
+    short = {"/login claude-code": "Check Claude Code", "/login sign-in": "ChatGPT via Codex",
+             "/analyze": "Local analysis", "/skill": "Review skills",
+             "/effort": "Model and reasoning", "/help": "All commands"}
+    if effort and column + get_cwidth(tr(short["/effort"])) > width:
+        short["/effort"] = "Model and effort"
+    hints = tuple(tr(short[name]) for name, _ in steps)
     if width >= column + max(map(get_cwidth, full_hints)):
         hints = full_hints
     show_hints = width >= column + max(map(get_cwidth, hints))
