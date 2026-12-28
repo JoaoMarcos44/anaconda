@@ -69,7 +69,7 @@ def baseline(args) -> int:
     reject_errors = args.require_zero_failures or args.require_all_complete
     validate = args.check_cases or reject_errors or args.show_cases is not None
     checked = rsi_cases.inspect_cases(args.dev_set) if validate else None
-    if not _confirm_baseline(commit, digest, duration, args.budget_bytes, args.measurements):
+    if not _confirm_baseline(commit, digest, duration, args.budget_bytes, args.measurements, args.reference_sha256):
         return status_error(args.format, "cancelled", "Baseline cancelled. No project code ran.")
     try:
         with rsi._cycle_time(duration, rsi.time.monotonic, None), temporary_workdir(prefix="anaconda-rsi-base-") as folder:
@@ -78,6 +78,8 @@ def baseline(args) -> int:
             ctx = rsi._prepare(repo, args.dev_set, Path(folder), evaluate, (), digest, commit,
                                measurements=args.measurements)
             ctx, data, metrics = rsi._measure_base(ctx)
+            if args.reference_sha256 is not None and ctx.reference_sha != args.reference_sha256:
+                raise rsi.ReferenceMismatch
             if args.show_cases:
                 details = checked.details(data, args.show_cases, budget_bytes=args.budget_bytes)
             rsi._remaining()
@@ -95,6 +97,8 @@ def baseline(args) -> int:
         return status_error(args.format, "failed", str(exc), reason="budget_mismatch")
     except rsi.UnstableMeasurement as exc:
         return status_error(args.format, "failed", str(exc), reason="unstable_measurement")
+    except rsi.ReferenceMismatch as exc:
+        return status_error(args.format, "failed", str(exc), reason="reference_mismatch")
     except InconsistentMetrics:
         return status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
                             reason="inconsistent_metrics")
@@ -108,6 +112,8 @@ def baseline(args) -> int:
         **({"measurements": args.measurements} if args.measurements > 1 else {}),
         **({"budget_bytes": args.budget_bytes} if args.budget_bytes is not None else {}),
     }
+    if args.reference_sha256 is not None:
+        report.update(expected_reference_sha256=args.reference_sha256, reference_check="verified")
     if args.show_cases:
         report["case_details"] = details
     # The requested detail limit must never restrict the acceptance check.
@@ -121,9 +127,10 @@ def baseline(args) -> int:
     return 1 if report["status"] == "failed" else 0
 
 
-def _confirm_baseline(commit: str, digest: str, duration: float, budget_bytes: int | None, measurements: int) -> bool:
+def _confirm_baseline(commit: str, digest: str, duration: float, budget_bytes: int | None, measurements: int,
+                      reference_sha256: str | None = None) -> bool:
     expected = f"MEDIR {commit[:12]}"
-    rsi_cli.baseline_notice(commit, digest, duration, rsi._ISOLATION, budget_bytes, measurements)
+    rsi_cli.baseline_notice(commit, digest, duration, rsi._ISOLATION, budget_bytes, measurements, reference_sha256)
     say(f"Type {expected} to measure this baseline: ", end="", flush=True, file=sys.stderr)
     try:
         return rsi.prompt_privacy.read_line("") == expected

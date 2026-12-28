@@ -405,7 +405,7 @@ def _measure(ctx: _Context, worktree: Path) -> Measurement:
 def _measure_series(ctx: _Context, diff: str | None = None) -> tuple[list[str], Measurement | None]:
     """A fresh copy per observation excludes both test and previous evaluator side effects."""
     first = None
-    for _ in range(ctx.measurements):
+    for index in range(ctx.measurements):
         _remaining()
         with with_worktree(ctx.root, ctx.commit) as worktree:
             if diff is not None:
@@ -438,6 +438,10 @@ def _measure_series(ctx: _Context, diff: str | None = None) -> tuple[list[str], 
                 if first is not None and first != observed:
                     raise UnstableMeasurement
                 first = observed
+                # The fingerprint is sufficient until the final observation.
+                # Release the case rows before opening another worktree.
+                if index + 1 < ctx.measurements:
+                    del result
     if isinstance(ctx.evaluate, WithCaseDetails):
         ctx.evaluate.collect(result.data)
     return [], result
@@ -749,6 +753,9 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
                 raise ReferenceMismatch
             ctx = replace(ctx, require_red_green=require_red_green)
             measured_budget = data_base.get("orcamento_bytes")
+            # Paired scores are already in ctx. Only aggregate metrics enter later requests.
+            summary = None if local else {"agregados": data_base["agregados"]}
+            del data_base
             journal_hash = record(data_dir, "base", {
                 "commit": ctx.commit, "avaliador_sha256": ctx.evaluator_sha, "manifesto_sha256": ctx.manifest_sha,
                 "referencias_sha256": ctx.reference_sha,
@@ -758,7 +765,7 @@ def execute_cycle(repo: Path, dev_set: Path, *, generate_patch: Callable[[str], 
             inventory, policy = _inventory(ctx.root, ctx.commit), policy_for(data_dir, ctx.root)
             while (stop := _stop(budget, len(cycles), tokens, cost, reserve, reserve_cost)) is None:
                 request = ("local_diff:" + origin["diff_sha256"] if local else
-                           metrics_request(data_base, previous, require_red_green=require_red_green))
+                           metrics_request(summary, previous, require_red_green=require_red_green))
                 if local:
                     attempt_execution = {"provider_calls": 0}
                     generate = partial(Proposal, local.diff, source="local_diff")

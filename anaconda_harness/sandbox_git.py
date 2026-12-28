@@ -355,6 +355,27 @@ def _materialize_commit(repo: Path, destination: Path, commit: str, base: Path) 
         raise ValueError("O Git não preparou o índice do worktree descartável.")
 
 
+def _register_worktree(repo: Path, destination: Path, commit: str) -> Outcome:
+    """A sibling's commondir may briefly be missing or empty during Git registration."""
+    args = ["worktree", "add", "--no-checkout", "--detach", str(destination), commit]
+    for delay in (0.01, 0.03, 0.09):
+        result = _git(repo, args)
+        if (result.code != 128 or result.timed_out
+                or not re.search(r"[/\\]worktrees[/\\][^/\\\r\n]+[/\\]commondir:", result.output)):
+            return result
+        # Replay only a registration which left our private destination absent.
+        try:
+            destination.lstat()
+        except FileNotFoundError:
+            remaining = _GIT_REMAINING.get()
+            time.sleep(min(delay, remaining()) if remaining is not None else delay)
+        except OSError:
+            return result
+        else:
+            return result
+    return _git(repo, args)
+
+
 @contextmanager
 def with_worktree(repo: Path, commit: str) -> Iterator[Path]:
     if not commit or commit.startswith("-"):
@@ -366,7 +387,7 @@ def with_worktree(repo: Path, commit: str) -> Iterator[Path]:
             with temporary_workdir(prefix=_WORKTREE_PREFIX) as base:
                 destination = Path(base) / "wt"
                 try:
-                    created = _git(repo, ["worktree", "add", "--no-checkout", "--detach", str(destination), commit])
+                    created = _register_worktree(repo, destination, commit)
                     if created.code != 0:
                         reason = f"excedeu {GIT_TIMEOUT_S:g} s" if created.timed_out else created.output.strip()[-300:]
                         raise ValueError(f"O Git não criou o worktree descartável: {reason}")
