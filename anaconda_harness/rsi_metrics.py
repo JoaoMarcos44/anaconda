@@ -22,13 +22,51 @@ def _fraction(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
 
 
+def _hits(ratio, count: int) -> int:
+    """Recover the evaluator's integer numerator and check the original quotient exactly."""
+    if not _fraction(ratio):
+        raise InconsistentMetrics
+    # Avoid converting an untrusted JSON line count to a potentially overflowing float.
+    numerator, denominator = ratio.as_integer_ratio()
+    hits = (numerator * count + denominator // 2) // denominator
+    if (hits / count if count else 0.0) != ratio:
+        raise InconsistentMetrics
+    return hits
+
+
+def _valid_sizes(line: dict) -> bool:
+    """Selected lines are joined with LF before counting their UTF-8 bytes."""
+    size = line.get("bytes")
+    content = line.get("bytes_linhas", size)
+    if not _integer(size) or not _integer(content) or content > size:
+        return False
+    if "linhas" not in line:
+        return True
+    count = line["linhas"]
+    if type(count) is not int or count < 0:
+        return False
+    # Framing can cost bytes even for an empty selection. A single blank
+    # line can cost zero, but two blank lines still need a separator.
+    return content >= count - 1 if count else line.get("bytes_linhas", 0) == 0
+
+
 def _valid_case(line) -> bool:
-    return (isinstance(line, dict) and _fraction(line.get("recall_essenciais"))
-            and _fraction(line.get("precisao_relevantes")) and _integer(line.get("bytes"))
+    if not (isinstance(line, dict) and _fraction(line.get("recall_essenciais"))
+            and _fraction(line.get("precisao_relevantes")) and _valid_sizes(line)
             and ("recall_relevantes" not in line or _fraction(line["recall_relevantes"]))
-            and ("bytes_linhas" not in line or _integer(line["bytes_linhas"]))
             and ("tokens_aprox" not in line or _integer(line["tokens_aprox"]))
-            and line.get("completo") is (line["recall_essenciais"] == 1))
+            and line.get("completo") is (line["recall_essenciais"] == 1)):
+        return False
+    if "linhas" not in line:
+        return True
+    try:
+        hits = _hits(line["precisao_relevantes"], line["linhas"])
+    except InconsistentMetrics:
+        return False
+    # All essential lines are relevant. The two recall denominators are
+    # unknown without the oracle, but zero hits are still unambiguous.
+    return ((hits > 0 or line["recall_essenciais"] == 0)
+            and ("recall_relevantes" not in line or (hits > 0) == (line["recall_relevantes"] > 0)))
 
 
 def matches_prompt_budget(data: dict, requested: int) -> bool:

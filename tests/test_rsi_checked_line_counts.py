@@ -17,12 +17,16 @@ from tests.test_rsi_local_preview import PRODUCTION_DIFF
 def measurement(recalls, *, reverse=False, size=100):
     """Keep all evaluator aggregates consistent with the individual results."""
     data = paired_measurement(PAIRS)
+    # Simulate a selection containing only essential hits, or an empty selection.
+    # The second case has no other relevant line from which to earn precision.
     for row, recall in zip(data["casos"], recalls, strict=True):
         row["bracos"]["anaconda"].update(
-            completo=recall == 1, recall_essenciais=recall, bytes=size,
+            completo=recall == 1, recall_essenciais=recall, precisao_relevantes=1.0 if recall else 0.0, bytes=size,
         )
     overall = data["agregados"]["geral"]["anaconda"]
     overall.update(completos=sum(recall == 1 for recall in recalls),
+                   precisao_relevantes_media=fmean(row["bracos"]["anaconda"]["precisao_relevantes"]
+                                                   for row in data["casos"]),
                    recall_essenciais_medio=fmean(recalls), bytes_total=size * len(recalls))
     if reverse:
         data["casos"].reverse()
@@ -32,6 +36,14 @@ def measurement(recalls, *, reverse=False, size=100):
 def assert_private(text):
     for private in ("private", "src/a.py", "src/b.py", "main.go", '"missing_lines"'):
         assert private not in text
+
+
+def test_missing_the_only_relevant_line_cannot_earn_perfect_precision(draft):
+    data = measurement((1.0, 0.0))
+    data["casos"][1]["bracos"]["anaconda"]["precisao_relevantes"] = 1.0
+    data["agregados"]["geral"]["anaconda"]["precisao_relevantes_media"] = 1.0
+    with pytest.raises(rsi.InconsistentMetrics):
+        rsi_cases.inspect_cases(draft[0]).validate_scores(data)
 
 
 @pytest.mark.parametrize("full_report", [False, True], ids=["precision-only", "with-relevant-recall"])

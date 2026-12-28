@@ -66,11 +66,17 @@ Durante a medição, `--validar-casos` também confere se cada ID de `casos.json
 
 O RSI confere se o recall informado corresponde a uma contagem inteira de linhas do gabarito. Com três linhas essenciais, só são possíveis 0, 1/3, 2/3 e 1. As linhas essenciais também contam como relevantes. O total de linhas selecionadas, a precisão e o recall das linhas relevantes precisam concordar com as fontes e entre si.
 
+Cada registro de metadados e o relatório do avaliador precisam ser objetos JSON com chaves únicas e números finitos. O limite é de 64 níveis de objetos e listas, incluindo a raiz. Aspas escapadas e colchetes dentro de textos não acrescentam níveis.
+
+Quando o relatório informa o número de linhas, a precisão precisa corresponder a um número inteiro de acertos. O total de bytes das linhas deve incluir os separadores entre elas, mesmo quando todas estão vazias. Sem linhas selecionadas, o contexto ainda pode gastar bytes com cabeçalhos, mas os bytes das linhas e os acertos precisam ser zero.
+
 O avaliador A/B padrão captura um único pedido local por caso, no momento em que a conversa o envia. Confere as instruções, a pergunta original sem histórico adicional e o tamanho real do texto em bytes UTF-8. Se o tamanho informado divergir ou ultrapassar o orçamento, a medição desse braço falha.
 
 As fontes enviadas precisam coincidir com a seleção declarada. Cada recorte deve manter o texto original das linhas, a numeração em ordem crescente e o marcador `…` entre dois trechos descontínuos. Um arquivo integral em JSON deve conter todo o texto. Linhas repetidas, omitidas ou alteradas invalidam a medição e contam como falha. Uma linha citada apenas na pergunta não dá crédito de cobertura.
 
 Se o avaliador informar o recall das linhas relevantes e omitir o total selecionado, o RSI verifica se existe uma seleção possível. Por exemplo, com dois acertos relevantes, uma precisão de 2/3 exige três linhas selecionadas. Uma precisão de 75% exigiria 8/3 de linha. O RSI rejeita a segunda medição com `inconsistent_metrics`, mesmo sem `--mostrar-casos`.
+
+Em relatórios antigos que omitem também o recall das linhas relevantes, `--validar-casos` verifica se alguma seleção possível explica a precisão. Se o caso tem uma única linha relevante e ela é essencial, errar essa linha obriga a precisão a ser zero.
 
 ### Selar e verificar o conjunto
 
@@ -244,6 +250,8 @@ Após a aprovação do diff, o RSI aplica ao commit de base os novos arquivos Py
 O RSI testa diretamente os nomes `test_*.py` e `*_test.py`. Se houver outros módulos Python novos em `tests/`, ele compara os casos e parâmetros coletados na base e na proposta antes de executar os testes. A coleta inclui a descoberta normal da pasta e, quando houver, a seleção personalizada de `python -m pytest`. Assim, um padrão como `python_files = check_*.py` também exige prova. Um auxiliar sem casos em ambas as cópias não substitui o teste exigido por `--exigir-red-green`. Com `--alvo`, a exceção de escopo continua restrita aos dois padrões convencionais.
 
 Em outra cópia, o RSI aplica o diff inteiro e roda os mesmos arquivos explicitamente para comprovar GREEN. Ele compara os identificadores e parâmetros dos testes nas duas execuções. Para funções e métodos, confere também o arquivo e a linha da definição que o pytest selecionou. Duas definições condicionais com o mesmo nome podem exercer comportamentos diferentes.
+
+Quando um parâmetro é uma `dataclass` ou um membro de `Enum`, o RSI também confere a classe que o criou. No checkout, exige uma declaração única e direta no módulo ou na classe que a contém, em um arquivo Python de até 1 MiB. Um alias da mesma classe é válido. Classes locais de fábrica, declarações em laços e redefinições com o mesmo nome não comprovam identidade, mesmo com campos e valores iguais. Fora do checkout, o RSI exige que o próprio Python informe a linha da declaração, disponível a partir da versão 3.13.
 
 No pytest 8 e no 9, o RSI registra o rótulo e os parâmetros de `unittest.subTest` na entrada de cada bloco e confere o resultado ao sair. Assim, se o teste esvaziar uma lista, a comparação ainda considera o conteúdo que a lista tinha na entrada. O pytest 9 também oferece a fixture nativa `subtests`. Os subtestes podem mudar de ordem. Uma omissão, substituição, mudança de tipo ou repetição adicional invalida a prova. Quando os parâmetros registrados não podem ser comparados, a validação termina antes da medição A/B.
 
