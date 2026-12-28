@@ -103,7 +103,10 @@ Se o commit ou a política de acesso mudar com o menu aberto, o console confere 
 próxima tecla. Ao cancelar uma sugestão desatualizada, ele limpa as opções de desfazer e
 refazer da linha atual. O histórico de comandos continua disponível. Pressione Tab novamente
 para ver a lista atual.
-Depois de `/ler src/a.py:` ou `/fatiar src/a.py:`, Tab mostra as funções do arquivo.
+Depois de `/ler src/a.py:`, Tab mostra as funções e os tipos do arquivo. Para escolher um método,
+digite parte do nome, por exemplo `/ler src/a.py:Pedido::to` ou `/ler src/a.py:Pedido.to`.
+Em `/fatiar web/form.js:`, Tab também oferece funções. Para uma fatia em Python, informe uma
+linha dentro da função, por exemplo `/fatiar src/a.py:17`.
 Um caminho copiado do Explorer ou do editor também serve: `C:\loja\src\a.py`, `/c/loja/src/a.py` e
 `file:///C:/loja/src/a.py` viram `src/a.py`, sem enviar o nome das suas pastas.
 `/ler Logger.py` abre o arquivo mesmo sem a pasta, quando só um tem esse nome. `/ler Pedido.salvar` e `/ler src/a.py:salvar`

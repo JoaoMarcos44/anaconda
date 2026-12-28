@@ -163,6 +163,14 @@ anaconda rsi base --repo . --dev-set ../dev --exigir-zero-falhas --mostrar-casos
 
 Se houver erro de execução em algum caso, o comando devolve código 1 e o JSON mantém as métricas, com `status` igual a `failed` e `reason` igual a `case_failures`. Um caso com recall parcial ainda conta como medido. A opção considera apenas as falhas do ANACONDA no A/B. Sem a opção, uma medição concluída continua retornando código 0 e `status` igual a `measured`, mesmo que `metrics.falhas` seja maior que zero.
 
+Para exigir também que o ANACONDA inclua **todas as linhas essenciais em todos os casos**, use `--exigir-todos-completos` (`--require-all-complete`).
+
+```shell
+anaconda rsi base --repo . --dev-set ../dev --exigir-todos-completos --mostrar-casos 5 --format json
+```
+
+A opção inclui a verificação de erros de execução. Se faltar uma linha essencial, a medição retorna código 1 com `status` igual a `failed`, `reason` igual a `incomplete_cases` e as métricas disponíveis. Se também ocorrer um erro de execução, o motivo é `case_failures`. O limite de casos exibidos afeta só a lista de detalhes. A exigência se aplica ao braço ANACONDA. Uma medição válida com todos os casos completos e sem erros mantém o código 0 e o formato habitual.
+
 Para exigir as mesmas referências nessa nova medição, copie `reference_sha256` e use `--referencias-sha256 SHA256` ou `--reference-sha256 SHA256` com `ciclo` ou `avaliar-diff`. O hash inclui o orçamento, a identidade dos casos e os resultados dos outros braços do A/B. A ordem dos casos pode mudar. O RSI compara o hash antes de solicitar uma proposta ou executar os testes do candidato. Se houver divergência, a execução para e o diff local informa `reference_mismatch`.
 
 A prévia mostra `expected_reference_sha256` e `reference_check` igual a `pending`. O resultado do diff local só indica `verified` depois de conferir a base. O candidato também precisa preservar os resultados de referência da base, mesmo quando a opção foi omitida.
