@@ -358,9 +358,10 @@ class Results:
                 if attempted_examples(item.runner) - before != len(examples) or tuple(doctest_examples(item)) != examples:
                     self.invalid.add(item.nodeid)
                     self.parameters[item.nodeid] = None
-        if self.files.get(item.nodeid) not in case_files:
-            return (yield)
         import unittest
+        case = getattr(item, "instance", None) if isinstance(item, pytest.Function) else None
+        if self.files.get(item.nodeid) not in case_files and not (require_complete and isinstance(case, unittest.TestCase)):
+            return (yield)
         from contextlib import contextmanager
 
         # Take a snapshot on entry. The body can change mutable labels and arguments.
@@ -395,6 +396,8 @@ class Results:
 
         def add_subtest(test, subtest, error):
             seen.append(entries.pop(id(subtest), None))
+            if error is not None and not in_method:
+                self.invalid.add(item.nodeid)
             if previous is not None:
                 return previous(test, subtest, error)
             if error is not None:
@@ -404,8 +407,65 @@ class Results:
                     self.invalid.add(item.nodeid)
                 failures.append(exc)
 
+        # Pytest runs the entire unittest lifecycle in its call phase. Only
+        # an exception from the actual method can prove a failing test.
+        calls, in_method, method_error = 0, False, None
+
+        @contextmanager
+        def running():
+            nonlocal calls, in_method, method_error
+            calls += 1
+            in_method = True
+            try:
+                yield
+            except BaseException as error:
+                method_error = error
+                raise
+            finally:
+                in_method = False
+
+        def completed(value):
+            # unittest only warns if a method returns work that was never run.
+            if inspect.isgenerator(value) or inspect.isasyncgen(value) or inspect.isawaitable(value):
+                self.invalid.add(item.nodeid)
+            return value
+
+        def call_method(method):
+            # A custom dispatcher can ignore, substitute or repeat the bound method.
+            original = item.obj
+            if method is not original and not (type(method) is type(original) is types.MethodType
+                    and method.__func__ is original.__func__ and method.__self__ is original.__self__):
+                self.invalid.add(item.nodeid)
+            # Preserve binding and signature for dispatchers that inspect the method.
+            bound = inspect.ismethod(method)
+            function = method.__func__ if bound else method
+            if inspect.iscoroutinefunction(function):
+                @functools.wraps(function)
+                async def observed(*args, **kwargs):
+                    with running():
+                        return completed(await function(*args, **kwargs))
+            else:
+                @functools.wraps(function)
+                def observed(*args, **kwargs):
+                    with running():
+                        return completed(function(*args, **kwargs))
+            return invoke(types.MethodType(observed, method.__self__) if bound else observed)
+
+        def checked_failure(report):
+            def checked(test, exc_info):
+                nonlocal method_error
+                if method_error is None or exc_info[1] is not method_error:
+                    self.invalid.add(item.nodeid)
+                method_error = None
+                return report(test, exc_info)
+            return checked
+
         with pytest.MonkeyPatch.context() as patch:
-            if isinstance(getattr(item, "instance", None), unittest.TestCase):
+            if isinstance(case, unittest.TestCase):
+                invoke = case._callTestMethod
+                patch.setattr(case, "_callTestMethod", call_method)
+                for name in ("addError", "addFailure"):
+                    patch.setattr(item, name, checked_failure(getattr(item, name)))
                 native_case = unittest.TestCase.subTest
                 patch.setattr(unittest.TestCase, "subTest", measured_case)
                 patch.setattr(item, "addSubTest", add_subtest, raising=False)
@@ -414,7 +474,15 @@ class Results:
             if hasattr(pytest, "Subtests"):
                 native_test = pytest.Subtests.test
                 patch.setattr(pytest.Subtests, "test", measured)
-            result = yield
+            try:
+                result = yield
+            except BaseException as error:
+                if isinstance(case, unittest.TestCase) and error is not method_error:
+                    self.invalid.add(item.nodeid)
+                raise
+            finally:
+                if isinstance(case, unittest.TestCase) and (calls != 1 or method_error is not None):
+                    self.invalid.add(item.nodeid)
         if failures:
             # pytest 8 consumes one unittest exception per phase. Keep every failure in the call.
             raise BaseExceptionGroup("unittest subtests failed", failures)

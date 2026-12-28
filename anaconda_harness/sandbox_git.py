@@ -398,7 +398,7 @@ def apply_patch(worktree: Path, diff: str) -> Outcome:
 
 
 def execute(cmd: list[str], cwd: Path, timeout_s: float, *, cap_ram: int = SANDBOX_RAM_LIMIT,
-             max_processes: int = MAX_SANDBOX_PROCESSES, tail: bool = False) -> Outcome:
+             max_processes: int = MAX_SANDBOX_PROCESSES, tail: bool = False, merge_stderr: bool = True) -> Outcome:
     start = time.monotonic()
     captured: list[bytes] = []
 
@@ -415,8 +415,9 @@ def execute(cmd: list[str], cwd: Path, timeout_s: float, *, cap_ram: int = SANDB
     with temporary_workdir(prefix="anaconda-sandbox-tmp-") as temporary:
         environment = minimal_environment(os.environ, temporary)
         resource_limits = ProcessLimits(cap_ram, max_processes)
+        errors = subprocess.STDOUT if merge_stderr else subprocess.DEVNULL
         with owned_process(list(cmd), cwd=str(cwd), env=environment, stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, resource_limits=resource_limits) as process:
+                           stdout=subprocess.PIPE, stderr=errors, resource_limits=resource_limits) as process:
             process.stdin.close()
             # Popen closes its stdout on context exit. The reader may still need the final bytes.
             stream = os.fdopen(os.dup(process.stdout.fileno()), "rb")
@@ -436,7 +437,8 @@ class SandboxError(ValueError):
     """The runner could not confirm execution or collect the result."""
 
 
-def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path] | None) -> list[str]:
+def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path] | None,
+                   pytest_files: tuple[Path, Path] | None = None) -> list[str]:
     """Build a new root from the runtime, a disposable checkout and explicit evaluation files."""
     args = [_BWRAP, "--unshare-all", "--unshare-user", "--new-session", "--die-with-parent",
             "--cap-drop", "ALL", "--clearenv", "--proc", "/proc", "--dev", "/dev",
@@ -460,6 +462,11 @@ def _linux_command(cmd: list[str], cwd: Path, evaluation: tuple[Path, Path, Path
     if alias.is_absolute() and alias != base and alias.is_symlink() and alias.resolve() == base:
         args.extend(("--symlink", sys.base_prefix, str(alias)))
     args.extend(("--bind", str(cwd.resolve(strict=True)), "/work", "--chdir", "/work"))
+    if pytest_files is not None:
+        driver, arguments = pytest_files
+        args.extend(("--ro-bind", str(driver), "/pytest-runner.py",
+                     "--ro-bind", str(arguments), "/pytest-args.json"))
+        cmd = [*cmd, "/pytest-runner.py", "/pytest-args.json"]
     if evaluation is not None:
         evaluator, dataset, output = evaluation
         args.extend(("--ro-bind", str(evaluator), "/evaluator.py", "--ro-bind", str(dataset), "/dataset",
@@ -476,14 +483,9 @@ _PYTEST_OFFSETS = range(200, 250)
 
 
 @contextmanager
-def _pytest_command(cmd: list[str], options: list) -> Iterator[list[str]]:
+def _pytest_files(cmd: list[str], options: list) -> Iterator[tuple[Path, Path]]:
+    """Keep both the runner and selectors outside the checkout and OS argument limits."""
     args = [json.dumps(options), *cmd[3:]]
-    if os.name != "nt":
-        yield [cmd[0], "-c", _PYTEST, *args]
-        return
-
-    # CreateProcessW limits the entire command line, including the job launcher.
-    # Keep the collector and its data separate, outside the reviewed checkout.
     with temporary_workdir(prefix="anaconda-pytest-") as directory:
         driver = Path(directory) / "run.py"
         arguments = Path(directory) / "args.json"
@@ -492,8 +494,7 @@ def _pytest_command(cmd: list[str], options: list) -> Iterator[list[str]]:
             "import json, sys\n"
             "with open(sys.argv[1], encoding='ascii') as arguments:\n"
             "    sys.argv[:2] = json.load(arguments)\n" + _PYTEST, encoding="utf-8")
-        # As with -c, import pytest before adding the checkout to the search path.
-        yield [cmd[0], "-P", str(driver), str(arguments)]
+        yield driver, arguments
 
 
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
@@ -548,8 +549,9 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
         name = Path(stream.name).name if stream else None
         options = [offset, must_pass, files, name, require_red, require_each_red,
                    require_complete, collect_suite, added_tests]
-        with _pytest_command(cmd, options) as runner:
-            result = _execute_isolated(runner, cwd, timeout_s, evaluation, True)
+        with _pytest_files(cmd, options) as runner:
+            # As with -c, import pytest before adding the checkout to the search path.
+            result = _execute_isolated([cmd[0], "-P"], cwd, timeout_s, evaluation, True, runner)
         if result.timed_out:
             return result
         code = result.code - offset
@@ -576,16 +578,23 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
 
 
 def _execute_isolated(cmd: list[str], cwd: Path, timeout_s: float,
-                      evaluation: tuple[Path, Path, Path] | None, tail: bool = False) -> Outcome:
+                      evaluation: tuple[Path, Path, Path] | None, tail: bool = False,
+                      pytest_files: tuple[Path, Path] | None = None) -> Outcome:
     """Never retry a failed sandbox on the host."""
+    output = {"tail": tail}
+    if evaluation is not None:
+        # Only stdout carries evaluator observations. Its private diagnostics
+        # must neither corrupt the record nor substitute for a missing one.
+        output["merge_stderr"] = False
     if sys.platform != "linux":
-        return execute([*cmd, *map(str, evaluation or ())], cwd, timeout_s, tail=tail)
+        command = [*cmd, *map(str, pytest_files or ()), *map(str, evaluation or ())]
+        return execute(command, cwd, timeout_s, **output)
     with temporary_workdir(prefix="anaconda-control-") as control:
         # Only the supervisor can write this status. Neither stdout nor the launcher exit
         # code can prove a pytest failure on the baseline (RED).
         command = [sys.executable, "-I", "-S", str(Path(__file__).resolve()), str(timeout_s),
-                   *_linux_command(cmd, cwd, evaluation)]
-        result = execute(command, Path(control), timeout_s + 3, tail=tail)
+                   *_linux_command(cmd, cwd, evaluation, pytest_files)]
+        result = execute(command, Path(control), timeout_s + 3, **output)
         if result.timed_out or result.code == 124:
             return Outcome(-1, result.output, result.elapsed, True)
         if result.code == 0:

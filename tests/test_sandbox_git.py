@@ -711,6 +711,30 @@ def test_passing_sibling_cannot_hide_an_exception_reported_as_a_pass(tmp_path, s
 
 
 @pytest.mark.parametrize("code", [0, 7])
+def test_only_evaluations_keep_private_diagnostics_out_of_stdout(tmp_path, code):
+    work = tmp_path / "checkout"
+    dataset = tmp_path / "dataset"
+    output = tmp_path / "result" / "report.json"
+    for folder in (work, dataset, output.parent):
+        folder.mkdir()
+    evaluator = tmp_path / "evaluator.py"
+    evaluator.write_text("pass\n", encoding="utf-8")
+    command = [sys.executable, "-P", "-c", (
+        "import sys\n"
+        "sys.stderr.buffer.write(b'private-warning' * 5000)\n"
+        "sys.stderr.flush()\n"
+        "sys.stdout.buffer.write(b'confirmed-output')\n"
+        f"raise SystemExit({code})\n"
+    )]
+    result = sandbox_git.execute_reviewed(command, work, 30, evaluation=(evaluator, dataset, output))
+    assert (result.timed_out, result.code, result.output) == (False, code, "confirmed-output")
+    ordinary = sandbox_git.execute_reviewed(command, work, 30)
+    assert not ordinary.timed_out and ordinary.code == code
+    assert "private-warning" in ordinary.output and "saída truncada" in ordinary.output
+    assert "confirmed-output" not in ordinary.output
+
+
+@pytest.mark.parametrize("code", [0, 7])
 def test_reviewed_non_pytest_command_keeps_its_exit_code(tmp_path, code):
     result = sandbox_git.execute_reviewed([sys.executable, "-c", f"raise SystemExit({code})"], tmp_path, 60)
     assert (result.code, result.timed_out) == (code, False), result.output
