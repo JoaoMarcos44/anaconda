@@ -32,7 +32,8 @@ from .display import safe_text as _safe
 from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS, PORTUGUESE_NAMES, SKILL_HINTS,
                        command_name, english_alias, parse_command, english_name, rsi_shell_action,
                        shown_description, shown_english_help, shown_param)
-from .console_completion import _ConsoleCompleter, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION, _PATH_COMMANDS
+from .console_completion import (_ConsoleCompleter, _CursorCompletion, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION,
+                                 _PATH_COMMANDS)
 from .console_hints import (bar, choice_toolbar, context_header, development_toolbar, fit_fragments,
                             frame_inset, idle_toolbar, picker_lines, question_toolbar, quick_help_lines,
                             shell_toolbar, welcome_actions, welcome_links, welcome_path)
@@ -104,7 +105,14 @@ def _console_bindings(ctrl_c: _CtrlC, menu: MenuGuard | None = None) -> KeyBindi
         matches = buffer.completer.get_completions(buffer.document, CompleteEvent(completion_requested=True))
         first = list(islice(matches, 2))
         if len(first) == 1:
-            buffer.apply_completion(first[0])
+            option = first[0]
+            if isinstance(option, _CursorCompletion):
+                # A queued argument belongs after the completed token, including the retained suffix.
+                doc = buffer.document
+                left = doc.text[:doc.cursor_position + option.start_position] + option.whole
+                buffer.document = Document(left + doc.text_after_cursor[option.kept:], len(left))
+            else:
+                buffer.apply_completion(option)
         elif first:
             buffer.start_completion(insert_common_part=True)
 
