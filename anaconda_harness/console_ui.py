@@ -672,7 +672,14 @@ class _ConsoleUI:
             room_for_intro = intro_room() - sum(text.count("\n") for _, text in title)
             wordmark = wordmark[-1:]
         label = "Repository" if mode.width >= 30 else "Folder"
-        room = mode.width - max(6, get_cwidth(tr(label))) - 4
+        # Every field with this indent shares the widest translated label.
+        labels = [label, "Scope", "Model"]
+        has_effort = provider == "codex" and effort in EFFORT_HINTS
+        if has_effort:
+            labels.append("Effort")
+        if skill in SKILL_HINTS:
+            labels.append("Focus")
+        room = mode.width - max(get_cwidth(tr(key)) for key in labels) - 4
         blocks = [
             theme.Field(label, welcome_path(repo, room, mode), indent="  ", data=True),
             theme.Field("Scope", "root" if scope == "." else welcome_path(scope, room, mode), indent="  ", data=scope != "."),
@@ -693,7 +700,7 @@ class _ConsoleUI:
             blocks += [theme.Spans((("label", "  " + tr("Model")), ("muted", f" {theme.glyph('dot', mode)} "),
                                     ("", provider))), theme.Line("    " + _safe(model))]
         choices = []
-        if provider == "codex" and effort in EFFORT_HINTS:
+        if has_effort:
             # Persistent already has a full cost, duration and cancellation notice.
             hint = "" if effort == "persistent" and notices else tr(EFFORT_HINTS[effort])
             choices.append(("Effort", effort, hint))

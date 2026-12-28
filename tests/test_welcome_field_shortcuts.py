@@ -63,3 +63,22 @@ def test_a_hidden_model_row_returns_the_shortcut_to_the_links(language, height):
             assert i18n.usage("/help") in shown and "gpt-6.3-astra" not in shown
         else:
             assert "gpt-6.3-astra" in shown
+
+
+@pytest.mark.parametrize("effort", ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
+@pytest.mark.parametrize("extra", [-1, 0, 1])
+def test_portuguese_shortcut_never_wraps_away_from_its_value(effort, extra):
+    with i18n.using("pt"):
+        command = i18n.usage("/effort")
+        # Two spaces, the seven-cell label, two spaces, the value, three spaces, then the shortcut.
+        needed = 2 + theme.cells("Esforço") + 2 + len(effort) + 3 + theme.cells(command)
+        lines = render(needed + extra, 23, effort=effort)
+        heading = next(i for i, line in enumerate(lines) if i18n.tr("Get started") in line)
+        value, = [line for line in lines[:heading] if line.strip().startswith("Esforço")]
+        position, = [i for i, line in enumerate(lines) if command in line]
+        # At 30 columns the longer "Repositório" label replaces "Pasta".
+        if extra < 0 or needed + extra == 30:
+            assert value.endswith(effort) and position > heading
+            assert lines[position].strip().startswith(command)
+        else:
+            assert position < heading and value.endswith(effort + "   " + command)
