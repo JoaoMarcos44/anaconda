@@ -94,7 +94,7 @@ In the model menu, type a number and a space to browse just that model’s level
 
 Changing the model starts a new chat after confirmation. **`/effort high`** changes only the level and keeps the chat. This shortcut uses the current list if available. Otherwise, Codex checks support before sending the next request. **`/effort auto`** lets Codex use its own settings. The menu shows the catalog default for reference.
 
-If sign-in fails, you can finish signing in through the Codex CLI. In the same console, your next question or patch request uses the pending level for that model. The level becomes active when Codex replies. Cancelling or retrying keeps your choice, and an explicit model or effort selection takes precedence.
+If sign-in fails, the prompt and model list mark the level as **pending**. Check **`/provider`** to see which level your next question or patch request will use. You can finish signing in through the Codex CLI and continue in the same console. The pending level becomes active when Codex replies. Cancelling or retrying keeps your choice, and an explicit model or effort selection takes precedence.
 
 Inside a menu, **Tab** completes the visible options. It also completes **`model 2 h`** or **`effort 2 h`** using the levels listed for that model. For a custom model ID, use **`/model`** with the slash or choose its list number. Start with **`/`** to complete a different command.
 

@@ -100,15 +100,27 @@ def interactive_effort_guide(mode, *, short):
     ]
 
 
-def effort_guide(*, one_shot=False):
+def effort_guide(*, one_shot=False, warned=False):
+    hints = EFFORT_HINTS
+    if warned:
+        hints = {**hints, "persistent": "Keep working on a long task."}
     return [Line(_EFFORT_GUIDE),
-            Commands(tuple(EFFORT_HINTS.items()), column=12, data=True),
+            Commands(tuple(hints.items()), column=12, data=True),
             Line("Run anaconda --console effort to choose both settings." if one_shot else
                  "Available levels depend on the model. Use /effort to choose both.", "muted")]
 
 
-def effort_blocks(effort, *, show_value=True, compact=False):
+def effort_caption(session):
+    """Label the next send without confirming a level after a failed login."""
+    if pending := session.pending_codex_effort:
+        return f"{pending} ({word('pending')})"
+    return session.effort
+
+
+def effort_blocks(effort, *, show_value=True, compact=False, pending=None):
     label = "Effort" if compact else "Requested effort"
+    if pending:
+        label, effort = "Pending effort", pending
     blocks = [Field(label, effort or "auto", data=True)] if show_value else []
     if effort == "persistent":
         blocks.append(Note(PERSISTENT_NOTE, "warn"))
@@ -168,18 +180,21 @@ def show_models(session, *, with_effort=False):
     if choosing:
         session.picker = Picker("effort-model" if with_effort else "model", "Choose a model",
                                 _EFFORT_GUIDE if with_effort else "Choose a model for this chat.",
-                                models, levels, session.model, model=returning, effort=session.effort or "auto",
+                                models, levels, session.model, model=returning, effort=effort_caption(session) or "auto",
                                 defaults=tuple(session.model_defaults.get(model) for model in models),
                                 windows=windows, model_levels=tuple(_level_choices(session, model) for model in models))
         if session.inline_choices:
             return
     if with_effort:
-        blocks = [Title("Choose a model", note="1/2"), Line(_EFFORT_GUIDE)]
+        blocks = [Title("Choose a model", note="1/2")]
+        if models:
+            blocks.append(Line(_EFFORT_GUIDE))
     else:
         blocks = [Title("OpenAI models", note="Codex · ChatGPT login")]
     blocks.append(Field("Selected model", _safe(session.model), data=True))
-    if session.effort:
-        blocks.extend(effort_blocks(session.effort))
+    pending = session.pending_codex_effort
+    if session.effort or pending:
+        blocks.extend(effort_blocks(session.effort, pending=pending))
     rows = []
     listed = session.model in models
     for number, (model, efforts) in enumerate(zip(models, levels), 1):
@@ -202,7 +217,7 @@ def show_models(session, *, with_effort=False):
     else:
         blocks.append(Note(_NO_MODELS, "info"))
         if with_effort:
-            blocks.extend(effort_guide())
+            blocks.extend(effort_guide(warned=(pending or session.effort) == "persistent"))
     blocks.append(Line("The catalog can be cached. Listing a model does not verify account access.", "muted"))
     if choosing:
         blocks.append(Line("Type a model number and press Enter. Press Enter alone to cancel.", "brand"))
@@ -213,7 +228,7 @@ def _choose_effort(session, model):
     if model not in session.model_ids:
         raise ValueError(_UNLISTED)
     levels = _level_choices(session, model)
-    current = (session.effort or "auto") if model == session.model else None
+    current = (session.pending_codex_effort or session.effort or "auto") if model == session.model else None
     hints = tuple(tr(EFFORT_HINTS[level]) for level in levels)
     if (default := session.model_defaults.get(model)) in levels:
         hints = (tr(f"Follow Codex settings (listed default {default})."), *hints[1:])
@@ -259,12 +274,15 @@ def configure_model(session, command, arg):
         if not effort_menu:
             show_models(session)
         elif session.one_shot:
-            emit(Field("Selected model", _safe(model), data=True), *effort_blocks(effort), *effort_guide(one_shot=True))
+            emit(Field("Selected model", _safe(model), data=True), *effort_blocks(effort),
+                 *effort_guide(one_shot=True, warned=effort == "persistent"))
         else:
             try:
                 show_models(session, with_effort=True)
             except ProviderError as exc:
-                emit(Note(str(exc), "warn"), *effort_blocks(effort), *effort_guide())
+                pending = session.pending_codex_effort
+                emit(Note(str(exc), "warn"), *effort_blocks(effort, pending=pending),
+                     *effort_guide(warned=(pending or effort) == "persistent"))
         return
     words = arg.split()
     if len(words) > 2:

@@ -56,8 +56,10 @@ def configure(session, command: str, arg: str) -> None:
             blocks = [Field("Destination", destination), Field("Model", model, data=True)]
         else:
             blocks = [Field("Destination", f"{tr(destination)} · {tr('Model')}: {model}", data=True)]
+        pending = session.pending_codex_effort
         if session.provider == "codex":
-            blocks.append(Field("Effort", session.effort or "auto", data=True))
+            label = "Pending effort" if pending else "Effort"
+            blocks.append(Field(label, pending or session.effort or "auto", data=True))
         blocks.append(Field("Active focus", session.skill or "general"))
         capabilities = providers.get(session.provider).capabilities()
         for key, label in (("conversation", "Chat"), ("formal_audit", "Formal review")):
@@ -71,7 +73,7 @@ def configure(session, command: str, arg: str) -> None:
             if session.provider == "codex" and not capabilities["formal_audit"]["supported"]:
                 reason = "Codex cannot verify the model ID. Formal reviews stop before sending."
             blocks.append(Line(reason, "muted"))
-        if session.effort == "persistent":
+        if (pending or session.effort) == "persistent":
             from .model_ui import PERSISTENT_NOTE
             blocks.append(Note(PERSISTENT_NOTE, "warn"))
         emit(*blocks)
