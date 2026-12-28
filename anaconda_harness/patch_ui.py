@@ -262,7 +262,12 @@ def _diff_path(lines: list[str], styles: list[str]) -> str:
     if path and path != "/dev/null":
         return path[2:] if path.startswith(("a/", "b/")) else path
     if lines and lines[0].startswith("diff --git "):
-        return lines[0].rpartition(" b/")[2] or lines[0][len("diff --git "):]
+        from .patching import _git_path
+
+        try:
+            return _git_path(lines[0])
+        except ValueError:
+            return ""
     return ""
 
 
