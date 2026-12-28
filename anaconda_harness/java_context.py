@@ -303,9 +303,13 @@ def _compiled_bundle(java):
     compiler = executable.with_name("javac" + executable.suffix)
     library = executable.parent.parent / "lib"
     release = (library / "ct.sym").is_file()
-    if release and compiler.is_file():
+    modular = (library / "modules").is_file()
+    if compiler.is_file() and (release or not modular and not compiler.is_symlink()):
+        # System launchers such as macOS /usr/bin/java and javac delegate to
+        # a JDK elsewhere. Ask its compiler for the same release explicitly.
         command = [str(compiler), *("-J" + flag for flag in _JVM)]
-    elif (library / "modules").is_file():
+        release = True
+    elif modular:
         # Some modular runtimes ship the compiler without its standalone launcher
         # or historical API archive. These classes only run on this same runtime.
         command = [str(executable), *_JVM, "--module", "jdk.compiler/com.sun.tools.javac.Main"]
