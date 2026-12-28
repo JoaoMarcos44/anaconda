@@ -369,7 +369,7 @@ class _ConsoleCompleter(Completer):
                 break
 
     def _path_candidates(self, command: str, prefix: str) -> Iterator[tuple[str, str]]:
-        return path_completion.candidates(self.known_paths(), command, prefix, self.scope_root)
+        return path_completion.candidates(self._indexed_paths(), command, prefix, self.scope_root)
 
     def _indexed_paths(self) -> path_completion.PathIndex:
         self.known_paths()  # Revalidate HEAD and policy before consulting a previous file-name order.

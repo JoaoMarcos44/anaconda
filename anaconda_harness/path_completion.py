@@ -30,10 +30,38 @@ class PathIndex:
 
     def __init__(self, paths: Iterable[str]):
         self.paths = tuple(paths)
+        self._range = 0, 0, len(self.paths)
         self._last: tuple[str, tuple[str, ...]] = ("", ())
         self._initials: frozenset[str] | None = None
         self._same_file: tuple[str, ...] = ()
         self._colon_paths: tuple[str, ...] | None = None
+
+    def starting(self, prefix: str) -> Iterator[str]:
+        """Remember a raw path range, before filtering for each command or current visibility."""
+        if not prefix:
+            yield from self.paths
+            return
+        paths = self.paths
+        size, start, stop = self._range
+        if size and not prefix.startswith(paths[start].replace("\\", "/").casefold()[:size]):
+            start, stop = 0, len(paths)
+        first = None
+        for i in range(start, stop):
+            path = paths[i]
+            folded = path.casefold()
+            if "\\" in folded:
+                folded = folded.replace("\\", "/")
+            if not folded.startswith(prefix):
+                continue
+            if first is None:
+                first = i
+                # A menu can stop at 100 results. Keep only positions, never text from the question.
+                self._range = len(prefix), first, stop
+            last = i
+            yield path
+        if first is not None:
+            # Only exhaustion rules out later matches, including disjoint Unicode spellings.
+            self._range = len(prefix), first, last + 1
 
     def with_colon(self) -> tuple[str, ...]:
         """A symbol suffix can also match an actual path only if it contains a colon."""
@@ -100,9 +128,9 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
         paths, fallback = tee(paths)
 
     folders, matched = set(), False
-    for path in paths:
-        if not path.replace("\\", "/").casefold().startswith(prefix):
-            continue
+    direct = paths.starting(prefix) if isinstance(paths, PathIndex) else (
+        path for path in paths if path.replace("\\", "/").casefold().startswith(prefix))
+    for path in direct:
         matched = True
         if not command and any(char.isspace() for char in path):
             continue  # A question does not quote paths.
