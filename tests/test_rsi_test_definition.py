@@ -30,6 +30,7 @@ def pytest_collection_modifyitems(items):
 """
 
 PRELUDE = """\
+import inspect
 import json
 from pathlib import Path
 import pytest
@@ -40,11 +41,14 @@ values = [pytest.param(1, id='one'), pytest.param(2, id='two')]
 
 def remember(request):
     item = request.node
+    # The invocation observer temporarily wraps item.obj. Check the running test itself.
+    running = inspect.currentframe().f_back.f_code
+    assert running is inspect.unwrap(item.obj).__code__
     record = {
         'nodeid': item.nodeid,
         'name': item.obj.__name__,
         'params': item.callspec.params,
-        'line': item.obj.__code__.co_firstlineno,
+        'line': running.co_firstlineno,
     }
     with Path('visited.jsonl').open('a', encoding='utf-8') as stream:
         stream.write(json.dumps(record) + '\\n')
