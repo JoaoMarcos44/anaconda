@@ -119,7 +119,7 @@ def offer_to_apply(session: Session) -> None:
     from . import apply_answer  # lazy: most answers have no code for a file of the project
     if hint := apply_answer.hint(session):
         session.apply_offered = True
-        emit(Line(f"  {hint}", "muted"))
+        emit(Line(f"  {hint}", "muted", data=True))
 
 
 _MOST_TRANSCRIPT = 4 * 1024 * 1024  # characters of one window
