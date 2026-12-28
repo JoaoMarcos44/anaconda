@@ -32,7 +32,8 @@ from .display import safe_text as _safe
 from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS, PORTUGUESE_NAMES, SKILL_HINTS,
                        command_name, english_alias, parse_command, english_name, rsi_shell_action,
                        shown_description, shown_english_help, shown_param)
-from .console_completion import _ConsoleCompleter, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION, _PATH_COMMANDS
+from .console_completion import (_ConsoleCompleter, _CursorCompletion, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION,
+                                 _PATH_COMMANDS)
 from .console_hints import (bar, choice_toolbar, context_header, development_toolbar, fit_fragments,
                             frame_inset, idle_toolbar, picker_lines, question_toolbar, quick_help_lines,
                             shell_toolbar, welcome_actions, welcome_links, welcome_path)
@@ -104,7 +105,14 @@ def _console_bindings(ctrl_c: _CtrlC, menu: MenuGuard | None = None) -> KeyBindi
         matches = buffer.completer.get_completions(buffer.document, CompleteEvent(completion_requested=True))
         first = list(islice(matches, 2))
         if len(first) == 1:
-            buffer.apply_completion(first[0])
+            option = first[0]
+            if isinstance(option, _CursorCompletion):
+                # A queued argument belongs after the completed token, including the retained suffix.
+                doc = buffer.document
+                left = doc.text[:doc.cursor_position + option.start_position] + option.whole
+                buffer.document = Document(left + doc.text_after_cursor[option.kept:], len(left))
+            else:
+                buffer.apply_completion(option)
         elif first:
             buffer.start_completion(insert_common_part=True)
 
@@ -664,7 +672,14 @@ class _ConsoleUI:
             room_for_intro = intro_room() - sum(text.count("\n") for _, text in title)
             wordmark = wordmark[-1:]
         label = "Repository" if mode.width >= 30 else "Folder"
-        room = mode.width - max(6, get_cwidth(tr(label))) - 4
+        # Every field with this indent shares the widest translated label.
+        labels = [label, "Scope", "Model"]
+        has_effort = provider == "codex" and effort in EFFORT_HINTS
+        if has_effort:
+            labels.append("Effort")
+        if skill in SKILL_HINTS:
+            labels.append("Focus")
+        room = mode.width - max(get_cwidth(tr(key)) for key in labels) - 4
         blocks = [
             theme.Field(label, welcome_path(repo, room, mode), indent="  ", data=True),
             theme.Field("Scope", "root" if scope == "." else welcome_path(scope, room, mode), indent="  ", data=scope != "."),
@@ -672,7 +687,9 @@ class _ConsoleUI:
         model_label = f"{_safe(model)} {theme.glyph('dot', mode)} {_safe(provider)}"
         value_width = get_cwidth(model_label)
         shortcut = "   " + shown_usage("/effort")
-        if provider == "codex" and get_cwidth(model_label + shortcut) <= room:
+        # Repository paths and model names can themselves contain the shortcut.
+        offered_effort = provider == "codex" and get_cwidth(model_label + shortcut) <= room
+        if offered_effort:
             model_label += shortcut
             purpose = "  " + tr("Change model and reasoning")
             if get_cwidth(model_label + purpose) <= room:
@@ -683,7 +700,7 @@ class _ConsoleUI:
             blocks += [theme.Spans((("label", "  " + tr("Model")), ("muted", f" {theme.glyph('dot', mode)} "),
                                     ("", provider))), theme.Line("    " + _safe(model))]
         choices = []
-        if provider == "codex" and effort in EFFORT_HINTS:
+        if has_effort:
             # Persistent already has a full cost, duration and cancellation notice.
             hint = "" if effort == "persistent" and notices else tr(EFFORT_HINTS[effort])
             choices.append(("Effort", effort, hint))
@@ -697,8 +714,9 @@ class _ConsoleUI:
             for key, value, hint in choices:
                 if hint and column + 3 + get_cwidth(hint) <= room:
                     value = value.ljust(column) + "   " + hint
-                elif key == "Effort" and shortcut not in model_label and get_cwidth(value + shortcut) <= room:
+                elif key == "Effort" and not offered_effort and get_cwidth(value + shortcut) <= room:
                     value += shortcut
+                    offered_effort = True
                 if get_cwidth(value) <= room:
                     blocks.append(theme.Field(key, value, indent="  ", data=True))
         fields = theme.render(blocks, mode)
@@ -720,7 +738,7 @@ class _ConsoleUI:
             if get_cwidth(still) <= mode.width:
                 wordmark += theme.render([theme.Line(still, "muted")], mode)
                 used += 1
-        show_effort = provider == "codex" and not any(shortcut in text for _, text in fields)
+        show_effort = provider == "codex" and not (fields and offered_effort)
         actions = theme.render([theme.Title("Get started"),
                                 *welcome_actions(provider, mode.width, effort=show_effort)], mode)
         if used + sum(value.count("\n") for _, value in actions) > room_for_intro:

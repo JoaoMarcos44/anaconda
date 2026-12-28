@@ -65,6 +65,14 @@ def process_alive(pid: int) -> bool:
         kernel.CloseHandle(handle)
 
 
+def temporary_pid(text: str) -> int | None:
+    """Accept only owner IDs that round-trip through the platform's process API."""
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", text):
+        return None
+    pid = int(text)
+    return pid if pid <= (0xFFFFFFFF if os.name == "nt" else 0x7FFFFFFF) else None
+
+
 def _sweep() -> None:
     """Remove the folders of a program that was killed, or whose window was closed. They can hold source code."""
     global _swept
@@ -73,10 +81,23 @@ def _sweep() -> None:
     _swept, left = True, []
     with suppress(OSError), os.scandir(tempfile.gettempdir()) as entries:
         for entry in entries:
-            if entry.name.startswith("anaconda-") and (owner := _FOLDER.fullmatch(entry.name)) and entry.is_dir(follow_symlinks=False):
-                # A program in a container has numbers of its own, so a recent folder can have an owner that this one cannot see.
-                if time.time() - entry.stat(follow_symlinks=False).st_mtime > _ABANDONED_SECONDS and not process_alive(int(owner[1])):
-                    left.append(entry.path)
+            if not entry.name.startswith("anaconda-") or not (owner := _FOLDER.fullmatch(entry.name)):
+                continue
+            pid = temporary_pid(owner[1])
+            # Another instance can finish between reading an entry and inspecting it.
+            with suppress(OSError):
+                if pid is None or not entry.is_dir(follow_symlinks=False):
+                    continue
+                age = time.time() - entry.stat(follow_symlinks=False).st_mtime
+                # Containers can have active owners outside our visible process namespace.
+                if age <= _ABANDONED_SECONDS or process_alive(pid):
+                    continue
+                if entry.name.startswith("anaconda-worktree-"):
+                    # Only the repository sweep knows whether Git still protects a checkout.
+                    with os.scandir(entry.path) as contents:
+                        if any(not item.is_file(follow_symlinks=False) for item in contents):
+                            continue
+                left.append(entry.path)
     for path in left:
         shutil.rmtree(path, ignore_errors=True)
 

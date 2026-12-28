@@ -33,7 +33,13 @@ def test_welcome_leaves_room_for_the_complete_prompt(width, provider):
     assert any(line.strip().endswith("loja") and "…" in line for line in lines)
     assert "root" in text.lower() and provider in text and DEFAULT_MODELS[provider] in text
     actions = lines[lines.index("▸ Get started") + 1:]
-    assert [line.split()[0] for line in actions] == ["/login", "/analyze", "/skill", "/help"]
+    expected = ["/login", "/analyze", "/skill", "/help"]
+    if provider == "codex" and width in (23, 24, 40):
+        expected.insert(-1, "/effort")
+    elif provider == "codex":
+        assert any(DEFAULT_MODELS[provider] in line and "/effort" in line for line in lines)
+    assert text.count("/effort") == int(provider == "codex")
+    assert [line.split()[0] for line in actions] == expected
 
 
 @pytest.mark.parametrize("language", ["en", "pt"])

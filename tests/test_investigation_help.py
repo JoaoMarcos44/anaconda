@@ -127,8 +127,12 @@ def test_welcome_login_matches_selected_provider_without_extra_actions(provider,
     other = "/login sign-in" if provider == "claude-code" else "/login claude-code"
     assert expected in text and other not in text
     actions = [line.split()[0] for line in text.splitlines() if line.lstrip().startswith("/")]
-    assert actions == ["/login", "/analyze", "/skill", "/help"]
+    steps = ["/login", "/analyze", "/skill", "/help"]
+    if provider == "codex" and width == 24:
+        steps.insert(-1, "/effort")
+    assert actions == steps
     if width is not None:
+        assert text.count("/effort") == int(provider == "codex")
         assert all(get_cwidth(line) <= width for line in text.splitlines())
 
 
