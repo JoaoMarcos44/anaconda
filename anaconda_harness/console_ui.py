@@ -720,11 +720,12 @@ class _ConsoleUI:
             if get_cwidth(still) <= mode.width:
                 wordmark += theme.render([theme.Line(still, "muted")], mode)
                 used += 1
-        actions = theme.render([theme.Title("Get started"), *welcome_actions(provider, mode.width)], mode)
+        show_effort = provider == "codex" and not any(shortcut in text for _, text in fields)
+        actions = theme.render([theme.Title("Get started"),
+                                *welcome_actions(provider, mode.width, effort=show_effort)], mode)
         if used + sum(value.count("\n") for _, value in actions) > room_for_intro:
             actions = []
             if used < room_for_intro:
-                show_effort = provider == "codex" and not any(shortcut in text for _, text in fields)
                 actions = welcome_links(provider, mode.width - 1, effort=show_effort)
                 if actions and used + 1 < room_for_intro:
                     actions.insert(0, ("", "\n"))

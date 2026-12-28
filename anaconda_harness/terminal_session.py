@@ -120,7 +120,7 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
     else:
         print("ANACONDA · " + t.tr("Software engineering and defensive review"))
         if command is None:
-            for name, purpose in t.first_steps(state.provider):
+            for name, purpose in t.first_steps(state.provider, effort=state.line_terminal):
                 print(f"  {t.tr_usage(name):<18} {t.tr(purpose)}")
         for label, value in (("Repository", t._path_label(state.repo)), ("Scope", t._path_label(state.scope)),
                              ("Model", t._safe(state.model))):

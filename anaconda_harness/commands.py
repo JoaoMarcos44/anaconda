@@ -258,10 +258,12 @@ HELP_EXAMPLES = (
 )
 
 
-def first_steps(provider: str = "codex") -> tuple[tuple[str, str], ...]:
+def first_steps(provider: str = "codex", *, effort: bool = False) -> tuple[tuple[str, str], ...]:
     """Welcome (rich and plain): the beginner path, in the order it is used."""
     if provider == "claude-code":
         return (("/login claude-code", "1. Check your Claude Code session"), *FIRST_STEPS[1:])
+    if effort and provider == "codex":
+        return (*FIRST_STEPS[:-1], ("/effort", "Choose a model, then its reasoning level."), FIRST_STEPS[-1])
     return FIRST_STEPS
 
 
