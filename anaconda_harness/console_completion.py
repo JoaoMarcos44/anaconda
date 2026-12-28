@@ -223,8 +223,9 @@ class _ConsoleCompleter(Completer):
         if "/" + command not in _PATH_COMMANDS:
             return
         paths = self._indexed_paths()
-        if ":" in argument and (command == "ler" or command == "fatiar" and ".py" not in argument):
-            for name, start in path_completion.of_a_file(paths, argument, self.load_names):
+        if ":" in argument and command in {"ler", "fatiar"}:
+            suggestions = path_completion.of_a_file(paths, argument, self.load_names, slicing=command == "fatiar")
+            for name, start in suggestions:
                 yield Completion(name, start_position=start, display=_safe(name))
         quote = argument[0] if argument.startswith(('"', "'")) else ""
         argument_path, suffix = argument, ":" if command == "fatiar" else ""
