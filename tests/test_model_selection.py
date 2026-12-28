@@ -2,7 +2,6 @@
 import io
 import sys
 import threading
-import types
 from unittest.mock import Mock, patch
 
 import pytest
@@ -11,21 +10,20 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from anaconda_harness import cli, codex, console_ui, terminal, terminal_dispatch
+from anaconda_harness import cli, codex, codex_models, console_ui, terminal, terminal_dispatch
 
 
 @pytest.fixture
 def catalog(monkeypatch):
-    module = types.ModuleType("anaconda_harness.codex_models")
-    module.catalog = Mock(return_value={
+    listing = Mock(return_value={
         "provider": "codex", "source": "codex_cli", "login": "chatgpt", "access_verified": False,
         "models": [
             {"id": "gpt-alpha", "reasoning_efforts": ["low", "high"], "default_reasoning_effort": "low"},
             {"id": "gpt-beta", "reasoning_efforts": ["medium"], "default_reasoning_effort": "medium"},
         ],
     })
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    return module.catalog
+    monkeypatch.setattr(codex_models, "catalog", listing)
+    return listing
 
 
 def choices(completer, text):
@@ -325,18 +323,26 @@ def test_console_other_input_ends_model_selection(interruption, console_session,
 
 
 @pytest.mark.parametrize(("args", "tty"), [(["--console", "models"], False), (["models"], True)])
-def test_console_starting_with_catalog_accepts_number_and_confirms_model(args, tty, catalog, monkeypatch, capsys):
+def test_console_starting_with_catalog_accepts_number_and_confirms_model(
+        args, tty, catalog, monkeypatch, capsys, tmp_path):
+    profile = tmp_path / "profile"
     monkeypatch.setattr(console_ui, "interactive_terminal", lambda: tty)
     monkeypatch.setattr(terminal, "interactive_console", lambda _: None)
     monkeypatch.setattr(terminal, "repository_root", lambda _: None)
     monkeypatch.setattr(terminal, "repository_state", lambda _: None)
     monkeypatch.setattr(sys, "stdin", io.StringIO("  02  \n/exit\n"))
     monkeypatch.setattr(terminal.Session, "ask", Mock(side_effect=AssertionError("model prompt")))
-    assert cli.main(args) == 0
+    assert cli.main([*args, "--ledger-dir", str(profile)]) == 0
     output = capsys.readouterr().out
     assert "press Enter" in output
     assert "Selected model: gpt-beta" in output
     catalog.assert_called_once_with()
+    if tty:
+        from anaconda_harness import console_preferences
+
+        assert console_preferences.load(profile, "codex") == {"model": "gpt-beta", "effort": None}
+    else:
+        assert not profile.exists()
 
 
 @pytest.mark.parametrize("command", ["modelos", "models", "modelo", "model"])
