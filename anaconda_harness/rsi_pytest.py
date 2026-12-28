@@ -13,6 +13,8 @@ sys.path.insert(0, os.getcwd())
 (offset, required, case_files, receipt, require_red, require_each_red,
  require_complete, collect_suite, added_tests) = json.loads(sys.argv.pop(1))
 
+MAX_CASES = %d
+
 def active_skips(item):
     for marker in item.iter_markers("skipif"):
         reason = marker.kwargs.get("reason")
@@ -195,9 +197,27 @@ def parameter_digest(params):
         return None
 
 
+def attempted_examples(runner):
+    # Python 3.13+ includes skipped examples in tries and exposes a separate counter.
+    return runner.tries - getattr(runner, "skips", 0)
+
+
+def doctest_examples(item):
+    # Pytest reports one item even when the doctest runner omits an individual example.
+    import doctest
+    for example in item.dtest.examples:
+        flags = item.runner.optionflags
+        for option, enabled in example.options.items():
+            flags = flags | option if enabled else flags & ~option
+        if not flags & doctest.SKIP:
+            yield parameter_digest((example.lineno, example.source, example.want, example.exc_msg, flags))
+
+
 class Results:
     def __init__(self):
         self.files, self.parameters = {}, {}
+        self.examples = {}
+        self.example_count = 0
         self.subtests, self.subreports = {}, {}
         self.selected = None
         self.started = False
@@ -259,13 +279,26 @@ class Results:
                         self.conditional_skips.add(node)
                     else:
                         self.skip_reasons[node] = reasons
-                if (require_complete or self.files.get(node) in case_files) and isinstance(item, pytest.Function):
-                    # A conditional definition can keep the same public node ID and parameters.
-                    # Pytest reports the source location of the underlying function, including methods.
+                if require_complete or self.files.get(node) in case_files:
+                    # Functions, doctests and custom items can reuse a node ID at a new location.
                     filename, line, _ = item.location
                     location = filename.replace(os.sep, "/").removeprefix(self.prefix), line
                     callspec = getattr(item, "callspec", None)
                     values = callspec.params if callspec is not None else None
+                    if isinstance(item, pytest.DoctestItem):
+                        if self.example_count + len(item.dtest.examples) > MAX_CASES:
+                            self.parameters[node] = None
+                            self.invalid.add(node)
+                            continue
+                        examples = tuple(doctest_examples(item))
+                        self.example_count += len(examples)
+                        if not examples or None in examples:
+                            self.parameters[node] = None
+                            self.invalid.add(node)
+                            continue
+                        self.examples[node] = examples
+                        if case_files:
+                            values = (values, examples)
                     self.parameters[node] = parameter_digest((location, values))
                     if require_complete and self.parameters[node] is None:
                         self.invalid.add(node)
@@ -308,6 +341,15 @@ class Results:
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_call(self, item):
+        if examples := self.examples.get(item.nodeid):
+            # A doctest runner can be shared across items. Count only this call's attempts.
+            before = attempted_examples(item.runner)
+            try:
+                return (yield)
+            finally:
+                if attempted_examples(item.runner) - before != len(examples) or tuple(doctest_examples(item)) != examples:
+                    self.invalid.add(item.nodeid)
+                    self.parameters[item.nodeid] = None
         if self.files.get(item.nodeid) not in case_files:
             return (yield)
         import unittest
@@ -424,7 +466,7 @@ class Results:
         self.invalid.update(node for node, phase in self.calls)
         if require_complete:
             if (self.invalid or self.errors or self.skips or self.failed or self.selected != self.files.keys()
-                    or len(self.selected) > %d):
+                    or len(self.selected) + self.example_count > MAX_CASES):
                 return False
             if collect_suite:
                 return code == (0 if self.selected else 5) and not self.started and not any(self.phases.values())
@@ -477,12 +519,16 @@ if code == 0 or ((required or require_complete) and code in (1, 2)) or (collect_
     elif receipt:
         with open(receipt, "r+b") as stream:
             if require_complete and not case_files:
-                stream.write(len(results.selected).to_bytes(4, "big"))
+                stream.write((len(results.selected) + results.example_count).to_bytes(4, "big"))
                 for node in results.selected:
                     params = results.parameters.get(node, bytes(32))
                     identity = node.removeprefix(results.prefix)
                     digest = hashlib.sha256(identity.encode("utf8", "surrogatepass") + params).digest()
-                    stream.write(bytes([node in results.conditional_skips]) + digest)
+                    flag = bytes([node in results.conditional_skips])
+                    stream.write(flag + digest)
+                    # A docstring can gain new examples while retaining every existing check.
+                    for example in results.examples.get(node, ()):
+                        stream.write(flag + hashlib.sha256(b"doctest" + digest + example).digest())
             if collect_suite:
                 code = 0
             for path in case_files:
