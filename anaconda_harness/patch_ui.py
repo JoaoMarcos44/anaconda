@@ -17,10 +17,9 @@ from .ledger_patches import matching_patch_ids
 from .model_ui import effort_blocks
 from .patch_checks import last_check as _last_check
 from .patch_prompt import build_request
-from .privacy import display_path
 from .review import DESTINATIONS, validate_settings
 from .snapshot import repository_root
-from .terminal_views import _count, _when, patch_actions
+from .terminal_views import _count, _path_label, _when, patch_actions
 from .theme import Field, Item, Line, Note, Spans, Title, emit
 
 
@@ -135,8 +134,8 @@ def _rich_summary(session, preparation) -> None:
               Field("Model", _safe(session.model), data=True)]
     if not providers.get(session.provider).reports_model:
         blocks.append(Note("Codex does not report the effective model: the patch's model identity will be inconclusive.", "warn"))
-    blocks += [Field("Repository", _safe(display_path(str(preparation.root)))),
-               Field("Authorized directory", _safe(display_path(str(preparation.location)))),
+    blocks += [Field("Repository", _path_label(preparation.root), data=True),
+               Field("Authorized directory", _path_label(preparation.location), data=True),
                Field("Base commit", preparation.commit),
                Field("Prompt", f"{preparation.bytes:,} UTF-8 bytes"),
                Field("Estimated cost", f"≈ {preparation.estimated_tokens:,} input tokens"),
@@ -157,8 +156,8 @@ def _summary(session, preparation) -> None:
     blocks = [Line(""), Field("Destination", f"{DESTINATIONS[session.provider]} · {_safe(session.model)}")]
     if not providers.get(session.provider).reports_model:
         blocks.append(Note("Codex does not report the effective model: the patch's model identity will be inconclusive.", "warn"))
-    blocks += [Field("Repository", _safe(display_path(str(preparation.root)))),
-               Field("Authorized directory", _safe(display_path(str(preparation.location)))),
+    blocks += [Field("Repository", _path_label(preparation.root), data=True),
+               Field("Authorized directory", _path_label(preparation.location), data=True),
                Field("Base commit", preparation.commit),
                Line(f"Target files ({len(preparation.targets)}):")]
     blocks += [Item(_safe(path)) for path in preparation.targets]
@@ -471,7 +470,7 @@ def _create(session, arg: str, authorized: bool) -> None:
         prompt = build_request(instructions, {plan.target: project.initial_source(name)}, {}, "", True,
                                new_files=modules)
     if options.preview:
-        emit(Title("Local Python project preview"), Field("New folder", _safe(display_path(str(plan.root)))),
+        emit(Title("Local Python project preview"), Field("New folder", _path_label(plan.root), data=True),
              *(Item(path) for path in plan.files),
              Line("The project will have its own Git repository with an initial commit."))
         if request:
@@ -484,7 +483,7 @@ def _create(session, arg: str, authorized: bool) -> None:
         return
     result = project.create(session.repo, name)
     session.select_repository(result.root, ".")
-    emit(Title("Python project created"), Field("Folder", _safe(display_path(str(result.root)))),
+    emit(Title("Python project created"), Field("Folder", _path_label(result.root), data=True),
          Field("Initial local commit", result.commit),
          Line(f"In the new folder, run python -m {name} and python -m unittest discover -s tests."))
     if not request:
@@ -551,7 +550,7 @@ def offer_patch(session, preparation: implementation.Preparation, *,
         use_sources = session.use_sources
         session.select_repository(preparation.location, session.lookup_scope(preparation.location))
         session.use_sources = use_sources
-        emit(Field("Selected repository", _safe(display_path(str(preparation.location)))))
+        emit(Field("Selected repository", _path_label(preparation.location), data=True))
     if result.state == "REJEITADO" and session.one_shot:
         raise ValueError(f"Patch {result.patch_id} REJECTED. See anaconda patches {result.patch_id}.")
     return result

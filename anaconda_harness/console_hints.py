@@ -9,8 +9,7 @@ from . import theme
 from .choice_ui import Picker
 from .commands import SKILL_TAGS, first_steps, numbered_choice
 from .display import safe_text
-from .i18n import tr, usage as shown_usage, word
-from .privacy import display_path
+from .i18n import shown_path, tr, usage as shown_usage, word
 
 
 def _prefix(text: str, room: int) -> str:
@@ -118,7 +117,7 @@ def basename(path: str) -> str:
 
 def welcome_path(path, room: int, mode: theme.Mode) -> str:
     """Keep the end of a long path, starting at a directory boundary when possible."""
-    value = safe_text(display_path(str(path)))
+    value = safe_text(shown_path(str(path)))
     mark = "…" if mode.unicode else "."
     if get_cwidth(value) <= room:
         return value
@@ -463,7 +462,7 @@ def choice_toolbar(width: int, number: str, repositories, models) -> list[tuple[
     if choice is None:
         hint = tr("Invalid repository number" if repositories else "Invalid model number")
         return bar([(1, [("", hint if get_cwidth(hint) + 2 <= width else tr("Invalid number"))])], width)
-    label = safe_text(display_path(choice.name) if repositories else choice)
+    label = safe_text(shown_path(choice.name) if repositories else choice)
     connector = f" {word('selects')} "
     if get_cwidth(f" Enter{connector}{label} ") > width:
         connector = ": "

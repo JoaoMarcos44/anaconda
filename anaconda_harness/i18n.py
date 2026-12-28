@@ -226,6 +226,14 @@ def word(name: str) -> str:
     return _WORDS[name].get(language(), name)
 
 
+def shown_path(path: str) -> str:
+    """Localize a withheld path only for display. Keep file and folder names literal."""
+    from .privacy import display_path
+
+    shown = display_path(path)
+    return "[path hidden]" if shown != path and language() == "en" else shown
+
+
 def tr_field(label: object, value: object) -> tuple[str, str]:
     """A label and its value. The pair comes first: a value such as ``off`` only has a meaning next to its label."""
     target = language()
