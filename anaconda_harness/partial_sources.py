@@ -20,8 +20,6 @@ from .question_usage import asked_usage, asks_about_tests, asks_comparison, cite
 from .snapshot import MAX_FILE_BYTES
 from .target_context import _FILE_TARGET_CONTEXT, _excerpt_context
 
-_NOTE_BYTES = 256  # room for the line that says what the sources leave out
-
 
 # The word next to "função" or "method", or right before "em ARQUIVO". The name of the file is a NUL here.
 _PLAIN = re.compile(r"\b(?:fun[çc][ãa]o|m[ée]todo|function|method|funci[óo]n|func|fn)[ \t]{1,3}[\"'“‘]?(?P<after>[^\W\d]\w{0,79})"
@@ -36,8 +34,7 @@ def _attach_citations(context, note, data_text, data_rows):
         return None
     # A budget reduction can remove part of a previously selected call chain.
     current = note(context) if callable(note) else note
-    body = context.text.partition("\n")[2] if context.text.startswith(envelope.LEGEND_HEAD) else context.text
-    text = "\n".join(part for part in (current, body, data_text) if part)
+    text = envelope.annotated(context.text, current, data_text)
     rows = (*context.lines_by_path, *data_rows)
 
     def fallback():
@@ -102,7 +99,7 @@ def _usage_context(index, revision, budget, filenames, question):
         elif _focus_candidate(question, filenames[0]) == name or cited_subject(question) == name:
             explain = "function"
     try:
-        selected = usage_context.select(index, revision, budget - _NOTE_BYTES, name, path, declared=not written_as_code,
+        selected = usage_context.select(index, revision, budget, name, path, declared=not written_as_code,
                                        tests=asks_about_tests(question), explain=explain, defer_notes=True)
     except Exception:  # noqa: BLE001 - a refinement over untrusted text: the usual routes answer instead
         return None
