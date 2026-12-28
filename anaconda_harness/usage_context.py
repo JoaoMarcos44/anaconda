@@ -314,17 +314,18 @@ def _visible(sent, path, lines):
     return rows is None or not lines.isdisjoint(rows)
 
 
-def _shared_chain(sites):
-    """Multiple test functions share one complete route through at least two Python callers."""
+def _shared_steps(sites):
+    """An intact, unambiguous path through at least two Python caller files."""
     callers = tuple((s.definition.path, s.lines) for s in sites if not s.via)
     tests = [s for s in sites if s.via]
-    return (len({path for path, _ in callers}) > 1
-            and len(tests) > 1
+    if (tests and len({path for path, _ in callers}) > 1
             and all(s.definition.path.casefold().endswith(".py") for s in sites)
-            and all(s.via == callers for s in tests))
+            and all(s.via == callers for s in tests)):
+        return callers
+    return ()
 
 
-def _ordered_companions(context, choices, limit, role, fits):
+def _ordered_companions(context, choices, limit, role, fits=None):
     """Take a prefix. Later steps cannot replace a longer, earlier step."""
     for choice in choices:
         candidate = _with_companions(context, [choice], limit, role, fits=fits)
@@ -332,6 +333,31 @@ def _ordered_companions(context, choices, limit, role, fits):
             break
         context = candidate
     return context
+
+
+def _available_paths(sites, files, route):
+    """Do not bridge a missing or withheld step in a single Python chain."""
+    available = []
+    for site in sites:
+        if len(available) >= _MAX_SENT:
+            break
+        if site.definition.path in files:
+            available.append(site)
+        elif route and not site.via:
+            break
+    return available
+
+
+def _initial_paths(context, sites, role, budget, steps):
+    """Attach the callers in route order before attempting any of their tests."""
+    parts = [(s.definition, s.rows, s.source) for s in sites]
+    if steps:
+        context = _ordered_companions(context, parts[:len(steps)], budget, role)
+        sent = dict(context.lines_by_path)
+        if not all(_visible(sent, *step) for step in steps):
+            return context
+        parts = parts[len(steps):]
+    return _with_companions(context, parts, budget, role)
 
 
 def _short_path_roles(context, role, shown):
@@ -347,7 +373,7 @@ def _chain_roles(short, target):
     return _short_roles(short, headings)
 
 
-def _fill_paths(context, sites, role, total, describe, target):
+def _fill_paths(context, sites, role, total, describe, target, route):
     """Spend unused notice space on more of the same paths without replacing any selected calls."""
     def fits(candidate, limit=None):
         # A new call can add citations and a single Python block can need a longer legend.
@@ -357,21 +383,29 @@ def _fill_paths(context, sites, role, total, describe, target):
     pending = [s for s in sites if not _visible(sent, s.definition.path, s.lines)]
     if not pending:
         return context
+    shared = bool(route) and len(sites) - len(route) > 1
     limit = total - len(describe(context).encode("utf-8")) - 1
     if limit > context.size_bytes:
         steps = [(s.definition, s.rows, s.source) for s in pending if not s.via]
         if steps:
-            context = _with_companions(context, steps, limit, role, fits=fits)
+            add_steps = _ordered_companions if route else _with_companions
+            context = add_steps(context, steps, limit, role, fits=fits)
             sent = dict(context.lines_by_path)
     ready = [s for s in pending if s.via and all(_visible(sent, *link) for link in s.via)]
     if not ready:
-        if target and target[0].path not in sent and _shared_chain(sites):
-            # Only rebuild an incomplete chain. The first pass may have just filled its last gap.
-            steps = [s for s in sites if not s.via]
-            if not all(_visible(sent, s.definition.path, s.lines) for s in steps):
-                parts = ((s.definition, s.rows, s.source) for s in steps)
-                return _ordered_companions(SourceContext(context.revision, (), ""), parts, limit, "chamada", fits)
-        return context
+        if not route or not target or all(_visible(sent, *step) for step in route):
+            return context
+        has_target = target[0].path in sent
+        # With one test keep the usual full headings unless the first caller cannot fit
+        # or the newly fitting target displaces an existing caller.
+        if not shared and not has_target and sent:
+            return context
+        steps = sites[:len(route) if shared or has_target else 1]
+        missing = ((s.definition, s.rows, s.source) for s in steps
+                   if not _visible(sent, s.definition.path, s.lines))
+        short = _short_path_roles(context, role, set())
+        extra = _ordered_companions(short, missing, limit, "chamada", fits)
+        return context if has_target and extra is short else extra
     if limit > context.size_bytes:
         tests = [(s.definition, s.rows, s.source) for s in ready]
         context = _with_companions(context, tests, limit, role, fits=fits)
@@ -381,7 +415,7 @@ def _fill_paths(context, sites, role, total, describe, target):
     # Keep the original blocks unless the shorter roles actually let more evidence through.
     shown = {s.definition.path for s in sites if s.via and _visible(sent, s.definition.path, s.lines)}
     early = len(shown) < 2
-    if early and not _shared_chain(sites):
+    if early and not shared:
         return context
     missing = [(s.definition, s.rows, s.source) for s in ready if not _visible(sent, s.definition.path, s.lines)]
     if not missing:
@@ -413,7 +447,7 @@ def _fill_paths(context, sites, role, total, describe, target):
     return context if extra is short else extra
 
 
-def _complete_paths(context, sites, role, total, summary, target):
+def _complete_paths(context, sites, role, total, summary, target, shared):
     """Try a single combined notice only if it makes every remaining test path visible."""
     sent = dict(context.lines_by_path)
 
@@ -422,7 +456,7 @@ def _complete_paths(context, sites, role, total, summary, target):
     if not missing or not all(_visible(sent, *step) for site in tests for step in site.via):
         return None
     shown = {s.definition.path for s in tests if _visible(sent, s.definition.path, s.lines)}
-    if not shown or (len(shown) < 2 and not _shared_chain(sites)):
+    if not shown or (len(shown) < 2 and not shared):
         return None
 
     limit = total - len(summary.encode("utf-8")) - 1
@@ -441,7 +475,7 @@ def _complete_paths(context, sites, role, total, summary, target):
     if full := finish(short):
         return full
     # Multiple Python callers repeat the same role. The summary already names the target.
-    if not _shared_chain(sites):
+    if not shared:
         return None
     return finish(_chain_roles(short, target))
 
@@ -514,9 +548,11 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
         context = _with_companions(context, [declaration], budget, f"declaração de {name}")
     places = [site for site in sites if site.definition.path in files][:_MAX_SENT]
     context = _with_companions(context, [(site.definition, site.rows, site.source) for site in places], budget, f"usos de {name}")
-    if indirect := [site for site in indirect if site.definition.path in files][:_MAX_SENT]:
+    if indirect:
+        route = _shared_steps(indirect) if defer_notes and not sites else ()
+        indirect = _available_paths(indirect, files, route)
         role = f"caminho até os testes de {name}"
-        context = _with_companions(context, [(site.definition, site.rows, site.source) for site in indirect], budget, role)
+        context = _initial_paths(context, indirect, role, budget, route)
     # Spend only the remaining space on a simultaneous request about the cited file or calculation.
     if explain and not tests and len(here) == 1 and targets == here and time.monotonic() < deadline:
         source = files[path]
@@ -568,13 +604,13 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
 
     if defer_notes and indirect and not direct:
         target = (targets[0], files[targets[0].path]) if len(targets) == len(here or defined) == 1 else None
-        context = _fill_paths(context, indirect, role, total, describe, target)
+        context = _fill_paths(context, indirect, role, total, describe, target, route)
         if (target and target[0].path in context.paths and through.complete and not partial
                 and not any(fixed) and not context.notes
                 and sum(bool(site.via) for site in indirect) == len(through.tests)):
             count = len(through.tests)
             summary = f"{name}: sem testes diretos, {count}/{count} caminhos indiretos"
-            if full := _complete_paths(context, indirect, role, total, summary, target[0]):
+            if full := _complete_paths(context, indirect, role, total, summary, target[0], bool(route) and count > 1):
                 confirmed = full.lines_by_path
 
                 def notice(selected, limit=None):
