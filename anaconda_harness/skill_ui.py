@@ -161,7 +161,8 @@ def show_focus(name: str, active: str | None = None, *, full: bool = False) -> N
     else:
         emit(Title("Review focus"), _entry(f"/{name}", SKILLS[name]),
              Line(f"Activate with /{name} or /skill {name}. Use /skill off to return to general assistance."))
-    emit(Title("Example question", level=2, lead=not compact),
+    sources = "Use /context on for Git sources." if name == "context-builder" else ""
+    emit(Title("Example question", note=sources, level=2, lead=not compact),
          Spans((("brand", "/ask"), ("", " " + tr(_EXAMPLES[name]))), hang=2),
          Line("Help stays local. /ask sends your question to the selected provider.", "muted"))
 
