@@ -241,8 +241,10 @@ def _choose_effort(session, model):
             return
     rows = tuple((f"{'*' if level == current else ' '} {number}. {level}", hint)
                  for number, (level, hint) in enumerate(zip(levels, hints), 1))
-    blocks = [Title("Choose effort", note="2/2"), Field("Model", _safe(model), data=True),
-              Commands(rows, column=17, data=True)]
+    blocks = [Title("Choose effort", note="2/2"), Field("Model", _safe(model), data=True)]
+    if current and current not in levels:
+        blocks.append(Field("Unlisted effort", _safe(current), tone="warn", data=True))
+    blocks.append(Commands(rows, column=17, data=True))
     if model != session.model and not session.one_shot:
         blocks.append(Line("Changing the model starts a new chat when you confirm.", "muted"))
     if session.one_shot:
