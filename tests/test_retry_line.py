@@ -66,6 +66,142 @@ def test_a_login_that_fails_does_not_replace_the_question(session, monkeypatch):
     assert asked == ["como funciona o login?"] * 2
 
 
+@pytest.mark.parametrize("login", ["/login sign-in", "/LOGIN sign-in", "login sign-in", "codex login",
+                                   "/codex login", "codex login status"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+def test_login_aliases_keep_a_failed_question_until_the_user_retries(session, monkeypatch, tmp_path, capsys, login, outcome):
+    from anaconda_harness import codex
+
+    state, asked, failures = session
+    state.repo = tmp_path
+    state.data_dir = tmp_path / "profile"
+    question = "How do I round a price?"
+    failures.append(ProviderError("authentication_rejected", "Synthetic question failure."))
+    with pytest.raises(ProviderError):
+        state.execute(question)
+
+    stops = {"success": None, "failure": ProviderError("authentication_rejected", "Synthetic login failure."),
+             "cancel": KeyboardInterrupt()}
+    attempts = [stops[outcome]]
+    calls = []
+
+    def login_attempt(*args, **kwargs):
+        calls.append((args, kwargs))
+        if attempts and (stop := attempts.pop(0)) is not None:
+            raise stop
+        return True
+
+    monkeypatch.setattr(codex, "login_chatgpt", login_attempt)
+    monkeypatch.setattr(codex, "logged_in", login_attempt)
+    if outcome == "failure":
+        with pytest.raises(ProviderError):
+            state.execute(login)
+    else:
+        state.execute(login)
+    assert len(calls) == 1 and asked == [question]
+    assert state.failed_line == question
+
+    if outcome != "success":
+        state.execute("/login sign-in")
+    assert asked == [question] and state.failed_line == question
+    assert f"Type try again to repeat: {question}" in capsys.readouterr().out
+    state.execute("try again")
+    assert asked == [question, question] and not state.failed_line
+    assert len(calls) == (1 if outcome == "success" else 2)
+
+
+@pytest.mark.parametrize("login", ["codex login", "/codex login", "login sign-in", "/LOGIN sign-in",
+                                   "codex login status", "/login device"])
+@pytest.mark.parametrize("previous", [None, "codex login", "/login sign-in"])
+def test_successful_login_never_prompts_for_a_repeat_of_login(session, monkeypatch, capsys, tmp_path, login, previous):
+    from anaconda_harness import codex
+
+    state, asked, _ = session
+    state.repo = tmp_path
+    state.data_dir = tmp_path / "profile"
+    if previous:
+        def fail(*args, **kwargs):
+            raise ProviderError("authentication_rejected", "Synthetic login failure.")
+
+        monkeypatch.setattr(codex, "login_chatgpt", fail)
+        with pytest.raises(ProviderError):
+            state.execute(previous)
+        assert state.failed_line == previous
+    capsys.readouterr()
+    calls = []
+
+    def ready(*args, **kwargs):
+        calls.append(1)
+        return True
+
+    monkeypatch.setattr(codex, "login_chatgpt", ready)
+    monkeypatch.setattr(codex, "logged_in", ready)
+    state.execute(login)
+    output = " ".join(capsys.readouterr().out.split())
+    assert "Codex confirmed" in output
+    assert "Type try again to repeat" not in output
+    assert not state.failed_line and calls == [1] and not asked
+
+
+@pytest.mark.parametrize("mistake", ["codex login device", "/CODEX LOGIN status extra", "/login invalid"])
+@pytest.mark.parametrize("pending", [False, True])
+def test_correcting_a_login_typo_never_replays_the_bad_command(session, monkeypatch, tmp_path, capsys, mistake, pending):
+    from anaconda_harness import codex
+
+    state, asked, failures = session
+    state.repo = tmp_path
+    state.data_dir = tmp_path / "profile"
+    question = "What happens when the file is empty?"
+    if pending:
+        failures.append(ProviderError("authentication_rejected", "Synthetic question failure."))
+        with pytest.raises(ProviderError):
+            state.execute(question)
+    calls = []
+    monkeypatch.setattr(codex, "login_chatgpt", lambda: calls.append("sign-in"))
+    with pytest.raises(ValueError, match="login"):
+        state.execute(mistake)
+    assert not calls and asked == ([question] if pending else [])
+    capsys.readouterr()
+    state.execute("/login sign-in")
+    output = " ".join(capsys.readouterr().out.split())
+    assert calls == ["sign-in"] and "Codex confirmed" in output
+    assert mistake not in output
+    assert state.failed_line == (question if pending else "")
+    if pending:
+        assert f"Type try again to repeat: {question}" in output
+        state.execute("try again")
+        assert asked == [question, question] and not state.failed_line
+    else:
+        assert "Type try again" not in output and not asked
+
+
+def test_codex_prose_remains_a_question_after_a_failed_question(session, tmp_path):
+    state, asked, failures = session
+    state.repo = tmp_path
+    first, second = "How do I round a price?", "codex explains rounding"
+    failures.extend([ProviderError("network_error", "offline"), ProviderError("network_error", "offline")])
+    for question in (first, second):
+        with pytest.raises(ProviderError):
+            state.execute(question)
+    assert asked == [first, second] and state.failed_line == second
+
+
+@pytest.mark.parametrize("login", ["/LOGIN sign-in", "login sign-in", "codex login"])
+def test_login_alias_never_discloses_a_sensitive_pending_line(session, monkeypatch, capsys, login):
+    from anaconda_harness import codex, prompt_privacy
+
+    state, asked, _ = session
+    marker = "synthetic-secret-0123456789"
+    state.failed_line = "Answer; password=" + marker
+    calls = []
+    monkeypatch.setattr(codex, "login_chatgpt", lambda: calls.append("login"))
+    with pytest.raises(prompt_privacy.SensitivePrompt) as error:
+        state.execute(login)
+    captured = capsys.readouterr()
+    assert marker not in captured.out + captured.err + str(error.value)
+    assert not state.failed_line and not calls and not asked
+
+
 def test_the_new_try_can_fail_too(session):
     state, asked, failures = session
     failures += [ProviderError("network_error", "x"), ProviderError("network_error", "x"), None]
