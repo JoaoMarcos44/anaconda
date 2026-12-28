@@ -157,7 +157,8 @@ class Preview:
                     if not sep and path == self.source_path:
                         return self.source
                     fragments = [("class:title", safe_text(path)), ("", "\n")]
-                return [("class:brand", tr("Draft") + "  ")] + fragments
+                fragments.insert(0, ("class:brand", tr("Draft") + "  "))
+                return fragments
             from .answer_ui import CodeBlock, sections
             if not complete:
                 text = text[:text.rfind("\n") + 1]
@@ -171,7 +172,12 @@ class Preview:
             if language := block.language:
                 heading += f" {theme.glyph('dot', self.waiting.m)} {language}"
             rows = enumerate(block.rows[-7:], max(1, len(block.rows) - 6))
-            return _code(heading, rows, diff=block.diff)
+            fragments = _code(heading, rows, diff=block.diff)
+            if block.diff:
+                from .motion import DiffPreview
+
+                return DiffPreview(fragments, block.rows, range(len(block.rows))[-7:])
+            return fragments
         except (ValueError, UnicodeError, RecursionError):
             # Incomplete or sensitive responses never become terminal content.
             return []
