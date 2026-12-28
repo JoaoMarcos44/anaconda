@@ -56,7 +56,8 @@ def reach(index, name, sites, found, deadline) -> _Reach:
             return _Reach(steps, tests, False)
         followed += 1
         caller = way[-1].definition
-        if (search := usage_context._files_using(index, caller.name)) is None:
+        search = usage_context._files_using(index, caller.name, prefer_tests=True, anchor=caller.path)
+        if search is None:
             complete = False
             continue
         here = {}

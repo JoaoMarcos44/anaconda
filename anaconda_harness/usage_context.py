@@ -51,22 +51,51 @@ class _Search(NamedTuple):
     partial: bool
 
 
-def _files_using(index, name, only=None):
+def _usage_paths(index, paths, possible, prefer_tests, anchor):
+    """Choose files under the existing read limits and preserve normal caller order."""
+    tests = {p for p in paths if _is_test(p)}
+
+    def ordinary(path):
+        return path in tests, path
+
+    if len(paths) <= _INFERENCE_MAX_FILES and sum(index.entries[p].size for p in paths) <= _INFERENCE_MAX_BYTES:
+        return sorted(paths, key=ordinary)
+
+    # Keep the cited file and likely declarations. A broad declaration pattern
+    # can also match calls, so reserve a test for an explicit coverage question.
+    first_test = min(tests, default=None) if prefer_tests else None
+
+    def priority(path):
+        if path == anchor:
+            return 0, path
+        if path == first_test:
+            return 1, path
+        if path in possible and path not in tests:
+            return 2, path
+        return (3 if (path in tests) == prefer_tests else 4), path
+
+    chosen, used = [], 0
+    for path in sorted(paths, key=priority):
+        if len(chosen) == _INFERENCE_MAX_FILES:
+            break
+        size = index.entries[path].size
+        if used + size <= _INFERENCE_MAX_BYTES:
+            chosen.append(path)
+            used += size
+    return sorted(chosen, key=ordinary)
+
+
+def _files_using(index, name, only=None, *, prefer_tests=False, anchor=None):
     """The authorized files that write the name, or None when the scope is beyond the lookup."""
     paths = [only] if only else [path for path in index.entries if language_for(path)]
     paths = [path for path in paths if path in index.entries]
+    possible = set()
     if scope_lookup.exceeds_capture(index, paths):
         if (found := scope_lookup.files_naming(index, paths, [name], exact=True)) is None:
             return None
         paths = [path for path, _ in found]
-    # Tests come last: production code answers first when not everything fits.
-    paths.sort(key=lambda path: (_is_test(path), path))
-    chosen, used = [], 0
-    for path in paths:
-        size = index.entries[path].size
-        if len(chosen) < _INFERENCE_MAX_FILES and used + size <= _INFERENCE_MAX_BYTES:
-            chosen.append(path)
-            used += size
+        possible = {path for path, declares in found if declares}
+    chosen = _usage_paths(index, paths, possible, prefer_tests, anchor)
     files = {path: text for batch in _batches(index, chosen)
              for path, text in snapshots.read_inventory(index, batch).files.items()}
     word = re.compile(rf"(?<![\w$]){re.escape(scope_lookup.split(name)[1])}(?![\w$])")
@@ -209,7 +238,7 @@ def outside_uses(index, name, path, skip, deadline):
 
     `path` defines the name. Without one, the name no longer exists there and any use may be broken.
     """
-    if (search := _files_using(index, name)) is None:
+    if (search := _files_using(index, name, anchor=path)) is None:
         return None
     found = {file: question_focus.definitions(file, source) for file, source in search.files.items()}
     targets = [d for d in _named([d for items in found.values() for d in items], name, exact=True) if d.path == path]
@@ -252,7 +281,7 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     # A module rarely spells its own name, even when its callers do.
     qualified = "." in name and (tests or name.count(".") > 1)
     lookup = scope_lookup.split(name)[1] if qualified else name
-    if (search := _files_using(index, lookup)) is None:
+    if (search := _files_using(index, lookup, prefer_tests=tests, anchor=path)) is None:
         return None
     found = {path: question_focus.definitions(path, source) for path, source in search.files.items()}
     definitions = [d for items in found.values() for d in items]
