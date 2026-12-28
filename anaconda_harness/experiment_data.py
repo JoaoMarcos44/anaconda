@@ -5,11 +5,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
-from unicodedata import is_normalized
+from unicodedata import normalize
 
 from .integrity import digest as digest
 from .local_tools import CORPUS, _read_json
-from .snapshot import _environment, _git_executable
+from .snapshot import _RAW_PATHS, _environment, _git_executable
 
 
 BASELINE = "2c0007a696e96576d6a0531c7712a424770b2e2f"
@@ -102,13 +102,15 @@ def fixture_repository(repo: Path, files: dict[str, str], message: str) -> str:
     # the volume might have folded their spelling, or a file sets Git rules.
     relative = [path.relative_to(root) for path in paths.values()]
     parts = {part for path in relative for part in path.parts}
-    folded = {part.casefold() for part in parts}
-    if (folded & {".gitignore", ".gitattributes"} or len(folded) != len(parts)
-            or any(not is_normalized("NFC", part) for part in parts)):
+    folded = {normalize("NFC", part).casefold() for part in parts}
+    if len(folded) != len(parts):
         git("-c", "core.autocrlf=false", "add", "--", ".")
+    elif folded & {".gitignore", ".gitattributes"}:
+        literal = _RAW_PATHS if any(normalize("NFC", part) != part for part in parts) else ()
+        git("-c", "core.autocrlf=false", *literal, "add", "--", ".")
     else:
         names = b"".join(os.fsencode(path.as_posix()) + b"\0" for path in relative)
-        git("-c", "core.autocrlf=false", "update-index", "--add", "-z", "--stdin", stdin=names)
+        git("-c", "core.autocrlf=false", *_RAW_PATHS, "update-index", "--add", "-z", "--stdin", stdin=names)
     git(
         "-c",
         "user.name=Fixture",

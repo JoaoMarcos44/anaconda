@@ -305,9 +305,16 @@ def _remaining(deadline: float) -> float:
     return remaining
 
 
+# Even a literal pathspec can be recomposed by Git on macOS before it
+# reaches the command. Equivalent Unicode spellings can be different blobs.
+_RAW_PATHS = ("-c", "core.precomposeunicode=false")
+
+
 def _run(repo: Path, args: list[str], env: dict[str, str], deadline: float, data: bytes | None = None) -> bytes:
     try:
         command = [_git_executable(repo), "--no-pager", "-C", str(repo)]
+        if args and args[0] == "--literal-pathspecs":
+            command.extend(_RAW_PATHS)
         if data is not None and (result := git_batch.read(command, args, data, env, deadline)) is not None:
             return result
         result = subprocess.run(
@@ -346,7 +353,8 @@ def _tree_records(repo: Path, commit: str, scope: str, env: dict[str, str], dead
 
 def _read_tree(repo: Path, commit: str, scope: str, env: dict[str, str], deadline: float, exact: bool):
     traversal = [] if exact else ["-r", "-t"]
-    command = [_git_executable(repo), "--no-pager", "--literal-pathspecs", "-C", str(repo), "ls-tree", *traversal, "-z", "--full-tree", commit]
+    command = [_git_executable(repo), "--no-pager", *_RAW_PATHS, "--literal-pathspecs", "-C", str(repo),
+               "ls-tree", *traversal, "-z", "--full-tree", commit]
     if scope != ".":
         command.extend(["--", scope])
     try:

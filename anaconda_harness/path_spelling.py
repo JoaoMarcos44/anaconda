@@ -11,6 +11,7 @@ import sys
 import time
 from functools import lru_cache
 from pathlib import Path, PurePath, PureWindowsPath
+from unicodedata import normalize
 
 from . import snapshot
 
@@ -71,7 +72,40 @@ def directory_scope(root: Path, location: Path) -> str:
             stored = Path(buffer.value)
             if stored == location and stored.samefile(location):
                 relative = stored.relative_to(root)
+    if sys.platform == "darwin" and relative.parts:
+        return _mac_directory(root, relative)
     return relative.as_posix()
+
+
+def _mac_directory(root: Path, relative: Path) -> str:
+    """Match the on-disk directory, then its literal Git spelling on decomposing volumes."""
+    parent, found = root, []
+    for part in relative.parts:
+        child, stored = parent / part, part
+        try:
+            with os.scandir(parent) as entries:
+                for entry in entries:
+                    if entry.name == part:
+                        break
+                    if (normalize("NFC", entry.name).casefold() == normalize("NFC", part).casefold()
+                            and entry.is_dir(follow_symlinks=False) and child.samefile(entry.path)):
+                        stored = entry.name
+                        break
+        except PermissionError:
+            pass  # A known directory can be searchable without allowing a listing.
+        parent = parent / stored
+        composed = normalize("NFC", stored)
+        if composed != stored:
+            # Never substitute a different tree if both spellings exist.
+            try:
+                if (parent.with_name(composed).samefile(parent)
+                        and snapshot.head_kind(root, "/".join([*found, stored])) is None
+                        and snapshot.head_kind(root, "/".join([*found, composed])) == "tree"):
+                    stored = composed
+            except (FileNotFoundError, PermissionError, snapshot.NoCommits):
+                pass
+        found.append(stored)
+    return "/".join(found)
 
 
 def within_directory(path: str, directory: str) -> bool:
@@ -113,7 +147,7 @@ def spelled(root: Path, path: str) -> str:
     found = []
     try:
         for part in path.split("/"):
-            listing = snapshot._run(root, ["ls-tree", "-z", "--name-only", f"HEAD:{'/'.join(found)}"], env, deadline)
+            listing = snapshot._run(root, ["--literal-pathspecs", "ls-tree", "-z", "--name-only", f"HEAD:{'/'.join(found)}"], env, deadline)
             names = [name.decode("utf-8", "surrogateescape") for name in listing.split(b"\0") if name]
             same = [part] if part in names else [name for name in names if name.casefold() == part.casefold()]
             if len(same) != 1:
