@@ -111,6 +111,15 @@ def fit_model_label(label: str, room: int, separator: str, ellipsis: str) -> str
     return shown.removesuffix(ellipsis).rstrip(".-") + ellipsis + suffix
 
 
+def _level_row(label: str, width: int) -> str:
+    """Give a pending level its own row, dropping parentheses only when space is tight."""
+    if get_cwidth(label) <= width:
+        return label
+    name, _, status = label.partition(" (")
+    short = status.removesuffix(")").capitalize() + " " + name
+    return short if get_cwidth(short) <= width else name
+
+
 def basename(path: str) -> str:
     return re.split(r"[\\/]+", path.rstrip("\\/"))[-1] or path
 
@@ -157,7 +166,11 @@ def context_header(mode: theme.Mode, context, skill, *, columns: int, rows: int,
                 mark = mark[:-take]
                 place += take
             spare = width - name_cells - 1 - get_cwidth(model_id)
-            if root_scope and not focus and rows >= 9 and place < name_cells <= width and level_cells <= width:
+            if rows >= 9 and place < 2:
+                # A long status can leave no cells for the folder beside it.
+                second = [("class:muted", fit_model_label(model_id, width, separator[1], ellipsis))]
+                third = [("class:muted", _level_row(level, width))]
+            elif root_scope and not focus and rows >= 9 and place < name_cells <= width and level_cells <= width:
                 # The folder fits on its own. Use spare height for the
                 # active pair when there is no competing focus label.
                 if get_cwidth(compact) <= width:
@@ -395,6 +408,13 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     below_list = summarize or narrow_skills or bool(picker.model_levels)
     available = max(1, rows - 5)
     model_line = ""
+    if picker.effort and " (" in picker.effort and available >= 4:
+        # Keep the sign-in status visible even with a page range in the title.
+        page_width = 3 * digits + 4
+        if get_cwidth(step + title + dot + picker.effort) + page_width > width:
+            model_line = _level_row(safe_text(picker.effort), width)
+            detail = ""
+            available -= 1
     if narrow_skills and model_label and available >= 10:
         model_line = fit_model_label(safe_text(model_label), width, dot, ellipsis)
         label = tr("Model") + "  "
