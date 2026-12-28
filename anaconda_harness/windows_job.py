@@ -98,11 +98,16 @@ def _terminate_and_wait(kernel, job):
         remember_members()  # Include a descendant created while the first snapshot was collected.
         deadline = time.monotonic() + 5
         for handle in handles.values():
-            remaining_ms = max(0, round((deadline - time.monotonic()) * 1000))
-            result = kernel.WaitForSingleObject(handle, remaining_ms)
-            if result == 0xFFFFFFFF:
-                raise ctypes.WinError(ctypes.get_last_error())
-            if result != 0:
+            while True:
+                remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                result = kernel.WaitForSingleObject(handle, remaining_ms)
+                if result == 0:
+                    break
+                if result == 0xFFFFFFFF:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                # A millisecond wait may expire before the shared monotonic deadline.
+                if result == 0x102 and time.monotonic() < deadline:  # WAIT_TIMEOUT
+                    continue
                 raise OSError("O Windows não confirmou a saída dos processos do provedor no prazo de encerramento.")
 
 
