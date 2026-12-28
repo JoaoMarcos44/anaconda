@@ -18,7 +18,7 @@ from .chat_context import (
     SourceContext, _DEPENDENCY_FLOOR, _DEPENDENCY_SLACK, _WHOLE_ROLE, _dependency_block, _refuse_secrets, _sized,
 )
 from .question_target import _Frame, _frame_file
-from .target_context import _covered_imports, _fit_dependencies
+from .target_context import _covered_imports, _fit_dependencies, _requested_imports
 
 
 def _cited_data_name(filename):
@@ -200,7 +200,7 @@ def _whole_files_context(index, revision, files, raw_text, budget, question=""):
     # Only a dependency that actually fits can justify a larger numbered representation.
     if fitted is lean and lean.size_bytes >= raw.size_bytes:
         return raw
-    return fitted
+    return _requested_imports(fitted, lean, question, limit)
 
 
 def _is_data(path):
