@@ -111,7 +111,11 @@ def temporary_workdir(*, prefix):
     the folder for longer, the answer still goes on, and the folder is removed when the program ends.
     """
     _sweep()
-    directory = tempfile.TemporaryDirectory(prefix=f"{prefix}p{os.getpid()}-")
+    # The system temp root can itself be an alias (e.g. /var on macOS).
+    # Resolve only that parent before creation. Readers must still reject
+    # any links inside the workdir, and cleanup must use the same parent.
+    parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    directory = tempfile.TemporaryDirectory(prefix=f"{prefix}p{os.getpid()}-", dir=parent)
     try:
         yield directory.name
     finally:
