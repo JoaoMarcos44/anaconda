@@ -95,11 +95,20 @@ def test_legacy_score_boundaries_and_rounding(draft, hits, precision, valid):
 
 
 def test_checked_cli_rejects_impossible_legacy_candidate(environment, draft, monkeypatch):
+    _reject_legacy_candidate(environment, draft, monkeypatch, hits=1, precision=0.0, size=75)
+
+
+def test_checked_cli_rejects_missing_separators_in_legacy_candidate(environment, draft, monkeypatch):
+    # Four selected lines need three separators even if the text is empty.
+    _reject_legacy_candidate(environment, draft, monkeypatch, hits=3, precision=0.75, size=2)
+
+
+def _reject_legacy_candidate(environment, draft, monkeypatch, *, hits, precision, size):
     repo, _, profile = environment
     folder, _, _ = draft
     rsi.seal_dataset(folder)
     baseline = legacy_measurement(0, 0.0)
-    candidate = legacy_measurement(1, 0.0, reverse=True, size=75)
+    candidate = legacy_measurement(hits, precision, reverse=True, size=size)
     evaluate = Mock(side_effect=[baseline, candidate])
     monkeypatch.setattr(rsi, "evaluate_with_ab", evaluate)
     monkeypatch.setattr(rsi, "_test_candidate", Mock(return_value=[]))

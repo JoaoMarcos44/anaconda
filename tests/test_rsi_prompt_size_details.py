@@ -55,6 +55,14 @@ SECOND = {"line": 2, "essential_lines": 1, "missing_lines": 0, "recall": 1.0,
           "precision": 1.0, "bytes": 0, "failed": False}
 
 
+@pytest.mark.parametrize("size", [0, 100])
+def test_valid_prompt_size_cannot_hide_missing_line_separators(checked, size):
+    data = _measurement()
+    _arm(data, "private-one").update(bytes=0, bytes_prompt=size)
+    with pytest.raises(rsi.InconsistentMetrics):
+        checked.details(data, 100, budget_bytes=100)
+
+
 def test_correct_prompt_size_does_not_excuse_impossible_precision(checked):
     data = _measurement()
     # Two essential hits and a single unrelated line cannot yield a precision of 1/2.
@@ -76,7 +84,9 @@ def test_checked_details_expose_only_available_sizes_with_an_explicit_budget(che
 @pytest.mark.parametrize("size,remaining", [(0, 100), (100, 0)])
 def test_checked_details_preserve_inclusive_numeric_boundaries(checked, size, remaining):
     data = _measurement()
-    _arm(data, "private-one").update(bytes=0, bytes_prompt=size)
+    # A zero-byte context is possible with an empty selection. The original
+    # two essential hits at 2/3 precision would require at least two line breaks.
+    _arm(data, "private-one").update(bytes=0, bytes_prompt=size, recall_essenciais=0, precisao_relevantes=0)
     details = checked.details(data, 100, budget_bytes=100)
     assert type(details[0]["prompt_bytes"]) is int and details[0]["prompt_bytes"] == size
     assert type(details[0]["remaining_bytes"]) is int and details[0]["remaining_bytes"] == remaining
