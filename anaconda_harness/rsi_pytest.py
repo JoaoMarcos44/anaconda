@@ -221,6 +221,7 @@ def doctest_examples(item):
 class Results:
     def __init__(self):
         self.files, self.parameters = {}, {}
+        self.functions, self.function_errors = {}, {}
         self.examples = {}
         self.example_count = 0
         self.subtests, self.subreports = {}, {}
@@ -274,6 +275,12 @@ class Results:
             self.calls[item.nodeid, call.when] = call.excinfo is not None
 
     def after(self, outcome, name, methods, args):
+        if name == "pytest_runtest_call":
+            node = args["item"].nodeid
+            # Check the outermost hook result, including project wrappers that run
+            # before our observer or replace a successful call with an exception.
+            if node in self.functions and self.function_errors.pop(node, self) is not outcome.exception:
+                self.invalid.add(node)
         if outcome.exception is not None:
             return
         if name == "pytest_collection":
@@ -293,6 +300,8 @@ class Results:
                     else:
                         self.skip_reasons[node] = reasons
                 if require_complete or self.files.get(node) in case_files:
+                    if isinstance(item, pytest.Function) and not collect_suite:
+                        self.functions[node] = item.obj
                     # Functions, doctests and custom items can reuse a node ID at a new location.
                     filename, line, _ = item.location
                     location = filename.replace(os.sep, "/").removeprefix(self.prefix), line
@@ -364,9 +373,15 @@ class Results:
                     self.invalid.add(item.nodeid)
                     self.parameters[item.nodeid] = None
         import unittest
-        case = getattr(item, "instance", None) if isinstance(item, pytest.Function) else None
-        if self.files.get(item.nodeid) not in case_files and not (require_complete and isinstance(case, unittest.TestCase)):
+        tracked = item.nodeid in self.functions
+        if self.files.get(item.nodeid) not in case_files and not tracked:
             return (yield)
+        original = self.functions.get(item.nodeid)
+        if tracked:
+            if original is None:
+                self.invalid.add(item.nodeid)
+            self.functions[item.nodeid] = None
+        case = item.instance if tracked else None
         from contextlib import contextmanager
 
         # Take a snapshot on entry. The body can change mutable labels and arguments.
@@ -430,14 +445,14 @@ class Results:
                 in_method = False
 
         def completed(value):
-            # unittest only warns if a method returns work that was never run.
-            if inspect.isgenerator(value) or inspect.isasyncgen(value) or inspect.isawaitable(value):
+            # Pytest and unittest ignore return values, even a false comparison
+            # or an unconsumed generator. A warning filter is not test evidence.
+            if value is not None:
                 self.invalid.add(item.nodeid)
             return value
 
-        def call_method(method):
-            # A custom dispatcher can ignore, substitute or repeat the bound method.
-            original = item.obj
+        def observe(method):
+            # A custom dispatcher can ignore, substitute or repeat the collected function.
             if method is not original and not (type(method) is type(original) is types.MethodType
                     and method.__func__ is original.__func__ and method.__self__ is original.__self__):
                 self.invalid.add(item.nodeid)
@@ -454,7 +469,10 @@ class Results:
                 def observed(*args, **kwargs):
                     with running():
                         return completed(function(*args, **kwargs))
-            return invoke(types.MethodType(observed, method.__self__) if bound else observed)
+            return types.MethodType(observed, method.__self__) if bound else observed
+
+        def call_method(method):
+            return invoke(observe(method))
 
         def checked_failure(report):
             def checked(test, exc_info):
@@ -476,6 +494,8 @@ class Results:
                 patch.setattr(item, "addSubTest", add_subtest, raising=False)
                 if not hasattr(item, "failfast"):
                     patch.setattr(item, "failfast", False, raising=False)
+            elif tracked:
+                patch.setattr(item, "obj", observe(item.obj))
             if hasattr(pytest, "Subtests"):
                 native_test = pytest.Subtests.test
                 patch.setattr(pytest.Subtests, "test", measured)
@@ -486,11 +506,15 @@ class Results:
                     self.invalid.add(item.nodeid)
                 raise
             finally:
-                if isinstance(case, unittest.TestCase) and (calls != 1 or method_error is not None):
+                if tracked and (calls != 1 or isinstance(case, unittest.TestCase) and method_error is not None):
                     self.invalid.add(item.nodeid)
+                if tracked:
+                    self.function_errors[item.nodeid] = method_error
         if failures:
             # pytest 8 consumes one unittest exception per phase. Keep every failure in the call.
-            raise BaseExceptionGroup("unittest subtests failed", failures)
+            error = BaseExceptionGroup("unittest subtests failed", failures)
+            self.function_errors[item.nodeid] = error
+            raise error
         return result
 
     def check_report(self, item, call, report):
