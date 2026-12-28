@@ -423,9 +423,6 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  _entry("/implement --preview --target=shop/app.py Sum integer arguments",
                         "Check the first change locally."),
                  Line("Choose a new folder name. Existing projects cannot be overwritten.", "muted"))
-            if theme.mode().rich:
-                from .terminal_views import command_examples
-                emit(*command_examples("/criar"))
         if key == "/copy":
             emit(_entry("Draft code #N", "A temporary preview. Use /copy N for block N in the last completed answer."),
                  _entry("/copy", "Copy the last answer to the clipboard."),
@@ -437,6 +434,9 @@ def show_help(topic: str, active: str | None, *, short: bool = False) -> None:
                  _entry("/copy chat", "Copy this window's chat as Markdown."),
                  _entry("/copy chat FILE.md", "Save this window's chat to a new file."),
                  Line("File destinations must not already exist.", "muted"))
+        if key in {"/patches", "/implement"} or (key == "/create" and mode.rich):
+            from .terminal_views import command_examples
+            emit(*command_examples(command_name(key)))
         if key == "/patches":
             emit(_entry("/patches", "List local patch proposals."),
                  _entry("/patches PATCH_ID", "Inspect a patch's diff and recorded test results."),

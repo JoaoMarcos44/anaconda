@@ -1,7 +1,7 @@
 """Tests that reach a function through the functions that call it, for "which tests cover total()?".
 
 A function with no test of its own is often covered by the test of its caller. The way up is short and bounded, and each
-step needs either a call proven through the imports or a name that the scope defines only once.
+Python step needs a resolved call. Other languages can also use a name that the scope defines only once.
 """
 from __future__ import annotations
 
@@ -23,9 +23,12 @@ class _Reach(NamedTuple):
     complete: bool
 
 
-def _proven(site):
-    """Only Python and scripts are followed through the imports. In other languages the call proves the name, not its file."""
-    return site.proven and site.definition.path.casefold().endswith((".py", *SCRIPT_SUFFIXES))
+def _trusted(site, unique):
+    """A fixture, a local binding or an external import can hide even a unique Python name."""
+    path = site.definition.path.casefold()
+    if path.endswith(".py"):
+        return site.proven
+    return unique or (site.proven and path.endswith(tuple(SCRIPT_SUFFIXES)))
 
 
 def _callers(sites, found, name):
@@ -35,7 +38,7 @@ def _callers(sites, found, name):
     alone = len(_named([d for items in found.values() for d in items], name, exact=True)) == 1
     for site in sites:
         definition = site.definition
-        if not definition.leaf or usage_context._is_test(definition.path) or definition in seen or not (alone or _proven(site)):
+        if not definition.leaf or usage_context._is_test(definition.path) or definition in seen or not _trusted(site, alone):
             continue
         seen.add(definition)
         chosen.append(site)
@@ -56,7 +59,8 @@ def reach(index, name, sites, found, deadline) -> _Reach:
             return _Reach(steps, tests, False)
         followed += 1
         caller = way[-1].definition
-        if (search := usage_context._files_using(index, caller.name)) is None:
+        search = usage_context._files_using(index, caller.name, prefer_tests=True, anchor=caller.path)
+        if search is None:
             complete = False
             continue
         here = {}
@@ -66,9 +70,9 @@ def reach(index, name, sites, found, deadline) -> _Reach:
             here[path] = question_focus.definitions(path, source)
         same = _named([d for items in here.values() for d in items], caller.leaf, exact=True)
         targets = [d for d in same if d.path == caller.path and d.name == caller.name]
-        uses, whole = usage_context._sites(index, search.files, here, caller.name, targets, deadline)
+        uses, whole = usage_context._sites(index, search.files, here, caller.name, targets, deadline, prefer_tests=True)
         complete = complete and whole and not search.partial
-        trusted = [site for site in uses if len(same) == 1 or _proven(site)]
+        trusted = [site for site in uses if _trusted(site, len(same) == 1)]
         reached = [site for site in trusted if usage_context._is_test(site.definition.path) and site.definition not in direct]
         if reached:
             steps.extend(step for step in way if step not in steps)
@@ -87,4 +91,7 @@ def note(name: str, found: _Reach) -> str:
         return ""
     places = [f"{_shown(site.definition.path)}:{min(site.lines)} ({_shown(caller)})" for caller, site in found.tests]
     more = f" e mais {len(places) - _LISTED}" if len(places) > _LISTED else ""
-    return f"testes que chegam a {name} por quem a chama: {', '.join(places[:_LISTED])}{more}"
+    listed = ", ".join(places[:_LISTED]) + more
+    if not found.complete:
+        return f"testes indiretos de {name} (busca parcial): {listed}"
+    return f"testes que chegam a {name} por quem a chama: {listed}"
