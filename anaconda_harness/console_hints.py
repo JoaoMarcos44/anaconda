@@ -7,7 +7,7 @@ from prompt_toolkit.utils import get_cwidth
 
 from . import theme
 from .choice_ui import Picker
-from .commands import first_steps, numbered_choice
+from .commands import SKILL_TAGS, first_steps, numbered_choice
 from .display import safe_text
 from .i18n import tr, usage as shown_usage, word
 from .privacy import display_path
@@ -228,11 +228,21 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     # Prefer the full row. A single long list of levels shouldn't hide the other models' defaults.
     digits = len(str(len(values)))
     room = width - column - digits - 5  # at least one space before the hint
-    compact = max(map(get_cwidth, hints)) > room or any(size for size, _ in picker.windows)
+    longest_hint = max(map(get_cwidth, hints))
+    compact = longest_hint > room or any(size for size, _ in picker.windows)
     summarize = compact and bool(picker.summaries) and max(map(get_cwidth, picker.summaries)) <= room
-    below_list = summarize or bool(picker.model_levels)
+    # Below 48 columns, use each skill's own width instead of reserving the longest ID.
+    narrow_skills = (framed and picker.kind == "skill" and bool(picker.summaries) and compact
+                     and not summarize and width >= 34)
+    below_list = summarize or narrow_skills or bool(picker.model_levels)
     available = max(1, rows - 5)
     model_line = ""
+    if narrow_skills and model_label and available >= 10:
+        model_line = fit_model_label(safe_text(model_label), width, dot, ellipsis)
+        label = tr("Model") + "  "
+        if get_cwidth(label + model_line) <= width:
+            model_line = label + model_line
+        available -= 1
     if picker.kind == "effort" and get_cwidth(step + title + dot + detail) > width:
         title = tr("Effort")
         if available >= 3 and get_cwidth(step + title + dot + detail) > width:
@@ -245,7 +255,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
     if below_list and width >= 20:
         # Keep a space after #N. Shorten the margin if a full sentence can then fit.
         tight = digits + 2
-        if width < 32 or summarize and width - len(indent) < get_cwidth(hints[index]) <= width - tight:
+        if width < 32 or narrow_skills or summarize and width - len(indent) < get_cwidth(hints[index]) <= width - tight:
             indent = " " * tight
     detail_width = width - len(indent)
     description = []
@@ -301,7 +311,11 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         description = description[:limit]
         if description:
             description[-1] = _fit(description[-1] + ellipsis, width - len(indent), ellipsis=ellipsis)
-    count = max(1, available - 1 - len(guide) - len(description) - int(show_footer))
+    # Keep the page size stable when the focused skill's explanation wraps.
+    detail_rows = len(description)
+    if narrow_skills and detail_rows == 1 and longest_hint > detail_width and limit >= 2:
+        detail_rows = 2
+    count = max(1, available - 1 - len(guide) - detail_rows - int(show_footer))
     start = max(0, min(index - count // 2, len(values) - count))
     end = min(len(values), start + count)
     visible = str(end) if count == 1 else f"{start + 1}-{end}"
@@ -323,12 +337,12 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         if picker.kind == "effort" and get_cwidth(step + title + dot + detail) <= width:
             page = ""  # The pending model must stay visible until confirmation.
         elif get_cwidth(step + title + page + dot + detail) > width:
-            detail = ""
+            detail = f"#{values.index(picker.current) + 1}" if narrow_skills and picker.current in values else ""
     if get_cwidth(step + title + page) > width:
         page = ""
     if available > 1:
         suffix = dot + detail if detail else ""
-        context = safe_text(model_label) if picker.kind == "skill" else ""
+        context = safe_text(model_label) if picker.kind == "skill" and not model_line else ""
         if detail and picker.kind != "skill":
             right = (tr("Model") + "  " if picker.kind == "effort" else "* ") + detail
             space = width - get_cwidth(step + title + page + right)
@@ -353,6 +367,14 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         selected = values[i] == choice
         marker = theme.glyph("marker", mode) if selected else "*" if active else " "
         style = "class:completion-menu.completion.current" if selected else "class:brand" if active else "class:title"
+        if narrow_skills:
+            item = f"{marker}{i + 1:>{digits}}. {labels[i]}"
+            space = width - get_cwidth(item)
+            summary = picker.summaries[i]
+            if get_cwidth(summary) >= space:
+                summary = tr(SKILL_TAGS.get(values[i], ""))
+            line((style, item), ("class:muted", " " * (space - get_cwidth(summary)) + summary))
+            continue
         padding = " " * (column - get_cwidth(labels[i]) + spacing)
         hint = padding + hints[i] if hints[i] and get_cwidth(hints[i]) <= room else ""
         label = labels[i]

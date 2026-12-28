@@ -300,6 +300,17 @@ SKILL_SUMMARIES = {
     "regression-review": "Plan tests",
     "responsible-disclosure": "Draft reports",
 }
+# Used only when a full command and its summary cannot share a narrow row.
+SKILL_TAGS = {
+    "security-invariants": "Rules",
+    "permission-audit": "Who can act",
+    "redirect-credentials": "Headers",
+    "evidence-review": "Check claims",
+    "paired-evidence": "Compare pair",
+    "false-positive-check": "Recheck",
+    "regression-review": "Test plan",
+    "responsible-disclosure": "Write",
+}
 FOCUS_COMMANDS = {f"/{name}": name for name in SKILLS}
 
 # Keep shortcuts separate from the canonical names used by the dispatcher.

@@ -21,7 +21,7 @@ def configure(session, command: str, arg: str) -> None:
         if session.one_shot:
             show_tutorial(session.skill)
             return
-        guide = "Changing focus starts a new chat." if session.chat.history else "Choose a focus for questions and reviews."
+        guide = "Changing focus starts a new chat." if session.chat.history else "Set a focus for chat and reviews."
         session.picker = Picker("skill", "Review skills", guide,
                                 tuple(SKILLS), tuple(tr(SKILL_HINTS[name]) for name in SKILLS), session.skill,
                                 summaries=tuple(tr(SKILL_SUMMARIES[name]) for name in SKILLS))
