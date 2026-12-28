@@ -66,7 +66,8 @@ def baseline(args) -> int:
     except (ValueError, OSError, RuntimeError):
         return status_error(args.format, "invalid", "Check the Git repository, the separate dataset and its manifest.")
     require_commit(commit, args.expected_commit)
-    validate = args.check_cases or args.require_zero_failures or args.show_cases is not None
+    reject_errors = args.require_zero_failures or args.require_all_complete
+    validate = args.check_cases or reject_errors or args.show_cases is not None
     checked = rsi_cases.inspect_cases(args.dev_set) if validate else None
     if not _confirm_baseline(commit, digest, duration, args.budget_bytes, args.measurements):
         return status_error(args.format, "cancelled", "Baseline cancelled. No project code ran.")
@@ -110,12 +111,14 @@ def baseline(args) -> int:
     if args.show_cases:
         report["case_details"] = details
     # The requested detail limit must never restrict the acceptance check.
-    rejected = args.require_zero_failures and metrics.failures > 0
-    if rejected:
+    if reject_errors and metrics.failures:
         report.update(status="failed", reason="case_failures",
                       message=tr("Baseline rejected. At least one ANACONDA case failed during measurement."))
+    elif args.require_all_complete and metrics.complete < metrics.cases:
+        report.update(status="failed", reason="incomplete_cases",
+                      message=tr("Baseline rejected. ANACONDA missed at least one essential line."))
     rsi_cli.show_baseline(report, args.format)
-    return 1 if rejected else 0
+    return 1 if report["status"] == "failed" else 0
 
 
 def _confirm_baseline(commit: str, digest: str, duration: float, budget_bytes: int | None, measurements: int) -> bool:
