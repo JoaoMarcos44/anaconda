@@ -48,6 +48,7 @@ class Dependency:
     names: tuple[tuple[str, str], ...]
     together: frozenset[str] = frozenset()
     expanded: tuple[Dependency, ...] = ()
+    caller_import: tuple[tuple[int, str], ...] = ()
 
 
 def _in_time(deadline):
@@ -241,18 +242,18 @@ class _ReturnedImport:
     rows: dict[int, str]
     span: range
     awaited: bool
+    no_arguments: bool
 
 
-def _returned_import(modules, path, source, name, *, selected=None) -> _ReturnedImport | None:
+def _returned_import(modules, path, source, parts, *, selected=None) -> _ReturnedImport | None:
     """Prove a direct return through an explicit function or module import."""
     from .python_aliases import _import_lines
     from .python_bindings import _standalone_span
     from .python_calls import _CallScope, _ImportIndex
-    from .python_closure import _closure_parts
 
-    _, _, tree, bindings, function, owner, used = _closure_parts(source, name)
+    _, _, tree, bindings, function, owner, used = parts
     if (not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) or function.decorator_list
-            or not owner and bindings[name] != 1):
+            or not owner and bindings[function.name] != 1):
         return None
     body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
     if len(body) != 1 or not isinstance(body[0], ast.Return):
@@ -307,7 +308,7 @@ def _returned_import(modules, path, source, name, *, selected=None) -> _Returned
             if max(len(lines[n - 1]) for n in (*numbers, call.lineno)) > _MAX_LINE:
                 return None
             return _ReturnedImport(site, {n: lines[n - 1] for n in numbers},
-                                   range(node.lineno, node.end_lineno + 1), awaited)
+                                   range(node.lineno, node.end_lineno + 1), awaited, not call.args and not call.keywords)
 
 
 def _returned_chain(index, path, source, name, first, middle, deadline, target_rows) -> Dependency:
@@ -319,22 +320,33 @@ def _returned_chain(index, path, source, name, first, middle, deadline, target_r
     # The inventory may label a call "module.function". Both the receiver and
     # the exact module path must still be proved at the call site below.
     symbol = label.rpartition(".")[2]
-    if kind != "chamada" or not symbol.isidentifier() or "import" not in middle:
+    if kind != "chamada" or not symbol.isidentifier():
+        return first
+    local = sum("def" in text for _, text in first.rows) >= 2
+    if "import" not in middle and not local:
         return first
     _in_time(deadline)
     modules = _Cited(path, frozenset(_resolution_paths(index, path)), index.scope).python_modules
-    second = _returned_import(modules, first.path, middle, symbol)
+    parts = _closure_parts(middle, symbol)
+    second = _returned_import(modules, first.path, middle, parts) if "import" in middle else None
+    if not second and not local:
+        return first
+    _in_time(deadline)
+    caller = _returned_import(modules, path, source, _closure_parts(source, name), selected=target_rows)
+    if not caller or caller.site != (first.path, symbol):
+        return first
     if not second:
+        from .python_calls import _returns_local_helper
+        # Keep the entry point explicit when the sent block contains both called functions.
+        if caller.no_arguments and _returns_local_helper(first.path, middle, parts, first.rows, awaited=caller.awaited):
+            _in_time(deadline)
+            return replace(first, caller_import=tuple(sorted(caller.rows.items())))
         return first
     dest, target = second.site
-    if dest == path or dest not in index.entries:
+    if dest == path or dest not in index.entries or caller.awaited != second.awaited:
         return first
     reserved = (path, first.path, dest)
     if len(reserved) > snapshot.MAX_FILES or sum(index.entries[p].size for p in reserved) > snapshot.MAX_TOTAL_BYTES:
-        return first
-    _in_time(deadline)
-    caller = _returned_import(modules, path, source, name, selected=target_rows)
-    if not caller or caller.site != (first.path, symbol) or caller.awaited != second.awaited:
         return first
     _in_time(deadline)
     leaf = read_inventory(index, [dest], deadline=deadline).files.get(dest)

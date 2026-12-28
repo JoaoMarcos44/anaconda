@@ -2,6 +2,8 @@
   "protegidos": [
     "benchmarks/**",
     ".github/**",
+    "tools/check_windows_update.py",
+    "tools/run_installed_tests.py",
     "pyproject.toml",
     "**/pyproject.toml",
     "**/pytest.ini",

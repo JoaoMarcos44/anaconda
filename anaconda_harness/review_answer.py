@@ -159,7 +159,7 @@ def _formatted_part(quote: str, text: str, offset: int, ranges, whole: bool) -> 
     return False
 
 
-def _place(item: dict, files: dict[str, str], literals=_literal_ranges) -> tuple[str, int, str] | None:
+def _place(item: dict, files: dict[str, str], literals=_literal_ranges, source_lines=physical_lines) -> tuple[str, int, str] | None:
     """Where the quote is in the commit. The text of the quote decides, and the line number only chooses between equal lines."""
     path, line, quote = _path(item.get("path"), files), item.get("line"), item.get("quote")
     if path is None or type(line) is not int or not isinstance(quote, str) or len(quote) > _MAX_TEXT:
@@ -174,7 +174,7 @@ def _place(item: dict, files: dict[str, str], literals=_literal_ranges) -> tuple
     if not parts or len(parts[0]) > _MAX_SHORT:
         return None
     quote = parts[0]
-    lines = physical_lines(files[path])
+    lines = source_lines(files[path])
 
     def exact(index):
         if len(parts) == 1:
@@ -203,22 +203,28 @@ def _place(item: dict, files: dict[str, str], literals=_literal_ranges) -> tuple
     return path, nearest[0], found[nearest[0]]
 
 
-def _finding(item, files: dict[str, str], literals) -> tuple[object, int]:
-    """The observation with its quotes in place, and how many line numbers changed. What is not in the commit stays as it came, and is refused."""
-    if not isinstance(item, dict) or (place := _place(item, files, literals)) is None:
-        return item, 0
+def valid_reference(reference) -> bool:
+    return (isinstance(reference, dict) and set(reference) == {"role", "path", "line", "quote"}
+            and reference["role"] in ("source", "sink", "guard", "call", "definition", "context"))
+
+
+def _finding(item, locate) -> tuple[dict, int] | None:
+    """Check every citation before removing duplicates or shortening a report."""
+    if not isinstance(item, dict) or (place := locate(item)) is None:
+        return None
     moved, seen, references = int(place[1] != item["line"]), {place}, item.get("references")
-    if isinstance(references, list):
+    if "references" in item:
+        if not isinstance(references, list):
+            return None
         kept = []
-        for reference in references[:3 * _MAX_ITEMS]:
-            where = _place(reference, files, literals) if isinstance(reference, dict) else None
-            if where is None:
-                kept.append(reference)
-            elif where not in seen:
+        for reference in references:
+            if not valid_reference(reference) or (where := locate(reference)) is None:
+                return None
+            if len(kept) < _MAX_ITEMS and where not in seen:
                 seen.add(where)
                 moved += where[1] != reference["line"]
                 kept.append({**reference, "path": where[0], "line": where[1], "quote": where[2]})
-        references = kept[:_MAX_ITEMS]
+        references = kept
     changes = {"path": place[0], "line": place[1], "quote": place[2], "references": references, "preconditions": _filled(item.get("preconditions"), _MAX_SHORT, _MAX_ITEMS),
                **{name: _cut(item.get(name), _MAX_TEXT) or None for name in ("cause", "impact")}, **{name: _cut(item.get(name), _MAX_TEXT) for name in ("observation", "recommendation")}}
     return {**item, **{name: value for name, value in changes.items() if name in item}}, moved
@@ -231,7 +237,18 @@ def settled(answer, files: dict[str, str], *, first_line: int = 1):
     # An excerpt can start inside a string whose opening delimiter wasn't sent.
     # Keep the token index local to this report, shared by all its citations.
     literals = cache(_literal_ranges) if first_line == 1 else None
-    results = [_finding(item, files, literals) for item in answer["findings"][:_MAX_FINDINGS]]
+    source_lines = cache(physical_lines)
+
+    def locate(citation):
+        return _place(citation, files, literals, source_lines)
+
+    results = []
+    for item in answer["findings"]:
+        result = _finding(item, locate)
+        if result is None:
+            return answer  # Let the strict check reject the unshortened response.
+        if len(results) < _MAX_FINDINGS:
+            results.append(result)
     moved = sum(changes for _, changes in results)
     notes = [tr("ANACONDA corrected the line number of 1 quote from its text." if moved == 1 else f"ANACONDA corrected the line numbers of {moved} quotes from their text.")] if moved else []
     return {**answer, "summary": _cut(answer.get("summary"), _MAX_TEXT), "findings": [item for item, _ in results],
