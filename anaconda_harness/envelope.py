@@ -15,6 +15,9 @@ import re
 LEGEND_HEAD = "Fontes: `@@ "
 PYTHON_LEGEND = LEGEND_HEAD + "arquivo`, n|texto. `…` = linhas omitidas."
 _FULL_LEGEND = LEGEND_HEAD + "caminho (papel)` abre arquivo; `n|` = linha n; `…` = linhas omitidas."
+CHAIN_TARGET = "alvo sem análise de dependências"
+_CHAIN_LEGEND = LEGEND_HEAD + "arquivo (tipo)`, n|texto"
+_CHAIN_HEAD = re.compile(r"(?:[^\n]*\n)?@@ [^\n(]*\.py \(" + re.escape(CHAIN_TARGET) + r"\)\n", re.IGNORECASE)
 _PYTHON_BLOCK = re.compile(r"@@ [^\n(]*\.py \([^\n]*\)\n", re.IGNORECASE)
 _LEGEND_ESCAPE = " `\\U{hex}` = caractere U+hex."
 GAP = "…"
@@ -87,6 +90,9 @@ def legend(text: str) -> str:
     if block and "\n@@ " not in text:
         if _CONTENT.match(text, block.end()) or f"\n{GAP}\n" not in text:
             head = PYTHON_LEGEND
+    elif CHAIN_TARGET in text and _CHAIN_HEAD.match(text) and f"\n{GAP}\n" not in text:
+        # A contiguous test chain needs no explanation of gap markers.
+        head = _CHAIN_LEGEND
     if r"\U{" not in text:
         return head
     escaped = any(_envelope_line(line) and _ESCAPE.search(line) for line in text.split("\n"))
