@@ -22,7 +22,8 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from anaconda_harness import chat_context, envelope
+from anaconda_harness import chat_context, envelope, rsi_cases
+from anaconda_harness.contained_files import regular_file
 from anaconda_harness.conversation import ChatSettings, Conversation, GitScope, Prompt
 from anaconda_harness.experiment_data import fixture_repository
 from anaconda_harness.experiment_tokens import token_counter
@@ -58,30 +59,30 @@ class Selection:
     extras: dict = field(default_factory=dict)
 
 
-def _read_jsonl(path):
-    with path.open(encoding="utf-8") as flow:
-        return [json.loads(line) for line in flow if line.strip()]
-
-
-def _pairs(mapping):
-    return frozenset((file, int(line)) for file, lines in mapping.items() for line in lines)
-
-
 def load_cases(root):
-    """Validate the required fields in the versioned case and oracle files."""
-    oracles = {line["id"]: line for line in _read_jsonl(root / "gabarito.jsonl")}
+    """Use the same metadata and line checks as the RSI precheck, reading each source once."""
+    root = Path(root)
     cases = []
-    for line in _read_jsonl(root / "casos.jsonl"):
-        oracle = oracles.get(line["id"])
-        if oracle is None or not oracle.get("essenciais"):
-            raise ValueError(f"Caso {line['id']} sem gabarito ou sem linhas essenciais.")
-        folder = root / "casos" / line["id"]
-        files = {name: (folder / name).read_bytes().decode("utf-8") for name in line["files"]}
-        cases.append(Case(
-            line["id"], line["language"], files, line["query"],
-            line["target"]["file"], line["target"]["symbol"], oracle.get("defeito", ""),
-            _pairs(oracle["essenciais"]), _pairs(oracle.get("relevantes", {})),
-        ))
+    try:
+        for _, record, oracle_line, oracle in rsi_cases.case_documents(root):
+            folder = root / "casos" / record["id"]
+            files = {}
+            for name in record["files"]:
+                with regular_file(folder / name, single_link=True) as source:
+                    files[name] = source.read().decode("utf-8")
+            counts = {name: len(physical_lines(text)) for name, text in files.items()}
+            essential, relevant = rsi_cases.oracle_lines(oracle, counts, oracle_line)
+            cases.append(Case(
+                record["id"], record["language"], files, record["query"],
+                record["target"]["file"], record["target"]["symbol"], oracle.get("defeito", ""),
+                frozenset(essential), frozenset(relevant),
+            ))
+    except rsi_cases.CaseError as error:
+        if error.code in {"missing_oracle", "empty_essentials"}:
+            raise ValueError("Caso sem gabarito ou sem linhas essenciais.") from None
+        raise
+    except (OSError, UnicodeError):
+        raise ValueError("Não foi possível ler um arquivo do caso.") from None
     return cases
 
 
@@ -158,16 +159,26 @@ def _verified_lines(prompt, files):
         raise ValueError(invalid)
 
     rendered = context.text.split("\n")
-    blocks = envelope.blocks(context.text, context.paths)
+    try:
+        blocks = envelope.blocks(context.text, context.paths)
+    except (ValueError, OverflowError):
+        raise ValueError(invalid) from None
     # The display parser keeps only the first block and the last value of a row.
     # Repeated evidence would otherwise change the prompt without changing its score.
     if (sum(line.startswith("@@ ") for line in rendered) != len(blocks)
             or sum("|" in line and line.partition("|")[0].isdigit() for line in rendered)
             != sum(len(block.rows) for block in blocks.values())):
         raise ValueError(invalid)
+    declared = dict(context.lines_by_path)
+    if (tuple(declared) != context.paths or len(declared) != len(context.lines_by_path)
+            or any(type(n) is not int for rows in declared.values() if rows is not None for n in rows)):
+        raise ValueError(invalid)
     seen, sent = set(blocks), set()
     for path, block in blocks.items():
-        if path not in files:
+        # Round-trip the exact block. A set of rows loses the spelling of each
+        # number, the order, duplicate entries and the placement of gap markers.
+        if (path not in files or declared[path] != tuple(block.rows)
+                or block.render() != "\n".join(rendered[block.start:block.end])):
             raise ValueError(invalid)
         source = physical_lines(files[path])
         for number, text in block.rows.items():
@@ -187,18 +198,22 @@ def _verified_lines(prompt, files):
         if not isinstance(whole, dict) or not whole:
             raise ValueError(invalid)
         for path, text in whole.items():
-            if path in seen or path not in files or text != files[path]:
+            if path in seen or path not in files or path not in declared or declared[path] is not None or text != files[path]:
                 raise ValueError(invalid)
             seen.add(path)
             sent.update(_file_lines(path, text))
-    if seen != set(context.paths) or len(seen) != len(context.paths) or sent != context_lines(context, files):
+    if seen != set(declared):
         raise ValueError(invalid)
     return sent
 
 
 def _capture_request(captures):
     def capture(prompt, settings, *, authorized=False, data_dir=None):
-        captures.append(prompt)
+        # Keep the submitted wire text and messages even if the caller reuses
+        # the mutable Prompt or edits a message after submit returns.
+        snapshot = Prompt(prompt.system, prompt.sources, [message.copy() for message in prompt.messages])
+        snapshot.text = prompt.text
+        captures.append((snapshot, settings, prompt.size()))
         return "Resposta local.", None, {}
 
     return capture
@@ -211,14 +226,24 @@ def select_anaconda(case, budget, folder):
     fixture_repository(repo, dict(case.files), f"Caso {case.id}")
     captures = []
     origin = GitScope(repo, SCOPE, folder / "perfil")
+    settings = ChatSettings(budget=budget)
+    instructions = settings.instructions
     with patch.object(Prompt, "submit", _capture_request(captures)):
-        Conversation().ask(case.query, ChatSettings(budget=budget), origin, confirm=lambda _context: True)
-    context = captures[-1].sources
+        Conversation().ask(case.query, settings, origin, confirm=lambda _context: True)
+    if len(captures) != 1:
+        raise ValueError("A conversa deve enviar exatamente um pedido por caso.")
+    prompt, submitted, reported = captures[0]
+    size = len(prompt.text.encode("utf-8"))
+    if (submitted != settings or prompt.system != instructions
+            or prompt.messages != [{"role": "user", "content": case.query}]
+            or type(reported) is not int or reported != size or size > budget):
+        raise ValueError("O pedido enviado diverge da pergunta, das instruções ou do orçamento do caso.")
+    context = prompt.sources
     if context is None:
         raise ValueError("A conversa não montou contexto de código para a pergunta.")
-    lines = _verified_lines(captures[-1], case.files)
+    lines = _verified_lines(prompt, case.files)
     extras = {"caminhos": list(context.paths), "recorte": bool(context.lines),
-              "bytes_prompt": captures[-1].size()}
+              "bytes_prompt": size}
     return Selection(frozenset(lines), context.text, _lines_text(lines, case.files), extras)
 
 
