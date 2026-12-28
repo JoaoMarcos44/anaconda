@@ -241,6 +241,58 @@ def failed_question(session, monkeypatch, tmp_path):
     return state, asked, question
 
 
+@pytest.mark.parametrize("command", ["/models", "/model", "/effort", "/effort 2", "effort 2 high", "/esforco"])
+@pytest.mark.parametrize("interactive", [True, False], ids=["console", "script"])
+def test_interrupted_catalog_preserves_the_failed_question(failed_question, monkeypatch, command, interactive):
+    from anaconda_harness import codex_models
+
+    state, asked, question = failed_question
+    before = state.model, state.effort, state.skill, list(state.chat.history)
+    calls = []
+
+    def interrupt():
+        calls.append("catalog")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(codex_models, "catalog", interrupt)
+    if interactive:
+        state.execute(command)
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            state.execute(command, interactive=False)
+    assert calls == ["catalog"] and asked == [question]
+    assert state.failed_line == question and state.picker is None
+    assert (state.model, state.effort, state.skill, state.chat.history) == before
+    assert not state.data_dir.exists()
+
+    state.execute("try again")
+    assert asked == [question, question] and not state.failed_line
+    assert calls == ["catalog"]
+
+
+@pytest.mark.parametrize("command", ["/models", "/effort"])
+def test_interrupted_catalog_without_a_question_retries_the_menu(session, monkeypatch, command, tmp_path):
+    from anaconda_harness import codex_models
+
+    state, asked, _ = session
+    state.inline_choices = True
+    state.data_dir = tmp_path / "profile"
+    calls = []
+
+    def catalog():
+        calls.append("catalog")
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return {"models": [{"id": "gpt-first", "reasoning_efforts": ["low"]}]}
+
+    monkeypatch.setattr(codex_models, "catalog", catalog)
+    state.execute(command)
+    assert state.failed_line == command and state.picker is None
+    state.execute("try again")
+    assert state.picker.values == ("gpt-first",) and not state.failed_line
+    assert not asked and len(calls) == 2 and not state.data_dir.exists()
+
+
 @pytest.mark.parametrize("steps", [
     ("/models", "2"), ("/effort", "2", "high"), ("/effort 2", "back", "2 high"),
     ("/effort", "1", ""), ("/skill", "4"), ("/skill", "code-r"), ("/skill", ""),
