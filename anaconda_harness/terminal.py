@@ -81,6 +81,7 @@ class Session:
     model_ids: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
     picker: Picker | None = field(default=None, init=False, repr=False, compare=False)
     inline_choices: bool = field(default=False, init=False, repr=False, compare=False)
+    line_terminal: bool = field(default=False, init=False, repr=False, compare=False)
     provider_choices: dict[str, tuple[str, str | None, str | None]] = field(
         default_factory=dict, init=False, repr=False, compare=False)
     repository_choices: tuple[Path, ...] = field(default=(), init=False, repr=False, compare=False)
@@ -143,6 +144,11 @@ class Session:
     def choosing_model(self) -> bool:
         return self.picker is not None and self.picker.kind in {"model", "effort-model"}
 
+    @property
+    def remember_choices(self) -> bool:
+        """A text-only terminal can remember choices without drawing inline menus."""
+        return not self.one_shot and (self.inline_choices or self.line_terminal)
+
     def clear_model_catalog(self) -> None:
         self.picker = None
         self.model_ids = ()
@@ -157,7 +163,7 @@ class Session:
 
     def failed_codex_login(self, provider: str, model: str, effort: str | None) -> None:
         pending = self._login_effort
-        if self.inline_choices and not self.one_shot and provider == self.provider == "codex" and self.model == model:
+        if self.remember_choices and provider == self.provider == "codex" and self.model == model:
             if effort is not None:
                 pending = (model, effort)
             elif pending is not None and pending[0] != model:
@@ -169,7 +175,7 @@ class Session:
 
     def recover_codex_login_effort(self) -> bool:
         pending, self._login_effort = self._login_effort, None
-        if (pending is None or not self.inline_choices or self.one_shot or self.provider != "codex"
+        if (pending is None or not self.remember_choices or self.provider != "codex"
                 or self.model != pending[0] or self.effort is not None):
             return False
         self.effort = pending[1]
@@ -501,7 +507,7 @@ class Session:
         configure(self, command, arg)
         if command in {"/modelo", "/esforco"} and arg and not self.picker:
             self._login_effort = None
-        if not self.inline_choices or not arg or self.picker or command not in {"/modelo", "/esforco", "/skill"}:
+        if not self.remember_choices or not arg or self.picker or command not in {"/modelo", "/esforco", "/skill"}:
             return
         from . import console_preferences
         try:
@@ -522,7 +528,7 @@ class Session:
 
     def restore_effort(self) -> None:
         """A login or checkpoint can select the model independently of console preferences."""
-        if self.inline_choices and not self.one_shot and self.provider == "codex" and self.effort is None:
+        if self.remember_choices and self.provider == "codex" and self.effort is None:
             self.restore_choices(model=False, skill=False)
 
     def restore_choices(self, *, model: bool = True, skill: bool = True) -> None:
@@ -779,7 +785,7 @@ class Session:
             previous_model = self.provider, self.model
             previous_choices = self.model, self.effort, self.skill
             result = self.execute_command(*parsed)
-            if parsed[0] == "/retomar" and self.inline_choices and previous_model[0] != self.provider:
+            if parsed[0] == "/retomar" and self.remember_choices and previous_model[0] != self.provider:
                 self.provider_choices[previous_model[0]] = previous_choices
             if parsed[0] == "/retomar" and interactive and previous_model != (self.provider, self.model):
                 # As at startup, use the checkpoint model before looking up its saved effort.

@@ -35,12 +35,12 @@ def configure(session, command: str, arg: str) -> None:
             if provider not in DEFAULT_MODELS:
                 raise ValueError("Choose a provider from " + ", ".join(DEFAULT_MODELS) + ".")
             if provider != session.provider:
-                if session.inline_choices:
+                if session.remember_choices:
                     # A temporary startup override or an unsaved choice lasts for this session.
                     session.provider_choices[session.provider] = (session.model, session.effort, session.skill)
                 session.reset_models()
                 session.provider, session.model, session.blue = provider, DEFAULT_MODELS[provider], False
-                if session.inline_choices:
+                if session.remember_choices:
                     if provider in session.provider_choices:
                         session.model, session.effort, session.skill = session.provider_choices.pop(provider)
                     else:
