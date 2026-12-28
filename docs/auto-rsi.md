@@ -78,6 +78,8 @@ Se o avaliador informar o recall das linhas relevantes e omitir o total selecion
 
 Em relatórios antigos que omitem também o recall das linhas relevantes, `--validar-casos` verifica se alguma seleção possível explica a precisão. Se o caso tem uma única linha relevante e ela é essencial, errar essa linha obriga a precisão a ser zero.
 
+Mesmo sem o número de linhas, o total de bytes precisa comportar a seleção. Três linhas, por exemplo, exigem pelo menos dois bytes para as quebras entre elas. Se o relatório informa `bytes_linhas`, esse limite vale para o conteúdo. Caso contrário, o RSI usa `bytes` como limite superior. Um texto vazio pode representar uma linha vazia ou nenhuma linha.
+
 ### Selar e verificar o conjunto
 
 Prepare os arquivos em uma pasta separada. Na raiz do repositório, substitua `../dev` pela pasta do conjunto e execute os comandos no terminal.

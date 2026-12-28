@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fractions import Fraction
 from heapq import nsmallest
 import io
 import json
@@ -177,11 +178,9 @@ def _line_pairs(mapping, counts: dict[str, int], line: int) -> set[tuple[str, in
     return pairs
 
 
-def _possible_precision(precision, hits: int, unrelated: int) -> bool:
+def _possible_precision(precision, hits: int, high: int) -> bool:
     """Find an integer selection size using the same quotient as the evaluator."""
-    if hits == 0:
-        return precision == 0
-    low, high = hits, hits + unrelated
+    low = hits
     while low <= high:
         count = (low + high) // 2
         measured = hits / count
@@ -191,6 +190,42 @@ def _possible_precision(precision, hits: int, unrelated: int) -> bool:
             low = count + 1
         else:
             high = count - 1
+    return False
+
+
+def _legacy_selection(scores: dict, first: int, last: int, unrelated: int) -> bool:
+    """Can any relevant hit count in [first, last] match the precision and byte bounds?"""
+    precision = scores["precisao_relevantes"]
+    if precision == 0:
+        # Only an explicit line byte count can rule out the empty selection.
+        return first == 0 and (unrelated > 0 or not scores.get("bytes_linhas"))
+
+    # Even empty lines need one LF between neighbors. Without bytes_linhas,
+    # all the recorded bytes are an upper bound for the content alone.
+    limit = min(last + unrelated, scores.get("bytes_linhas", scores["bytes"]) + 1)
+    first = first or 1
+    if first > last or first > limit:
+        return False
+    if precision == 1:
+        return True
+    if not unrelated or (limit > 2**26 and first / min(first + unrelated, limit) > precision):
+        return False
+
+    if last - first >= 32 and limit <= 2**26:
+        # Distinct fractions with denominators up to D differ by at least 1/D**2.
+        # For D <= 2**26 that gap exceeds a binary64 rounding interval in [0, 1].
+        # Only the nearest fraction can work. Check its smallest allowed multiple.
+        ratio = Fraction(precision).limit_denominator(limit)
+        hits, selected = ratio.numerator, ratio.denominator
+        if hits / selected != precision:
+            return False
+        copies = (first + hits - 1) // hits
+        return (copies * hits <= last and copies * selected <= limit
+                and copies * (selected - hits) <= unrelated)
+
+    for hits in range(first, min(last, limit) + 1):
+        if _possible_precision(precision, hits, min(hits + unrelated, limit)):
+            return True
     return False
 
 
@@ -224,14 +259,12 @@ class _Case:
                 raise InconsistentMetrics
             relevant = matches
         else:
-            # A legacy report can omit both the selection size and relevant
-            # recall. The unknown hits can only come from nonessential relevant
-            # lines, and at least one integer selection must give this precision.
-            possible_hits = ((relevant,) if relevant is not None else
-                             range(essential, essential + self.relevant_lines - self.essential_lines + 1))
-            unrelated = self.source_lines - self.relevant_lines
-            if not any(_possible_precision(scores["precisao_relevantes"], hits, unrelated)
-                       for hits in possible_hits):
+            # Only nonessential relevant lines can add to the known essential hits.
+            if relevant is None:
+                first, last = essential, essential + self.relevant_lines - self.essential_lines
+            else:
+                first = last = relevant
+            if not _legacy_selection(scores, first, last, self.source_lines - self.relevant_lines):
                 raise InconsistentMetrics
         # Essential lines are included in the evaluator's set of relevant lines.
         if relevant is not None and not 0 <= relevant - essential <= self.relevant_lines - self.essential_lines:
