@@ -197,6 +197,7 @@ class CodeBlock(NamedTuple):
     depth: int
     rows: list[str]
     closing: str
+    list_prefix: str = ""
 
     @property
     def diff(self) -> bool:
@@ -230,12 +231,18 @@ def sections(answer: str) -> Iterator[str | CodeBlock]:
         line = lines[index]
         index += 1
         quoted = _QUOTE.fullmatch(line)
-        mark = _FENCE.fullmatch(readable(quoted[2] if quoted else line))
+        opening = readable(quoted[2] if quoted else line)
+        item = _ITEM.fullmatch(opening)
+        prefix = ""
+        if item and item[2].isascii() and item.start(3) - item.end(2) <= 4:
+            prefix, opening = opening[:item.start(3)], item[3]
+        mark = _FENCE.fullmatch(opening)
         if not mark:
             yield line
             continue
         depth = quoted[1].count(">") if quoted else 0
-        indent, fence, name = len(mark[1]), mark[2], mark[3].strip()
+        indent, fence, name = len(prefix) + len(mark[1]), mark[2], mark[3].strip()
+        list_margin = " " * len(prefix)
         rows, closing = [], ""
         while index < len(lines):
             if index == len(lines) - 1 and answer.endswith("\n"):
@@ -244,13 +251,17 @@ def sections(answer: str) -> Iterator[str | CodeBlock]:
             code = _unquote(lines[index], depth)
             if code is None:
                 break  # Outside the quote. Reconsider this line as prose or another block.
-            index += 1
-            end = _FENCE.fullmatch(readable(code))
+            expanded = readable(code)
+            end = _FENCE.fullmatch(expanded)
             if end and len(end[1]) <= indent + 3 and end[2].startswith(fence) and not end[3].strip():
+                index += 1
                 closing = end[2]
                 break
+            if list_margin and not expanded.startswith(list_margin) and expanded.strip(" "):
+                break  # A sibling item or prose outside this list is not part of the code.
+            index += 1
             rows.append(_without_indent(code, indent))
-        yield CodeBlock(fence, name, depth, rows, closing)
+        yield CodeBlock(fence, name, depth, rows, closing, prefix)
 
 
 def codes(answer: str) -> list[str]:
@@ -265,20 +276,24 @@ def diff_style(row: str) -> str:
 def _code_blocks(code: CodeBlock, m: Mode, copy_command: str, number: int) -> Iterator[Block]:
     margin = "  " + ("│ " if m.unicode and m.color else "> ") * code.depth
     label = f"{copy_command} {number}"
+    prefix = code.list_prefix
+    if m.color and prefix.strip() in {"-", "*", "+"}:
+        prefix = prefix.replace(prefix.strip(), theme.glyph("bullet", m))
     if not m.color:
         if copy_command:
             yield Line(margin + label, "muted", hard=True)
-        yield Line(margin + code.fence + code.name, "muted", hard=True)
+        yield Line(margin + prefix + code.fence + code.name, "muted", hard=True)
     elif copy_command:
-        yield Spans((("", margin), ("muted", f"{code.name}  " if code.name else ""), ("muted", label)),
+        yield Spans((("", margin), ("muted", prefix + (f"{code.name}  " if code.name else "")), ("muted", label)),
                     hang=len(margin), data=True)
-    elif code.name:
-        yield Line(margin + code.name, "muted", hard=True)
+    elif code.name or prefix:
+        yield Line((margin + prefix + code.name).rstrip(), "muted", hard=True)
     diff = code.diff
+    body = margin + " " * (len(prefix) or 2)
     for row in code.rows:
-        yield Line(margin + "  " + readable(row), diff_style(row) if diff else "", hard=True)
+        yield Line(body + readable(row), diff_style(row) if diff else "", hard=True)
     if not m.color and code.closing:
-        yield Line(margin + code.closing, "muted", hard=True)
+        yield Line(margin + " " * len(prefix) + code.closing, "muted", hard=True)
 
 
 def answer_blocks(answer: str, m: Mode, *, copy_command: str = "") -> list[Block]:
