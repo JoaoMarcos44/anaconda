@@ -680,7 +680,9 @@ class _ConsoleUI:
         model_label = f"{_safe(model)} {theme.glyph('dot', mode)} {_safe(provider)}"
         value_width = get_cwidth(model_label)
         shortcut = "   " + shown_usage("/effort")
-        if provider == "codex" and get_cwidth(model_label + shortcut) <= room:
+        # Repository paths and model names can themselves contain the shortcut.
+        offered_effort = provider == "codex" and get_cwidth(model_label + shortcut) <= room
+        if offered_effort:
             model_label += shortcut
             purpose = "  " + tr("Change model and reasoning")
             if get_cwidth(model_label + purpose) <= room:
@@ -705,8 +707,9 @@ class _ConsoleUI:
             for key, value, hint in choices:
                 if hint and column + 3 + get_cwidth(hint) <= room:
                     value = value.ljust(column) + "   " + hint
-                elif key == "Effort" and shortcut not in model_label and get_cwidth(value + shortcut) <= room:
+                elif key == "Effort" and not offered_effort and get_cwidth(value + shortcut) <= room:
                     value += shortcut
+                    offered_effort = True
                 if get_cwidth(value) <= room:
                     blocks.append(theme.Field(key, value, indent="  ", data=True))
         fields = theme.render(blocks, mode)
@@ -728,7 +731,7 @@ class _ConsoleUI:
             if get_cwidth(still) <= mode.width:
                 wordmark += theme.render([theme.Line(still, "muted")], mode)
                 used += 1
-        show_effort = provider == "codex" and not any(shortcut in text for _, text in fields)
+        show_effort = provider == "codex" and not (fields and offered_effort)
         actions = theme.render([theme.Title("Get started"),
                                 *welcome_actions(provider, mode.width, effort=show_effort)], mode)
         if used + sum(value.count("\n") for _, value in actions) > room_for_intro:
