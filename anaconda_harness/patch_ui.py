@@ -534,8 +534,11 @@ def offer_patch(session, preparation: implementation.Preparation, *,
         emit(Field("Repair proposal", repair.patch_id),
              Field("Preserved tests", _safe(", ".join(repair.new_tests))),
              Note("The request includes the previous diff and tests. Pytest output remains in local history.", "info"))
-    if session.effort:
-        emit(*effort_blocks(session.effort))
+    effort = session.effort
+    if not preparation.preview and effort is None:
+        effort = session.pending_codex_effort
+    if effort:
+        emit(*effort_blocks(effort))
     if preparation.preview:
         if not testable:
             emit(Note("A patch is tested with pytest, and this project has no Python files. Write the request without /implement to get the code in the chat.", "warn"))
@@ -548,9 +551,10 @@ def offer_patch(session, preparation: implementation.Preparation, *,
     from .live_code import showing
     with _working(f"Requesting patch from {DESTINATIONS[session.provider]}") as waiting, \
             showing(waiting, patch=True, source=getattr(preparation, "source_sample", None)):
-        extra = {"effort": session.effort} if session.effort else {}
+        extra = {"effort": effort} if effort else {}
         result = implementation.implement(preparation, provider=session.provider, model=session.model,
                                            blue=session.blue, data_dir=session.data_dir, **extra)
+    session.recover_codex_login_effort()
     _show_result(result, preparation.kind, data_dir=session.data_dir)
     if result.state == "VALIDADO" and preparation.location != session.repo:
         # Follow-up /test and /apply must review this checkout without enabling new chat sources.

@@ -133,7 +133,7 @@ def ask(session, *, authorized: bool) -> None:
         raise ValueError(_NO_TTY)
     console_ui.discard_pending_input()
     try:
-        settings = session.chat_settings()
+        settings = session.send_settings()
         if not client_present(settings.provider):
             raise ValueError(client_missing(settings.provider))
         emit(Field("Chat destination", DESTINATIONS[settings.provider]), Field("Model", safe_text(settings.model), data=True),
@@ -158,6 +158,7 @@ def send_visible(session, settings, question: str) -> None:
     try:
         with prompt_privacy.private_turn(), _working("Preparing question", prompt=True):
             result = chat.ask(question, settings, confirm=lambda _: True, data_dir=session.data_dir)
+            session.recover_codex_login_effort()
     finally:
         chat.clear()
     terminal_chat.show_once(result, withheld=result.get("answer_withheld") or prompt_privacy.sensitive(result["answer"]))

@@ -96,7 +96,7 @@ def _offer_question(session, question: str) -> None:
     from .terminal import client_present
 
     say("The passages are saved. Cancelling the send leaves them in this vault.")
-    settings = session.chat_settings()
+    settings = session.send_settings()
     emit(Field("Chat destination", DESTINATIONS[settings.provider]),
          Field("Model", safe_text(settings.model), data=True))
     if _read(console_ui.agreed, "Type yes to send only the redacted question, without chat history or Git (Enter keeps it local): "):
