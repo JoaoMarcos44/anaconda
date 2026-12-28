@@ -44,6 +44,11 @@ class _Site(NamedTuple):
     source: str
     lines: frozenset[int]  # resolved Python callees, otherwise occurrences of the name
     proven: bool
+    via: tuple[tuple[str, frozenset[int]], ...] = ()  # earlier calls on an indirect test path
+
+    def for_notes(self):
+        """Keep locations for smaller selections, without retaining the source files."""
+        return self._replace(rows=None, source="")
 
 
 class _Search(NamedTuple):
@@ -276,13 +281,14 @@ def _module_members(found, name, path, scope):
     return matches
 
 
-def select(index, revision, budget, name, path=None, *, declared=False, tests=False, explain=None):
+def select(index, revision, budget, name, path=None, *, declared=False, tests=False, explain=None, defer_notes=False):
     """(context, note) with the definition and the places that use the name, or None to keep the usual selection.
 
     `path` is a file the question cites: the one that defines the name or, otherwise, the only one to look into.
     `declared`: the name is a plain word, so it only counts when the scope declares it.
     `tests`: the question asks which tests cover the name, so only the uses in tests go.
     `explain`: a separate request about the cited "file" or "function" in addition to the uses.
+    `defer_notes`: defer notes that depend on the selected lines. A fixed diagnostic stays text.
     """
     deadline = time.monotonic() + chat_context._INFERENCE_SECONDS
     # A module rarely spells its own name, even when its callers do.
@@ -373,13 +379,26 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
         with suppress(ValueError):
             absent = _oversized_note(index, [name])
     partial = search.partial or not complete
-    if tests and not sites:
-        found_nothing = f"nenhum teste do escopo chama diretamente{' (busca parcial)' if partial else ''}: {name}"
-    notes = ((found_nothing,) if tests and not sites else _notes(context, name, sites, partial)) + (
-        chat_context.partial_scope(revision.scope), absent, withheld)
+    fixed = chat_context.partial_scope(revision.scope), absent, withheld
+    direct = [site.for_notes() for site in sites]
     if through:
-        notes = (*notes, indirect_tests.note(name, through))
-    return context, "\n".join(filter(None, notes))
+        through = through._replace(steps=[], tests=[(caller, site.for_notes()) for caller, site in through.tests])
+
+    def describe(selected, limit=None):
+        if tests and not direct:
+            first = (f"nenhum teste do escopo chama diretamente{' (busca parcial)' if partial else ''}: {name}",)
+        else:
+            first = _notes(selected, name, direct, partial)
+        prefix = "\n".join(filter(None, (*first, *fixed)))
+        if not through or not through.tests:
+            return prefix
+        remaining = limit
+        if prefix and limit is not None:
+            remaining -= len(prefix.encode("utf-8")) + 1  # newline
+        via = indirect_tests.note(name, through, dict(selected.lines_by_path), limit=remaining)
+        return "\n".join(filter(None, (prefix, via)))
+
+    return context, describe if defer_notes else describe(context)
 
 
 def _is_test(path):
@@ -414,12 +433,16 @@ def _notes(context, name, sites, partial):
 
     def shown(site):
         rows = sent.get(site.definition.path, ())
-        return rows is None or not site.lines.isdisjoint(rows)
+        if rows is None or (site.proven and not site.lines.isdisjoint(rows)):
+            return site
+        if not site.proven and (lines := site.lines.intersection(rows)):
+            return site._replace(lines=lines)
+        return None
 
     limits = " (busca parcial)" if partial else ""
     if not sites:
         return (f"nenhum uso encontrado no escopo{limits}: {name}",)
-    fitting = [site for site in sites if shown(site)]
+    fitting = [visible for site in sites if (visible := shown(site))]
     notes = []
     if len(fitting) < len(sites) or limits:
         notes.append(f"{len(fitting)} de {len(sites)} lugares que usam o nome estão nas fontes{limits}: {name}")

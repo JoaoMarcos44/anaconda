@@ -258,6 +258,17 @@ o limite de 100 locais de uso por busca. Um teste indireto chama outra função
 que, por sua vez, chama o alvo. Nesse caso, a prévia indica o caminho do teste,
 a linha e o nome da função intermediária.
 
+A prévia só cita o teste quando as fontes mostram uma chamada em cada
+etapa do caminho. Se uma etapa ficar de fora pelo limite de bytes ou por
+um possível segredo, a contagem indica quantos caminhos estão nas fontes.
+Por exemplo, `(2/5)` significa que o ANACONDA encontrou cinco caminhos
+e conseguiu mostrar as chamadas de dois deles.
+
+Chamadas consecutivas do mesmo arquivo para a mesma função podem dividir
+uma referência. Em `tests/test_cart.py:4,7,10 (total)`, os testes chamam
+`total` nas linhas 4, 7 e 10. Com pouco espaço, a lista de referências
+pode ser mais curta que o recorte de código.
+
 Em Python, a busca só liga um teste a uma função intermediária quando encontra
 a chamada e consegue identificar a função chamada. Um parâmetro, uma variável
 com o mesmo nome ou uma função importada de outro módulo podem indicar outro
