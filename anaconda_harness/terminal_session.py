@@ -47,8 +47,11 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
         t.sys.stdout.reconfigure(errors="backslashreplace")
     console = t.interactive_console(t.completion_commands()) if command is None or keep_open else None
     state.inline_choices = getattr(console, "inline_choices", False) is True
+    if console is None and (command is None or keep_open):
+        from . import console_ui
+        state.line_terminal = console_ui.interactive_terminal()
     resuming = command is not None and command[0] == "/retomar"
-    check_profile = state.inline_choices and (not command or command[0] not in {"/privado", "/cofre", "/sair"})
+    check_profile = state.remember_choices and (not command or command[0] not in {"/privado", "/cofre", "/sair"})
     profile_ready = False
     needs_choices = model is None or skill is None or (provider == "codex" and effort is None)
     if check_profile:
@@ -64,7 +67,8 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
     if effort is not None and model is None and not resuming:
         from .codex_models import validate_effort
         validate_effort(provider, state.model, effort)
-    initial_question = console is not None and keep_open and command is not None and command[0] == "/perguntar"
+    initial_question = ((console is not None or state.line_terminal) and keep_open
+                        and command is not None and command[0] == "/perguntar")
     if initial_question:
         from .model_ui import effort_blocks
         mode = t.theme.mode()
@@ -126,9 +130,9 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
     from . import console_ui
     from .context_window import indicator
     # Confirmations read through the console (Ctrl+C cancels them), and a second console of the project waits for its turn.
-    with console_ui.active(console), t.patient() if console else t.nullcontext():
+    with console_ui.active(console), t.patient() if console or state.line_terminal else t.nullcontext():
         try:
-            if console and not check_profile:
+            if (console or state.line_terminal) and not check_profile:
                 t.moved_profile.offer(state.data_dir)
             while True:
                 meter = indicator(state)
