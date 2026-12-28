@@ -261,6 +261,8 @@ Na suíte padrão e nos comandos personalizados `python -m pytest`, o RSI confer
 
 Depois de executar a suíte do candidato, o RSI coleta os casos do commit original com as mesmas opções e para antes de executá-los. Assim, uma correção pode fazer um teste antigo voltar a passar. Cada caso da base precisa manter o identificador, a localização da definição e os parâmetros. Se o pytest encontrar uma configuração acima do checkout, o RSI desconta o prefixo temporário do caminho. Mover um módulo, trocar de função sob o mesmo nome, alterar o valor de um parâmetro mantendo o nome exibido ou passar a ignorar um teste reprova a proposta. Ao listar arquivos explicitamente, só os seletores de testes comprovadamente novos ficam fora da coleta da base.
 
+Para itens personalizados, o RSI compara a localização e os parâmetros informados ao pytest. Em `--doctest-modules`, vários exemplos podem aparecer como um único teste aprovado. O RSI confere quantos exemplos ativos o interpretador executou e compara a linha, a entrada, o resultado esperado e as opções de cada exemplo. A suíte completa pode ganhar exemplos ou ativar um exemplo antes pulado. Remover, alterar ou pular um exemplo ativo da base invalida a comparação.
+
 Na suíte completa, um `skipif` com condição booleana verdadeira e motivo preenchido pode omitir uma chamada já dispensada na base. Essa exceção não vale para os testes obrigatórios da prova RED/GREEN. Os recibos temporários comparam os casos por resumos de tamanho fixo. Os nomes e parâmetros coletados não são copiados para o diário.
 
 Antes de enviar qualquer coisa, o comando confere o selo do conjunto e mostra o orçamento, a estimativa de tokens e custo por ciclo, o provedor e uma limitação. Em seguida, pede a confirmação literal:
