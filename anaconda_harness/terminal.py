@@ -691,7 +691,10 @@ class Session:
         except prompt_privacy.SensitivePrompt:
             self.failed_line = ""
             raise
-        except ValueError:
+        except ValueError as exc:
+            if isinstance(exc, ProviderError) and exc.kind == "unavailable_or_unauthorized" and self.provider == "codex":
+                # Refresh the rejected model and level list when the next menu opens.
+                self.clear_model_catalog()
             if pending and retry_line.is_setting(self.failed_line) and not retry_line.is_setting(pending):
                 self.failed_line = pending  # Correcting a local choice must not replace the request.
             raise
