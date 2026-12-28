@@ -418,8 +418,11 @@ def full_help_topic(topic: str) -> str | None:
     words = topic.casefold().split()
     if len(words) == 2 and words[1] == "all":
         key = "/" + words[0].removeprefix("/")
-        if command_name(key) == "/esforco":
+        name = command_name(key)
+        if name == "/esforco":
             return "/effort"
+        if name in {"/copiar", "/patches", "/implementar"}:
+            return english_name(name)
         if key in {"/skill", "/skills"} or key in FOCUS_COMMANDS:
             return key
     return None

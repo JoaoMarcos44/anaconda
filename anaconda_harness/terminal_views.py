@@ -272,7 +272,8 @@ def _help(topic: str | None = None, *, active_skill: str | None = None, short: b
     first, _, subtopic = (topic or "").partition(" ")
     # /repo has the same spelling in both languages and /search predates the English aliases.
     discovery = language() == "pt" and (topic or "").casefold().removeprefix("/") in {"repo", "search"}
-    if first.casefold() == "english" or discovery or (topic and (english_alias(topic) or full_help_topic(topic))):
+    code_help = bool(topic and language() != "source" and command_name(topic) in {"/copiar", "/patches", "/implementar"})
+    if first.casefold() == "english" or discovery or code_help or (topic and (english_alias(topic) or full_help_topic(topic))):
         from .skill_ui import show_help
         # "/ajuda english" asks for that language. "/help read" in a Portuguese console does not.
         with using("en") if first.casefold() == "english" else nullcontext():

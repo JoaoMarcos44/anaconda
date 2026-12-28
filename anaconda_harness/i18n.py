@@ -289,7 +289,9 @@ def usage(text: str) -> str:
         head = "/" + head.removeprefix("/")
         keywords = _KEYWORDS.get(english_name(head), {})
         if head in {"/help", "/ajuda"} and rest and not rest.isupper() and not rest.startswith("["):
-            rest = {"keys": "teclas"}.get(rest, named("/" + rest)[1:]) if target == "pt" else named("/" + rest)[1:]
+            topic, space, detail = rest.partition(" ")
+            localized = {"keys": "teclas"}.get(topic, named("/" + topic)[1:]) if target == "pt" else named("/" + topic)[1:]
+            rest = localized + space + detail
         head = "anaconda " + named(head)[1:] if shell else named(head)
     else:
         return text

@@ -170,6 +170,8 @@ For a local preview, type **`Preview a fix for src/cart.py`** in your project. U
 
 After you approve a patch request, the interactive terminal shows a short **Current code** excerpt when available. **Draft** shows proposed changes as the provider returns them. Some clients deliver the code only at the end. The final diff includes line numbers and additions and removals by file. You still review, test and apply the change separately. Private questions and redirected output have no live preview.
 
+Use **`/help implement`** for the steps from preview to review, **`/help patches`** to inspect a saved diff and its test results, and **`/help copy`** to copy code from the last completed answer. Add **`all`** for examples, such as **`/help copy all`**.
+
 After an interrupted application, check `git status`, `git diff` and `/patches PATCH_ID`. If ANACONDA cannot confirm the saved decision, it leaves the files in place. Once you can read the record, retry `/apply PATCH_ID` only if the proposal is still validated. ANACONDA checks the existing edits and deletions before completing the remaining changes.
 
 ### Start a new Python project
