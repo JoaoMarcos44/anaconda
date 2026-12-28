@@ -36,8 +36,9 @@ from .rsi_budget import (PROMPT_BUDGET_ERROR, Budget, Proposal, estimated_cost, 
                          validate_estimates, validate_spending)
 from .rsi_dataset import MANIFEST, IntegrityViolation, dataset_files as _dataset_files, publish_manifest, verify_seal
 from .rsi_local import LocalDiff
-from .rsi_measurements import (COUNT_ERROR, Guard, Measurement, ReferenceMismatch, UnstableMeasurement, WithCaseDetails,
-                               reference_digest as _reference_digest, score_loss as _score_loss, valid_count)
+from .rsi_measurements import (COUNT_ERROR, Guard, Instability, Measurement, ReferenceMismatch, UnstableMeasurement,
+                               WithCaseDetails, reference_digest as _reference_digest, score_loss as _score_loss,
+                               valid_count)
 from .rsi_metrics import (ARM, CaseOutcomes, CaseScores, InconsistentMetrics, Metrics, case_scores,
                           case_transitions, check_breakdown, metrics_request)
 from .rsi_reasons import (CASE_COUNT_CHANGED, CASE_PRECISION_LOST, CASE_RECALL_LOST, CASE_RELEVANT_RECALL_LOST,
@@ -109,6 +110,7 @@ class CycleResult:
     reasons: tuple[str, ...]
     candidate: Metrics | None
     case_changes: dict[str, int] | None = field(default=None, hash=False)
+    instability: Instability | None = None
 
     @property
     def reason_code(self) -> str | None:
@@ -412,33 +414,40 @@ def _measure_series(ctx: _Context, diff: str | None = None) -> tuple[list[str], 
                 _remaining()
                 if reasons := _apply_checked(worktree, diff):
                     if first is not None:
-                        raise UnstableMeasurement
+                        raise UnstableMeasurement(Instability(index + 1, "apply_failed"))
                     return reasons, None
             # Keep checkout errors outside the candidate evaluation handler.
             try:
                 result = _measure(ctx, worktree)
                 if ctx.measurements > 1:
-                    observed = result.fingerprint()
+                    observed = (result.reference, result.fingerprint())
                     _remaining()
             except OutsideWorktree:
                 # Exit 97 can be a candidate result, but not after a valid observation.
                 if diff is not None and first is not None:
-                    raise UnstableMeasurement from None
+                    raise UnstableMeasurement(Instability(index + 1, "outside_worktree")) from None
                 raise
             except (IntegrityViolation, SandboxError, _DeadlineReached):
                 raise
             except Exception as error:
                 # A valid observation followed by a failed one is not repeatable.
                 if first is not None:
-                    raise UnstableMeasurement from None
+                    if isinstance(error, ReferenceMismatch):
+                        cause = "reference_changed"
+                    elif isinstance(error, InconsistentMetrics):
+                        cause = "invalid_result"
+                    else:
+                        cause = "evaluation_failed"
+                    raise UnstableMeasurement(Instability(index + 1, cause)) from None
                 if diff is None or isinstance(error, (InconsistentMetrics, UnstableMeasurement)):
                     raise
                 return [EVALUATOR_FAILED], None
             if ctx.measurements > 1:
                 if first is not None and first != observed:
-                    raise UnstableMeasurement
+                    cause = "reference_changed" if first[0] != observed[0] else "result_changed"
+                    raise UnstableMeasurement(Instability(index + 1, cause))
                 first = observed
-                # The fingerprint is sufficient until the final observation.
+                # Only the digests are needed until the final observation.
                 # Release the case rows before opening another worktree.
                 if index + 1 < ctx.measurements:
                     del result
@@ -570,9 +579,12 @@ def _validate_candidate(diff: str, inventory, policy, target_paths) -> tuple[Val
     return validation, new_tests
 
 
+_CandidateMetrics = tuple[Metrics, dict[str, int], str | None]
+
+
 def _candidate(ctx: _Context, diff: str, inventory, policy,
                approve_patch: Callable[[str, str], bool], *,
-               target_paths: Sequence[str] = ()) -> tuple[list[str], tuple[Metrics, dict[str, int], str | None] | None]:
+               target_paths: Sequence[str] = ()) -> tuple[list[str], _CandidateMetrics | Instability | None]:
     validation, new_tests = _validate_candidate(diff, inventory, policy, target_paths)
     if not validation.accepted:
         return list(validation.reasons), None
@@ -597,8 +609,8 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
         return [OUTSIDE_WORKTREE], None
     except ReferenceMismatch:
         return [SCALE_CHANGED], None
-    except UnstableMeasurement:
-        return [UNSTABLE_MEASUREMENT], None
+    except UnstableMeasurement as error:
+        return [UNSTABLE_MEASUREMENT], error.instability
     except PromptBudgetMismatch:
         return [PROMPT_BUDGET_MISMATCH], None
     except InconsistentMetrics:
@@ -607,17 +619,20 @@ def _candidate(ctx: _Context, diff: str, inventory, policy,
 
 def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inventory, policy, journal_hash,
                      target_paths) -> CycleResult:
+    instability = None
     try:
         _remaining()
         if proposal.withheld:
             reasons, measured = [SensitivePatch.reason], None
         else:
             reasons, measured = _candidate(ctx, proposal.diff, inventory, policy, approve_patch, target_paths=target_paths)
+        if isinstance(measured, Instability):
+            instability, measured = measured, None
         if measured is None:  # Early rejection can bypass the evaluator's final check.
             _check_manifest(ctx)
         _remaining()
     except _DeadlineReached:
-        reasons, measured = [TIME_EXPIRED], None
+        reasons, measured, instability = [TIME_EXPIRED], None, None
     candidate = changes = None
     if measured is not None:
         candidate, changes, score_loss = measured
@@ -643,7 +658,7 @@ def _review_proposal(ctx, base, patch_id, proposal, approve_patch, data_dir, inv
         fields["files"] = implementation._diff_files(proposal.diff)
     transition_patch(data_dir, patch_id, state, outcomes=outcomes,
                      reason="; ".join(reasons)[:2000] or None, **fields)
-    return CycleResult(patch_id, state, tuple(reasons), candidate, changes)
+    return CycleResult(patch_id, state, tuple(reasons), candidate, changes, instability)
 
 
 def _check_separation(root: Path, dev_set: Path) -> None:
@@ -1000,4 +1015,6 @@ def main_cli(argv: Sequence[str]) -> int:
         if args.format == "json" and args.action != "status":
             return rsi_commands.status_error(args.format, "invalid", safe_text(tr(str(exc))))
         say(f"Error: {safe_text(tr(str(exc)))}", file=sys.stderr)
+        if isinstance(exc, UnstableMeasurement) and exc.instability:
+            say(exc.instability.notice(), file=sys.stderr)
         return 1

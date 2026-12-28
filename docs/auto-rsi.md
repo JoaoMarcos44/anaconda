@@ -139,6 +139,8 @@ O RSI confere o orçamento, as referências, os agregados e as métricas de cada
 
 Se a base variar, a execução para antes de pedir uma proposta. Se o candidato variar, o RSI rejeita o patch com `unstable_measurement` e encerra com `medicao_instavel`, sem pedir outra proposta. Com mais de uma medição, as prévias, os resultados locais e o histórico da execução informam a quantidade solicitada em `measurements`. O diário guarda essa quantidade e os motivos de parada. A comparação das repetições não grava IDs, impressões de contexto ou resultados individuais no diário.
 
+Quando uma repetição diverge, `rsi base` e `rsi avaliar-diff` mostram a primeira medição afetada. No JSON, `instability.observation` indica o número da medição (2 a 5, com contagem separada para a base e o candidato). O campo `instability.cause` indica o que ocorreu. Os códigos `result_changed` e `reference_changed` distinguem uma mudança nas métricas do ANACONDA de uma mudança nas referências. `invalid_result` indica métricas inconsistentes e `evaluation_failed` indica que a avaliação falhou. Para o candidato, `apply_failed` indica falha nas verificações de aplicação do patch e `outside_worktree` indica que o avaliador não conseguiu carregar a cópia de trabalho confirmada. O relatório omite os dados parciais da etapa que falhou e as mensagens internas do avaliador.
+
 ## Medir a base sem provedor
 
 Para saber em quantos casos o contexto selecionado pelo commit atual inclui todas as linhas essenciais, use o conjunto já selado.

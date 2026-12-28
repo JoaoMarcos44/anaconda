@@ -180,7 +180,8 @@ POSIX_NAMES = {
 }
 # Each of these runs only where the name exists: behind `os.name`, `sys.platform`, `hasattr` or an `except` that covers Windows.
 GUARDED = {"updater.py", "_update_linux.py", "console_ui.py", "contained_files.py", "launcher.py", "locking.py", "motion.py", "private_prompt.py",
-           "processes.py", "sandbox_git.py", "experiment_resources.py", "repository_discovery.py", "profile_conversion.py"}
+           "processes.py", "sandbox_git.py", "experiment_resources.py", "repository_discovery.py", "profile_conversion.py",
+           "worktree_lock.py"}
 SOURCES = sorted(Path(codex.__file__).parent.rglob("*.py"))
 
 
@@ -199,6 +200,41 @@ def test_only_the_guarded_modules_use_what_windows_does_not_have():
         for node in tree.body:  # an import at the top would stop the program from starting
             assert not (isinstance(node, ast.Import) and {alias.name for alias in node.names} & POSIX_MODULES), path.name
     assert {name for name, used in found.items() if used} <= GUARDED
+    assert found.get("worktree_lock.py", set()) <= {"fcntl", "os.O_DIRECTORY"}
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_windows_worktree_registry_uses_only_the_native_mutex(tmp_path, monkeypatch, interrupt):
+    from contextlib import contextmanager
+
+    from anaconda_harness import worktree_lock
+
+    events = []
+
+    def remaining():
+        return 0.5
+
+    @contextmanager
+    def mutex(directory, timeout, clock):
+        assert (directory, timeout, clock) == (tmp_path, 1.5, remaining)
+        events.append("enter")
+        try:
+            yield
+        finally:
+            events.append("exit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worktree_lock, "os", SimpleNamespace(name="nt"))
+        patch.setattr(worktree_lock, "_windows_mutex", mutex)
+        patch.setitem(sys.modules, "fcntl", None)
+        try:
+            with worktree_lock.worktree_lock(tmp_path, timeout=1.5, remaining=remaining):
+                events.append("inside")
+                if interrupt:
+                    raise InterruptedError
+        except InterruptedError:
+            events.append("interrupted")
+    assert events == ["enter", "inside", "exit"] + (["interrupted"] if interrupt else [])
 
 
 def test_profile_conversion_directory_sync_does_nothing_on_windows(monkeypatch):
