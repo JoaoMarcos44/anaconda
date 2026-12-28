@@ -291,7 +291,7 @@ SKILL_SUMMARIES = {
     "security-invariants": "Verify rules",
     "code-review": "Spot bugs",
     "permission-audit": "Check access",
-    "data-isolation": "Separate data",
+    "data-isolation": "Who sees what",
     "path-validation": "Check paths",
     "redirect-credentials": "Check headers",
     "evidence-review": "Verify claims",

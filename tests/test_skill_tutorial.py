@@ -188,6 +188,48 @@ def test_interactive_skill_help_is_short_local_and_shows_the_active_focus(
         assert not state.data_dir.exists()
 
 
+@pytest.mark.parametrize("width", [None, 38, 39, 40, 79])
+@pytest.mark.parametrize("language,guide", [
+    ("en", "Use /context on for Git sources."),
+    ("pt", "Use /contexto on para fontes Git."),
+])
+@pytest.mark.parametrize("suffix", ["", " all"])
+def test_context_builder_help_explains_sources_without_enabling_them(
+        width, language, guide, suffix, request, capsys, tmp_path):
+    from anaconda_harness import i18n, theme
+
+    if width is not None:
+        request.getfixturevalue("rich_tty")(width=width)
+    assert theme.mode().rich is (width is not None)
+    state = terminal.Session(skill="code-review", data_dir=tmp_path / "profile")
+    with i18n.using(language):
+        state.execute("/context off")
+        state.chat.history = [("earlier question", "answer")]
+        capsys.readouterr()
+        state.execute("/help context-builder" + suffix)
+        text = capsys.readouterr().out
+        assert guide in " ".join(text.split())
+        assert text.index(i18n.usage("/context on")) < text.index(i18n.usage("/ask"))
+        if width:
+            assert all(get_cwidth(line) <= width for line in text.splitlines())
+            if not suffix:
+                assert len(text.splitlines()) <= (11 if width == 79 else 13)
+    assert state.sources_declined and not state.use_sources
+    assert state.skill == "code-review" and state.chat.history == [("earlier question", "answer")]
+    assert not state.data_dir.exists()
+
+
+@pytest.mark.parametrize("language,summary", [("en", "Who sees what"), ("pt", "Quem vê o quê")])
+def test_isolation_summary_describes_a_review(language, summary, rich_tty, capsys):
+    from anaconda_harness import i18n
+
+    rich_tty(width=38)
+    with i18n.using(language):
+        terminal.Session().execute("/help skills")
+        row, = (line for line in capsys.readouterr().out.splitlines() if line.startswith("/data-isolation"))
+        assert " ".join(row.split()) == "/data-isolation " + summary
+
+
 @pytest.mark.parametrize("width", [38, 39, 40, 48, 79, 80, 120])
 @pytest.mark.parametrize("language", ["en", "pt"])
 @pytest.mark.parametrize("active", [None, "code-review", "responsible-disclosure"])
