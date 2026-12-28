@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from functools import cached_property
 from typing import NamedTuple
 
 from prompt_toolkit.utils import get_cwidth
@@ -10,7 +11,7 @@ from . import theme
 from .choice_ui import Picker
 from .commands import SKILL_TAGS, first_steps, numbered_choice
 from .display import safe_text
-from .i18n import shown_path, tr, tr_field, usage as shown_usage, word
+from .i18n import language, shown_path, tr, tr_field, usage as shown_usage, word
 
 
 def _prefix(text: str, room: int) -> str:
@@ -278,34 +279,41 @@ def welcome_actions(provider: str, width: int, *, effort: bool = False):
         yield theme.Spans(tuple(parts))
 
 
-def _model_rows(picker: Picker, index: int, room: int, width: int) -> tuple[list[str], list[str]]:
-    """Align reported capacities, keeping the focused model's full levels below the list."""
+def _model_rows(picker: Picker, room: int) -> tuple[list[str], int]:
+    """Align the capacities once for a catalog and a column width."""
     default = word("default")
     hints = [f"{default} {safe_text(level)}" if level else "" for level in picker.defaults]
     offset = max(map(get_cwidth, hints)) + 3
-    detail = safe_text(picker.hints[index])
-    if picker.defaults[index] and get_cwidth(hints[index]) <= room:
-        detail = detail.replace(f" ({default})", "")
-    if detail != tr("No levels reported"):
-        detail = tr("Levels") + "  " + detail
-    description = theme.wrap(detail, width)
     for i, (size, maximum) in enumerate(picker.windows):
         if not size:
             continue
         full = f"{size} ({maximum})" if maximum else size
-        padding = " " * (offset - get_cwidth(hints[i]))
-        if offset + get_cwidth(full) <= room:
-            hints[i] += padding + full
-        elif offset + get_cwidth(size) <= room:
-            hints[i] += padding + size
-            if i == index and maximum:
+        if offset + get_cwidth(size) <= room:
+            padding = " " * (offset - get_cwidth(hints[i]))
+            hints[i] += padding + (full if offset + get_cwidth(full) <= room else size)
+    return hints, room - offset
+
+
+def _model_detail(layout: PickerLayout, index: int, width: int) -> list[str]:
+    """Recompute only the selected row's description and any capacity that did not fit."""
+    picker = layout.picker
+    detail = layout.hints[index]
+    if picker.defaults[index] and get_cwidth(layout.rows[index]) <= layout.room:
+        detail = detail.replace(f" ({word('default')})", "")
+    if detail != tr("No levels reported"):
+        detail = tr("Levels") + "  " + detail
+    description = theme.wrap(detail, width)
+    if index < len(picker.windows):
+        size, maximum = picker.windows[index]
+        full = f"{size} ({maximum})" if maximum else size
+        if size and get_cwidth(full) > layout.window_room:
+            if get_cwidth(size) <= layout.window_room:
                 description.append(maximum + " tokens")
-        elif i == index:
-            if get_cwidth(full) <= width:
+            elif get_cwidth(full) <= width:
                 description.append(full)
             else:
                 description.extend(part for part in (size, maximum) if part and get_cwidth(part) <= width)
-    return hints, description
+    return description
 
 
 def _model_labels(names, width: int, mark: str, *, tail_only: bool = False) -> list[str]:
@@ -376,18 +384,63 @@ class PickerPage(NamedTuple):
     size: int
 
 
+class PickerLayout:
+    """Prepare the columns for one immutable menu. Never cache typed text or a selected page."""
+
+    def __init__(self, picker: Picker, mode: theme.Mode, width: int, *, framed: bool):
+        self.picker = picker
+        self.mode = mode
+        self.framed = framed
+        self.language = language()
+        self.inset = frame_inset(width) if framed else ""
+        self.width = width - len(self.inset)
+        self.ellipsis = "…" if mode.unicode else "."
+        prefix = "/" if picker.kind == "skill" else ""
+        self.labels = [prefix + safe_text(value) for value in picker.values]
+        self.hints = [safe_text(hint) for hint in picker.hints]
+        self.column = max(map(get_cwidth, self.labels))
+        self.digits = len(str(len(picker.values)))
+        self.room = self.width - self.column - self.digits - 5
+        self.longest_hint = max(map(get_cwidth, self.hints))
+        self.compact = self.longest_hint > self.room or any(size for size, _ in picker.windows)
+        self.summarize = (self.compact and bool(picker.summaries)
+                          and max(map(get_cwidth, picker.summaries)) <= self.room)
+        self.rows = self.hints
+        self.window_room = 0
+        if self.compact and picker.defaults:
+            self.rows, self.window_room = _model_rows(picker, self.room)
+        elif self.compact:
+            self.rows = list(picker.summaries) if self.summarize else [""] * len(self.labels)
+        self.spacing = 1 if any(get_cwidth(hint) == self.room for hint in self.rows) else 2
+        label_space = self.width - self.digits - 4
+        self.fitted = (_model_labels(self.labels, label_space, self.ellipsis)
+                       if picker.model_levels and label_space < self.column else self.labels)
+
+    @cached_property
+    def pending_label(self) -> str:
+        """Keep just the provisional model's label while the user navigates its levels."""
+        try:
+            index = self.picker.model_ids.index(self.picker.model)
+        except ValueError:
+            return ""
+        return _model_labels(self.picker.model_ids, self.width, self.ellipsis, tail_only=True)[index]
+
+    def matches(self, picker: Picker, mode: theme.Mode, width: int) -> bool:
+        return (self.picker is picker and self.mode == mode and self.width + len(self.inset) == width
+                and self.language == language())
+
+
 def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: int, *,
                  model_label: str = "", framed: bool = False) -> theme.Fragments:
-    return picker_page(picker, text, mode, width, rows, model_label=model_label, framed=framed).lines
+    layout = PickerLayout(picker, mode, width, framed=framed)
+    return picker_page(layout, text, rows, model_label=model_label).lines
 
 
-def picker_page(picker: Picker, text: str, mode: theme.Mode, width: int, rows: int, *,
-                model_label: str = "", framed: bool = False) -> PickerPage:
+def picker_page(layout: PickerLayout, text: str, rows: int, *, model_label: str = "") -> PickerPage:
     """Keep the current row, its purpose and the keyboard prompt in view as the terminal resizes."""
-    inset = frame_inset(width) if framed else ""
-    width -= len(inset)
+    picker, mode = layout.picker, layout.mode
+    inset, width, ellipsis = layout.inset, layout.width, layout.ellipsis
     fragments = [("", inset)] if inset else []
-    ellipsis = "…" if mode.unicode else "."
     dot = " " + theme.glyph("dot", mode) + " "
 
     def line(*parts):
@@ -398,24 +451,18 @@ def picker_page(picker: Picker, text: str, mode: theme.Mode, width: int, rows: i
     matches, levels = picker.preview(text)
     unlisted_auto = not matches and levels == ("auto",)
     choice = next(iter(matches), None if text else picker.pending_model)
-    focus = choice or (picker.current if picker.current in values else values[0])
-    index = values.index(focus)
+    index = picker.position(choice or picker.current) or 0
+    focus = values[index]
     step = {"effort-model": "1/2  ", "effort": "2/2  "}.get(picker.kind, "")
     title = tr(picker.title)
     detail = safe_text(picker.model if picker.kind == "effort" else picker.current or word("geral"))
     if picker.effort:
         detail += dot + safe_text(picker.effort)
-    labels = [("/" if picker.kind == "skill" else "") + safe_text(value) for value in values]
-    hints = [safe_text(hint) for hint in picker.hints]
-    column = max(map(get_cwidth, labels))
-    # Prefer the full row. A single long list of levels shouldn't hide the other models' defaults.
-    digits = len(str(len(values)))
-    room = width - column - digits - 5  # at least one space before the hint
-    longest_hint = max(map(get_cwidth, hints))
-    compact = longest_hint > room or any(size for size, _ in picker.windows)
-    summarize = compact and bool(picker.summaries) and max(map(get_cwidth, picker.summaries)) <= room
+    labels, hints = layout.labels, layout.hints
+    digits, room = layout.digits, layout.room
+    longest_hint, compact, summarize = layout.longest_hint, layout.compact, layout.summarize
     # Below 48 columns, use each skill's own width instead of reserving the longest ID.
-    narrow_skills = (framed and picker.kind == "skill" and bool(picker.summaries) and compact
+    narrow_skills = (layout.framed and picker.kind == "skill" and bool(picker.summaries) and compact
                      and not summarize and width >= 34)
     below_list = summarize or narrow_skills or bool(picker.model_levels)
     available = max(1, rows - 5)
@@ -437,10 +484,8 @@ def picker_page(picker: Picker, text: str, mode: theme.Mode, width: int, rows: i
         title = tr("Effort")
         if available >= 3 and get_cwidth(step + title + dot + detail) > width:
             # Keep the pending model in view until the level is confirmed.
-            if len(detail) > width and picker.model in picker.model_ids:
-                fitted = _model_labels(picker.model_ids, width, ellipsis, tail_only=True)
-                model_line = fitted[picker.model_ids.index(picker.model)]
-            else:
+            model_line = layout.pending_label if len(detail) > width else ""
+            if not model_line:
                 model_line = cut_right(detail, width, left=True, ellipsis=ellipsis)
             detail = ""
             available -= 1
@@ -468,14 +513,9 @@ def picker_page(picker: Picker, text: str, mode: theme.Mode, width: int, rows: i
             indent = " " * tight
     detail_width = width - len(indent)
     description = []
-    if compact and picker.defaults:
-        hints, description = _model_rows(picker, index, room, detail_width)
-        if text and not matches:
-            description = []
-    elif compact:
-        if not text or matches:
-            description = theme.wrap(hints[index], detail_width)
-        hints = list(picker.summaries) if summarize else [""] * len(values)
+    if compact and (not text or matches):
+        description = (_model_detail(layout, index, detail_width) if picker.defaults
+                       else theme.wrap(hints[index], detail_width))
     if levels:
         from .model_ui import EFFORT_HINTS
 
@@ -579,11 +619,6 @@ def picker_page(picker: Picker, text: str, mode: theme.Mode, width: int, rows: i
     preview_rows = available - len(guide) - len(values) - 2  # title and footer
     if guide and spare >= 1 and (not below_list or _preview_gap_fits(picker, detail_width, preview_rows)):
         line()
-    # Budget for the actual defaults and context sizes, not the unabridged level lists.
-    spacing = 1 if any(get_cwidth(hint) == room for hint in hints) else 2
-    label_space = width - digits - 4
-    rows_shown = (_model_labels(labels, label_space, ellipsis)
-                  if picker.model_levels and label_space < column else labels)
     for i in range(start, end):
         active = values[i] == picker.current
         selected = values[i] == choice
@@ -597,9 +632,10 @@ def picker_page(picker: Picker, text: str, mode: theme.Mode, width: int, rows: i
                 summary = tr(SKILL_TAGS.get(values[i], ""))
             line((style, item), ("class:muted", " " * (space - get_cwidth(summary)) + summary))
             continue
-        padding = " " * (column - get_cwidth(labels[i]) + spacing)
-        hint = padding + hints[i] if hints[i] and get_cwidth(hints[i]) <= room else ""
-        label = rows_shown[i]
+        padding = " " * (layout.column - get_cwidth(labels[i]) + layout.spacing)
+        row = layout.rows[i]
+        hint = padding + row if row and get_cwidth(row) <= room else ""
+        label = layout.fitted[i]
         line((style, f"{marker} {i + 1:>{digits}}. {label}"), ("class:muted", hint))
         if i == index and not below_list:
             for part in description:
