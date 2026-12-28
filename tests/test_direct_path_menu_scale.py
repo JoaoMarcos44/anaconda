@@ -117,3 +117,26 @@ def test_a_wide_directory_keeps_the_100_item_limit_and_the_first_tab_lazy():
     assert Traced.lookups < 250
     assert collect(menu, "/ler lib/") == expected
     assert Traced.lookups < 500
+
+
+def test_the_last_match_can_be_a_duplicate_after_a_large_gap():
+    first = "a/Book.py"
+    gap = tuple(f"b/item{i}.py" for i in range(5000))
+    paths = (first, "A/BOOK.md", *gap, first, "a/book/index.py", first)
+    menu = PathIndex(paths)
+    for prefix in ("a/", "a/bo", "a/book", "a/book.", "a/book.p", "a/b", "a/book/i", "a/"):
+        assert list(candidates(menu, "ler", prefix)) == list(candidates(paths, "ler", prefix))
+
+
+@pytest.mark.parametrize("first", [1, 42, 100])
+def test_interleaved_menu_requests_can_only_reuse_a_valid_range(first):
+    paths = tuple(f"{folder}/{n:05d}.py" for n in range(120) for folder in ["a", "A", "b"])
+    index = PathIndex(paths)
+    pending = candidates(index, "ler", "a/")
+    result = list(islice(pending, first))
+    expected = list(candidates(paths, "ler", "a/"))
+    assert result == expected[:first]
+    assert list(candidates(index, "ler", "b/00099")) == [("b/00099.py", "")]
+    assert list(pending) == expected[first:]
+    assert list(candidates(index, "ler", "a/001")) == list(candidates(paths, "ler", "a/001"))
+    assert list(candidates(index, "ler", "b/00019")) == [("b/00019.py", "")]

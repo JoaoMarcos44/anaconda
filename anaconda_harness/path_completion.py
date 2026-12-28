@@ -45,23 +45,25 @@ class PathIndex:
         size, start, stop = self._range
         if size and not prefix.startswith(paths[start].replace("\\", "/").casefold()[:size]):
             start, stop = 0, len(paths)
+        options = paths if stop - start == len(paths) else map(paths.__getitem__, range(start, stop))
         first = None
-        for i in range(start, stop):
-            path = paths[i]
+        cursor = start
+        for path in options:
             folded = path.casefold()
             if "\\" in folded:
                 folded = folded.replace("\\", "/")
             if not folded.startswith(prefix):
                 continue
+            # Locate only hits. The cursor never goes back, even for duplicate paths.
+            cursor = paths.index(path, cursor, stop) + 1
             if first is None:
-                first = i
+                first = cursor - 1
                 # A menu can stop at 100 results. Keep only positions, never text from the question.
                 self._range = len(prefix), first, stop
-            last = i
             yield path
         if first is not None:
             # Only exhaustion rules out later matches, including disjoint Unicode spellings.
-            self._range = len(prefix), first, last + 1
+            self._range = len(prefix), first, cursor
 
     def with_colon(self) -> tuple[str, ...]:
         """A symbol suffix can also match an actual path only if it contains a colon."""
