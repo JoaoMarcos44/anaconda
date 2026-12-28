@@ -33,8 +33,10 @@ def _attach_citations(context, note, data_text, data_rows):
     """Keep required blocks and absence notes on every smaller approved selection."""
     if context is None:
         return None
+    # A budget reduction can remove part of a previously selected call chain.
+    current = note(context) if callable(note) else note
     body = context.text.partition("\n")[2] if context.text.startswith(envelope.LEGEND_HEAD) else context.text
-    text = "\n".join(part for part in (note, body, data_text) if part)
+    text = "\n".join(part for part in (current, body, data_text) if part)
     rows = (*context.lines_by_path, *data_rows)
 
     def fallback():
@@ -44,7 +46,7 @@ def _attach_citations(context, note, data_text, data_rows):
         return _attach_citations(context.fit_factory(limit - overhead), note, data_text, data_rows)
 
     result = replace(context, text=text, paths=tuple(path for path, _ in rows), lines_by_path=rows,
-                     notes=(*note.splitlines(), *context.notes),
+                     notes=(*current.splitlines(), *context.notes),
                      base_context=None, fallback_factory=fallback if context.may_reduce else None,
                      fit_factory=fit if context.fit_factory else None)
     overhead = result.size_bytes - context.size_bytes
@@ -100,7 +102,7 @@ def _usage_context(index, revision, budget, filenames, question):
             explain = "function"
     try:
         selected = usage_context.select(index, revision, budget - _NOTE_BYTES, name, path, declared=not written_as_code,
-                                       tests=asks_about_tests(question), explain=explain)
+                                       tests=asks_about_tests(question), explain=explain, defer_notes=True)
     except Exception:  # noqa: BLE001 - a refinement over untrusted text: the usual routes answer instead
         return None
     if selected is None:

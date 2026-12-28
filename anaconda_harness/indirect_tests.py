@@ -79,7 +79,8 @@ def reach(index, name, sites, found, deadline) -> _Reach:
         reached = [site for site in trusted if usage_context._is_test(site.definition.path) and site.definition not in direct]
         if reached:
             steps.extend(step for step in way if step not in steps)
-            tests.extend((caller.name, site) for site in reached)
+            route = tuple((step.definition.path, step.lines) for step in way)
+            tests.extend((caller.name, site._replace(via=route)) for site in reached)
             direct.update(site.definition for site in reached)
         above = [site for site in _callers(trusted) if site.definition not in known]
         if above and len(way) >= _MAX_DEPTH:
@@ -90,13 +91,35 @@ def reach(index, name, sites, found, deadline) -> _Reach:
     return _Reach(steps, tests, complete)
 
 
-def note(name: str, found: _Reach) -> str:
-    """Which tests arrive, and through which function."""
+def note(name: str, found: _Reach, sent=None) -> str:
+    """Cite a test only when the excerpt shows a call at every step of its path."""
     if not found.tests:
         return ""
-    places = [f"{_shown(site.definition.path)}:{min(site.lines)} ({_shown(caller)})" for caller, site in found.tests]
-    more = f" e mais {len(places) - _LISTED}" if len(places) > _LISTED else ""
-    listed = ", ".join(places[:_LISTED]) + more
-    if not found.complete:
-        return f"testes indiretos de {name} (busca parcial): {listed}"
-    return f"testes que chegam a {name} por quem a chama: {listed}"
+
+    def visible(path, lines):
+        rows = sent.get(path, ()) if sent is not None else None
+        return lines if rows is None else lines.intersection(rows)
+
+    places = []
+    count = 0
+    for caller, site in found.tests:
+        path = site.definition.path
+        lines = visible(path, site.lines)
+        if not lines or (sent is not None and not all(visible(p, calls) for p, calls in site.via)):
+            continue
+        count += 1
+        if count <= _LISTED:
+            places.append(f"{_shown(path)}:{min(lines)} ({_shown(caller)})")
+
+    notes = []
+    if count < len(found.tests):
+        limits = "" if found.complete else " (busca parcial)"
+        notes.append(f"caminhos indiretos para {name} nas fontes ({count}/{len(found.tests)}){limits}")
+    if places:
+        more = f" e mais {count - _LISTED}" if count > _LISTED else ""
+        listed = ", ".join(places) + more
+        if found.complete:
+            notes.append(f"testes que chegam a {name} por quem a chama: {listed}")
+        else:
+            notes.append(f"testes indiretos de {name} (busca parcial): {listed}")
+    return "\n".join(notes)
