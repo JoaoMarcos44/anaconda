@@ -25,6 +25,7 @@ if __name__ != "__main__":  # Keep the supervisor independent of the checkout an
     from .processes import ProcessLimits, owned_process, process_alive, temporary_workdir
     from .sandbox_io import OUTPUT_LIMIT, _output_text, _read_bounded, _read_tail, minimal_environment
     from .snapshot import _environment, _git_executable
+    from .worktree_lock import worktree_lock
     from .rsi_pytest import PYTEST_RUNNER as _PYTEST, UNPROVEN_CODE
     from .rsi_suite_evidence import MAX_CASE_FILES, SuiteEvidence, read_cases, read_suite
 
@@ -273,7 +274,15 @@ def index_copy(repo: Path) -> Iterator[None]:
             _INDEX_COPY.reset(token)
 
 
-def _scan_orphans(repo: Path) -> None:
+def _scan_orphans(repo: Path) -> Path:
+    """Return the shared registry after checking for interrupted sessions."""
+    common = _common_directory(repo)
+    with worktree_lock(common, timeout=GIT_TIMEOUT_S, remaining=_GIT_REMAINING.get()):
+        _remove_orphans(repo)
+    return common
+
+
+def _remove_orphans(repo: Path) -> None:
     """Remove disposable worktrees left by processes that exited before cleanup."""
     listing = _git(repo, ["worktree", "list", "--porcelain"])
     if listing.code != 0 or listing.timed_out:
@@ -323,17 +332,20 @@ def _remove_worktree(repo: Path, destination: Path) -> None:
         in_course.add_note(message)
 
 
-def _materialize_commit(repo: Path, destination: Path, commit: str, base: Path) -> None:
+def _common_directory(repo: Path) -> Path:
+    common = _git(repo, ["rev-parse", "--git-common-dir"])
+    if common.code != 0 or common.timed_out:
+        raise ValueError("O Git não localizou os objetos do commit descartável.")
+    return (repo / common.output.rstrip("\r\n")).resolve(strict=True)
+
+
+def _materialize_commit(repo: Path, destination: Path, common_dir: Path, base: Path) -> None:
     """Check out using clean metadata and share only the repository objects."""
     resolved = _git(destination, ["rev-parse", "--verify", "HEAD^{commit}"])
     object_format = _git(repo, ["rev-parse", "--show-object-format"])
-    common = _git(repo, ["rev-parse", "--git-common-dir"])
-    if any(r.code != 0 or r.timed_out for r in (resolved, object_format, common)):
+    if any(r.code != 0 or r.timed_out for r in (resolved, object_format)):
         raise ValueError("O Git não localizou os objetos do commit descartável.")
     oid = resolved.output.strip()
-    common_dir = Path(common.output.strip())
-    if not common_dir.is_absolute():
-        common_dir = repo / common_dir
 
     isolated = base / "materializador"
     started = _git(base, [
@@ -376,36 +388,49 @@ def _register_worktree(repo: Path, destination: Path, commit: str) -> Outcome:
     return _git(repo, args)
 
 
+def _cleanup_worktree(repo: Path, common: Path, destination: Path | None = None) -> None:
+    in_course = sys.exc_info()[1]
+    action = "remove" if destination is not None else "prune"
+    try:
+        with git_time_budget(None), worktree_lock(common, timeout=GIT_TIMEOUT_S):
+            if destination is not None:
+                _remove_worktree(repo, destination)
+            else:
+                _git(repo, ["worktree", "prune"])
+    except OSError as exc:
+        if in_course is None:
+            raise
+        in_course.add_note(f"git worktree {action} falhou: {exc}")
+
+
 @contextmanager
 def with_worktree(repo: Path, commit: str) -> Iterator[Path]:
     if not commit or commit.startswith("-"):
         raise ValueError("Commit inválido para o worktree descartável.")
     token = _PINNED_GIT.set(_git_executable(repo))
     try:
-        _scan_orphans(repo)
+        common = _scan_orphans(repo)
+        started = False
         try:
             with temporary_workdir(prefix=_WORKTREE_PREFIX) as base:
                 destination = Path(base) / "wt"
                 try:
-                    created = _register_worktree(repo, destination, commit)
-                    if created.code != 0:
-                        reason = f"excedeu {GIT_TIMEOUT_S:g} s" if created.timed_out else created.output.strip()[-300:]
-                        raise ValueError(f"O Git não criou o worktree descartável: {reason}")
-                    _materialize_commit(repo, destination, commit, Path(base))
+                    # Pruning or removing a sibling during add can destroy a partial registration.
+                    with worktree_lock(common, timeout=GIT_TIMEOUT_S, remaining=_GIT_REMAINING.get()):
+                        started = True
+                        created = _register_worktree(repo, destination, commit)
+                        if created.code != 0:
+                            reason = f"excedeu {GIT_TIMEOUT_S:g} s" if created.timed_out else created.output.strip()[-300:]
+                            raise ValueError(f"O Git não criou o worktree descartável: {reason}")
+                    _materialize_commit(repo, destination, common, Path(base))
                     yield destination
                 finally:
-                    with git_time_budget(None):
-                        _remove_worktree(repo, destination)
+                    if started:
+                        _cleanup_worktree(repo, common, destination)
         finally:
-            # After directory removal, prune also cleans up .git/worktrees if removal failed.
-            in_course = sys.exc_info()[1]
-            try:
-                with git_time_budget(None):
-                    _git(repo, ["worktree", "prune"])
-            except OSError as exc:
-                if in_course is None:
-                    raise
-                in_course.add_note(f"git worktree prune falhou: {exc}")
+            # Prune after temporary directory cleanup, even if Git could not remove the checkout.
+            if started:
+                _cleanup_worktree(repo, common)
     finally:
         _PINNED_GIT.reset(token)
 
