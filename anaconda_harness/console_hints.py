@@ -9,7 +9,7 @@ from . import theme
 from .choice_ui import Picker
 from .commands import SKILL_TAGS, first_steps, numbered_choice
 from .display import safe_text
-from .i18n import shown_path, tr, usage as shown_usage, word
+from .i18n import shown_path, tr, tr_field, usage as shown_usage, word
 
 
 def _prefix(text: str, room: int) -> str:
@@ -113,6 +113,81 @@ def fit_model_label(label: str, room: int, separator: str, ellipsis: str) -> str
 
 def basename(path: str) -> str:
     return re.split(r"[\\/]+", path.rstrip("\\/"))[-1] or path
+
+
+def context_header(mode: theme.Mode, context, skill, *, columns: int, rows: int, inset: str) -> theme.Fragments:
+    """Keep the model and level together. Put the focus below them if the line is full."""
+    ellipsis = "…" if mode.unicode else "."
+    width = max(1, columns - 4 - len(inset))
+    repo, scope, model = context
+    focus = tr(f"Focus {skill}") if skill else ""
+    root_scope = scope == "."
+    scope, model = tr_field("Scope", "root")[1] if root_scope else safe_text(scope), safe_text(model)
+    separator = ("class:muted", " " + theme.glyph("dot", mode) + " ")
+    avail = max(1, width - 2)
+    name = safe_text(basename(str(repo)))  # before escaping: an escape's ``\`` is not a folder
+    room = avail - get_cwidth(name) - 3
+    line = [("", name)]
+    if room >= 2 and (not root_scope or room >= get_cwidth(scope) + 3 + get_cwidth(model)):
+        shown = cut_right(scope, room, left=True, ellipsis=ellipsis)
+        line += [separator, ("", shown)]
+        room -= get_cwidth(shown) + 3
+    second = ""
+    model_id, _, level = model.partition(separator[1])
+    compact = model_id + (" " + level if level else "")
+    # A lone model at the root keeps the one-line prompt when there is
+    # room for a readable prefix, as in fit_model_label. Keep active pairs intact.
+    compact_root = root_scope and not (level or focus) and room >= 5
+    # Reserve the compact title and five rows for the frame, draft and toolbar.
+    header_rows = rows - 6
+    if model and not compact_root and header_rows >= 2 and room < get_cwidth(compact):
+        # Keep a long path above the pair. In a narrower frame put the level
+        # beside the folder and give the model ID a line of its own.
+        second = model
+        if level and (root_scope and room >= get_cwidth(level) or get_cwidth(compact) > avail):
+            place = avail - get_cwidth(level) - 3
+            if place >= 4:
+                line = [*fit_left(line, place, ellipsis=ellipsis), separator, ("class:muted", level)]
+                second = model_id
+    elif room >= 2 or room >= get_cwidth(model):
+        line += [separator, ("class:muted", fit_model_label(model, room, separator[1], ellipsis))]
+        if focus and room >= get_cwidth(model) + 3 + get_cwidth(focus):
+            line += [separator, ("class:accent", focus)]
+            focus = ""
+    mark = ("class:accent", inset + theme.glyph("diamond", mode) + " ")
+    lines = [fit_left(line, avail, ellipsis=ellipsis)]
+    if second:
+        lines.append([("class:muted", fit_model_label(second, avail, separator[1], ellipsis))])
+    if focus:
+        _fit_focus(lines, avail, header_rows, focus, skill, level, separator)
+    header = [mark, *lines[0]]
+    for row in lines[1:]:
+        header += [("", "\n" + inset + "  "), *row]
+    return [*header, ("", "\n" + inset)]
+
+
+def _fit_focus(lines, avail, header_rows, focus, skill, level, separator):
+    """Prefer the full focus, then a complete shortcut, without displacing the draft."""
+    free_rows = header_rows - len(lines)
+    # At eight rows keep a lone model on its compact row. An active
+    # model/effort pair already reserves up to two rows at this height.
+    if free_rows > 0 and (level or header_rows >= 3):
+        label = next((text for text in (focus, f"/{skill}", skill) if get_cwidth(text) <= avail), None)
+        if label:
+            lines.append([("class:accent", label)])
+        elif free_rows >= 2:
+            start, dash, end = skill.rpartition("-")
+            split = [f"/{start}-", f" {end}"]
+            if dash and all(get_cwidth(text) <= avail for text in split):
+                lines.extend([("class:accent", part)] for part in split)
+    elif free_rows >= 0:
+        # Share spare cells without taking space from the active model or path.
+        for row in reversed(lines):
+            space = avail - get_cwidth("".join(text for _, text in row)) - get_cwidth(separator[1])
+            label = next((text for text in (focus, f"/{skill}") if get_cwidth(text) <= space), None)
+            if label:
+                row.extend([separator, ("class:accent", label)])
+                break
 
 
 def welcome_path(path, room: int, mode: theme.Mode) -> str:
