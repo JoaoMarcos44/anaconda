@@ -1437,6 +1437,7 @@
  "definição acima do orçamento, {#} de {#} linhas nas fontes: {} em {}": "definition larger than the budget, {0} of {1} lines in the sources: {2} in {3}",
  "definição fora das fontes, em arquivo de {#} KiB: {} em {}": "definition outside the sources, in a file of {0} KiB: {1} in {2}",
  "diff com fim de linha CRLF recusado; envie com LF": "diff with CRLF line endings refused. Send it with LF",
+ "diff vazio": "empty diff",
  "digite uma pergunta": "type a question",
  "diretório pai ausente do inventário: {}": "parent folder missing from the inventory: {0}",
  "endereço com usuário e senha": "address with a user and a password",
