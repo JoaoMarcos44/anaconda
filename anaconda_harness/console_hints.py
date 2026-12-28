@@ -669,13 +669,21 @@ def quick_help_lines(width: int, rows: int, *, unicode: bool) -> theme.Fragments
         ("Ctrl+L", tr("Clear screen, keep chat"), tr("Clear screen")),
         ("Ctrl+D", tr("Exit on an empty line"), ""),
     )
+    # Pick complete labels first. A fixed indent can hide even "Tab Complete".
+    visible = []
     column = 8 if unicode else 9
-    for key, hint, short in keys[:max(0, rows - 6)]:
-        if column + get_cwidth(hint) > room:
+    for key, hint, short in keys:
+        if len(visible) >= rows - 6:
+            break
+        space = room - get_cwidth(key) - 1
+        if get_cwidth(hint) > space:
             hint = short
-        if hint and column + get_cwidth(hint) <= room:
-            parts.extend([("class:info", key), ("", " " * (column - get_cwidth(key)) + hint),
-                          ("", "\n" + inset)])
+        if hint and get_cwidth(hint) <= space:
+            visible.append((key, hint))
+            column = min(column, room - get_cwidth(hint))
+    for key, hint in visible:
+        padding = " " * max(1, column - get_cwidth(key))
+        parts.extend([("class:info", key), ("", padding + hint), ("", "\n" + inset)])
     return parts
 
 
