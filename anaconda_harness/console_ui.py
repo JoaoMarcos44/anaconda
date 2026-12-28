@@ -639,12 +639,15 @@ class _ConsoleUI:
 
         mode = self._mode()
         room_for_intro = intro_room()
+        if room_for_intro < 0 or (not room_for_intro and not notices):
+            return
         # Prefer the model, active choices and a shortcut row over a second title line.
         context_rows = 3 + bool(effort) + bool(skill)
         wordmark = self._wordmark(mode.width, compact=room_for_intro < context_rows + 4)
         if after_command or room_for_intro < 4:
             # Keep the command result in view. The prompt already carries the current context.
-            self._print(FormattedText(wordmark[:-2]))
+            # A following notice can use the blank row after the title.
+            self._print(FormattedText(wordmark[:-2]), end="\n" if room_for_intro else "")
             return
         live = theme.mode()
         live = theme.Mode(rich=live.rich, color=live.color, unicode=mode.unicode, width=mode.width)

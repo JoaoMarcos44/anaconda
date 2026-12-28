@@ -31,14 +31,13 @@ def _trusted(site, unique):
     return unique or (site.proven and path.endswith(tuple(SCRIPT_SUFFIXES)))
 
 
-def _callers(sites, found, name):
-    """The functions of production code that call the name."""
+def _callers(sites):
+    """The distinct production functions among already resolved sites."""
     from . import usage_context
     seen, chosen = set(), []
-    alone = len(_named([d for items in found.values() for d in items], name, exact=True)) == 1
     for site in sites:
         definition = site.definition
-        if not definition.leaf or usage_context._is_test(definition.path) or definition in seen or not _trusted(site, alone):
+        if not definition.leaf or usage_context._is_test(definition.path) or definition in seen:
             continue
         seen.add(definition)
         chosen.append(site)
@@ -49,9 +48,13 @@ def reach(index, name, sites, found, deadline) -> _Reach:
     """Follow the callers of `name` up to the tests."""
     from . import usage_context  # it uses this module
     steps, tests, complete = [], [], True
-    waiting = [(site,) for site in _callers(sites, found, name)]
+    alone = len(_named([d for items in found.values() for d in items], name, exact=True)) == 1
+    waiting = [(site,) for site in _callers(site for site in sites if _trusted(site, alone))]
     known = {way[-1].definition for way in waiting}
-    direct = {site.definition for site in sites if usage_context._is_test(site.definition.path)}
+    # An unresolved Python mention is useful as a warning, but must not
+    # suppress a confirmed indirect call from the same test function.
+    direct = {site.definition for site in sites if usage_context._is_test(site.definition.path)
+              and (site.proven or not site.definition.path.casefold().endswith(".py"))}
     followed = 0
     while waiting:
         way = waiting.pop(0)
@@ -78,10 +81,12 @@ def reach(index, name, sites, found, deadline) -> _Reach:
             steps.extend(step for step in way if step not in steps)
             tests.extend((caller.name, site) for site in reached)
             direct.update(site.definition for site in reached)
-        if len(way) < _MAX_DEPTH:
-            above = [site for site in _callers(trusted, here, caller.name) if site.definition not in known]
-            known.update(site.definition for site in above)
-            waiting.extend((*way, site) for site in above)
+        above = [site for site in _callers(trusted) if site.definition not in known]
+        if above and len(way) >= _MAX_DEPTH:
+            complete = False
+            continue
+        known.update(site.definition for site in above)
+        waiting.extend((*way, site) for site in above)
     return _Reach(steps, tests, complete)
 
 

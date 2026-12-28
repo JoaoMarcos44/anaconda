@@ -51,3 +51,38 @@ def test_partial_note_preserves_order_and_list_count_in_both_languages(total):
 
 def test_no_test_paths_are_invented_for_an_incomplete_search():
     assert indirect_tests.note("fee", indirect_tests._Reach([], [], False)) == ""
+
+
+@pytest.mark.parametrize("end,partial", [
+    ("", False),
+    ("def next_order(n):\n    return order(n)\n", True),
+    ("def unrelated(order):\n    return order(0)\n", False),
+])
+def test_depth_cutoff_only_marks_unvisited_caller_paths_partial(tmp_path, end, partial, monkeypatch):
+    files = {
+        "sale.py": ("def fee(n):\n    return n + 1\n"
+                    "def charge(n):\n    return fee(n)\n"
+                    "def checkout(n):\n    return charge(n)\n"
+                    "def order(n):\n    return checkout(n)\n" + end),
+        "tests/test_sale.py": "from sale import order\ndef test_cart():\n    assert order(3) == 4\n",
+    }
+    fixture_repository(tmp_path / "shop", files, "Sale")
+    scope = GitScope(tmp_path / "shop", ".", tmp_path / "profile")
+    original = usage_context._files_using
+    lookups = []
+
+    def watch(index, name, *args, **kwargs):
+        lookups.append(name)
+        return original(index, name, *args, **kwargs)
+
+    monkeypatch.setattr(usage_context, "_files_using", watch)
+    prompt = Conversation()._prepare("Which tests cover fee()?", ChatSettings(budget=3000), scope)[2]
+    assert prompt.size() <= 3000
+    assert "next_order" not in lookups
+    assert "assert order(3) == 4" in prompt.text
+    direct, via = prompt.sources.notes
+    assert direct == "nenhum teste do escopo chama diretamente: fee"
+    assert via.endswith("tests/test_sale.py:3 (order)")
+    assert ("busca parcial" in via) is partial
+    with i18n.using("en"):
+        assert ("partial search" in i18n.tr(via)) is partial

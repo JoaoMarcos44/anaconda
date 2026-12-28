@@ -126,41 +126,60 @@ def context_header(mode: theme.Mode, context, skill, *, columns: int, rows: int,
     separator = ("class:muted", " " + theme.glyph("dot", mode) + " ")
     avail = max(1, width - 2)
     name = safe_text(basename(str(repo)))  # before escaping: an escape's ``\`` is not a folder
-    room = avail - get_cwidth(name) - 3
+    name_cells = get_cwidth(name)
+    room = avail - name_cells - 3
     line = [("", name)]
     if room >= 2 and (not root_scope or room >= get_cwidth(scope) + 3 + get_cwidth(model)):
         shown = cut_right(scope, room, left=True, ellipsis=ellipsis)
         line += [separator, ("", shown)]
         room -= get_cwidth(shown) + 3
-    second = ""
+    mark = theme.glyph("diamond", mode) + " "
+    second = []
     model_id, _, level = model.partition(separator[1])
     compact = model_id + (" " + level if level else "")
     # A lone model at the root keeps the one-line prompt when there is
     # room for a readable prefix, as in fit_model_label. Keep active pairs intact.
     compact_root = root_scope and not (level or focus) and room >= 5
-    # Reserve the compact title and five rows for the frame, draft and toolbar.
-    header_rows = rows - 6
-    if model and not compact_root and header_rows >= 2 and room < get_cwidth(compact):
-        # Keep a long path above the pair. In a narrower frame put the level
-        # beside the folder and give the model ID a line of its own.
-        second = model
-        if level and (root_scope and room >= get_cwidth(level) or get_cwidth(compact) > avail):
-            place = avail - get_cwidth(level) - 3
-            if place >= 4:
-                line = [*fit_left(line, place, ellipsis=ellipsis), separator, ("class:muted", level)]
-                second = model_id
+    # The frame, draft and toolbar need five rows. At seven rows a
+    # second model line takes priority over the optional welcome title.
+    if model and not compact_root and rows >= 7 and room < get_cwidth(compact):
+        second = [("class:muted", fit_model_label(model, avail, separator[1], ellipsis))]
+        level_cells = get_cwidth(level)
+        if level and (root_scope and room >= level_cells or get_cwidth(compact) > avail):
+            # Drop the dot before clipping a folder. Leave at least two
+            # cells for a path (a truncation mark and a trailing character).
+            joiner = separator if room >= level_cells else ("class:muted", " ")
+            place = avail - level_cells - get_cwidth(joiner[1])
+            if root_scope and name_cells > place:
+                # Give the directory up to two cells from the decorative marker.
+                take = min(len(mark), name_cells - place)
+                mark = mark[:-take]
+                place += take
+            # If fitting the level would hide the repository, stack the
+            # path components alongside the model and effort respectively.
+            spare = width - name_cells - 1 - get_cwidth(model_id)
+            if not root_scope and room + 2 < level_cells and spare >= 0 and place >= 2:
+                mark = mark[:spare]
+                line = [("", name), ("class:muted", " " + model_id)]
+                tail = cut_right(scope, place, left=True, ellipsis=ellipsis)
+                second = [("", tail), ("class:muted", " " + level)]
+            elif place >= 2:
+                line = [*fit_left(line, place, ellipsis=ellipsis), joiner, ("class:muted", level)]
+                second = [("class:muted", fit_model_label(model_id, avail, separator[1], ellipsis))]
     elif room >= 2 or room >= get_cwidth(model):
         line += [separator, ("class:muted", fit_model_label(model, room, separator[1], ellipsis))]
         if focus and room >= get_cwidth(model) + 3 + get_cwidth(focus):
             line += [separator, ("class:accent", focus)]
             focus = ""
-    mark = ("class:accent", inset + theme.glyph("diamond", mode) + " ")
-    lines = [fit_left(line, avail, ellipsis=ellipsis)]
+    lines = [fit_left(line, max(1, width - len(mark)), ellipsis=ellipsis)]
     if second:
-        lines.append([("class:muted", fit_model_label(second, avail, separator[1], ellipsis))])
+        lines.append(second)
     if focus:
+        # Keep the same two-row budget across the 8-to-7 resize. Shrinking
+        # the prompt and the viewport together can leave a stale frame in ConPTY.
+        header_rows = 2 if rows == 7 else rows - 6
         _fit_focus(lines, avail, header_rows, focus, skill, level, separator)
-    header = [mark, *lines[0]]
+    header = [("class:accent", inset + mark), *lines[0]]
     for row in lines[1:]:
         header += [("", "\n" + inset + "  "), *row]
     return [*header, ("", "\n" + inset)]
@@ -169,8 +188,8 @@ def context_header(mode: theme.Mode, context, skill, *, columns: int, rows: int,
 def _fit_focus(lines, avail, header_rows, focus, skill, level, separator):
     """Prefer the full focus, then a complete shortcut, without displacing the draft."""
     free_rows = header_rows - len(lines)
-    # At eight rows keep a lone model on its compact row. An active
-    # model/effort pair already reserves up to two rows at this height.
+    # At seven or eight rows keep a lone model on its compact row. An active
+    # model/effort pair already reserves up to two rows at these heights.
     if free_rows > 0 and (level or header_rows >= 3):
         label = next((text for text in (focus, f"/{skill}", skill) if get_cwidth(text) <= avail), None)
         if label:

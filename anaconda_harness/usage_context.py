@@ -42,7 +42,7 @@ class _Site(NamedTuple):
     definition: question_focus.Definition
     rows: object  # {line: text} or a CallSite with its import evidence
     source: str
-    lines: frozenset[int]  # where the name is used
+    lines: frozenset[int]  # resolved Python callees, otherwise occurrences of the name
     proven: bool
 
 
@@ -211,9 +211,12 @@ def _sites(index, files, found, name, targets, deadline, alternatives=(), *, wit
                 continue
             rows = next((rows for target in reached if (rows := question_focus.call_rows(
                 source, definition, target.name, target_path=target.path, targets=links,
-                with_direct_imports=with_direct_imports))), None)
+                with_direct_imports=with_direct_imports, with_call_lines=True))), None)
             proven = rows is not None or linked
-            if (not proven and reached and with_direct_imports and path.casefold().endswith(".py")
+            if isinstance(rows, question_focus.CallSite) and rows.call_lines:
+                uses = rows.call_lines
+            if (not proven and reached and (with_direct_imports or prefer_tests and _is_test(path))
+                    and path.casefold().endswith(".py")
                     and only_parameter_mentions(source, definition, lines, uses, words, links)):
                 continue
             # A single call proven to reach another Python definition belongs to that one.

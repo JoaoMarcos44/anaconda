@@ -96,3 +96,82 @@ def test_unverified_module_expressions_do_not_connect_a_test(tmp_path, example):
     src = _ask(tmp_path, QUOTE, example, "Which tests cover floor()?")
     assert src.paths == ("values.py",)
     assert src.notes == ("nenhum teste do escopo chama diretamente: floor",)
+
+
+@pytest.mark.parametrize("question", ["Which tests cover floor()?", "Quais testes cobrem floor()?"])
+@pytest.mark.parametrize("imports,body,line", [
+    pytest.param("from estimate import quote", "assert callable(quote)\nassert quote(-5) == 1", 5, id="reference"),
+    pytest.param("from estimate import quote", "price = quote\nassert price(-5) == 1", 5, id="assignment"),
+    pytest.param("from estimate import quote as price", "assert callable(price)\nassert price(-5) == 1", 5,
+                 id="import-alias"),
+    pytest.param("import estimate as costs", "assert callable(costs.quote)\nassert costs.quote(-5) == 1", 5,
+                 id="attribute"),
+    pytest.param("import estimate as costs", "assert callable(costs.quote)\nassert (costs\n        .quote(-5)) == 1",
+                 6, id="wrapped-attribute"),
+    pytest.param("from estimate import quote", "assert callable(quote)\nassert quote(\n    -5\n) == 1", 5,
+                 id="wrapped-arguments"),
+    pytest.param("from estimate import quote", "assert callable(quote)\nassert quote(-5) == quote(-4)\n"
+                 "assert quote(-6) == 1", 5, id="first-real-call"),
+    pytest.param("from estimate import quote\nfrom urllib.parse import quote as escape",
+                 "assert escape(' ') == '%20'\nassert quote(-5) == 1", 6, id="other-function"),
+])
+def test_named_test_points_to_the_resolved_callee_in_the_excerpt(tmp_path, question, imports, body, line):
+    test = imports + "\n\ndef test_quote():\n    " + body.replace("\n", "\n    ") + "\n"
+    src = _ask(tmp_path, QUOTE, test, question)
+    assert src.notes[-1].endswith(f"{TEST_PATH}:{line} (quote)")
+    assert line in dict(src.lines_by_path)[TEST_PATH]
+    assert f"{line}|{test.splitlines()[line - 1]}" in src.text
+
+
+@pytest.mark.parametrize("mention", [
+    "assert floor == 7", "assert callable(floor)", "assert floor(-5) == 0",
+])
+def test_a_fixture_with_the_target_name_cannot_hide_an_indirect_call(tmp_path, mention):
+    test = f"from estimate import quote\n\ndef test_price(floor):\n    {mention}\n    assert quote(-5) == 1\n"
+    src = _ask(tmp_path, QUOTE, test, "Which tests cover floor()?")
+    assert src.notes == ("nenhum teste do escopo chama diretamente: floor",
+                         f"testes que chegam a floor por quem a chama: {TEST_PATH}:5 (quote)")
+    assert set(src.paths) == {"values.py", "estimate.py", TEST_PATH}
+    assert "return floor(n) + 1" in src.text
+    assert "assert quote(-5) == 1" in src.text
+    assert src.text.count("def test_price(floor):") == 1
+
+
+def test_real_direct_call_wins_over_indirect_call_in_the_same_test(tmp_path):
+    test = ("from values import floor\nfrom estimate import quote\n\ndef test_estimate():\n"
+            "    assert quote(-5) == 1\n    assert floor(-5) == 0\n")
+    src = _ask(tmp_path, QUOTE, test, "Which tests cover floor()?")
+    assert src.notes == ()
+    assert src.paths == ("values.py", TEST_PATH)
+    assert "assert floor(-5) == 0" in src.text
+
+
+@pytest.mark.parametrize("setup,mention", [
+    ("", "assert service.floor(5) == 6"),
+    ("from math import floor\n", "assert floor(1.5) == 1"),
+])
+def test_a_tentative_direct_match_does_not_hide_a_proven_route(tmp_path, setup, mention):
+    test = (f"from estimate import quote\n{setup}\ndef test_price(service):\n    {mention}\n"
+            "    assert quote(-5) == 1\n")
+    src = _ask(tmp_path, QUOTE, test, "Quais testes cobrem floor()?")
+    last = len(test.splitlines())
+    loose, via = src.notes
+    assert loose == f"usos achados só pelo nome, sem prova do destino: {TEST_PATH}:{last - 1}"
+    assert via == f"testes que chegam a floor por quem a chama: {TEST_PATH}:{last} (quote)"
+    assert "return floor(n) + 1" in src.text
+    assert src.text.count("assert quote(-5) == 1") == 1
+    assert src.paths.count(TEST_PATH) == 1
+
+
+@pytest.mark.parametrize("expr,line", [
+    ("assert (pricing\n        .quote(-2)) == 1", 4),
+    ("assert 1 == (pricing\n             .quote(-5))", 4),
+    ("assert (pricing\n        .quote(\n            -7)) == 1", 4),
+])
+def test_module_assertion_uses_the_member_line_of_a_wrapped_call(tmp_path, expr, line):
+    test = "import estimate as pricing\nassert callable(pricing.quote)\n" + expr + "\n"
+    src = _ask(tmp_path, QUOTE, test, "Which tests cover floor()?")
+    assert src.notes[-1].endswith(f"{TEST_PATH}:{line} (quote)")
+    assert line in dict(src.lines_by_path)[TEST_PATH]
+    assert f"{line}|{test.splitlines()[line - 1]}" in src.text
+    assert "return floor(n) + 1" in src.text

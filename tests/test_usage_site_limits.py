@@ -197,3 +197,32 @@ def test_argument_defaults_annotations_and_same_line_uses_are_not_lost(signature
     files["shop.py"] = "from fees import price\n" + signature + "\n"
     sites, complete = _sites(files)
     assert complete and [s.definition.name for s in sites] == ["ship_0", "basket"]
+
+
+def test_only_a_resolved_call_can_make_a_python_site_visible(monkeypatch):
+    files = _files(0)
+    files["sales.py"] += ("def checkout(qty):\n"
+                          "    amount = price\n"
+                          "    assert callable(price)\n"
+                          "    subtotal = amount(qty)\n"
+                          "    return subtotal + price(1)\n")
+    calls = []
+    original = question_focus.call_rows
+
+    def watch(*args, **kwargs):
+        calls.append(args[1].name)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(question_focus, "call_rows", watch)
+    sites, complete = _sites(files)
+    assert complete and calls == ["checkout"]
+    site, = sites
+    assert site.proven and site.lines == {5, 6}
+    assert set(site.lines) <= site.rows.rows.keys()
+
+    def notes(rows):
+        context = SimpleNamespace(lines_by_path=(("sales.py", rows),))
+        return usage_context._notes(context, "price", sites, False)
+
+    assert notes((1, 2, 3, 4))[0].startswith("0 de 1 ")
+    assert notes((5,)) == notes((6,)) == notes(None) == ()
