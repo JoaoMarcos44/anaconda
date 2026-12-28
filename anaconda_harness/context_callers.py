@@ -568,8 +568,11 @@ def _try_companion(context, best, definition, source, exports, rows, role=None):
                          lines_by_path=tuple(merged.items()), restorable=context.restorable, notes=best.notes)
 
 
-def _with_companions(context, companions, budget, role=None):
-    """Prefer full results in mention order, then partial calls, then optional neighboring text."""
+def _with_companions(context, companions, budget, role=None, *, fits=None):
+    """Prefer full results in mention order, then partial calls, then optional neighboring text.
+
+    `fits` can check the final framing and notices before an excerpt displaces later choices.
+    """
     best = context
     compact, expansions = [], []
     for definition, site, source in _checked_companions(companions):
@@ -579,7 +582,7 @@ def _with_companions(context, companions, budget, role=None):
         candidate = _try_companion(context, best, *caller, site.required_rows(), role)
         if candidate is None:
             continue
-        if candidate.size_bytes > budget:
+        if candidate.size_bytes > budget or (fits is not None and not fits(candidate)):
             if site.results:
                 compact.append((*caller, site.required_rows(include_results=False)))
             continue
@@ -592,6 +595,6 @@ def _with_companions(context, companions, budget, role=None):
 
     for choice in chain(compact, expansions):
         candidate = _try_companion(context, best, *choice, role)
-        if candidate is not None and candidate.size_bytes <= budget:
+        if candidate is not None and candidate.size_bytes <= budget and (fits is None or fits(candidate)):
             best = candidate
     return best
