@@ -199,6 +199,9 @@ class _ConsoleUI:
         self._session.app.on_reset += self._watch_first_resize
         self._session.app.before_render += self._finish_choice
         self._session.app.before_render += self._update_snake
+        if sys.platform == "win32":
+            from .windows_frame import watch_frame
+            watch_frame(self._session.app)
 
     def _can_show_help(self) -> bool:
         buffer = self._session.default_buffer
