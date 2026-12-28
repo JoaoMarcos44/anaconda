@@ -108,7 +108,7 @@ def _usage_context(index, revision, budget, filenames, question):
     context, note = selected
     if callable(note):
         # Reserve the initial space for labels even on smaller excerpts.
-        note = partial(note, limit=budget - context.size_bytes)
+        note = partial(note, limit=budget - context.size_bytes - int(bool(context.text)))
     return _attach_citations(context, note, "", ())
 
 

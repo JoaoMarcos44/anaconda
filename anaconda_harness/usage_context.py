@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 from collections import defaultdict
 from contextlib import suppress
+from dataclasses import replace
 from heapq import heappop, heappush
 from pathlib import PurePosixPath
 from typing import NamedTuple
@@ -282,29 +283,60 @@ def _module_members(found, name, path, scope):
     return matches
 
 
+def _short_roles(context, headings):
+    """Shorten only our exact envelope headings, also on each smaller approved selection."""
+    if context is None:
+        return None
+    text = "\n".join(headings.get(line, line) for line in context.text.split("\n"))
+
+    def fallback():
+        return _short_roles(context.fallback_context, headings)
+
+    return replace(context, text=text, base_context=None, fallback_factory=fallback if context.may_reduce else None)
+
+
 def _fill_paths(context, sites, role, total, describe):
     """Spend unused notice space on more of the same paths without replacing any selected calls."""
     def visible(path, lines):
         rows = sent.get(path, ())
         return rows is None or not lines.isdisjoint(rows)
 
-    def fits(candidate):
+    def fits(candidate, limit=None):
         # A new call can add citations and a single Python block can need a longer legend.
-        return chat_context._sized(envelope.annotated(candidate.text, describe(candidate))) <= total
+        return chat_context._sized(envelope.annotated(candidate.text, describe(candidate, limit=limit))) <= total
 
     sent = dict(context.lines_by_path)
     pending = [s for s in sites if not visible(s.definition.path, s.lines)]
     if not pending:
         return context
     limit = total - len(describe(context).encode("utf-8")) - 1
-    if limit <= context.size_bytes:
-        return context
-    steps = [(s.definition, s.rows, s.source) for s in pending if not s.via]
-    if steps:
-        context = _with_companions(context, steps, limit, role, fits=fits)
-        sent = dict(context.lines_by_path)
+    if limit > context.size_bytes:
+        steps = [(s.definition, s.rows, s.source) for s in pending if not s.via]
+        if steps:
+            context = _with_companions(context, steps, limit, role, fits=fits)
+            sent = dict(context.lines_by_path)
     tests = [(s.definition, s.rows, s.source) for s in pending if s.via and all(visible(*link) for link in s.via)]
-    return _with_companions(context, tests, limit, role, fits=fits) if tests else context
+    if not tests:
+        return context
+    if limit > context.size_bytes:
+        context = _with_companions(context, tests, limit, role, fits=fits)
+        sent = dict(context.lines_by_path)
+
+    # When several test files repeat the same target, prefer another proven call over repeated labels.
+    # Keep the original blocks unless the shorter roles actually let more evidence through.
+    shown = {s.definition.path for s in sites if s.via and visible(s.definition.path, s.lines)}
+    if len(shown) < 2:
+        return context
+    missing = [(s.definition, s.rows, s.source) for s in pending if s.via and all(visible(*link) for link in s.via)
+               and not visible(s.definition.path, s.lines)]
+    if not missing:
+        return context
+    headings = {envelope.header(path, role): envelope.header(path, "teste" if path in shown else "chamada")
+                for path in sent}
+    short = _short_roles(context, headings)
+    limit = total - len(describe(short, limit=0).encode("utf-8")) - 1
+    extra = _with_companions(short, missing, limit, "teste", fits=lambda candidate: fits(candidate, 0))
+    return context if extra is short else extra
 
 
 def select(index, revision, budget, name, path=None, *, declared=False, tests=False, explain=None, defer_notes=False):
