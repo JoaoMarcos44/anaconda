@@ -154,9 +154,9 @@ def _python_caller(source, caller, targets):
     return module, module.function(caller)
 
 
-def only_parameter_mentions(source, caller, lines, uses, words, targets=None):
+def only_parameter_mentions(source, caller, lines, uses, words, targets=None, *, declarations_only=False):
     """Every matching token must be a parameter or a read of that parameter inside the body."""
-    if min(uses) > caller.signature_end:
+    if min(uses) > caller.signature_end or declarations_only and max(uses) > caller.signature_end:
         return False
     _, function = _python_caller(_normalized(source), caller, targets)
     if function is None:
@@ -168,6 +168,9 @@ def only_parameter_mentions(source, caller, lines, uses, words, targets=None):
         return False
     local = {p.arg for p in params}
     known = Counter((p.lineno, p.arg) for p in params)
+    occurrences = Counter((n, word) for n in uses for word in re.findall(r"\w+", lines[n - 1]) if word in words)
+    if declarations_only:
+        return known == occurrences
     for statement in function.body:
         for node in ast.walk(statement):
             if isinstance(node, (ast.Import, ast.ImportFrom, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -177,7 +180,7 @@ def only_parameter_mentions(source, caller, lines, uses, words, targets=None):
                     return False
                 known[node.lineno, node.id] += 1
     # Keep uncertain uses, including attributes, keyword labels, defaults or a different alias on the same line.
-    return known == Counter((n, word) for n in uses for word in re.findall(r"\w+", lines[n - 1]) if word in words)
+    return known == occurrences
 
 
 def _python_calls(module, function, lines, caller, owner, leaf, target_path, targets, direct=None):

@@ -143,22 +143,31 @@ def _sites(index, files, found, name, targets, deadline, alternatives=(), *, wit
     # A coverage question must reach its direct tests before a crowded production file exhausts the limit.
     paths = sorted(files, key=lambda path: not _is_test(path)) if prefer_tests else files
     for path in paths:
-        if len(sites) >= _MAX_SITES or time.monotonic() >= deadline:
+        if time.monotonic() >= deadline:
             complete = False
             break
-        source = files[path]
-        lines, definitions = physical_lines(source), found[path]
-        reached = [target for target in targets if _reaches(index, path, source, target)]
-        linked = bool(reached) and PurePosixPath(path).suffix.casefold() in SCRIPT_SUFFIXES
+        source, definitions = files[path], found[path]
         words = {leaf, *alias.findall(source)}
         grouped = _grouped_uses(definitions, _uses(path, source, words, definitions, leaf))
+        if not grouped:
+            continue
+        lines = physical_lines(source)
+        reached = [target for target in targets if _reaches(index, path, source, target)]
+        linked = bool(reached) and PurePosixPath(path).suffix.casefold() in SCRIPT_SUFFIXES
         # Keep the same ordering even at the limit. An early mention may still
         # give up its place to a later proven call in this file.
         tentative = []
         for definition, uses in grouped.items():
             if definition in targets:
                 continue  # A recursion says nothing about who uses the function.
-            if len(sites) >= _MAX_SITES or time.monotonic() >= deadline:
+            if time.monotonic() >= deadline:
+                complete = False
+                break
+            # A declaration without a use is not an omitted caller at the exact limit.
+            if (definition and path.casefold().endswith(".py")
+                    and only_parameter_mentions(source, definition, lines, uses, words, links, declarations_only=True)):
+                continue
+            if len(sites) >= _MAX_SITES:
                 complete = False
                 break
             if definition is None:
@@ -190,6 +199,8 @@ def _sites(index, files, found, name, targets, deadline, alternatives=(), *, wit
         if len(tentative) > remaining:
             complete = False
         sites.extend(tentative[:remaining])
+        if not complete:
+            break
     return sorted(sites, key=lambda site: (_is_test(site.definition.path), not site.proven)), complete
 
 

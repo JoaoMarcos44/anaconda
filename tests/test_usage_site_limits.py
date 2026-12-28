@@ -142,3 +142,58 @@ def test_top_level_and_unproven_uses_share_the_same_limit(monkeypatch):
     sites, complete = _sites(files)
     assert [s.definition.name for s in sites] == ["", "f_0", "f_1"]
     assert not complete
+
+
+@pytest.mark.parametrize("trailing", ["", "from fees import price\n",
+                                      "from fees import price\n# price(15)\n",
+                                      "from fees import price\ndef index(price):\n    return 1\n"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_an_exact_limit_is_complete_independently_of_source_order(trailing, reverse):
+    files = _files(100)
+    files["unused.py"] = trailing
+    if reverse:
+        files = dict(reversed(files.items()))
+    sites, complete = _sites(files)
+    assert complete and len(sites) == 100
+    assert [site.definition.name for site in sites] == [f"ship_{n}" for n in range(100)]
+
+
+@pytest.mark.parametrize("trailing", ["price(2)\n", "def another():\n    return price(4)\n"])
+def test_one_more_use_marks_the_result_partial_without_an_extra_resolution(monkeypatch, trailing):
+    files = _files(100)
+    files["extra.py"] = "from fees import price\n" + trailing
+    checked = []
+    original = question_focus.call_rows
+
+    def observe(source, definition, *args, **kwargs):
+        checked.append(definition.name)
+        return original(source, definition, *args, **kwargs)
+
+    monkeypatch.setattr(question_focus, "call_rows", observe)
+    sites, complete = _sites(files)
+    assert not complete
+    assert len(sites) == len(checked) == 100 and "another" not in checked
+
+
+@pytest.mark.parametrize("signature", [
+    "def basket(price): return 1", "async def basket(*, price=0): return 1",
+    "def basket(*price):\n    return 1", "def basket(**price):\n    return 1",
+    "def basket(\n    price: int,\n):\n    return 1",
+])
+def test_a_bare_parameter_is_not_a_caller(signature):
+    files = _files(1)
+    files["shop.py"] = "from fees import price\n" + signature + "\n"
+    sites, complete = _sites(files)
+    assert complete and [s.definition.name for s in sites] == ["ship_0"]
+
+
+@pytest.mark.parametrize("signature", [
+    "def basket(price=price): return 1", "def basket(price=price(2)): return 1",
+    "def basket(price): return price()", "def basket(price, item): return item.price(5)",
+    "def basket(f): return f(price=2)", "def basket(price: price): return 1",
+])
+def test_argument_defaults_annotations_and_same_line_uses_are_not_lost(signature):
+    files = _files(1)
+    files["shop.py"] = "from fees import price\n" + signature + "\n"
+    sites, complete = _sites(files)
+    assert complete and [s.definition.name for s in sites] == ["ship_0", "basket"]
