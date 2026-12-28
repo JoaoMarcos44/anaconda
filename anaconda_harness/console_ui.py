@@ -13,10 +13,11 @@ from itertools import islice
 from prompt_toolkit.application.current import get_app_session
 from prompt_toolkit.completion import CompleteEvent, Completion, ConditionalCompleter
 from prompt_toolkit.document import Document
-from prompt_toolkit.filters import Condition, is_done, to_filter
+from prompt_toolkit.filters import Condition, is_done, renderer_height_is_known, to_filter
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import ConditionalContainer, FormattedTextControl, HSplit, Window
 from prompt_toolkit.layout.margins import Margin
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.shortcuts import print_formatted_text
@@ -179,6 +180,12 @@ class _ConsoleUI:
             input=source,
             output=self._output,
         )
+        # Show the same keys until PromptSession knows the cursor position and draws its toolbar.
+        layout = self._session.app.layout
+        shortcuts = Window(FormattedTextControl(self._toolbar, style="class:bottom-toolbar.text"),
+                           style="class:bottom-toolbar", height=1)
+        fallback = ~is_done & ~renderer_height_is_known & Condition(self._picker_visible)
+        layout.container = HSplit([layout.container, ConditionalContainer(shortcuts, filter=fallback)])
         menu.watch(self._session)
         self._quick_help = False
         self._help_bindings(bindings, menu)
@@ -373,6 +380,10 @@ class _ConsoleUI:
     def _inset(self) -> str:
         return "" if is_done() else frame_inset(self._width() - 4)
 
+    def _picker_visible(self) -> bool:
+        return (self._picker is not None and not self._session.masked
+                and self._picker.accepts(self._session.default_buffer.text))
+
     def _message(self):
         """Keep the active context above the editor, or replace it with the open picker."""
         mode = self._mode()
@@ -381,7 +392,7 @@ class _ConsoleUI:
         if self._quick_help and self._can_show_help():
             lines = quick_help_lines(max(1, self._width() - 4), self._output.get_size().rows, unicode=mode.unicode)
             return [*lines, *self._prompt_fragments(mode)]
-        if self._picker and not self._session.masked and self._picker.accepts(self._session.default_buffer.text):
+        if self._picker_visible():
             lines = picker_lines(self._picker, self._session.default_buffer.text.strip(), mode,
                                  max(1, min(theme.MAX_WIDTH, self._width() - 4)), self._output.get_size().rows,
                                  model_label=self._context[2], framed=True)
@@ -522,12 +533,13 @@ class _ConsoleUI:
                     if width >= 23:
                         keys.extend([(key, "Backspace"), ("", " ")])
                     return bar([(1, [(key, arrows)]), (2, [*keys, (key, "Esc")])], width)
-                if width < 64:
-                    return bar([(1, [(key, arrows)]), (4, [(key, "N+Enter")]),
-                                (3, back), (2, [(key, "Esc")])], width)
-                controls.append((1, back))
+                full = bar([*controls, (1, back)], width)
+                if (key, "Backspace") in full:
+                    return full
+                return bar([(1, [(key, arrows)]), (4, [(key, "N+Enter")]),
+                            (3, back), (2, [(key, "Esc")])], width)
             shortcuts = bar(controls, width)
-            if (text or self._picker.kind != "effort") and (key, move[0]) not in shortcuts:
+            if (key, move[0]) not in shortcuts:
                 # On narrow terminals keep the keys together before dropping navigation.
                 return bar([(priority, parts[:1]) for priority, parts in controls], width)
             return shortcuts
