@@ -135,6 +135,7 @@ def context_header(mode: theme.Mode, context, skill, *, columns: int, rows: int,
         room -= get_cwidth(shown) + 3
     mark = theme.glyph("diamond", mode) + " "
     second = []
+    third = []
     model_id, _, level = model.partition(separator[1])
     compact = model_id + (" " + level if level else "")
     # A lone model at the root keeps the one-line prompt when there is
@@ -155,17 +156,24 @@ def context_header(mode: theme.Mode, context, skill, *, columns: int, rows: int,
                 take = min(len(mark), name_cells - place)
                 mark = mark[:-take]
                 place += take
-            # If fitting the level would hide the repository, stack the
-            # path components alongside the model and effort respectively.
             spare = width - name_cells - 1 - get_cwidth(model_id)
-            if not root_scope and room + 2 < level_cells and spare >= 0 and place >= 2:
+            if root_scope and not focus and rows >= 9 and place < name_cells <= width and level_cells <= width:
+                # The folder fits on its own. Use spare height for the
+                # active pair when there is no competing focus label.
+                if get_cwidth(compact) <= width:
+                    second = [("class:muted", compact)]
+                else:
+                    second = [("class:muted", fit_model_label(model_id, width, separator[1], ellipsis))]
+                    third = [("class:muted", level)]
+            elif not root_scope and room + 2 < level_cells and spare >= 0 and place >= 2:
+                # Pair the repository with the model and the scope with the level.
                 mark = mark[:spare]
                 line = [("", name), ("class:muted", " " + model_id)]
                 tail = cut_right(scope, place, left=True, ellipsis=ellipsis)
                 second = [("", tail), ("class:muted", " " + level)]
             elif place >= 2:
                 line = [*fit_left(line, place, ellipsis=ellipsis), joiner, ("class:muted", level)]
-                second = [("class:muted", fit_model_label(model_id, avail, separator[1], ellipsis))]
+                second = [("class:muted", fit_model_label(model_id, width, separator[1], ellipsis))]
     elif room >= 2 or room >= get_cwidth(model):
         line += [separator, ("class:muted", fit_model_label(model, room, separator[1], ellipsis))]
         if focus and room >= get_cwidth(model) + 3 + get_cwidth(focus):
@@ -174,6 +182,8 @@ def context_header(mode: theme.Mode, context, skill, *, columns: int, rows: int,
     lines = [fit_left(line, max(1, width - len(mark)), ellipsis=ellipsis)]
     if second:
         lines.append(second)
+    if third:
+        lines.append(third)
     if focus:
         # Keep the same two-row budget across the 8-to-7 resize. Shrinking
         # the prompt and the viewport together can leave a stale frame in ConPTY.
@@ -181,7 +191,9 @@ def context_header(mode: theme.Mode, context, skill, *, columns: int, rows: int,
         _fit_focus(lines, avail, header_rows, focus, skill, level, separator)
     header = [("class:accent", inset + mark), *lines[0]]
     for row in lines[1:]:
-        header += [("", "\n" + inset + "  "), *row]
+        # Spend the optional indent on a complete identifier before clipping it.
+        padding = min(2, max(0, width - get_cwidth("".join(text for _, text in row))))
+        header += [("", "\n" + inset + " " * padding), *row]
     return [*header, ("", "\n" + inset)]
 
 
