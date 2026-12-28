@@ -15,7 +15,7 @@ from typing import NamedTuple
 from . import lazy_re as re
 from . import chat_context, cross_file, indirect_tests, question_focus, scope_lookup, snapshot as snapshots
 from .architecture import _aliases, _module
-from .caller_evidence import only_parameter_mentions
+from .caller_evidence import module_test_calls, only_parameter_mentions
 from .chat_context import SourceContext
 from .context_callers import (
     _HOMONYM_LINES, _INFERENCE_MAX_BYTES, _INFERENCE_MAX_FILES, _MAX_HOMONYMS, _batches, _definition_alone,
@@ -200,10 +200,14 @@ def _sites(index, files, found, name, targets, deadline, alternatives=(), *, wit
                 complete = False
                 break
             if definition is None:
+                proven = linked
+                if prefer_tests and reached and path.casefold().endswith(".py") and _is_test(path):
+                    if calls := module_test_calls(path, source, uses, reached, links):
+                        uses, proven = calls, True
                 imports = {n: text for n, text in enumerate(lines, 1) if _IMPORT.match(text) and leaf in text}
                 outside = question_focus.Definition(path, "", "", "", min(uses), min(uses), max(uses))
                 rows = {**imports, **_window(lines, uses, 1, len(lines))}
-                (sites if linked else tentative).append(_Site(outside, rows, source, frozenset(uses), linked))
+                (sites if proven else tentative).append(_Site(outside, rows, source, frozenset(uses), proven))
                 continue
             rows = next((rows for target in reached if (rows := question_focus.call_rows(
                 source, definition, target.name, target_path=target.path, targets=links,

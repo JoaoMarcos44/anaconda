@@ -93,11 +93,14 @@ class PythonTargets:
             self._caller_file = _CallerFile(source)
         return self._caller_file
 
-    def call_scope(self, path, tree, function):
-        """Share the module map across callers in one question. Local writes belong to each function."""
+    def module_bindings(self, path, tree):
+        """Share the module map across callers in one question."""
         if path not in self._caller_bindings:
             self._caller_bindings[path] = self.imports.bindings(path, tree)
-        return _CallScope(self._caller_bindings[path], path, function, self.imports)
+        return self._caller_bindings[path]
+
+    def call_scope(self, path, tree, function):
+        return _CallScope(self.module_bindings(path, tree), path, function, self.imports)
 
     def has_binding(self, path, owner, leaf):
         """Check each requested declaration once against this inventory."""
@@ -152,6 +155,43 @@ def _python_caller(source, caller, targets):
     except _PARSE_ERRORS:
         return None, None
     return module, module.function(caller)
+
+
+def module_test_calls(path, source, uses, targets, links):
+    """Resolve unconditional module-level calls and assertions without entering nested scopes."""
+    try:
+        tree = links.caller_file(_normalized(source)).tree
+    except _PARSE_ERRORS:
+        return set()
+    wanted = {(d.path, d.leaf) for d in targets if not d.owner and links.has_binding(d.path, "", d.leaf)}
+    bindings = links.module_bindings(path, tree)
+    hits = set()
+    for statement in tree.body:
+        if not isinstance(statement, (ast.Assert, ast.Expr)):
+            continue
+        value = statement.test if isinstance(statement, ast.Assert) else statement.value
+        # Later comparisons short-circuit. The first two operands are evaluated together.
+        operands = (value.left, value.comparators[0]) if isinstance(value, ast.Compare) else (value,)
+        for call in operands:
+            if not isinstance(call, ast.Call) or call.lineno not in uses:
+                continue
+            func = call.func
+            name = _dotted_name(func.value) if isinstance(func, ast.Attribute) else _dotted_name(func)
+            binding = bindings.names.get(name)
+            if not binding:
+                continue
+            if isinstance(func, ast.Name) and binding[0] == "definition":
+                target = binding[1:]
+            elif isinstance(func, ast.Attribute) and binding[0] == "module":
+                target = binding[1], func.attr
+            else:
+                continue
+            if target not in wanted or target in bindings.changed:
+                continue
+            if any(origin.binding == binding and origin.statement.end_lineno < call.lineno
+                   for origin in bindings.imports.get(name, ())):
+                hits.add(call.lineno)
+    return hits
 
 
 def only_parameter_mentions(source, caller, lines, uses, words, targets=None, *, declarations_only=False):

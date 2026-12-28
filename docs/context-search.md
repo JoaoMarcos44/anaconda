@@ -258,6 +258,14 @@ o limite de 100 locais de uso por busca. Um teste indireto chama outra função
 que, por sua vez, chama o alvo. Nesse caso, a prévia indica o caminho do teste,
 a linha e o nome da função intermediária.
 
+Em Python, a busca só liga um teste a uma função intermediária quando encontra
+a chamada e consegue identificar a função chamada. Um parâmetro, uma variável
+com o mesmo nome ou uma função importada de outro módulo podem indicar outro
+destino. Por exemplo, conferir `callable(quote)` não executa `quote()`.
+O analisador também reconhece uma chamada importada diretamente no corpo do
+arquivo de teste, inclusive em um `assert` simples. Chamadas dinâmicas podem
+ficar fora da lista.
+
 O aviso `busca parcial` indica que a lista pode estar incompleta. Uma busca
 direta pode terminar mesmo quando a busca pelas funções intermediárias atinge
 um limite. Os resultados descrevem as chamadas encontradas no código. Para

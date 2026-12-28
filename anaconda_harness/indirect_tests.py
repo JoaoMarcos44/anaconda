@@ -1,7 +1,7 @@
 """Tests that reach a function through the functions that call it, for "which tests cover total()?".
 
 A function with no test of its own is often covered by the test of its caller. The way up is short and bounded, and each
-step needs either a call proven through the imports or a name that the scope defines only once.
+Python step needs a resolved call. Other languages can also use a name that the scope defines only once.
 """
 from __future__ import annotations
 
@@ -23,9 +23,12 @@ class _Reach(NamedTuple):
     complete: bool
 
 
-def _proven(site):
-    """Only Python and scripts are followed through the imports. In other languages the call proves the name, not its file."""
-    return site.proven and site.definition.path.casefold().endswith((".py", *SCRIPT_SUFFIXES))
+def _trusted(site, unique):
+    """A fixture, a local binding or an external import can hide even a unique Python name."""
+    path = site.definition.path.casefold()
+    if path.endswith(".py"):
+        return site.proven
+    return unique or (site.proven and path.endswith(tuple(SCRIPT_SUFFIXES)))
 
 
 def _callers(sites, found, name):
@@ -35,7 +38,7 @@ def _callers(sites, found, name):
     alone = len(_named([d for items in found.values() for d in items], name, exact=True)) == 1
     for site in sites:
         definition = site.definition
-        if not definition.leaf or usage_context._is_test(definition.path) or definition in seen or not (alone or _proven(site)):
+        if not definition.leaf or usage_context._is_test(definition.path) or definition in seen or not _trusted(site, alone):
             continue
         seen.add(definition)
         chosen.append(site)
@@ -69,7 +72,7 @@ def reach(index, name, sites, found, deadline) -> _Reach:
         targets = [d for d in same if d.path == caller.path and d.name == caller.name]
         uses, whole = usage_context._sites(index, search.files, here, caller.name, targets, deadline, prefer_tests=True)
         complete = complete and whole and not search.partial
-        trusted = [site for site in uses if len(same) == 1 or _proven(site)]
+        trusted = [site for site in uses if _trusted(site, len(same) == 1)]
         reached = [site for site in trusted if usage_context._is_test(site.definition.path) and site.definition not in direct]
         if reached:
             steps.extend(step for step in way if step not in steps)
