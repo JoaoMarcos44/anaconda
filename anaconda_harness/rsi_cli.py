@@ -330,6 +330,7 @@ def show_local_result(plan: dict, report, output_format: str, *, case_details: l
         if case_details is not None:
             _show_case_changes(case_details)
     else:
+        instability = getattr(cycle, "instability", None)
         base = report.base.to_record() if report.base else None
         candidate = cycle.candidate.to_record() if cycle and cycle.candidate else None
         status = "validated" if validated else "deadline" if report.stop == "prazo" else "rejected"
@@ -340,6 +341,7 @@ def show_local_result(plan: dict, report, output_format: str, *, case_details: l
             "reason": cycle.reason_code if cycle else status,
             "baseline": base, "candidate": candidate, "delta": metric_delta(base, candidate),
             "case_changes": cycle.case_changes if cycle else None,
+            **({"instability": instability.to_record()} if instability else {}),
             **({"case_details": case_details} if case_details is not None else {}),
         }, allow_nan=False))
     return 0 if validated else 1
@@ -664,6 +666,8 @@ def show_report(report) -> None:
     for cycle in report.cycles:
         reason = safe_text("; ".join(map(tr, cycle.reasons))[:200])
         print(f"  {safe_text(cycle.patch_id)} {safe_text(cycle.state)} {reason}")
+        if instability := getattr(cycle, "instability", None):
+            say(instability.notice())
         if cycle.candidate is not None:
             candidate = cycle.candidate.to_record()
             _metrics(candidate)
