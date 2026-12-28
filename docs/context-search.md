@@ -270,6 +270,12 @@ respectivas referências. Com um orçamento pequeno, você pode ver só a
 chamada intermediária. Nesse caso, `(0/1)` indica que o único caminho
 encontrado ainda está incompleto nas fontes.
 
+Quando vários arquivos de teste repetem o nome da função e ainda faltam
+chamadas, a seleção pode usar os papéis curtos `(chamada)` e `(teste)`.
+O nome da função e a contagem permanecem nos avisos. Para aproveitar o espaço,
+a seleção pode mostrar a definição completa antes de acrescentar outros testes.
+Cada chamada citada continua com o arquivo e o número da linha nas fontes.
+
 Chamadas consecutivas do mesmo arquivo para a mesma função podem dividir
 uma referência. Em `tests/test_cart.py:4,7,10 (total)`, os testes chamam
 `total` nas linhas 4, 7 e 10. Com pouco espaço, a lista de referências
