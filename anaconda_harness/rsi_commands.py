@@ -21,7 +21,7 @@ from .rsi_budget import Budget, estimated_cost, validate_estimates
 from .rsi_dataset import IntegrityViolation
 from .rsi_history import RunIndex, RunSummary
 from .rsi_local import read_candidate, require_commit
-from .rsi_measurements import WithCaseDetails
+from .rsi_measurements import Instability, WithCaseDetails
 from .rsi_metrics import InconsistentMetrics, matches_prompt_budget
 from .rsi_reasons import NEW_TEST_REQUIRED
 from .sandbox_git import DeadlineReached as _DeadlineReached, SandboxError
@@ -96,7 +96,8 @@ def baseline(args) -> int:
     except rsi.PromptBudgetMismatch as exc:
         return status_error(args.format, "failed", str(exc), reason="budget_mismatch")
     except rsi.UnstableMeasurement as exc:
-        return status_error(args.format, "failed", str(exc), reason="unstable_measurement")
+        return status_error(args.format, "failed", str(exc), reason="unstable_measurement",
+                            instability=exc.instability)
     except rsi.ReferenceMismatch as exc:
         return status_error(args.format, "failed", str(exc), reason="reference_mismatch")
     except InconsistentMetrics:
@@ -258,14 +259,19 @@ def status(args) -> int:
     return 0
 
 
-def status_error(output_format: str, state: str, message: str, *, reason: str | None = None) -> int:
+def status_error(output_format: str, state: str, message: str, *, reason: str | None = None,
+                 instability: Instability | None = None) -> int:
     if output_format == "json":
         result = {"status": state, "message": tr(message)}
         if reason is not None:
             result["reason"] = reason
+        if instability:
+            result["instability"] = instability.to_record()
         print(json.dumps(result))
     else:
         say(message, file=sys.stderr if state == "unreadable" else sys.stdout)
+        if instability:
+            say(instability.notice())
     return 1
 
 
@@ -346,7 +352,8 @@ def evaluate_diff(args) -> int:
         except rsi.PromptBudgetMismatch as exc:
             return status_error(args.format, "failed", str(exc), reason="budget_mismatch")
         except rsi.UnstableMeasurement as exc:
-            return status_error(args.format, "failed", str(exc), reason="unstable_measurement")
+            return status_error(args.format, "failed", str(exc), reason="unstable_measurement",
+                                instability=exc.instability)
         except Exception as exc:
             if checked is not None and isinstance(exc, InconsistentMetrics):
                 return status_error(args.format, "failed", "The baseline metrics disagree with the individual cases.",
