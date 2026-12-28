@@ -457,6 +457,43 @@ def _preview_lines(fragments: theme.Fragments, width: int, rows: int, m: theme.M
     return [heading, *(fit_fragments(parts, width - 1, ellipsis=mark) for parts in code[-room:])]
 
 
+class _PreviewStream:
+    """Deliver a complete VT frame before its rows are counted or the terminal is reused."""
+
+    def __init__(self, stream, *, defer_flush=False):
+        self.stream = stream
+        self.defer_flush = defer_flush
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    @property
+    def buffer(self):
+        # prompt_toolkit prefers bytes when the stream exposes a buffer.
+        return _PreviewStream(self.stream.buffer)
+
+    def write(self, data):
+        sent = 0
+        while sent < len(data):
+            remaining = data[sent:]
+            try:
+                try:
+                    written = self.stream.write(remaining)
+                except InterruptedError:
+                    written = self.stream.write(remaining)
+            except OSError as error:
+                # prompt_toolkit otherwise treats an interrupted write as delivered.
+                raise OSError("Interrupted preview output") from error
+            if not written or not 0 < written <= len(remaining):
+                raise OSError("Incomplete preview output")
+            sent += written
+        return sent
+
+    def flush(self) -> None:
+        if not self.defer_flush:
+            self.stream.flush()
+
+
 class Waiting:
     """Context manager that draws the active indicator while the main thread waits.
 
@@ -470,12 +507,34 @@ class Waiting:
         self.label = tr(label.removesuffix(_CANCEL_SUFFIX))
         self.clock, self.delay, self.interval = clock, delay, interval
         self.prompt = prompt
-        stream = sys.stdout if stream is None else stream
+        if stream is None:
+            stream = getattr(output, "stdout", None) or sys.stdout
         self._stream = stream
         self.m = theme.mode(stream) if m is None else m
         self.output = output
         if output is None and self.m.rich and not in_ci():
             self.output = theme._color_output(stream, self.m)
+        self._buffered = False
+        self._vt_stream = None
+        if self.output is not None:
+            from prompt_toolkit.output import Output
+            from prompt_toolkit.output.vt100 import Vt100_Output
+
+            self._buffered = isinstance(self.output, Output)
+            if type(self.output) is Vt100_Output:
+                # Keep the caller's output and stdout untouched, including their buffers.
+                vt = self.output
+                self._vt_stream = vt.stdout
+                self.output = Vt100_Output(_PreviewStream(vt.stdout, defer_flush=True), vt.get_size, term=vt.term,
+                                           default_color_depth=vt.default_color_depth,
+                                           enable_bell=vt.enable_bell, enable_cpr=vt.enable_cpr)
+            elif os.name == "nt":
+                from prompt_toolkit.output.windows10 import Windows10_Output
+
+                if type(self.output) is Windows10_Output:
+                    # Flush while Windows still has virtual terminal processing enabled.
+                    self.output = Windows10_Output(_PreviewStream(self.output.stdout),
+                                                   default_color_depth=self.output.default_color_depth)
         self.static = reduced_motion()
         self._lock = threading.Lock()  # State updates must not wait for a stalled terminal.
         self._output_lock = threading.Lock()  # Serialize whole frames, including slow flushes.
@@ -629,6 +688,8 @@ class Waiting:
         with suppress(Exception):
             self.output.show_cursor()
             self.output.flush()
+            if self._vt_stream is not None:
+                self._vt_stream.flush()
 
     def _width(self) -> int:
         try:
@@ -679,28 +740,36 @@ class Waiting:
                 return
             self.output.hide_cursor()
         for line in lines:
-            self._write(line)
-            with self._screen_lock:
-                if self._stop.is_set():
-                    return
-                self.output.write("\r\n")
-                # Account for the newline before a slow or interrupted flush.
-                self._drawn_lines += 1
-            self.output.flush()
-        self._write(fragments)
+            self._send(line)
+            self._send()
+        self._send(fragments)
 
-    def _write(self, fragments) -> None:
+    def _send(self, fragments=None) -> None:
+        """Hand off the screen only after the write and the corresponding row count agree."""
         with self._screen_lock:
             if self._stop.is_set():
                 return
-            if self.m.color:
-                from prompt_toolkit.formatted_text import FormattedText
-                from prompt_toolkit.shortcuts import print_formatted_text
-                print_formatted_text(FormattedText(fragments), end="", output=self.output, style=theme.STYLE,
-                                     include_default_pygments_style=False)
+            if fragments is None:
+                self.output.write("\r\n")
             else:
-                self.output.write("".join(text for _, text in fragments).replace("\n", "\r\n"))
-        self.output.flush()
+                self._write(fragments)
+            if self._buffered:
+                self.output.flush()  # prompt_toolkit queues even plain text until this call.
+            if fragments is None:
+                self._drawn_lines += 1
+        if self._vt_stream is not None:
+            self._vt_stream.flush()
+        elif not self._buffered:
+            self.output.flush()
+
+    def _write(self, fragments) -> None:
+        if self.m.color:
+            from prompt_toolkit.formatted_text import FormattedText
+            from prompt_toolkit.shortcuts import print_formatted_text
+            print_formatted_text(FormattedText(fragments), end="", output=self.output, style=theme.STYLE,
+                                 include_default_pygments_style=False)
+        else:
+            self.output.write("".join(text for _, text in fragments).replace("\n", "\r\n"))
 
     def _erase(self, *, keep_preview: bool = False) -> None:
         if self._drawn:
