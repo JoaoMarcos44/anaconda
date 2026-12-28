@@ -454,6 +454,8 @@ _HIDDEN_CLASS = _PASS + """class TestReport:
     ("", "ignore"),
     ("-p no:warnings -W ignore", "ignore"),
     ("-o filterwarnings=ignore::pytest.PytestCollectionWarning", ""),
+    ("-o filterwarnings=error -o filterwarnings=ignore", ""),
+    ("-o filterwarnings=error -W ignore::pytest.PytestCollectionWarning", ""),
 ])
 def test_collection_omissions_are_observed_despite_warning_filters(batch, monkeypatch, options, environment):
     monkeypatch.setenv("PYTHONWARNINGS", environment)
@@ -475,6 +477,8 @@ def test_collection_omissions_are_observed_despite_warning_filters(batch, monkey
     ("-W ignore -W error::pytest.PytestCollectionWarning", ""),
     ("-W ignore -W error:cannot", ""),
     ("-o filterwarnings=error", ""),
+    ("--override-ini=filterwarnings=error::pytest.PytestCollectionWarning", ""),
+    ("-o filterwarnings=ignore -o filterwarnings=error", ""),
     ("", "error"),
 ])
 def test_collection_warning_errors_remain_errors(batch, monkeypatch, options, environment):
@@ -486,6 +490,23 @@ def test_collection_warning_errors_remain_errors(batch, monkeypatch, options, en
     assert only["exit_code"] != 0 and only["accepted"] is False
     assert only["pytest"]["collection_errors"] == 1
     assert only["pytest"]["passed"] == 0
+
+
+@pytest.mark.parametrize("options,expected", [
+    ("-o filterwarnings=error::UserWarning", False),
+    ("-o filterwarnings=error::UserWarning -W ignore::UserWarning", True),
+    ("-o filterwarnings=error::UserWarning -o filterwarnings=default", True),
+    ("-o filterwarnings=error::DeprecationWarning", True),
+])
+def test_warning_overrides_also_apply_during_a_test_call(batch, options, expected):
+    source = "import warnings\ndef test_ok():\n    warnings.warn('missing total', UserWarning)\n"
+    result = batch(source, options=options)
+    assert result["complete"] is expected
+    only, = result["batches"]
+    assert only["accepted"] is expected
+    assert (only["exit_code"] == 0) is expected
+    assert only["pytest"]["failed"] == int(not expected)
+    assert only["pytest"]["passed"] == int(expected)
 
 
 def test_collection_filter_does_not_affect_test_warnings_or_ordinary_import_warnings(batch):
