@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from typing import NamedTuple
 
 from prompt_toolkit.utils import get_cwidth
 
@@ -369,8 +370,19 @@ def frame_inset(width: int) -> str:
     return " " if width >= 36 else ""
 
 
+class PickerPage(NamedTuple):
+    lines: theme.Fragments
+    index: int
+    size: int
+
+
 def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: int, *,
                  model_label: str = "", framed: bool = False) -> theme.Fragments:
+    return picker_page(picker, text, mode, width, rows, model_label=model_label, framed=framed).lines
+
+
+def picker_page(picker: Picker, text: str, mode: theme.Mode, width: int, rows: int, *,
+                model_label: str = "", framed: bool = False) -> PickerPage:
     """Keep the current row, its purpose and the keyboard prompt in view as the terminal resizes."""
     inset = frame_inset(width) if framed else ""
     width -= len(inset)
@@ -603,7 +615,7 @@ def picker_lines(picker: Picker, text: str, mode: theme.Mode, width: int, rows: 
         if spare >= 2:
             line()
         line(("class:muted", footer))
-    return fragments
+    return PickerPage(fragments, index, end - start)
 
 
 def bar(segments: list[tuple[int, list[tuple[str, str]]]], width: int) -> list[tuple[str, str]]:
@@ -752,6 +764,7 @@ def quick_help_lines(width: int, rows: int, *, unicode: bool) -> theme.Fragments
         ("Ctrl+C", tr("Clear the line or cancel"), tr("Clear line")),
         ("Ctrl+L", tr("Clear screen, keep chat"), tr("Clear screen")),
         ("Ctrl+D", tr("Exit on an empty line"), ""),
+        ("PgUp/PgDn", tr("Page through choices"), ""),
     )
     # Pick complete labels first. A fixed indent can hide even "Tab Complete".
     visible = []

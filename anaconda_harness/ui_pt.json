@@ -841,6 +841,7 @@
  "Options": "Opções",
  "Output and data": "Saída e dados",
  "Output tokens": "Tokens de saída",
+ "Page through choices": "Mudar de página no menu",
  "Partial results. Use /scope PATH to narrow the search.": "Resultados parciais. Use /escopo CAMINHO para restringir a busca.",
  "Partial review of lines {#}–{#} of {#}.": "Revisão parcial das linhas {0}–{1} de {2}.",
  "Partial search · {}.{}": "Busca parcial · {0}.{1}",

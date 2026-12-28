@@ -35,7 +35,7 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
 from .console_completion import (_ConsoleCompleter, _CursorCompletion, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION,
                                  _PATH_COMMANDS)
 from .console_hints import (bar, choice_toolbar, context_header, development_toolbar, fit_fragments,
-                            frame_inset, idle_toolbar, picker_lines, question_toolbar, quick_help_lines,
+                            frame_inset, idle_toolbar, picker_page, question_toolbar, quick_help_lines,
                             shell_toolbar, welcome_actions, welcome_links, welcome_path)
 from .i18n import language, shown_path, tr, usage as shown_usage, word
 from .choice_ui import Picker
@@ -307,14 +307,24 @@ class _ConsoleUI:
 
         @bindings.add("up", filter=active)
         @bindings.add("down", filter=active)
+        @bindings.add("c-p", filter=active)
+        @bindings.add("c-n", filter=active)
+        @bindings.add("pageup", filter=active)
+        @bindings.add("pagedown", filter=active)
         def move(event):
             buffer = event.current_buffer
             items = self._picker.values
-            step = 1 if event.key_sequence[-1].key == "down" else -1
+            key = event.key_sequence[-1].key
+            step = 1 if key in ("down", "c-n", "pagedown") else -1
+            paging = key in ("pageup", "pagedown")
             if self._picker.model_levels and (pair := re.fullmatch(r"(\S+)\s+(\S*)", buffer.text.lstrip())):
                 model, prefix = pair.groups()
                 levels = self._picker.paired_levels(model)
-                if prefix.casefold() in levels:
+                if paging and (not prefix or prefix.isdecimal() or prefix.casefold() in levels):
+                    if not self._picker.paired_levels(model, prefix):
+                        return
+                    value = levels[-1 if step == 1 else 0]
+                elif prefix.casefold() in levels:
                     value = levels[(levels.index(prefix.casefold()) + step) % len(levels)]
                 elif matches := self._picker.paired_levels(model, prefix):
                     value = matches[0 if step == 1 else -1]
@@ -323,13 +333,23 @@ class _ConsoleUI:
                 buffer.document = Document(f"{model} {value}")
                 return
             text = buffer.text.strip()
-            if text and not text.isdecimal() and text not in items:
-                matches = self._picker.matches(text)
-                if matches:
+            if text:
+                matches, levels = self._picker.preview(text)
+                if not matches or levels is not None:
+                    return
+                if not text.isdecimal() and text.casefold() != matches[0].casefold():
                     value = matches[0 if step == 1 else -1]
                     buffer.document = Document(str(items.index(value) + 1))
+                    return
+                value = matches[0]
+            else:
+                value = self._picker.pending_model or self._picker.current
+            if paging:
+                # Use the current dimensions even if a resize or a previous key hasn't redrawn yet.
+                page = self._picker_page(self._mode())
+                index = min(len(items) - 1, max(0, page.index + step * page.size))
+                buffer.document = Document(str(index + 1))
                 return
-            value = (model_by_number(items, text) or text) if text else self._picker.pending_model or self._picker.current
             index = items.index(value) if value in items else (-1 if step == 1 else 0)
             buffer.document = Document(str((index + step) % len(items) + 1))
 
@@ -395,6 +415,12 @@ class _ConsoleUI:
         return (self._picker is not None and not self._session.masked
                 and self._picker.accepts(self._session.default_buffer.text))
 
+    def _picker_page(self, mode):
+        size = self._output.get_size()
+        return picker_page(self._picker, self._session.default_buffer.text.strip(), mode,
+                           max(1, min(theme.MAX_WIDTH, size.columns - 4)), size.rows,
+                           model_label=self._context[2], framed=True)
+
     def _message(self):
         """Keep the active context above the editor, or replace it with the open picker."""
         mode = self._mode()
@@ -404,10 +430,7 @@ class _ConsoleUI:
             lines = quick_help_lines(max(1, self._width() - 4), self._output.get_size().rows, unicode=mode.unicode)
             return [*lines, *self._prompt_fragments(mode)]
         if self._picker_visible():
-            lines = picker_lines(self._picker, self._session.default_buffer.text.strip(), mode,
-                                 max(1, min(theme.MAX_WIDTH, self._width() - 4)), self._output.get_size().rows,
-                                 model_label=self._context[2], framed=True)
-            return [*lines, *self._prompt_fragments(mode)]
+            return [*self._picker_page(mode).lines, *self._prompt_fragments(mode)]
         return [*self._context_header(mode, self._context, self._skill), *self._prompt_fragments(mode)]
 
     def _context_values(self, repo, scope, model, effort):
@@ -486,6 +509,7 @@ class _ConsoleUI:
                         cancel]
             if not text:
                 controls.insert(1, (1, [(key, "Tab"), ("", " " + tr("Complete"))]))
+            controls.insert(1, (0, [(key, "PgUp/PgDn")]))
             if self._picker.kind == "effort" and not text:
                 back = [(key, "Backspace"), ("", " " + tr("Back"))]
                 if width < 34:
