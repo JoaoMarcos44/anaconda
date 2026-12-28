@@ -475,6 +475,27 @@ UNFINISHED_CODE = -2
 _PYTEST_OFFSETS = range(200, 250)
 
 
+@contextmanager
+def _pytest_command(cmd: list[str], options: list) -> Iterator[list[str]]:
+    args = [json.dumps(options), *cmd[3:]]
+    if os.name != "nt":
+        yield [cmd[0], "-c", _PYTEST, *args]
+        return
+
+    # CreateProcessW limits the entire command line, including the job launcher.
+    # Keep the collector and its data separate, outside the reviewed checkout.
+    with temporary_workdir(prefix="anaconda-pytest-") as directory:
+        driver = Path(directory) / "run.py"
+        arguments = Path(directory) / "args.json"
+        arguments.write_text(json.dumps(["-c", *args]), encoding="ascii")
+        driver.write_text(
+            "import json, sys\n"
+            "with open(sys.argv[1], encoding='ascii') as arguments:\n"
+            "    sys.argv[:2] = json.load(arguments)\n" + _PYTEST, encoding="utf-8")
+        # As with -c, import pytest before adding the checkout to the search path.
+        yield [cmd[0], "-P", str(driver), str(arguments)]
+
+
 def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
                      evaluation: tuple[Path, Path, Path] | None = None,
                      must_pass: tuple[str, ...] = (), case_files: tuple[str, ...] = (),
@@ -527,8 +548,8 @@ def execute_reviewed(cmd: list[str], cwd: Path, timeout_s: float, *,
         name = Path(stream.name).name if stream else None
         options = [offset, must_pass, files, name, require_red, require_each_red,
                    require_complete, collect_suite, added_tests]
-        runner = [cmd[0], "-c", _PYTEST, json.dumps(options)]
-        result = _execute_isolated([*runner, *cmd[3:]], cwd, timeout_s, evaluation, True)
+        with _pytest_command(cmd, options) as runner:
+            result = _execute_isolated(runner, cwd, timeout_s, evaluation, True)
         if result.timed_out:
             return result
         code = result.code - offset
