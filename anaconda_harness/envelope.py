@@ -93,6 +93,12 @@ def legend(text: str) -> str:
     return head + (_LEGEND_ESCAPE if escaped else "")
 
 
+def annotated(text: str, note: str, data: str = "") -> str:
+    """Join notices and content before framing, as adding a notice can change the legend."""
+    body = text.partition("\n")[2] if text.startswith(LEGEND_HEAD) else text
+    return "\n".join(part for part in (note, body, data) if part)
+
+
 def framed(text: str) -> str:
     """The text with one legend on top, rebuilt for its body, when it holds a block or a label line."""
     if text.startswith(LEGEND_HEAD):
