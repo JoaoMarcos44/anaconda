@@ -62,6 +62,19 @@ def test_compare_shows_direction_and_original_decisions(tmp_path, capsys, langua
         assert ("Métricas iguais" if language == "pt" else "Identical metrics") in output
 
 
+@pytest.mark.parametrize("language", ["pt", "en"])
+def test_comparison_omits_profile_directories_even_on_a_private_temp_volume(tmp_path, capsys, language):
+    profile = tmp_path / "private" / "var" / "project-identifier"
+    checkpoint = add_run(profile, "a", BASE)
+    with i18n.using(language):
+        assert compare(profile, "--compare", "2", "0") == 0
+    output, err = capsys.readouterr()
+    assert not err and PATCH in output and "VALIDADO" in output
+    assert rsi.journal_path(profile).name in output and f"--checkpoint 3:{checkpoint}" in output
+    assert "2 → 0" in output and "-35" in output and "+160 bytes" in output
+    assert all(text not in output for text in (str(tmp_path), "private", "project-identifier", "suite", "explanation"))
+
+
 @pytest.mark.parametrize("field,reason", [
     ("manifesto_sha256", "manifest_mismatch"), ("avaliador_sha256", "evaluator_mismatch"),
     ("referencias_sha256", "reference_mismatch"), ("commit", "missing_identity"),
