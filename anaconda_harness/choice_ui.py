@@ -95,6 +95,8 @@ class Picker:
         # /effort LEVEL always applies to the active model, even if a model has the same name.
         if not rest and self._level_shortcut(first):
             names = (self.current,) if self.current in self.values else ()
+            if not names and self.current and first.casefold() == "auto":
+                return (), ("auto",)  # Valid for the active model without selecting a catalog row.
             return names, self._levels_for(names, first)
         names = self.matches(first)
         return names, self._levels_for(names, rest[0]) if rest else None
