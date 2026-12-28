@@ -26,6 +26,55 @@ _DEVELOPMENT_OPTION = re.compile(
 )
 
 
+class _CursorCompletion(Completion):
+    """Only the text before the cursor can change while cycling a menu."""
+
+    def __init__(self, option: Completion, left: str, kept: int):
+        super().__init__(left, start_position=option.start_position, display=option.display,
+                         display_meta=option.display_meta, style=option.style, selected_style=option.selected_style)
+        self.whole = option.text
+        self.kept = kept
+
+
+def _path_ending(right: str, quote: str = "") -> str:
+    """An exact filename suffix, before any closing quote, line number or next argument."""
+    if not right:
+        return ""
+    if quote and (end := right.find(quote)) >= 0:
+        return right[:end]
+    return re.match(r"[^\s:]*", right)[0]
+
+
+def _at_cursor(options: Iterator[Completion], before: str, right: str) -> Iterator[Completion]:
+    """Match only a non-overlapping suffix. Cycling cannot delete the rest of the token."""
+    token = _path_ending(right)
+    whole = re.match(r"\S*", right)[0]
+    for option in options:
+        value, suffix = option.text, token
+        # Quotes may span spaces. A colon can also be part of a literal file name.
+        if value.startswith(('"', "'")) and value.rstrip(":").endswith(value[0]):
+            end = right.find(value[0])
+            if end != -1:
+                suffix = right[:end + 1]
+        elif whole != token and value.endswith(whole):
+            suffix = whole
+        if value.endswith(suffix + ":") and right.startswith(":", len(suffix)):
+            suffix += ":"
+        if not suffix:
+            yield option
+            continue
+
+        if value.endswith(suffix):
+            left = value[:-len(suffix)]
+        elif value.endswith(suffix + ":"):  # /slice inserts a colon after the completed path.
+            left = value[:-len(suffix) - 1]
+        else:
+            continue
+        typed = before[len(before) + option.start_position:].removeprefix("@").removeprefix("./")
+        if len(left) >= len(typed):
+            yield _CursorCompletion(option, left, len(suffix))
+
+
 class _ConsoleCompleter(Completer):
     """Complete command names and only caller-supplied inventory paths."""
 
@@ -58,7 +107,16 @@ class _ConsoleCompleter(Completer):
         self._listed_state = None
         if prompt_privacy.sensitive_entry(document.text):
             return
-        text = document.text_before_cursor
+        before, right = document.text_before_cursor, document.text_after_cursor
+        if right:
+            if right[0].isspace() and before.endswith(('"', "'")) and before.count(before[-1]) % 2 == 0:
+                right = ""  # Quotes farther right belong to later arguments.
+            elif "," in right and re.search(r"(?:^|\s)--(?:linguagem|language|testes|tests)(?:=|\s+)\S*$", before):
+                right = right.partition(",")[0]
+        options = self._options(document, complete_event, before, right)
+        yield from _at_cursor(options, before, right) if right else options
+
+    def _options(self, document, complete_event, text: str, right: str):
         stripped = text.lstrip()
         bare_model = re.match(r"(?:model|effort)\s", stripped, re.I)
         if self.picker and not bare_model and self.picker.accepts(document.text):
@@ -87,7 +145,7 @@ class _ConsoleCompleter(Completer):
         match = re.fullmatch(r"\s*/?(\w+)\s+(.*)", text)
         if not match or command_name(match.group(1)) not in self.commands:
             if complete_event.completion_requested and not text.lstrip().startswith("/"):
-                for path, start in path_completion.in_question(self._indexed_paths, text):
+                for path, start in path_completion.in_question(self._indexed_paths, text, ending=_path_ending(right)):
                     yield Completion(path, start_position=start, display=_safe(path))
             return
         alias = english_alias(match.group(1))
@@ -121,7 +179,7 @@ class _ConsoleCompleter(Completer):
         if command in {"implementar", "criar"}:
             if command == "criar" and not text.lstrip().startswith("/"):
                 return
-            yield from self._development_completions(argument, english=bool(alias), creating=command == "criar")
+            yield from self._development_completions(argument, right, english=bool(alias), creating=command == "criar")
             return
         if command == "ajuda":
             topic, space, suffix = argument.rpartition(" ")
@@ -224,7 +282,7 @@ class _ConsoleCompleter(Completer):
             prefix = path_prefix.replace("\\", "/").casefold()
             available = MAX_QUERY_CHARS - (len(argument) - len(path_prefix))
             selector = direction if direction in {"defs", "imports"} else command
-            candidates = self._path_candidates(selector, prefix, languages)
+            candidates = self._path_candidates(selector, prefix, languages, ending=_path_ending(right))
             matches = ((path, kind) for path, kind in candidates if len(path) <= available)
             for path, kind in islice(matches, 100):
                 yield Completion(path, start_position=-len(path_prefix), display=_safe(path), display_meta=kind)
@@ -246,7 +304,8 @@ class _ConsoleCompleter(Completer):
         if quote and prefix.endswith(quote):
             prefix = prefix[:-1]
         prefix = prefix.replace("\\", "/").removeprefix("./").casefold()
-        candidates = path_completion.candidates(paths, command, prefix, self.scope_root, languages=languages)
+        candidates = path_completion.candidates(paths, command, prefix, self.scope_root, languages=languages,
+                                                ending=_path_ending(right, quote))
         for count, (path, kind) in enumerate(candidates, 1):
             delimiter = quote
             if not delimiter and (path.startswith(("'", '"')) or path != path.strip()):
@@ -287,7 +346,8 @@ class _ConsoleCompleter(Completer):
                 yield Completion(picker.completion_text(value), start_position=-len(text),
                                  display=_safe(value), display_meta=_safe(hint))
 
-    def _development_completions(self, argument: str, *, english: bool, creating: bool) -> Iterator[Completion]:
+    def _development_completions(self, argument: str, right: str = "", *, english: bool,
+                                 creating: bool) -> Iterator[Completion]:
         position = 0
         repairing = focused = False
         while match := _DEVELOPMENT_OPTION.match(argument, position):
@@ -354,7 +414,8 @@ class _ConsoleCompleter(Completer):
         normalized_prefix = prefix.replace("\\", "/").removeprefix("./")
 
         count = 0
-        for path, _ in self._path_candidates("implementar", normalized_prefix.casefold()):
+        for path, _ in self._path_candidates("implementar", normalized_prefix.casefold(),
+                                             ending=_path_ending(right, quote)):
             if (not path.isprintable() or "\\" in path or path.startswith("/")
                     or any(part in {"", ".", ".."} for part in path.split("/"))):
                 continue
@@ -378,8 +439,10 @@ class _ConsoleCompleter(Completer):
             if count == 100:
                 break
 
-    def _path_candidates(self, command: str, prefix: str, languages: tuple[str, ...] = ()) -> Iterator[tuple[str, str]]:
-        return path_completion.candidates(self._indexed_paths(), command, prefix, self.scope_root, languages=languages)
+    def _path_candidates(self, command: str, prefix: str, languages: tuple[str, ...] = (), *,
+                         ending: str = "") -> Iterator[tuple[str, str]]:
+        return path_completion.candidates(self._indexed_paths(), command, prefix, self.scope_root, languages=languages,
+                                          ending=ending)
 
     def _indexed_paths(self) -> path_completion.PathIndex:
         self.known_paths()  # Revalidate HEAD and policy before consulting a previous file-name order.

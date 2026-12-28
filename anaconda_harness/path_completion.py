@@ -138,7 +138,7 @@ def _eligible(path: str, command: str) -> bool:
 
 
 def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str = ".", *,
-               languages: tuple[str, ...] = ()) -> Iterator[tuple[str, str]]:
+               languages: tuple[str, ...] = (), ending: str = "") -> Iterator[tuple[str, str]]:
     """(path, kind) for matching paths and folders, falling back to the file name."""
     if ":" in prefix and isinstance(paths, PathIndex):
         paths = paths.with_colon()
@@ -149,7 +149,7 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
     if by_name and isinstance(paths, PathIndex):
         cached = paths.refined(prefix, languages)
         if cached is not None:
-            yield from _named(cached, command, languages)
+            yield from _named(cached, command, languages, ending)
             return
     elif by_name and isinstance(paths, Iterator):
         # Preserve the fallback for one-shot inputs without delaying the first direct result.
@@ -160,6 +160,9 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
         path for path in _prefixed(paths, prefix) if not languages or language_for(path) in languages)
     for path in direct:
         matched = True
+        # Apply the suffix before pagination, without narrowing the index's reusable prefix range.
+        if ending and command != "escopo" and not path.endswith(ending):
+            continue
         if not _eligible(path, command):
             continue
         fallback = None
@@ -168,19 +171,23 @@ def candidates(paths: Iterable[str], command: str, prefix: str, scope_root: str 
                 folder = str(parent)
                 if not parent.is_relative_to(scope_root) or not folder.casefold().startswith(prefix) or folder in folders:
                     continue
-                if _shown(folder):
+                if (not ending or folder.endswith(ending)) and _shown(folder):
                     folders.add(folder)
                     yield folder, "pasta"
+            if ending and not path.endswith(ending):
+                continue
         yield path, ""
     if fallback is not None:
         # A miss inside a language selection says nothing about files in other languages.
         index = fallback if isinstance(fallback, PathIndex) else PathIndex(fallback)
         ranked = index.ranked(prefix, remember=not matched, languages=languages)
-        yield from _named(ranked, command, languages)
+        yield from _named(ranked, command, languages, ending)
 
 
-def _named(paths: Iterable[str], command: str, languages: tuple[str, ...]) -> Iterator[tuple[str, str]]:
+def _named(paths: Iterable[str], command: str, languages: tuple[str, ...], ending: str) -> Iterator[tuple[str, str]]:
     for path in paths:
+        if ending and not path.endswith(ending):
+            continue
         if (not languages or language_for(path) in languages) and _eligible(path, command):
             yield path, ""
 
@@ -214,7 +221,8 @@ def of_a_file(paths: Iterable[str], argument: str, names, *, slicing: bool = Fal
             yield name.replace(".", "::") if "::" in typed else name, -len(typed)
 
 
-def in_question(paths: Iterable[str] | Callable[[], Iterable[str]], text: str) -> Iterator[tuple[str, int]]:
+def in_question(paths: Iterable[str] | Callable[[], Iterable[str]], text: str, *,
+                ending: str = "") -> Iterator[tuple[str, int]]:
     """(path, how far back it starts) for the last word of a question."""
     # Start one character earlier so a truncated word cannot look like a new token.
     word = _LAST_WORD.search(text, max(0, len(text) - 513))
@@ -227,7 +235,7 @@ def in_question(paths: Iterable[str] | Callable[[], Iterable[str]], text: str) -
     if callable(paths):
         paths = paths()
     count = 0
-    for path, _ in candidates(paths, "", prefix):
+    for path, _ in candidates(paths, "", prefix, ending=ending):
         yield path, -len(word[1])
         count += 1
         if count == _LIMIT:
