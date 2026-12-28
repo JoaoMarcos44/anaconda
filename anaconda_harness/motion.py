@@ -264,7 +264,7 @@ def _fragment_slice(parts: theme.Fragments, start: int, end: int) -> theme.Fragm
 
 
 def _fit_preview_heading(parts: theme.Fragments, width: int, m: theme.Mode) -> theme.Fragments:
-    """Favor the filename in the two known preview headings, retaining styled details when they fit."""
+    """Keep the block number or filename identifiable as the preview narrows."""
     from .console_hints import fit_fragments, fit_left
 
     text = "".join(value for _, value in parts)
@@ -273,6 +273,14 @@ def _fit_preview_heading(parts: theme.Fragments, width: int, m: theme.Mode) -> t
         return list(parts)
     if not parts or "class:brand" not in parts[0][0].split():
         return fit_fragments(parts, width, ellipsis=mark)
+
+    code = tr("Draft code") + "  "
+    if text.startswith(code) and (block := re.fullmatch(r"(#[0-9]+)( .+)?", text[len(code):])):
+        number, language = block[1], block[2] or ""
+        short = tr("Draft") + " " + number
+        choices = (short + language, code + number, short, number + language, number)
+        heading = next((option for option in choices if theme.cells(option) <= width), mark)
+        return [(parts[0][0], heading)]
 
     draft, current = tr("Draft") + "  ", tr("Current code") + "  "
     if text.startswith(draft):
