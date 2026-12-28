@@ -6,6 +6,7 @@ Python step needs a resolved call. Other languages can also use a name that the 
 from __future__ import annotations
 
 import time
+from itertools import groupby
 from typing import NamedTuple
 
 from . import question_focus
@@ -79,7 +80,8 @@ def reach(index, name, sites, found, deadline) -> _Reach:
         reached = [site for site in trusted if usage_context._is_test(site.definition.path) and site.definition not in direct]
         if reached:
             steps.extend(step for step in way if step not in steps)
-            tests.extend((caller.name, site) for site in reached)
+            route = tuple((step.definition.path, step.lines) for step in way)
+            tests.extend((caller.name, site._replace(via=route)) for site in reached)
             direct.update(site.definition for site in reached)
         above = [site for site in _callers(trusted) if site.definition not in known]
         if above and len(way) >= _MAX_DEPTH:
@@ -90,13 +92,55 @@ def reach(index, name, sites, found, deadline) -> _Reach:
     return _Reach(steps, tests, complete)
 
 
-def note(name: str, found: _Reach) -> str:
-    """Which tests arrive, and through which function."""
+def _locations(places, labels):
+    """Keep the original order. Two redacted paths must still form separate groups."""
+    parts = []
+    for (path, caller), calls in groupby(places, key=lambda entry: entry[:2]):
+        lines = ",".join(str(row) for _, _, row in calls)
+        parts.append(f"{labels[path]}:{lines} ({labels[caller]})")
+    return ", ".join(parts)
+
+
+def note(name: str, found: _Reach, sent=None, *, limit=None) -> str:
+    """Cite only visible paths. Drop optional labels before they displace the calls they describe."""
     if not found.tests:
         return ""
-    places = [f"{_shown(site.definition.path)}:{min(site.lines)} ({_shown(caller)})" for caller, site in found.tests]
-    more = f" e mais {len(places) - _LISTED}" if len(places) > _LISTED else ""
-    listed = ", ".join(places[:_LISTED]) + more
-    if not found.complete:
-        return f"testes indiretos de {name} (busca parcial): {listed}"
-    return f"testes que chegam a {name} por quem a chama: {listed}"
+
+    if sent is not None:
+        # Several hundred tests can share the same intermediate calls.
+        sent = {path: None if rows is None else frozenset(rows) for path, rows in sent.items()}
+
+    def visible(path, lines):
+        rows = sent.get(path, ()) if sent is not None else None
+        return lines if rows is None else lines.intersection(rows)
+
+    places, labels = [], {}
+    count = 0
+    for caller, site in found.tests:
+        path = site.definition.path
+        lines = visible(path, site.lines)
+        if not lines or (sent is not None and not all(visible(p, calls) for p, calls in site.via)):
+            continue
+        count += 1
+        if count <= _LISTED:
+            places.append((path, caller, min(lines)))
+            for value in (path, caller):
+                if value not in labels:
+                    labels[value] = _shown(value)
+
+    limits = "" if found.complete else " (busca parcial)"
+    total = len(found.tests)
+    summary = f"caminhos indiretos para {name} nas fontes ({count}/{total}){limits}"
+    while places:  # At most _LISTED attempts, each one keeping full file names.
+        more = f" e mais {count - len(places)}" if count > len(places) else ""
+        listed = _locations(places, labels) + more
+        if count < total:
+            text = f"{summary} · {listed}"
+        elif found.complete:
+            text = f"testes que chegam a {name} por quem a chama: {listed}"
+        else:
+            text = f"testes indiretos de {name} (busca parcial): {listed}"
+        if limit is None or len(text.encode("utf-8")) <= limit:
+            return text
+        places.pop()
+    return summary
