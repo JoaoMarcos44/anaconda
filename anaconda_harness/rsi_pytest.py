@@ -232,6 +232,14 @@ class Results:
         self.finished = None
 
     def pytest_configure(self, config):
+        # pytest 8/9 can parse -o from project addopts after resolving the ini values.
+        # Preserve the last override and let pytest apply -W and item markers on top.
+        for option in reversed(config.getoption("override_ini") or ()):
+            key, _, value = option.partition("=")
+            if key == "filterwarnings":
+                config.getini(key)[:] = [line.strip() for line in value.splitlines() if line.strip()]
+                break
+
         # A project's tryfirst wrapper can run outside our own wrappers. Observe the whole chain.
         undo = config.pluginmanager.add_hookcall_monitoring(self.before, self.after)
         config.add_cleanup(undo)
