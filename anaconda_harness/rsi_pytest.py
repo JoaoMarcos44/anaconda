@@ -29,6 +29,10 @@ required = [(canonical(path), name) for path, _, name in (spec.partition("::") f
 case_files = list(map(canonical, case_files))
 added_tests = {canonical(path) for path in added_tests if not os.path.lexists(path)}
 checkout = pathlib.Path.cwd()
+# On Windows the temporary parent can be a junction or an 8.3 alias.
+# Compare resolved class files to the physical root, keeping both spellings
+# for path parameters supplied by the project.
+physical_checkout = checkout.resolve()
 native_paths = (type(checkout), type(pathlib.PurePath()))
 if receipt:
     receipt = os.path.abspath(receipt)
@@ -44,7 +48,7 @@ def matches(node, selector):
 def declaration(path, qualified):
     # A loop can instantiate one class statement more than once. Count
     # definitions in this scope only, including conditional redefinitions.
-    if not path.is_relative_to(checkout) or path.suffix != ".py" or not path.is_file():
+    if not path.is_relative_to(physical_checkout) or path.suffix != ".py" or not path.is_file():
         raise ValueError
     with path.open("rb") as stream:
         source = stream.read(1_048_577)
@@ -83,7 +87,7 @@ def class_key(kind):
     if owner is not kind or type(filename) is not str:
         raise ValueError
     path = pathlib.Path(filename).resolve()
-    if path.is_relative_to(checkout):
+    if path.is_relative_to(physical_checkout):
         line = declaration(path, qualified)
     else:
         # Do not open source files outside the checkout. Python 3.13 and
@@ -139,10 +143,11 @@ def parameter_digest(params):
             return hashlib.sha256(b"range" + encode((value.start, value.stop, value.step), depth + 1)).digest()
         elif any(kind is cls for cls in (pathlib.PosixPath, pathlib.WindowsPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)):
             # Worktrees have different temporary names on Windows and macOS.
-            if (kind in native_paths and value.parts[:len(checkout.parts)] == checkout.parts
-                    and ".." not in value.parts):
-                local = value.parts[len(checkout.parts):]
-                return hashlib.sha256(b"checkout-" + kind.__name__.encode() + encode(local, depth + 1)).digest()
+            if kind in native_paths and ".." not in value.parts:
+                for root in (checkout.parts, physical_checkout.parts):
+                    if value.parts[:len(root)] == root:
+                        local = value.parts[len(root):]
+                        return hashlib.sha256(b"checkout-" + kind.__name__.encode() + encode(local, depth + 1)).digest()
             return hashlib.sha256(kind.__name__.encode() + encode(value.parts, depth + 1)).digest()
         elif type(kind) is enum.EnumType:
             descriptor = inspect.getattr_static(value, "__dict__", None)
