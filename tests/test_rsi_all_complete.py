@@ -1,4 +1,5 @@
 """A baseline can require every essential line in every ANACONDA case."""
+from copy import deepcopy
 import json
 from statistics import fmean
 from unittest.mock import Mock
@@ -136,3 +137,35 @@ def test_inconsistent_case_report_never_gets_a_completeness_decision(detailed, c
     assert code == 1 and report["reason"] == "inconsistent_metrics"
     assert "metrics" not in report and "case_details" not in report
     assert_private(out + err)
+
+
+@pytest.mark.parametrize("language,command,repeat,strict", [
+    ("pt", "base", "--medicoes", "--exigir-todos-completos"),
+    ("en", "baseline", "--measurements", "--require-all-complete"),
+])
+@pytest.mark.parametrize("result", ["complete", "partial", "failed", "unstable"])
+def test_repeated_measurements_must_agree_before_deciding_completeness(
+    detailed, capsys, language, command, repeat, strict, result,
+):
+    if result != "failed":
+        scores(detailed, partial=result == "partial")
+    if result == "unstable":
+        first = deepcopy(detailed.evaluation)
+        scores(detailed, partial=True)
+        detailed.evaluate.side_effect = [first, detailed.evaluation]
+    args = arguments(detailed.repo, detailed.dataset, command, strict, repeat, "2", "--show-cases", "1")
+    with i18n.using(language):
+        code = rsi.main_cli(args)
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert_private(out + err)
+    assert not detailed.profile.exists() and detailed.evaluate.call_count == 2
+    assert code == int(result != "complete")
+    assert report["status"] == ("measured" if result == "complete" else "failed")
+    if result == "unstable":
+        assert report["reason"] == "unstable_measurement"
+        assert "metrics" not in report and "case_details" not in report
+        return
+    assert report.get("reason") == {"failed": "case_failures", "partial": "incomplete_cases"}.get(result)
+    assert report["measurements"] == 2 and len(report["case_details"]) == 1
+    assert report["metrics"] == rsi.Metrics.from_ab(detailed.evaluation).to_record()
