@@ -56,7 +56,7 @@ anaconda rsi validar-casos --dev-set ../dev --format json
 | `casos/ID/` | Os arquivos UTF-8 listados em `files`, com caminhos relativos a essa pasta. Use a mesma grafia no alvo e no gabarito. |
 | `gabarito.jsonl` | Um objeto para cada `id`, com o mapa `essenciais` de caminhos para números de linha. `relevantes` e `defeito` são opcionais. |
 
-As linhas começam em 1. Uma quebra LF, CRLF ou CR separa duas linhas físicas. Se uma linha essencial também aparece em `relevantes`, ela entra uma única vez na contagem de relevantes. Cada caso precisa de pelo menos uma linha essencial.
+As linhas começam em 1. Uma quebra LF, CRLF ou CR separa duas linhas físicas. Cada caso precisa de pelo menos uma linha essencial. O avaliador A/B e a pré-validação conferem as coordenadas nos arquivos listados e contam referências repetidas uma única vez. Aceitam inteiros e sequências de dígitos decimais entre aspas, inclusive em conjuntos antigos. Recusam booleanos, números com parte decimal, referências fora do arquivo, chaves JSON duplicadas e IDs repetidos. Se uma linha essencial também aparece em `relevantes`, ela entra uma única vez na contagem de relevantes.
 
 `validar-casos` (`check-cases`) confere o formato de um rascunho ou de um conjunto selado. Em caso de sucesso, o JSON traz `status` igual a `valid` e as contagens de casos, arquivos, linguagens e linhas. Se houver um erro, o comando retorna código 1 e identifica o primeiro problema em `reason`. Quando disponíveis, `source` e `line` apontam para um registro de metadados. Por exemplo, `invalid_line` em `gabarito.jsonl`, linha 3, pede que você confira as coordenadas do terceiro registro físico do gabarito. A saída omite nomes de arquivos de código, perguntas e respostas.
 
@@ -66,7 +66,9 @@ Durante a medição, `--validar-casos` também confere se cada ID de `casos.json
 
 O RSI confere se o recall informado corresponde a uma contagem inteira de linhas do gabarito. Com três linhas essenciais, só são possíveis 0, 1/3, 2/3 e 1. As linhas essenciais também contam como relevantes. O total de linhas selecionadas, a precisão e o recall das linhas relevantes precisam concordar com as fontes e entre si.
 
-O avaliador A/B padrão confere o texto final da conversa depois de ajustar o histórico ao orçamento. Cada linha numerada deve reproduzir o conteúdo daquela posição no arquivo original. Um arquivo integral em JSON deve conter todo o texto. A seleção declarada e as fontes enviadas precisam coincidir. Linhas repetidas, omitidas ou alteradas invalidam a medição desse braço e contam como falha. Uma linha citada apenas na pergunta não dá crédito de cobertura.
+O avaliador A/B padrão captura um único pedido local por caso, no momento em que a conversa o envia. Confere as instruções, a pergunta original sem histórico adicional e o tamanho real do texto em bytes UTF-8. Se o tamanho informado divergir ou ultrapassar o orçamento, a medição desse braço falha.
+
+As fontes enviadas precisam coincidir com a seleção declarada. Cada recorte deve manter o texto original das linhas, a numeração em ordem crescente e o marcador `…` entre dois trechos descontínuos. Um arquivo integral em JSON deve conter todo o texto. Linhas repetidas, omitidas ou alteradas invalidam a medição e contam como falha. Uma linha citada apenas na pergunta não dá crédito de cobertura.
 
 Se o avaliador informar o recall das linhas relevantes e omitir o total selecionado, o RSI verifica se existe uma seleção possível. Por exemplo, com dois acertos relevantes, uma precisão de 2/3 exige três linhas selecionadas. Uma precisão de 75% exigiria 8/3 de linha. O RSI rejeita a segunda medição com `inconsistent_metrics`, mesmo sem `--mostrar-casos`.
 

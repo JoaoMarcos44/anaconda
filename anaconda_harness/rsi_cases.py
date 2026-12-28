@@ -1,4 +1,4 @@
-"""Check local A/B case metadata without returning private case data."""
+"""Read local A/B inputs and report precheck results without exposing case data."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -91,7 +91,8 @@ def _case_records(folder: Path):
             raise CaseError("invalid_path", source, line)
         if target["file"] not in files:
             raise CaseError("unlisted_target", source, line)
-        cases[ident] = (line, language, tuple(dict.fromkeys(files)))
+        record["files"] = list(dict.fromkeys(files))
+        cases[ident] = (line, record)
     if not cases:
         raise CaseError("empty_cases", source)
     return cases
@@ -108,7 +109,7 @@ def _oracle_records(folder: Path):
             raise CaseError("invalid_path", source, line)
         if ident in oracles:
             raise CaseError("duplicate_id", source, line)
-        oracles[ident] = (line, record.get("essenciais"), record.get("relevantes", {}))
+        oracles[ident] = (line, record)
     return oracles
 
 
@@ -310,8 +311,8 @@ class CaseComparison:
         self.details = nsmallest(self.limit, changes(), key=_priority)
 
 
-def inspect_cases(folder: Path) -> CheckedCases:
-    """Keep the checked identities in memory for matching against the evaluator."""
+def case_documents(folder: Path):
+    """Pair validated case and oracle records for the local reader and the offline evaluator."""
     folder = Path(folder)
     try:
         validate_dataset_root(folder)
@@ -319,29 +320,43 @@ def inspect_cases(folder: Path) -> CheckedCases:
         raise CaseError("invalid_root") from None
     cases = _case_records(folder)
     oracles = _oracle_records(folder)
+    for ident, (case_line, case) in cases.items():
+        if ident not in oracles:
+            raise CaseError("missing_oracle", "casos.jsonl", case_line)
+        oracle_line, oracle = oracles[ident]
+        if oracle.get("essenciais") is None or oracle["essenciais"] == {}:
+            raise CaseError("empty_essentials", "gabarito.jsonl", oracle_line)
+        yield case_line, case, oracle_line, oracle
+    for ident, (oracle_line, _) in oracles.items():
+        if ident not in cases:
+            raise CaseError("orphan_oracle", "gabarito.jsonl", oracle_line)
+
+
+def oracle_lines(oracle: dict, counts: dict[str, int], line: int):
+    """Resolve both sets against the same physical files the caller will measure."""
+    essential = _line_pairs(oracle["essenciais"], counts, line)
+    if not essential:
+        raise CaseError("empty_essentials", "gabarito.jsonl", line)
+    return essential, _line_pairs(oracle.get("relevantes", {}), counts, line)
+
+
+def inspect_cases(folder: Path) -> CheckedCases:
+    """Keep the checked identities in memory for matching against the evaluator."""
+    folder = Path(folder)
     by_id = {}
     languages = set()
     file_count = essential_count = relevant_count = 0
-    for ident, (case_line, language, files) in cases.items():
-        if ident not in oracles:
-            raise CaseError("missing_oracle", "casos.jsonl", case_line)
-        oracle_line, raw_essentials, raw_relevant = oracles[ident]
-        if raw_essentials is None or raw_essentials == {}:
-            raise CaseError("empty_essentials", "gabarito.jsonl", oracle_line)
+    for case_line, case, oracle_line, oracle in case_documents(folder):
+        ident, language, files = case["id"], case["language"], case["files"]
         counts = {name: _line_count(folder / "casos" / ident / name, case_line) for name in files}
-        essential = _line_pairs(raw_essentials, counts, oracle_line)
-        if not essential:
-            raise CaseError("empty_essentials", "gabarito.jsonl", oracle_line)
-        relevant = essential | _line_pairs(raw_relevant, counts, oracle_line)
+        essential, additional = oracle_lines(oracle, counts, oracle_line)
+        relevant = essential | additional
         by_id[ident] = _Case(case_line, language, len(essential), len(relevant), sum(counts.values()))
         languages.add(language)
         file_count += len(files)
         essential_count += len(essential)
         relevant_count += len(relevant)
-    for ident, (oracle_line, _, _) in oracles.items():
-        if ident not in cases:
-            raise CaseError("orphan_oracle", "gabarito.jsonl", oracle_line)
-    totals = {"cases": len(cases), "files": file_count, "languages": len(languages),
+    totals = {"cases": len(by_id), "files": file_count, "languages": len(languages),
               "essential_lines": essential_count, "relevant_lines": relevant_count}
     return CheckedCases(totals, by_id)
 
