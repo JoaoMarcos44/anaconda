@@ -266,10 +266,19 @@ O analisador também reconhece uma chamada importada diretamente no corpo do
 arquivo de teste, inclusive em um `assert` simples. Chamadas dinâmicas podem
 ficar fora da lista.
 
-O aviso `busca parcial` indica que a lista pode estar incompleta. Uma busca
-direta pode terminar mesmo quando a busca pelas funções intermediárias atinge
-um limite. Os resultados descrevem as chamadas encontradas no código. Para
-medir a cobertura durante a execução, rode os testes com a ferramenta do projeto.
+Se um teste atribuir `cost = quote` e depois executar `cost(5)`, a prévia
+indica a linha de `cost(5)`. Numa chamada de método quebrada em mais de uma
+linha, procure a linha que contém o nome do método. O aviso de uso sem
+prova de destino pode aparecer junto de uma chamada indireta identificada
+no mesmo teste. Isso acontece quando o teste também usa um nome que a
+análise não conseguiu resolver.
+
+O aviso `busca parcial` indica que a lista pode estar incompleta. A busca
+indireta acompanha até três funções intermediárias por caminho e examina
+até oito funções no total. Se ainda houver caminhos a explorar ao atingir
+um limite, a lista de testes indiretos recebe o aviso. A busca direta tem
+seus próprios limites. Para medir a cobertura durante a execução, rode os
+testes com a ferramenta do projeto.
 
 ## Caminhos e linhas
 

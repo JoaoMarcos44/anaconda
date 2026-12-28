@@ -173,7 +173,7 @@ def module_test_calls(path, source, uses, targets, links):
         # Later comparisons short-circuit. The first two operands are evaluated together.
         operands = (value.left, value.comparators[0]) if isinstance(value, ast.Compare) else (value,)
         for call in operands:
-            if not isinstance(call, ast.Call) or call.lineno not in uses:
+            if not isinstance(call, ast.Call) or call.func.end_lineno not in uses:
                 continue
             func = call.func
             name = _dotted_name(func.value) if isinstance(func, ast.Attribute) else _dotted_name(func)
@@ -190,7 +190,7 @@ def module_test_calls(path, source, uses, targets, links):
                 continue
             if any(origin.binding == binding and origin.statement.end_lineno < call.lineno
                    for origin in bindings.imports.get(name, ())):
-                hits.add(call.lineno)
+                hits.add(func.end_lineno)
     return hits
 
 
@@ -549,6 +549,7 @@ class CallSite:
     results: frozenset[int] = frozenset()
     direct_imports: tuple[tuple[int, str], ...] = ()
     owner_header: tuple[int, str] | None = None
+    call_lines: frozenset[int] = frozenset()
 
     def required_rows(self, *, include_results=True):
         omit = self.optional if include_results else self.optional | self.results
@@ -557,7 +558,8 @@ class CallSite:
         return {n: text for n, text in self.rows.items() if n not in omit}
 
 
-def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None, question="", with_direct_imports=False):
+def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None, question="",
+              with_direct_imports=False, with_call_lines=False):
     """Keep mandatory alias evidence in the call rows. Plain imports can be requested separately."""
     owner, _, callee_leaf = callee.replace("::", ".").rpartition(".")
     source = _normalized(source)
@@ -602,11 +604,14 @@ def call_rows(source, caller, callee, after=5, *, target_path=None, targets=None
     header = None
     if function and caller.owner and with_direct_imports:
         header = _owner_header(module.tree, function, caller.owner, lines)
-    if not exports and not optional and not results and not direct and not header:
+    # A reference or alias assignment can precede the call. In a wrapped
+    # attribute chain the callee is on the last line of the function expression.
+    locations = frozenset(call.func.end_lineno for call in calls) if function and with_call_lines else frozenset()
+    if not exports and not optional and not results and not direct and not header and not locations:
         return rows
     links = {}
     for path, numbers in exports.items():
         text = targets.files[path]
         original = _normalized(text).split("\n")
         links[path] = ({n: original[n - 1] for n in sorted(numbers) if original[n - 1].strip()}, text)
-    return CallSite(rows, links, optional, results, tuple(sorted(direct.items())) if direct else (), header)
+    return CallSite(rows, links, optional, results, tuple(sorted(direct.items())) if direct else (), header, locations)
