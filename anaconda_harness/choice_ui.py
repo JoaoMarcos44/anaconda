@@ -38,7 +38,7 @@ class Picker:
     @property
     def pending_model(self) -> str | None:
         """Highlight the last unconfirmed model when returning from its effort list."""
-        if self.kind == "effort-model" and self.model != self.current and self.model in self.values:
+        if self.kind == "effort-model" and self.model != self.current and self.position(self.model) is not None:
             return self.model
         return None
 
@@ -46,6 +46,13 @@ class Picker:
     def _indices(self) -> dict[str, int]:
         """Index this immutable catalog once, preserving the displayed order for prefixes."""
         return {value.casefold(): index for index, value in enumerate(self.values)}
+
+    def position(self, name: str | None) -> int | None:
+        """Use the same catalog index for navigation and display, preserving exact IDs."""
+        if not name:
+            return None
+        index = self._indices.get(name.casefold())
+        return index if index is not None and self.values[index] == name else None
 
     def matches(self, text: str) -> tuple[str, ...]:
         """Resolve a visible number or exact name before matching a typed prefix."""
@@ -95,7 +102,7 @@ class Picker:
         first, *rest = text.split(maxsplit=1)
         # /effort LEVEL always applies to the active model, even if a model has the same name.
         if not rest and self._level_shortcut(first):
-            names = (self.current,) if self.current in self.values else ()
+            names = (self.current,) if self.position(self.current) is not None else ()
             if not names and self.current and first.casefold() == "auto":
                 return (), ("auto",)  # Valid for the active model without selecting a catalog row.
             return names, self._levels_for(names, first)

@@ -34,7 +34,7 @@ from .commands import (COMMANDS, ENGLISH_COMMANDS, ENGLISH_HELP, ENGLISH_TOPICS,
                        shown_description, shown_english_help, shown_param)
 from .console_completion import (_ConsoleCompleter, _CursorCompletion, _DEVELOPMENT_OPTION as _DEVELOPMENT_OPTION,
                                  _PATH_COMMANDS)
-from .console_hints import (bar, choice_toolbar, context_header, development_toolbar, fit_fragments,
+from .console_hints import (PickerLayout, bar, choice_toolbar, context_header, development_toolbar, fit_fragments,
                             frame_inset, idle_toolbar, picker_page, question_toolbar, quick_help_lines,
                             shell_toolbar, welcome_actions, welcome_links, welcome_path)
 from .i18n import language, shown_path, tr, usage as shown_usage, word
@@ -159,6 +159,7 @@ class _ConsoleUI:
         self._context_indicator = ""
         self._choosing_model = False
         self._picker: Picker | None = None
+        self._picker_layout: PickerLayout | None = None
         self._choice_cycle: tuple[tuple[str, ...], int] | None = None
         self._repository_choices: tuple[Path, ...] = ()
         self._failed = False
@@ -350,7 +351,9 @@ class _ConsoleUI:
                 index = min(len(items) - 1, max(0, page.index + step * page.size))
                 buffer.document = Document(str(index + 1))
                 return
-            index = items.index(value) if value in items else (-1 if step == 1 else 0)
+            index = self._picker.position(value)
+            if index is None:
+                index = -1 if step == 1 else 0
             buffer.document = Document(str((index + step) % len(items) + 1))
 
         @bindings.add("escape", filter=active)
@@ -417,9 +420,11 @@ class _ConsoleUI:
 
     def _picker_page(self, mode):
         size = self._output.get_size()
-        return picker_page(self._picker, self._session.default_buffer.text.strip(), mode,
-                           max(1, min(theme.MAX_WIDTH, size.columns - 4)), size.rows,
-                           model_label=self._context[2], framed=True)
+        width = max(1, min(theme.MAX_WIDTH, size.columns - 4))
+        if self._picker_layout is None or not self._picker_layout.matches(self._picker, mode, width):
+            self._picker_layout = PickerLayout(self._picker, mode, width, framed=True)
+        return picker_page(self._picker_layout, self._session.default_buffer.text.strip(), size.rows,
+                           model_label=self._context[2])
 
     def _message(self):
         """Keep the active context above the editor, or replace it with the open picker."""
@@ -833,6 +838,7 @@ class _ConsoleUI:
             return line
         finally:
             self._quick_help = False
+            self._picker_layout = None
             self._session.history.again = ""
             if self._session.forget_sensitive_input():
                 # Typeahead belongs to the terminal. Drop a rejected or interrupted
