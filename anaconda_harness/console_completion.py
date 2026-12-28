@@ -95,12 +95,18 @@ class _ConsoleCompleter(Completer):
             return
         command = command_name(match.group(1))[1:]
         argument = match.group(2).lstrip()
+        languages: tuple[str, ...] = ()
         if command in {"analisar", "buscar", "indexar"}:
             filters, argument = split_completed_filters(argument)
+            if filters:
+                try:
+                    languages = filter_argument(filters)[0].get("languages", ())
+                except ValueError:
+                    return
             if named := re.fullmatch(r"--(?:linguagem|language)(?:=|\s+)(\S*)", argument):
                 previous, comma, prefix = named.group(1).rpartition(",")
                 try:
-                    selected = set(filter_argument(filters)[0].get("languages", ()))
+                    selected = set(languages)
                     if comma:
                         selected.update(language_selection([previous]))
                 except ValueError:
@@ -213,9 +219,12 @@ class _ConsoleCompleter(Completer):
                 return
             if path_prefix is None:
                 return
+            if direction in {"calls", "callers"} and languages and "Python" not in languages:
+                return  # Call selectors only accept Python files.
             prefix = path_prefix.replace("\\", "/").casefold()
             available = MAX_QUERY_CHARS - (len(argument) - len(path_prefix))
-            candidates = self._path_candidates(direction if direction in {"defs", "imports"} else command, prefix)
+            selector = direction if direction in {"defs", "imports"} else command
+            candidates = self._path_candidates(selector, prefix, languages)
             matches = ((path, kind) for path, kind in candidates if len(path) <= available)
             for path, kind in islice(matches, 100):
                 yield Completion(path, start_position=-len(path_prefix), display=_safe(path), display_meta=kind)
@@ -237,7 +246,8 @@ class _ConsoleCompleter(Completer):
         if quote and prefix.endswith(quote):
             prefix = prefix[:-1]
         prefix = prefix.replace("\\", "/").removeprefix("./").casefold()
-        for count, (path, kind) in enumerate(path_completion.candidates(paths, command, prefix, self.scope_root), 1):
+        candidates = path_completion.candidates(paths, command, prefix, self.scope_root, languages=languages)
+        for count, (path, kind) in enumerate(candidates, 1):
             delimiter = quote
             if not delimiter and (path.startswith(("'", '"')) or path != path.strip()):
                 delimiter = "'" if path.startswith('"') else '"'
@@ -368,8 +378,8 @@ class _ConsoleCompleter(Completer):
             if count == 100:
                 break
 
-    def _path_candidates(self, command: str, prefix: str) -> Iterator[tuple[str, str]]:
-        return path_completion.candidates(self._indexed_paths(), command, prefix, self.scope_root)
+    def _path_candidates(self, command: str, prefix: str, languages: tuple[str, ...] = ()) -> Iterator[tuple[str, str]]:
+        return path_completion.candidates(self._indexed_paths(), command, prefix, self.scope_root, languages=languages)
 
     def _indexed_paths(self) -> path_completion.PathIndex:
         self.known_paths()  # Revalidate HEAD and policy before consulting a previous file-name order.
