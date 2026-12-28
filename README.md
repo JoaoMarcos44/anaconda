@@ -265,6 +265,8 @@ Os comandos da sessão também funcionam diretamente no shell. Use `anaconda aju
 
 Com o ambiente virtual ativo, basta digitar `anaconda`. Em um terminal TTY, o console mostra o contexto e uma barra com dicas, completa comandos e caminhos do índice com Tab e oferece histórico da sessão pelas setas. Fora de TTY ou com `TERM=dumb`, usa entrada simples. As setas recuperam até 64 comandos recentes. Comandos de leitura e análise, como `/analisar`, `/escopo`, `/ler` e `/investigar`, voltam com seus argumentos (até 120 caracteres); perguntas, `/buscar`, `/perguntar`, `/implementar`, `/decidir` e `/login` ficam fora dessa lista. Veja os atalhos com `/ajuda teclas`.
 
+Nos menus de modelos, níveis de esforço e habilidades, **↑/↓** ou **Ctrl+P/Ctrl+N** percorrem as opções. **Page Up** e **Page Down** voltam ou avançam uma página pelo número de opções visíveis, parando nas extremidades. Se já digitou um modelo seguido de espaço, essas teclas navegam pelos níveis dele. **Enter** confirma a escolha e **Esc** cancela. Fora do menu, as teclas de histórico continuam disponíveis.
+
 Use **F1** para consultar os atalhos enquanto escreve no console interativo. **Esc**, **F1** ou **Enter** fecha a ajuda e preserva o rascunho e a posição do cursor. Você também pode continuar digitando. A ajuda rápida fica desativada nos menus, nas confirmações e durante a entrada protegida.
 
 ## Fazer uma pergunta
