@@ -129,6 +129,7 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
         t.emit(*notices)
     from . import console_ui
     from .context_window import indicator
+    from .model_ui import effort_caption
     # Confirmations read through the console (Ctrl+C cancels them), and a second console of the project waits for its turn.
     with console_ui.active(console), t.patient() if console or state.line_terminal else t.nullcontext():
         try:
@@ -141,7 +142,8 @@ def run(*, data_dir: Path | None = None, provider: str = "codex", model: str | N
                     line = (console.read(state.repo, state.scope, state.model, paths=t.path_completion.kept(state),
                                          provider=state.provider, sources=state.use_sources, blue=state.blue,
                                          scope_root=state.lookup_scope(state.local_checkout or state.repo), model_ids=state.model_ids,
-                                         model_efforts=state.model_efforts, effort=state.effort, context_indicator=meter,
+                                         model_efforts=state.model_efforts, effort=effort_caption(state),
+                                         context_indicator=meter,
                                          skill=state.skill, choosing_model=state.choosing_model, picker=state.picker,
                                          repository_choices=state.repository_choices, menu=t.path_completion.Menu(state))
                             if console else t.prompt_privacy.read_line(f"\n{t.tr(meter)}{focus} | {t.tr_usage('/context-window')} | /skill\nanaconda> "))
