@@ -383,6 +383,8 @@ def _diff_fragments(diff: str, mode: theme.Mode | None = None, *, preview: bool 
             else:
                 continuation = " " * theme.cells(gutter) + theme.glyph("cont", mode)
                 _diff_wrapped(out, parts, mode, prefix=gutter, prefix_style="class:muted", continuation=continuation)
+        if preview and len(sections) == 1 and start == 0:
+            return motion.DiffPreview(out, file_lines, visible)
     return out
 
 

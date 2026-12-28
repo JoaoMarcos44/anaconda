@@ -8,13 +8,15 @@ the indicator and is erased with it when the wait ends.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
+from copy import copy
 import os
 import re
 import sys
 import threading
 import time
+from typing import NamedTuple
 from weakref import WeakValueDictionary
 
 from . import theme
@@ -336,35 +338,85 @@ def _fit_preview_numbers(lines: list[theme.Fragments], width: int) -> None:
         row[0] = ("class:muted", compact)
 
 
-def _focus_replacements(lines: list[theme.Fragments], width: int, mark: str) -> None:
+class _Edit(NamedTuple):
+    rows: tuple[int, ...]
+    shared_chars: int
+    tail_cells: int
+
+
+def _replacements(lines: list[str], visible: Iterable[int]) -> Iterator[_Edit]:
+    """Pair a run of removals with its additions before cutting the seven-line window."""
+    from .display import readable, safe_text
+
+    window = {index: row for row, index in enumerate(visible)}
+    marker = r"\ No newline at end of file"
+    pending = None
+    adding = False
+    for index, line in enumerate(lines):
+        if line == marker:
+            continue
+        if line.startswith("-"):
+            if pending is None or adding:
+                pending = index
+            adding = False
+        elif line.startswith("+") and pending is not None:
+            adding = True
+            while lines[pending] == marker:
+                pending += 1
+            if not lines[pending].startswith("-"):
+                pending = None
+                continue
+            old = pending
+            pending += 1
+            if index not in window:
+                continue
+            before, after = (safe_text(readable(lines[i]))[1:] for i in (old, index))
+            if before == after:
+                continue
+            shared = len(os.path.commonprefix((before, after)))
+            if shared:
+                rows = tuple(window[i] for i in (old, index) if i in window)
+                yield _Edit(rows, shared, max(theme.cells(before[shared:]), theme.cells(after[shared:])))
+        else:
+            pending = None
+
+
+class DiffPreview(list[tuple[str, str]]):
+    """Keep visible fragments and the lengths needed for reflow. Discard offscreen text."""
+
+    def __init__(self, parts: theme.Fragments, lines: list[str], visible: Iterable[int]):
+        super().__init__(parts)
+        self.edits = tuple(_replacements(lines, visible))
+
+
+def _edits(parts: theme.Fragments) -> tuple[_Edit, ...] | None:
+    return parts.edits if isinstance(parts, DiffPreview) else None
+
+
+def _focus_replacements(lines: list[theme.Fragments], width: int, mark: str, edits: tuple[_Edit, ...] | None) -> None:
     """Slide matching diff rows past a long shared prefix to show the first edit."""
     from .console_hints import fit_left
 
-    # A replacement is a run of removals followed by a run of additions.
-    # Only numbered diff rows have a muted gutter and a signed code fragment.
-    signs = {"class:diff.del": "-", "class:diff.add": "+"}
-    pattern = "".join(signs.get(row[1][0], " ") if len(row) == 2 and row[0][0] == "class:muted"
-                      else " " for row in lines)
-    for group in re.finditer(r"-+([+]+)", pattern):
-        split = group.start(1)
-        for old, new in zip(lines[group.start():split], lines[split:group.end()]):
-            room = width - max(theme.cells(old[0][1]), theme.cells(new[0][1])) - 1  # leave both signs visible
-            before, after = old[1][1][1:], new[1][1][1:]
-            if room < 4 or before == after:
-                continue
-            common = os.path.commonprefix((before, after))
-            shared = theme.cells(common)
-            if shared <= room // 2:
-                continue
-            tails = (before[len(common):], after[len(common):])
-            keep = max(room // 3, room - max(map(theme.cells, tails)))
-            if shared <= keep:
-                continue
-            prefix = fit_left([("", common)], keep, ellipsis=mark)
-            shown = "".join(text for _, text in prefix)
-            for row, tail in zip((old, new), tails):
-                style, text = row[1]
-                row[1] = (style, text[0] + shown + tail)
+    if width < 5:
+        return
+    if edits is None:
+        # Plain fragments can only describe replacements within their visible rows.
+        source = [row[1][1] if len(row) == 2 and row[0][0] == "class:muted" and
+                  row[1][0] in {"class:diff.del", "class:diff.add"} else "" for row in lines]
+        edits = tuple(_replacements(source, range(len(source))))
+    for edit in edits:
+        rows = [lines[i] for i in edit.rows]
+        room = width - max(theme.cells(row[0][1]) for row in rows) - 1
+        _, first = rows[0][1]
+        common = first[1:1 + edit.shared_chars]
+        keep = max(room // 3, room - edit.tail_cells)
+        if room < 4 or theme.cells(common) <= max(room // 2, keep):
+            continue
+        prefix = fit_left([("", common)], keep, ellipsis=mark)
+        shown = "".join(text for _, text in prefix)
+        for row in rows:
+            style, text = row[1]
+            row[1] = (style, text[0] + shown + text[1 + edit.shared_chars:])
 
 
 def _preview_lines(fragments: theme.Fragments, width: int, rows: int, m: theme.Mode) -> list[theme.Fragments]:
@@ -401,7 +453,7 @@ def _preview_lines(fragments: theme.Fragments, width: int, rows: int, m: theme.M
     mark = "…" if m.unicode else "."
     code = list(lines)
     _fit_preview_numbers(code, width - 1)
-    _focus_replacements(code, width - 1, mark)
+    _focus_replacements(code, width - 1, mark, _edits(fragments))
     return [heading, *(fit_fragments(parts, width - 1, ellipsis=mark) for parts in code[-room:])]
 
 
@@ -468,9 +520,9 @@ class Waiting:
 
     def _replace_preview(self, fragments: theme.Fragments | None) -> bool:
         self._pending_preview = None
-        if fragments is None or fragments == self._preview:
+        if fragments is None or (fragments == self._preview and _edits(fragments) == _edits(self._preview)):
             return False
-        self._preview = list(fragments)
+        self._preview = copy(fragments)
         self._preview_changed = True
         return True
 
