@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from pathlib import PurePosixPath
 
 from . import lazy_re as re
@@ -107,10 +108,11 @@ def _usage_context(index, revision, budget, filenames, question):
         return None
     if selected is None:
         return None
-    context, describe = selected
-    # Smaller excerpts can shed labels but must not spend more space on them.
-    limit = budget - context.size_bytes
-    return _attach_citations(context, lambda current: describe(current, limit), "", ())
+    context, note = selected
+    if callable(note):
+        # Reserve the initial space for labels even on smaller excerpts.
+        note = partial(note, limit=budget - context.size_bytes)
+    return _attach_citations(context, note, "", ())
 
 
 def _oversized_context(index, revision, budget, path, names):

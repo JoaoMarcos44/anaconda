@@ -288,7 +288,7 @@ def select(index, revision, budget, name, path=None, *, declared=False, tests=Fa
     `declared`: the name is a plain word, so it only counts when the scope declares it.
     `tests`: the question asks which tests cover the name, so only the uses in tests go.
     `explain`: a separate request about the cited "file" or "function" in addition to the uses.
-    `defer_notes`: return a renderer instead of its initial text so fitting can update the same evidence.
+    `defer_notes`: defer notes that depend on the selected lines. A fixed diagnostic stays text.
     """
     deadline = time.monotonic() + chat_context._INFERENCE_SECONDS
     # A module rarely spells its own name, even when its callers do.
