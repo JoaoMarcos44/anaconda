@@ -121,6 +121,20 @@ Com a opção ativa, as prévias, o resultado da base e o relatório do diff loc
 
 Sem a opção, o avaliador recebe os argumentos habituais e usa seu próprio limite. O avaliador A/B deste repositório usa 32.000 bytes por padrão.
 
+### Exigir medições repetíveis
+
+Use `--medicoes N` ou `--measurements N` em `base`, `avaliar-diff` ou `ciclo`. N é o total de medições por revisão, de 1 a 5. O padrão é 1. Na API Python, use `execute_cycle(..., measurements=N)`.
+
+```shell
+anaconda rsi base --repo . --dev-set ../dev --validar-casos --medicoes 3 --prazo 600 --format json
+```
+
+Com três medições, o RSI mede a base três vezes e cada candidato que passa nos testes outras três vezes. Cada medição usa uma cópia limpa do mesmo commit. Para o candidato, o RSI reaplica o mesmo diff. A proposta, a confirmação e a suíte continuam ocorrendo uma vez por tentativa. As repetições são locais, compartilham o prazo global e mantêm o limite de bytes por pedido.
+
+O RSI confere o orçamento, as referências, os agregados e as métricas de cada caso por ID, inclusive os indicadores opcionais presentes. A ordem dos casos pode mudar. Para o braço ANACONDA, o RSI compara a ocorrência de erros e ignora o texto do diagnóstico. Métricas iguais, por si só, não comprovam que o texto enviado foi idêntico.
+
+Se a base variar, a execução para antes de pedir uma proposta. Se o candidato variar, o RSI rejeita o patch com `unstable_measurement` e encerra com `medicao_instavel`, sem pedir outra proposta. Com mais de uma medição, as prévias, os resultados locais e o histórico da execução informam a quantidade solicitada em `measurements`. O diário guarda essa quantidade e os motivos de parada. A comparação das repetições não grava IDs, impressões de contexto ou resultados individuais no diário.
+
 ## Medir a base sem provedor
 
 Para saber em quantos casos o contexto selecionado pelo commit atual inclui todas as linhas essenciais, use o conjunto já selado.
@@ -223,6 +237,7 @@ Para executar o ciclo, informe `--repo`, `--dev-set`, `--scope` e `--authorized`
 | `--format text` ou `--format json` | `text` | Gerar texto ou JSON. JSON só está disponível na prévia do ciclo. |
 | `--manifest-sha256 SHA256` | sem valor fixado | Exigir o hash de manifesto obtido em outra consulta. Requer `--dev-set`. |
 | `--referencias-sha256 SHA256` | sem valor fixado | Exigir os resultados de referência de uma medição anterior. Requer `--dev-set`. |
+| `--medicoes N` ou `--measurements N` | `1` | Exigir de 1 a 5 medições A/B iguais por revisão dentro do mesmo prazo. |
 | `--commit-esperado COMMIT` | sem valor fixado | Exigir o mesmo commit completo da prévia. |
 | `--check-cases` ou `--validar-casos` | desligada | Conferir casos A/B, fontes e linhas do gabarito antes de abrir o perfil. Requer `--dev-set`. |
 | `--preserve-complete` ou `--preservar-completos` | sempre ativa | Rejeitar o candidato se qualquer caso completo na base ficar incompleto. |
