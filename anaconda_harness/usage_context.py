@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 from collections import defaultdict
 from contextlib import suppress
+from heapq import heappop, heappush
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -94,6 +95,29 @@ def _uses(path, source, words, definitions, leaf):
             if n not in headers and pattern.search(text) and not _IMPORT.match(text) and not declared.search(text)}
 
 
+def _grouped_uses(definitions, uses):
+    """Group lines in source order with the same innermost and tie rules as enclosing()."""
+    grouped = defaultdict(set)
+    if len(uses) <= 1:
+        for line in uses:
+            grouped[question_focus.enclosing(definitions, line)].add(line)
+        return grouped
+    # A decorator can start before the definition itself. Order the intervals
+    # by their actual start, keeping original position for equal-size overlaps.
+    pending = sorted((d.start, i, d) for i, d in enumerate(definitions))
+    active = []
+    pos = 0
+    for line in sorted(uses):
+        while pos < len(pending) and pending[pos][0] <= line:
+            _, index, item = pending[pos]
+            heappush(active, (item.last - item.first, index, item))
+            pos += 1
+        while active and active[0][2].last < line:
+            heappop(active)
+        grouped[active[0][2] if active else None].add(line)
+    return grouped
+
+
 def _window(lines, uses, first, last):
     return {n: lines[n - 1] for use in uses for n in range(max(first, use - _AROUND), min(last, use + _AROUND) + 1)
             if lines[n - 1].strip()}
@@ -126,14 +150,12 @@ def _sites(index, files, found, name, targets, deadline, alternatives=(), *, wit
         lines, definitions = physical_lines(source), found[path]
         reached = [target for target in targets if _reaches(index, path, source, target)]
         linked = bool(reached) and PurePosixPath(path).suffix.casefold() in SCRIPT_SUFFIXES
-        grouped = defaultdict(set)
         words = {leaf, *alias.findall(source)}
-        for use in _uses(path, source, words, definitions, leaf):
-            grouped[question_focus.enclosing(definitions, use)].add(use)
+        grouped = _grouped_uses(definitions, _uses(path, source, words, definitions, leaf))
         # Keep the same ordering even at the limit. An early mention may still
         # give up its place to a later proven call in this file.
         tentative = []
-        for definition, uses in sorted(grouped.items(), key=lambda item: min(item[1])):
+        for definition, uses in grouped.items():
             if definition in targets:
                 continue  # A recursion says nothing about who uses the function.
             if len(sites) >= _MAX_SITES or time.monotonic() >= deadline:
