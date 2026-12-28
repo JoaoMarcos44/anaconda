@@ -24,6 +24,7 @@ class Picker:
     summaries: tuple[str, ...] = ()  # Short descriptions for a narrower list.
 
     model_number: int | None = None  # Numeric model IDs would otherwise be read as row numbers.
+    model_ids: tuple[str, ...] = ()  # Distinguish the pending model from similar IDs on step two.
 
     @property
     def action(self) -> tuple[str, str] | None:
