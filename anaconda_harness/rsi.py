@@ -354,7 +354,10 @@ def evaluate_with_ab(evaluator: Path, worktree: Path, dev_set: Path, *, budget_b
             raise ValueError("O avaliador não gravou uma saída regular e exclusiva.") from None
         if len(data) > MAX_EVALUATION_BYTES:
             raise ValueError("A saída do avaliador excedeu o limite de leitura.")
-        return json.loads(data.decode("utf-8"))
+        try:
+            return rsi_cases.json_object(data.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise ValueError("A saída do avaliador não é um objeto JSON válido.") from None
 
 
 # Cycle

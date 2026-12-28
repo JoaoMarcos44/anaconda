@@ -8,7 +8,7 @@ PYTEST_RUNNER = """
 import sys
 if sys.path[:1] == [""]:
     del sys.path[0]
-import dataclasses, enum, hashlib, inspect, json, os, pathlib, pytest, struct, types
+import ast, dataclasses, enum, functools, hashlib, inspect, json, os, pathlib, pytest, struct, types
 sys.path.insert(0, os.getcwd())
 (offset, required, case_files, receipt, require_red, require_each_red,
  require_complete, collect_suite, added_tests) = json.loads(sys.argv.pop(1))
@@ -37,6 +37,59 @@ def covers(path, target):
 def matches(node, selector):
     name = node.partition("::")[2]
     return not selector or name == selector or ("[" not in selector and name.startswith((selector + "::", selector + "[")))
+
+@functools.lru_cache(maxsize=64)
+def declaration(path, qualified):
+    # A loop can instantiate one class statement more than once. Count
+    # definitions in this scope only, including conditional redefinitions.
+    if not path.is_relative_to(checkout) or path.suffix != ".py" or not path.is_file():
+        raise ValueError
+    with path.open("rb") as stream:
+        source = stream.read(1_048_577)
+    if len(source) > 1_048_576:
+        raise ValueError
+    scope = ast.parse(source)
+    for name in qualified.split("."):
+        found = None
+        pending = list(scope.body)
+        while pending:
+            node = pending.pop()
+            if isinstance(node, ast.ClassDef):
+                if node.name == name:
+                    if found is not None or node not in scope.body:
+                        raise ValueError
+                    found = node
+            elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                pending.extend(ast.iter_child_nodes(node))
+        if found is None:
+            raise ValueError
+        scope = found
+    return scope.lineno
+
+def class_key(kind):
+    # The same factory can create two different types with identical names
+    # and fields. A stable global binding and definition are both required.
+    module, qualified = kind.__module__, kind.__qualname__
+    if type(module) is not str or type(qualified) is not str or "<locals>" in qualified:
+        raise ValueError
+    owner = sys.modules.get(module)
+    if type(owner) is not types.ModuleType:
+        raise ValueError
+    filename = vars(owner).get("__file__")
+    for name in qualified.split("."):
+        owner = inspect.getattr_static(owner, name, None)
+    if owner is not kind or type(filename) is not str:
+        raise ValueError
+    path = pathlib.Path(filename).resolve()
+    if path.is_relative_to(checkout):
+        line = declaration(path, qualified)
+    else:
+        # Do not open source files outside the checkout. Python 3.13 and
+        # newer record the declaration line on ordinary imported classes.
+        line = vars(kind).get("__firstlineno__")
+        if type(line) is not int or line <= 0:
+            raise ValueError
+    return module, qualified, path, line
 
 def parameter_digest(params):
     # Only encode bounded data with a known representation. No user formatters or lookups.
@@ -98,7 +151,7 @@ def parameter_digest(params):
                     or any(type(k) is not str or k not in ("_value_", "_name_", "__objclass__", "_sort_order_") for k in attrs)
                     or any(type(attr) is types.MemberDescriptorType for base in kind.__mro__ for attr in vars(base).values())):
                 raise ValueError
-            member = (kind.__module__, kind.__qualname__, inspect.getattr_static(value, "_name_"),
+            member = (class_key(kind), inspect.getattr_static(value, "_name_"),
                       inspect.getattr_static(value, "_value_"))
             return hashlib.sha256(b"enum" + encode(member, depth + 1)).digest()
         elif type(kind) is type:
@@ -127,7 +180,7 @@ def parameter_digest(params):
                 if any(type(attr) is types.MemberDescriptorType and name not in fields
                        for name, attr in vars(base).items()):
                     raise ValueError
-            record = (kind.__module__, kind.__qualname__, state)
+            record = (class_key(kind), state)
             return track(value, hashlib.sha256(b"record" + encode(record, depth + 1)).digest())
         else:
             raise ValueError
@@ -138,7 +191,7 @@ def parameter_digest(params):
 
     try:
         return encode(params)
-    except (AttributeError, TypeError, ValueError, OverflowError):
+    except (AttributeError, TypeError, ValueError, OverflowError, OSError, SyntaxError, RecursionError):
         return None
 
 

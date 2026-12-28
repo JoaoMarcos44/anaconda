@@ -42,7 +42,7 @@ def checked(draft):
 def _measurement():
     return {"orcamento_bytes": 100, "casos": [
         {"id": "private-one", "linguagem": "python", "bracos": {"anaconda": {
-            "recall_essenciais": 2 / 3, "precisao_relevantes": 0.5, "completo": False,
+            "recall_essenciais": 2 / 3, "precisao_relevantes": 2 / 3, "completo": False,
             "bytes": 48, "bytes_prompt": 95}}},
         {"id": "private-two", "linguagem": "go", "bracos": {"anaconda": {
             "recall_essenciais": 1.0, "precisao_relevantes": 1.0, "completo": True, "bytes": 0}}},
@@ -50,9 +50,17 @@ def _measurement():
 
 
 FIRST = {"line": 1, "essential_lines": 3, "missing_lines": 1, "recall": 2 / 3,
-         "precision": 0.5, "bytes": 48, "failed": False}
+         "precision": 2 / 3, "bytes": 48, "failed": False}
 SECOND = {"line": 2, "essential_lines": 1, "missing_lines": 0, "recall": 1.0,
           "precision": 1.0, "bytes": 0, "failed": False}
+
+
+def test_correct_prompt_size_does_not_excuse_impossible_precision(checked):
+    data = _measurement()
+    # Two essential hits and a single unrelated line cannot yield a precision of 1/2.
+    _arm(data, "private-one")["precisao_relevantes"] = 0.5
+    with pytest.raises(rsi.InconsistentMetrics):
+        checked.details(data, 100, budget_bytes=100)
 
 
 def test_checked_details_expose_only_available_sizes_with_an_explicit_budget(checked):
